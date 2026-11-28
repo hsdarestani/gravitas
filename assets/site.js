@@ -180,7 +180,8 @@
       var badge = trigger.querySelector('b');
       savedTool.querySelector('b').textContent = fresh && badge ? badge.textContent : '';
       savedTool.setAttribute('aria-label', trigger.getAttribute('aria-label') || 'Saved items');
-      mb.toggleAttribute('data-saved-new', fresh);
+      // The dot on the menu button follows unread notifications now
+      // (production-bridge-core.js, setBellCount), as on the Forum.
     };
     if (actions && window.MutationObserver) {
       new MutationObserver(syncSaved).observe(actions, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-rl-empty'] });

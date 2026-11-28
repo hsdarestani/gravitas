@@ -96,10 +96,11 @@ class Popover extends Component {
 // and remove, with a CSRF token it returns). Keep the two in step:
 // production-bridge-core.js, libPaintDrawer and libRow.
 const RL_GROUPS = [
-  { id: "video", title: "Saved Videos", tab: "Videos", icon: "video", test: (i) => i.relation === "saved" && i.kind === "video" },
-  { id: "essay", title: "Saved Essays", tab: "Essays", icon: "magazine", test: (i) => i.relation === "saved" && i.kind === "essay" },
+  // Topics first, then Videos, Essays and Threads (owner, 2026-11-28).
   { id: "topic", title: "Followed Topics", tab: "Topics", icon: "topic", test: (i) => i.relation === "following",
     hint: "Topics you want more of. Once you have an account these decide what the newsletter sends you." },
+  { id: "video", title: "Saved Videos", tab: "Videos", icon: "video", test: (i) => i.relation === "saved" && i.kind === "video" },
+  { id: "essay", title: "Saved Essays", tab: "Essays", icon: "magazine", test: (i) => i.relation === "saved" && i.kind === "essay" },
   { id: "thread", title: "Saved Threads", tab: "Threads", icon: "discussion", test: (i) => i.relation === "forum" },
   { id: "other", title: "Also Saved", tab: "Other", icon: "library", test: (i) => i.relation === "saved" && i.kind !== "video" && i.kind !== "essay" },
 ];
@@ -133,6 +134,25 @@ class SavedStore {
   csrf = null;
   username = null;
   loadSeq = 0;
+
+  // What the badge shows: everything in the drawer (site items and threads).
+  get total() {
+    return (this.items || []).length;
+  }
+
+  get totalText() {
+    return this.total > 99 ? "99+" : String(this.total);
+  }
+
+  // Read once per page so the badge has a number before the drawer opens.
+  preload(username) {
+    if (this.preloaded || !username) {
+      return;
+    }
+    this.preloaded = true;
+    this.username = username;
+    this.load();
+  }
 
   show(username) {
     this.username = username;
@@ -439,6 +459,15 @@ export class SavedDrawer extends Component {
 export class SavedButton extends Component {
   @service currentUser;
 
+  constructor() {
+    super(...arguments);
+    savedStore.preload(this.currentUser?.username);
+  }
+
+  get store() {
+    return savedStore;
+  }
+
   get visitorHref() {
     return `${SITE}/#saved`;
   }
@@ -454,6 +483,7 @@ export class SavedButton extends Component {
       {{#if this.currentUser}}
         <button type="button" class="btn no-text btn-flat icon gq-tool-btn" aria-haspopup="dialog" aria-label="Saved items" title="Saved items" {{on "click" this.openDrawer}}>
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z" /><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none" /></g></svg>
+          {{#if this.store.total}}<b class="gq-tool-count">{{this.store.totalText}}</b>{{/if}}
         </button>
         <SavedDrawer />
       {{else}}
@@ -464,6 +494,38 @@ export class SavedButton extends Component {
     </li>
   </template>
 }
+
+// The account's picture, or null for Discourse's generated letter avatar, in
+// which case the brand's initial is drawn - the same rule graviquest.com's
+// header follows (production-bridge-core.js, setAccountPicture).
+function avatarFor(user) {
+  const t = user?.avatar_template;
+  if (!t || /letter_avatar/.test(t)) {
+    return null;
+  }
+  return t.replace("{size}", "96");
+}
+
+// The member's email, shown under their name as on graviquest.com. Discourse
+// does not put it in the current user, so it is read once from the member's
+// own emails endpoint when a menu first opens.
+class AccountEmail {
+  @tracked value = null;
+  asked = false;
+
+  load(username) {
+    if (this.asked || !username) {
+      return;
+    }
+    this.asked = true;
+    ajax(`/u/${encodeURIComponent(username)}/emails.json`)
+      .then((data) => {
+        this.value = data?.email || null;
+      })
+      .catch(() => {});
+  }
+}
+const accountEmail = new AccountEmail();
 
 // Discourse escapes fancy_title as HTML; decoded through a detached textarea
 // so the template sets it as text, never as markup.
@@ -476,6 +538,7 @@ function decode(value) {
 export class Notifications extends Popover {
   @service currentUser;
   @tracked items = null;
+  @tracked loaded = false;
   @tracked failed = false;
 
   get count() {
@@ -492,6 +555,7 @@ export class Notifications extends Popover {
 
   async opened() {
     this.failed = false;
+    this.loaded = false;
     try {
       const data = await ajax("/notifications", { data: { recent: true, limit: 8 } });
       this.items = (data?.notifications || []).map((n) => {
@@ -506,6 +570,7 @@ export class Notifications extends Popover {
             : "/my/notifications",
         };
       });
+      this.loaded = true;
     } catch {
       this.items = null;
       this.failed = true;
@@ -532,7 +597,7 @@ export class Notifications extends Popover {
             <header class="gq-pop__head"><h2>Notifications</h2></header>
             {{#if this.failed}}
               <p class="gq-pop__note">Notifications could not be loaded. Open the full list below.</p>
-            {{else if this.items}}
+            {{else if this.loaded}}
               {{#if this.items.length}}
                 <ul class="gq-pop__items">
                   {{#each this.items as |n|}}
@@ -550,7 +615,7 @@ export class Notifications extends Popover {
             {{else}}
               <p class="gq-pop__note">Loading…</p>
             {{/if}}
-            <footer class="gq-pop__foot"><a href="/my/notifications" {{on "click" this.closeAfterChoice}}>See all in Forum</a></footer>
+            <footer class="gq-pop__foot"><a href="/my/notifications" {{on "click" this.closeAfterChoice}}>All Notifications</a></footer>
           </div>
         {{/if}}
       </li>
@@ -561,14 +626,21 @@ export class Notifications extends Popover {
 export class AccountMenu extends Popover {
   @service currentUser;
 
+  opened() {
+    accountEmail.load(this.currentUser?.username);
+  }
+
   get initial() {
     const name = this.currentUser?.name || this.currentUser?.username || "";
     return (name.trim().charAt(0) || "·").toUpperCase();
   }
 
   get avatar() {
-    const t = this.currentUser?.avatar_template;
-    return t ? t.replace("{size}", "96") : null;
+    return avatarFor(this.currentUser);
+  }
+
+  get email() {
+    return accountEmail.value;
   }
 
   get base() {
@@ -624,7 +696,7 @@ export class AccountMenu extends Popover {
           <div class="gq-pop gq-pop--account">
             <header class="gq-pop__head gq-pop__who">
               {{#if this.currentUser.name}}<b>{{this.currentUser.name}}</b>{{/if}}
-              <span>@{{this.currentUser.username}}</span>
+              <span>{{#if this.email}}{{this.email}}{{else}}@{{this.currentUser.username}}{{/if}}</span>
             </header>
             <ul class="gq-pop__menu">
               <li><a href={{this.summary}} {{on "click" this.closeAfterChoice}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.883 0.457) scale(0.952128)" stroke-width="1.785"><rect x="2.6" y="4.2" width="18.8" height="15.6" rx="3" /><circle cx="8.6" cy="10.2" r="2.3" fill="currentColor" stroke="none" /><path d="M5.4 16.4a3.2 3.2 0 0 1 6.4 0" /><path d="M14.6 10h3.8" /><path d="M14.6 13.6h2.4" /></g></svg><span>Summary</span></a></li>
@@ -686,6 +758,10 @@ export class MobileMenu extends Component {
     return document.body;
   }
 
+  get savedStore() {
+    return savedStore;
+  }
+
   get isAccount() {
     return this.view === "account";
   }
@@ -711,8 +787,11 @@ export class MobileMenu extends Component {
   }
 
   get avatar() {
-    const t = this.currentUser?.avatar_template;
-    return t ? t.replace("{size}", "96") : null;
+    return avatarFor(this.currentUser);
+  }
+
+  get email() {
+    return accountEmail.value;
   }
 
   get base() {
@@ -777,6 +856,7 @@ export class MobileMenu extends Component {
 
   @action
   showAccount() {
+    accountEmail.load(this.currentUser?.username);
     this.leaving = false;
     this.view = "account";
     this.focusBack();
@@ -849,7 +929,7 @@ export class MobileMenu extends Component {
                 <i class="gq-sheet__switch" aria-hidden="true"></i>
               </button>
               {{#if this.currentUser}}
-                <button type="button" class="gq-sheet__row" {{on "click" this.showSaved}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z" /><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none" /></g></svg><span>Saved</span><svg class="gq-sheet__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4" /></g></svg></button>
+                <button type="button" class="gq-sheet__row" {{on "click" this.showSaved}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z" /><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none" /></g></svg><span>Saved</span>{{#if this.savedStore.total}}<b class="gq-sheet__count">{{this.savedStore.totalText}}</b>{{/if}}<svg class="gq-sheet__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4" /></g></svg></button>
                 <a class="gq-sheet__row" href="/my/notifications"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.24 -0.3) scale(0.98)" stroke-width="1.735"><path d="M12 3.4v2" /><path d="M6.2 16V11.2a5.8 5.8 0 0 1 11.6 0V16l1.9 2.2H4.3z" /><circle cx="12" cy="21" r="1.582" fill="currentColor" stroke="none" /></g></svg><span>Notifications</span>{{#if this.count}}<b class="gq-sheet__count">{{this.badge}}</b>{{/if}}</a>
                 <button type="button" class="gq-sheet__row gq-sheet__me" aria-expanded={{if this.isAccount "true" "false"}} {{on "click" this.showAccount}}>
                   <span class="gq-sheet__face">{{#if this.avatar}}<img src={{this.avatar}} alt="" />{{else}}{{this.initial}}{{/if}}</span>
@@ -869,7 +949,7 @@ export class MobileMenu extends Component {
                   <span class="gq-sheet__face gq-sheet__face--big">{{#if this.avatar}}<img src={{this.avatar}} alt="" />{{else}}{{this.initial}}{{/if}}</span>
                   <span class="gq-sheet__names">
                     {{#if this.currentUser.name}}<b>{{this.currentUser.name}}</b>{{/if}}
-                    <small>@{{this.currentUser.username}}</small>
+                    <small>{{#if this.email}}{{this.email}}{{else}}@{{this.currentUser.username}}{{/if}}</small>
                   </span>
                 </div>
                 <div class="gq-sheet__plist">

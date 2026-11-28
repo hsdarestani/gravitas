@@ -412,6 +412,24 @@
     var sheetBadge = document.querySelector('.g-nav__bell b');
     if (sheetBadge) sheetBadge.textContent = unread ? text : '';
     bell.setAttribute('aria-label', unread ? 'Notifications (' + unread + ' unread)' : 'Notifications');
+    var menuButton = document.querySelector('.lp-menu-btn');
+    if (menuButton) menuButton.toggleAttribute('data-saved-new', !!unread);
+  }
+
+  /* Discourse's letter avatars are generated (a coloured letter); only an
+     uploaded picture replaces the brand's initial, on this header and the
+     Forum's alike (account-tools.gjs, avatarFor). */
+  function setAccountPicture(template) {
+    if (!template || /letter_avatar/.test(template)) return;
+    var src = template.replace('{size}', '96');
+    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
+    [].forEach.call(document.querySelectorAll('.gh-avatar, .g-nav__face'), function (el) {
+      if (el.querySelector('img')) return;
+      var img = new Image();
+      img.src = src;
+      img.alt = '';
+      img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+    });
   }
 
   function loadBellCount(bell) {
@@ -424,6 +442,7 @@
     }).then(function (data) {
       var user = data && data.current_user;
       setBellCount(bell, (user && user.all_unread_notifications_count) || 0);
+      setAccountPicture(user && user.avatar_template);
     }).catch(function () {
       setBellCount(bell, 0);
     });
@@ -863,7 +882,7 @@
       // for a reader who signed in on another tab it is the only chance.
       adoptReaderLibrary().then(function (adopted) {
         if (onSignup) location.replace(FORUM_HOME);
-        else libPaint();
+        else { libPaint(); forumSavedLoad(); }
       }).catch(function () {
         if (onSignup) location.replace(FORUM_HOME);
       });
@@ -1240,13 +1259,24 @@
       return res.json();
     }).then(function (data) {
       libOffline = false;
+      libPendingSet(false);
       libAdopt(data);
       return data;
     }).catch(function (err) {
       libOffline = true;
+      libPendingSet(true);
       libPaint();
       throw err;
     });
+  }
+
+  // Set while a change made on this device has not reached the server.
+  var LIB_PENDING = 'gravitas.reader.pending.v1';
+  function libPendingGet() {
+    try { return localStorage.getItem(LIB_PENDING) === '1'; } catch (err) { return false; }
+  }
+  function libPendingSet(on) {
+    try { if (on) localStorage.setItem(LIB_PENDING, '1'); else localStorage.removeItem(LIB_PENDING); } catch (err) {}
   }
 
   /* The server's answer is the truth once there is an account, so replace the
@@ -1627,17 +1657,23 @@
     libPaintTrigger();
   }
 
+  /* The badge is the number of things in the drawer (owner, 2026-11-28):
+     videos, essays, followed Topics and, for a member, the threads they
+     bookmarked in the Forum - the same number the Forum's saved mark shows.
+     It used to count only rows not yet seen on the workspace Library screen,
+     which left the Forum's threads out and, since the workspace left the
+     public site, could never go down. */
+  function libSavedTotal() {
+    return libCount() + (libAuthed && forumSaved && forumSaved.state !== 'failed' ? forumSaved.items.length : 0);
+  }
+
   function libPaintTrigger() {
     if (!libTrigger) return;
-    var total = libCount();
-    var count = libUnseenCount();
+    var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
-    badge.textContent = count > 99 ? '99+' : String(count);
-    libTrigger.dataset.rlEmpty = count ? 'false' : 'true';
-    var label = !total ? 'Saved items — nothing kept yet'
-      : !libTracksSeen() ? 'Saved items (' + total + ')'
-      : count ? 'Saved items (' + count + ' new of ' + total + ')'
-      : 'Saved items (' + total + ')';
+    badge.textContent = total > 99 ? '99+' : String(total);
+    libTrigger.dataset.rlEmpty = total ? 'false' : 'true';
+    var label = total ? 'Saved items (' + total + ')' : 'Saved items — nothing kept yet';
     libTrigger.setAttribute('aria-label', label);
     libTrigger.title = label;
   }
@@ -1724,7 +1760,7 @@
       forumSaved.state = 'ready';
     }).catch(function () {
       forumSaved.state = 'failed';
-    }).then(function () { libPaintDrawer(); });
+    }).then(function () { libPaintTrigger(); libPaintDrawer(); });
   }
 
   // Set when a remove fails, shown once at the top of the drawer and cleared
@@ -1772,10 +1808,11 @@
   var libFilter = 'all';
 
   var LIB_GROUPS = [
-    { id: 'video', title: 'Saved Videos', tab: 'Videos', icon: 'video', test: function (item, relation) { return relation === 'saved' && item.kind === 'video'; } },
-    { id: 'essay', title: 'Saved Essays', tab: 'Essays', icon: 'magazine', test: function (item, relation) { return relation === 'saved' && item.kind === 'essay'; } },
+    // Topics first, then Videos, Essays and Threads (owner, 2026-11-28).
     { id: 'topic', title: 'Followed Topics', tab: 'Topics', icon: 'topic', test: function (item, relation) { return relation === 'following'; },
       hint: 'Topics you want more of. Once you have an account these decide what the newsletter sends you.' },
+    { id: 'video', title: 'Saved Videos', tab: 'Videos', icon: 'video', test: function (item, relation) { return relation === 'saved' && item.kind === 'video'; } },
+    { id: 'essay', title: 'Saved Essays', tab: 'Essays', icon: 'magazine', test: function (item, relation) { return relation === 'saved' && item.kind === 'essay'; } },
     { id: 'thread', title: 'Saved Threads', tab: 'Threads', icon: 'discussion', test: function (item, relation) { return relation === 'forum'; } },
     { id: 'other', title: 'Also Saved', tab: 'Other', icon: 'library', test: function (item, relation) { return relation === 'saved' && item.kind !== 'video' && item.kind !== 'essay'; } },
   ];
@@ -2070,6 +2107,15 @@
   function adoptReaderLibrary() {
     libAuthed = true;
     libAuthKnown = true;
+    /* Only a guest's pile is handed over (fixed 2026-11-28). A signed-in
+       reader's local copy is a cache of the server, and sending it back on
+       every page load re-saved anything removed elsewhere since - on another
+       device, or in the Forum's copy of the drawer - so a removal never stuck.
+       The cache is sent again only when a change made here failed to reach
+       the server (LIB_PENDING), which is the one case it holds news. */
+    if (libFromMirror && !libPendingGet()) {
+      return libLoad().then(function () { return false; });
+    }
     var saved = Object.keys(lib.saved).map(function (key) { return lib.saved[key]; });
     var following = Object.keys(lib.following).map(function (key) { return lib.following[key]; });
     var paths = Object.keys(lib.paths).filter(function (key) { return lib.paths[key].done.length; });

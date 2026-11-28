@@ -349,6 +349,9 @@
   font: var(--g-w-semibold) 0.9375rem/1 var(--g-font); cursor: pointer;
   transition: border-color var(--g-dur) var(--g-ease-orbit), background-color var(--g-dur) var(--g-ease-orbit);
 }
+.gh-avatar.has-picture { overflow: hidden; }
+.gh-avatar.has-picture img, .g-nav__face.has-picture img { width: 100%; height: 100%; object-fit: cover; border-radius: 50%; display: block; }
+.g-nav__face.has-picture { overflow: hidden; }
 .gh-avatar:hover, .gh-avatar[aria-expanded="true"] { border-color: var(--g-border-strong); background: rgb(var(--g-tint) / 0.14); }
 
 .gh-pop__panel {
