@@ -1,0 +1,66 @@
+name: Enable Forum CORS for graviquest.com
+run-name: Forum CORS for graviquest.com
+
+# A one-off production operation (2026-11-28): applies the CORS keys that
+# render_config.py writes for a fresh install to the running Forum container,
+# which stage.sh never rebuilds. See ops/discourse/enable-cors.sh for what it
+# changes, the minute or two of downtime, and the automatic restore.
+#
+# It runs only when asked: a push to a feat/discourse-* branch whose head
+# commit message carries [enable-forum-cors], or a manual dispatch.
+on:
+  push:
+    branches: ['feat/discourse-*']
+    paths: ['ops/discourse/enable-cors.sh', '.github/workflows/forum-cors.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cors:
+    if: github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[enable-forum-cors]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the script
+        run: bash -n ops/discourse/enable-cors.sh
+      - name: Enable CORS on the running Forum
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -Eeuo pipefail
+          test -n "$SSH_KEY" && test -n "$SSH_HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/forum-cors
+          chmod 600 ~/.ssh/forum-cors
+          PORT="${SSH_PORT:-22}"
+          LOGIN="${SSH_USER:-deploy}"
+          ssh-keyscan -p "$PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          OPTS=(-i ~/.ssh/forum-cors -p "$PORT" -o BatchMode=yes -o ConnectTimeout=10)
+          if ! ssh "${OPTS[@]}" "$LOGIN@$SSH_HOST" true; then LOGIN=root; fi
+          TARGET="$LOGIN@$SSH_HOST"
+          REMOTE="/tmp/graviquest-cors-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh "${OPTS[@]}" "$TARGET" "umask 077 && mkdir '$REMOTE'"
+          scp -i ~/.ssh/forum-cors -P "$PORT" ops/discourse/enable-cors.sh "$TARGET:$REMOTE/enable-cors.sh"
+          ssh "${OPTS[@]}" "$TARGET" "sudo bash '$REMOTE/enable-cors.sh'; status=\$?; rm -rf '$REMOTE'; exit \$status"
+      - name: Verify from outside
+        run: |
+          set -Eeuo pipefail
+          for attempt in $(seq 1 12); do
+            headers="$(curl -sS --max-time 10 -o /dev/null -D - -H 'Origin: https://graviquest.com' https://forum.graviquest.com/session/csrf.json || true)"
+            if printf '%s' "$headers" | tr -d '\r' | grep -qi '^access-control-allow-origin: https://graviquest.com$'; then
+              echo 'forum.graviquest.com sends Access-Control-Allow-Origin: https://graviquest.com'
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'The public Forum does not send the CORS header yet.' >&2
+          exit 1
