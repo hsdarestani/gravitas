@@ -1,0 +1,51 @@
+name: Restore the Forum's container plugins
+run-name: Restore Forum container plugins
+
+# A production repair (2026-11-28): puts back storage-plugin.rb and
+# moderation-plugin.rb, which live in the container's filesystem and were lost
+# when enable-cors.sh recreated the container. See ops/discourse/restore-plugins.sh.
+# Runs only when asked: a push to a feat/discourse-* branch whose head commit
+# message carries [restore-forum-plugins], or a manual dispatch.
+on:
+  push:
+    branches: ['feat/discourse-*']
+    paths: ['ops/discourse/restore-plugins.sh', '.github/workflows/forum-plugins.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plugins:
+    if: github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[restore-forum-plugins]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the script
+        run: bash -n ops/discourse/restore-plugins.sh
+      - name: Restore the plugins on the running Forum
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+        run: |
+          set -Eeuo pipefail
+          test -n "$SSH_KEY" && test -n "$SSH_HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/forum-plugins
+          chmod 600 ~/.ssh/forum-plugins
+          PORT="${SSH_PORT:-22}"
+          LOGIN="${SSH_USER:-deploy}"
+          ssh-keyscan -p "$PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          OPTS=(-i ~/.ssh/forum-plugins -p "$PORT" -o BatchMode=yes -o ConnectTimeout=10)
+          if ! ssh "${OPTS[@]}" "$LOGIN@$SSH_HOST" true; then LOGIN=root; fi
+          TARGET="$LOGIN@$SSH_HOST"
+          REMOTE="/tmp/graviquest-plugins-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh "${OPTS[@]}" "$TARGET" "umask 077 && mkdir '$REMOTE'"
+          scp -i ~/.ssh/forum-plugins -P "$PORT" ops/discourse/restore-plugins.sh ops/discourse/storage-plugin.rb ops/discourse/moderation-plugin.rb "$TARGET:$REMOTE/"
+          ssh "${OPTS[@]}" "$TARGET" "sudo bash '$REMOTE/restore-plugins.sh'; status=\$?; rm -rf '$REMOTE'; exit \$status"
