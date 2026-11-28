@@ -24,6 +24,9 @@ class DeploymentIsolationTests(unittest.TestCase):
         self.assertIn('--memory=3g',data['docker_args'])
         self.assertTrue(all(v['volume']['host'].startswith('/var/discourse/shared/graviquest') for v in data['volumes']))
         self.assertNotIn('DISCOURSE_DB_HOST',data['env'])
+        # CORS is open to graviquest.com only, never to any origin.
+        self.assertEqual(data['env']['DISCOURSE_ENABLE_CORS'],'true')
+        self.assertEqual(data['env']['DISCOURSE_CORS_ORIGIN'],'https://graviquest.com')
 
     def test_incomplete_environment_fails_closed(self):
         with self.assertRaises(ValueError):

@@ -182,11 +182,193 @@
     a.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0.645 0.673) scale(0.945894)" stroke-width="1.797"><path d="M2.6 20.4v-1.7a4.6 4.6 0 0 1 4.6-4.6h3.4a4.6 4.6 0 0 1 4.6 4.6v1.7"/><path d="M18.8 5.6v4.8"/><path d="M16.4 8h4.8"/><circle cx="8.9" cy="7.4" r="3.5" fill="currentColor" stroke="none"/></g></svg><span>Join Us</span>';
   }
 
+  // components/graviquest/account-tools.gjs: theme, saved, then (for a
+  // member) bell and avatar. The preview is signed out, so ?gq-member=1 draws
+  // a member's row from made-up values instead ("Member", two notifications),
+  // to judge the design only; its links and Log Out do nothing real.
+  const MEMBER = new URLSearchParams(location.search).has('gq-member') || sessionStorage.getItem('gq-member') === '1';
+  if (MEMBER) sessionStorage.setItem('gq-member', '1');
+  const SVG = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const ICON = {
+    saved: '<path d="M7 3.8h10a1.2 1.2 0 0 1 1.2 1.2v15.2L12 16.4l-6.2 3.8V5A1.2 1.2 0 0 1 7 3.8z"/>',
+    bell: '<path d="M6.2 16.8V11a5.8 5.8 0 0 1 11.6 0v5.8l1.7 1.7H4.5z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/>',
+    summary: '<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20.2v-.8a5 5 0 0 1 5-5h4.4a5 5 0 0 1 5 5v.8"/>',
+    activity: '<path d="M2.8 12h4l2.4-6 4.4 12 2.4-6h5.2"/>',
+    drafts: '<path d="M15.6 4.4a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/><path d="M13.8 6.2l3 3"/>',
+    prefs: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>',
+    out: '<path d="M14 4.75H6.75a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H14"/><path d="M10.5 12h9"/><path d="M16.5 8.5 20 12l-3.5 3.5"/>',
+  };
+  function headerTools() {
+    const theme = document.querySelector('.d-header .gq-theme-toggle');
+    if (!theme || document.querySelector('.d-header .gq-saved')) return;
+    const li = (cls, html) => { const el = document.createElement('li'); el.className = 'header-dropdown-toggle gq-tool ' + cls; el.innerHTML = html; return el; };
+    const saved = MEMBER
+      ? li('gq-saved', `<button type="button" class="btn no-text btn-flat icon gq-tool-btn" aria-haspopup="dialog" data-gq-drawer aria-label="Saved items" title="Saved items">${SVG(ICON.saved)}</button>`)
+      : li('gq-saved', `<a class="btn no-text btn-flat icon gq-tool-btn" href="https://graviquest.com/#saved" aria-label="Saved items" title="Saved items">${SVG(ICON.saved)}</a>`);
+    const items = [saved];
+    if (MEMBER) {
+      document.querySelector('.d-header .gq-join')?.style.setProperty('display', 'none');
+      items.push(li('gq-bell',
+        `<button type="button" class="btn no-text btn-flat icon gq-tool-btn" aria-haspopup="true" aria-expanded="false" aria-label="Notifications" title="Notifications">${SVG(ICON.bell)}<b class="gq-tool-count">2</b></button>` +
+        '<div class="gq-pop gq-pop--bell" hidden><header class="gq-pop__head"><h2>Notifications</h2></header><ul class="gq-pop__items">' +
+        '<li class="is-unread"><a href="#"><b>Sajad</b><span>Is AI reliable in research?</span></a></li>' +
+        '<li class="is-unread"><a href="#"><b>Pulsar</b><span>Essay Discussion: Is AI reliable in research?</span></a></li>' +
+        '<li><a href="#"><b>GraviQuest</b><span>Welcome to the Forum</span></a></li>' +
+        '</ul><footer class="gq-pop__foot"><a href="#">See all in Forum</a></footer></div>'));
+      const row = (i, t) => `<li><a href="#">${SVG(ICON[i])}<span>${t}</span></a></li>`;
+      items.push(li('gq-account',
+        '<button type="button" class="btn no-text btn-flat icon gq-avatar" aria-haspopup="true" aria-expanded="false" aria-label="Your account"><span>M</span></button>' +
+        '<div class="gq-pop gq-pop--account" hidden><header class="gq-pop__head gq-pop__who"><b>Member</b><span>@member</span></header><ul class="gq-pop__menu">' +
+        row('summary', 'Summary') + row('activity', 'Activity') + row('drafts', 'Drafts') + row('prefs', 'Preferences') +
+        `<li class="gq-pop__out"><button type="button">${SVG(ICON.out)}<span>Log Out</span></button></li></ul></div>`));
+    }
+    theme.after(...items);
+  }
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest?.('.d-header .gq-tool > button');
+    document.querySelectorAll('.d-header .gq-tool > .gq-pop').forEach((pop) => {
+      const mine = btn && pop.parentElement === btn.parentElement;
+      const open = mine && pop.hidden;
+      pop.hidden = !open;
+      pop.parentElement.querySelector('button')?.setAttribute('aria-expanded', String(open));
+    });
+  });
+
+  // account-tools.gjs MobileMenu: below 905px the header is the logo and one
+  // menu button, opening the site's sheet. Same markup and classes as the
+  // component; ?gq-member=1 draws a member's list from made-up values.
+  const NAV = [
+    ['Topics', 'https://graviquest.com/topics'], ['Lab', 'https://graviquest.com/lab'],
+    ['Learn', 'https://graviquest.com/learn'], ['Community', 'https://graviquest.com/community'],
+  ];
+  const NAV_ICONS = {"Topics":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.282 2.283) scale(1.0407)\" stroke-width=\"1.634\"><rect x=\".75\" y=\".75\" width=\"17.2\" height=\"17.2\" rx=\"3.4\" ry=\"3.4\"/><path d=\"M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3\"/><path d=\"M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5\"/></g></svg>","Lab":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(4.844 0.9) scale(0.972826)\" stroke-width=\"1.747\"><path d=\"M4.7.75h5.2\"/><path d=\"M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95\"/><circle cx=\"7.3\" cy=\"14.8\" r=\"1.593\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","Learn":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.353 2.45) scale(0.962366)\" stroke-width=\"1.766\"><path d=\"M4.45,17.15c3-.8,3.2-5.8,5.6-7.2\"/><path d=\"M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2\"/><circle cx=\"2.35\" cy=\"17.55\" r=\"1.6\"/><circle cx=\"17.75\" cy=\"2.35\" r=\"1.6\"/><circle cx=\"10.05\" cy=\"9.95\" r=\"1.611\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","Community":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.252 1.167) scale(1.09681)\" stroke-width=\"1.55\"><circle cx=\"8.91\" cy=\"2.5\" r=\"1.75\"/><circle cx=\"15.32\" cy=\"13.6\" r=\"1.75\"/><circle cx=\"2.5\" cy=\"13.6\" r=\"1.75\"/><circle cx=\"8.91\" cy=\"9.9\" r=\"1.413\" fill=\"currentColor\" stroke=\"none\"/></g></svg>"};
+  const CHEV = SVG('<path d="m9.5 6 6 6-6 6"/>').replace('<svg', '<svg class="gq-sheet__chev"');
+  const BACKI = SVG('<path d="m14.5 6-6 6 6 6"/>');
+  const MOON = SVG('<g transform="translate(1.476 -1.425)"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.4 8.4 0 1 0 10.2 10.2z"/></g>');
+  function sheetHtml() {
+    const light = document.documentElement.getAttribute('data-theme') === 'light';
+    const nav = NAV.map(([t, h]) => `<a class="gq-sheet__link" href="${h}"${t === 'Community' ? ' aria-current="page"' : ''}>${NAV_ICONS[t]}<span>${t}</span></a>`).join('');
+    const themeRow = `<button type="button" class="gq-sheet__row" data-gq-theme aria-pressed="${light}">${MOON}<span>Light Mode</span><i class="gq-sheet__switch" aria-hidden="true"></i></button>`;
+    const rows = MEMBER
+      ? `<button type="button" class="gq-sheet__row" data-gq-drawer>${SVG(ICON.saved)}<span>Saved</span>${CHEV}</button>` +
+        `<a class="gq-sheet__row" href="#">${SVG(ICON.bell)}<span>Notifications</span><b class="gq-sheet__count">2</b></a>` +
+        `<button type="button" class="gq-sheet__row gq-sheet__me" data-gq-panel="account"><span class="gq-sheet__face">M</span><span class="gq-sheet__me-name">Member</span>${CHEV}</button>`
+      : `<a class="gq-sheet__row" href="https://graviquest.com/#saved">${SVG(ICON.saved)}<span>Saved</span>${CHEV}</a>` +
+        '<a class="gq-sheet__join" href="https://graviquest.com/signup"><span>Join Us</span></a>';
+    return `<nav class="gq-sheet__nav" aria-label="GraviQuest">${nav}</nav><div class="gq-sheet__list">${themeRow}${rows}</div>`;
+  }
+  function panelHtml(kind) {
+    const back = `<button type="button" class="gq-sheet__back" data-gq-back>${BACKI}<span>Back</span></button>`;
+    if (kind === 'account') {
+      const r = (i, t) => `<a class="gq-sheet__row" href="#">${SVG(ICON[i])}<span>${t}</span>${CHEV}</a>`;
+      return back + '<div class="gq-sheet__who"><span class="gq-sheet__face gq-sheet__face--big">M</span><span class="gq-sheet__names"><b>Member</b><small>@member</small></span></div>' +
+        '<div class="gq-sheet__plist">' + r('summary', 'Summary') + r('activity', 'Activity') + r('drafts', 'Drafts') + r('prefs', 'Preferences') +
+        `<button type="button" class="gq-sheet__row gq-sheet__out">${SVG(ICON.out)}<span>Log Out</span></button></div>`;
+    }
+    return back;
+  }
+  function mobileMenu() {
+    const theme = document.querySelector('.d-header .gq-theme-toggle');
+    if (!theme || document.querySelector('.d-header .gq-menu')) return;
+    const li = document.createElement('li');
+    li.className = 'header-dropdown-toggle gq-menu';
+    li.innerHTML = `<button type="button" class="btn no-text btn-flat icon gq-menu-btn" aria-expanded="false" aria-label="Menu"${MEMBER ? ' data-unread="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg></button>`;
+    (document.querySelector('.d-header .hamburger-dropdown') || theme).before(li);
+  }
+  document.addEventListener('click', (event) => {
+    const btn = event.target.closest?.('.d-header .gq-menu-btn');
+    let sheet = document.getElementById('gq-sheet');
+    if (btn) {
+      const open = !sheet;
+      if (sheet) sheet.remove();
+      if (open) {
+        sheet = document.createElement('div');
+        sheet.className = 'gq-sheet';
+        sheet.id = 'gq-sheet';
+        sheet.innerHTML = sheetHtml();
+        document.body.append(sheet);
+      }
+      btn.setAttribute('aria-expanded', String(open));
+      btn.innerHTML = open
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg>';
+      document.documentElement.classList.toggle('gq-sheet-open', open);
+      return;
+    }
+    if (!sheet) return;
+    const panelBtn = event.target.closest('[data-gq-panel]');
+    if (panelBtn) {
+      const p = document.createElement('section');
+      p.className = 'gq-sheet__panel';
+      p.innerHTML = panelHtml(panelBtn.dataset.gqPanel);
+      sheet.append(p);
+      return;
+    }
+    if (event.target.closest('[data-gq-back]')) {
+      const p = sheet.querySelector('.gq-sheet__panel');
+      p.classList.add('is-leaving');
+      setTimeout(() => p.remove(), 260);
+      return;
+    }
+    const themeRow = event.target.closest('[data-gq-theme]');
+    if (themeRow) {
+      const light = document.documentElement.getAttribute('data-theme') !== 'light';
+      document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+      themeRow.setAttribute('aria-pressed', String(light));
+    }
+  });
+
+
+  // account-tools.gjs SavedDrawer: graviquest.com's drawer markup (rl-*),
+  // with made-up rows, opened from the header mark or the phone menu.
+  const RL_ICONS = {"video":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g stroke-width=\"1.7\"><rect x=\"2.6\" y=\"3\" width=\"18.8\" height=\"13.8\" rx=\"3.2\"/><path d=\"M10.4 7.4v5l4.3-2.5z\"/><path d=\"M2.6 20.6h4.8\"/><path d=\"M11.2 20.6h10.2\"/><circle cx=\"9.3\" cy=\"20.6\" r=\"1.55\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","magazine":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(1.971 3.385) scale(1.17763)\" stroke-width=\"1.444\"><path d=\"M8.35,2.33c2-1.3,4.5-1.8,7.6-1.5l-.11.58c-.73,3.91-.7,7.93.11,11.82h0c-3.1-.3-5.6.2-7.6,1.5\"/><path d=\"M8.35,2.33v9.24\"/><path d=\"M8.35,14.73c-2-1.3-4.5-1.8-7.6-1.5h0c.81-3.9.84-7.91.11-11.82l-.11-.58c1.98-.19,3.72-.06,5.23.41\"/><path d=\"M10.38,5.74h3.1\"/><path d=\"M10.38,8.74h2.2\"/><circle cx=\"4.85\" cy=\"7.24\" r=\"1.316\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","topic":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.282 2.283) scale(1.0407)\" stroke-width=\"1.634\"><rect x=\".75\" y=\".75\" width=\"17.2\" height=\"17.2\" rx=\"3.4\" ry=\"3.4\"/><path d=\"M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3\"/><path d=\"M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5\"/></g></svg>","discussion":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(0.446 0.882) scale(0.952128)\" stroke-width=\"1.785\"><path d=\"M4.6 3.2h9.8a2 2 0 0 1 2 2v6.4a2 2 0 0 1-2 2H9.2l-3.8 3.2v-3.2h-.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z\"/><path d=\"M19.4 9.2h-.2M19.4 9.2a2 2 0 0 1 2 2v5.6a2 2 0 0 1-2 2h-.6v3l-3.6-3h-3.4a2 2 0 0 1-2-2v-.6\"/><circle cx=\"9.6\" cy=\"8.4\" r=\"1.628\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","library":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(1.926 1.225) scale(0.844738)\" stroke-width=\"2.012\"><rect x=\"2.4\" y=\"3.2\" width=\"6.8\" height=\"17.6\" rx=\"1.8\"/><rect x=\"11\" y=\"6.4\" width=\"4\" height=\"14.4\" rx=\"1.4\"/><path d=\"M16.40 19.82 20.07 20.80 23.59 7.66 19.92 6.68z\"/><circle cx=\"5.8\" cy=\"8.2\" r=\"1.835\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","path":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.353 2.45) scale(0.962366)\" stroke-width=\"1.766\"><path d=\"M4.45,17.15c3-.8,3.2-5.8,5.6-7.2\"/><path d=\"M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2\"/><circle cx=\"2.35\" cy=\"17.55\" r=\"1.6\"/><circle cx=\"17.75\" cy=\"2.35\" r=\"1.6\"/><circle cx=\"10.05\" cy=\"9.95\" r=\"1.611\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","lab":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(4.844 0.9) scale(0.972826)\" stroke-width=\"1.747\"><path d=\"M4.7.75h5.2\"/><path d=\"M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95\"/><circle cx=\"7.3\" cy=\"14.8\" r=\"1.593\" fill=\"currentColor\" stroke=\"none\"/></g></svg>"};
+  const X = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const RL_DATA = [
+    ['video', 'Saved Videos', 'Videos', [['video', 'Is AI reliable in research?', 'AI in Research · 6:40']]],
+    ['essay', 'Saved Essays', 'Essays', [['magazine', 'The answer that looked right', 'AI in Research']]],
+    ['topic', 'Followed Topics', 'Topics', [['topic', 'AI in Research', '']]],
+    ['thread', 'Saved Threads', 'Threads', [['discussion', 'Essay Discussion: Is AI reliable in research?', 'Forum']]],
+  ];
+  function drawerHtml(filter) {
+    const total = RL_DATA.reduce((n, g) => n + g[3].length, 0);
+    const strip = '<div class="rl-filter" role="group" aria-label="Show">' +
+      [['all', 'All', total], ...RL_DATA.map((g) => [g[0], g[2], g[3].length])].map(([id, tab, n]) =>
+        `<button type="button" class="rl-filter__b" data-rl-filter="${id}" aria-pressed="${id === filter}"><span>${tab}</span><b class="g-nums">${n}</b></button>`).join('') + '</div>';
+    const groups = RL_DATA.filter((g) => filter === 'all' || g[0] === filter).map(([id, title, , rows]) =>
+      `<section class="rl-group" data-rl-group="${id}"><div class="rl-group__head"><h3>${title}</h3><span class="rl-group__n g-nums">${rows.length}</span></div>` +
+      (id === 'topic' ? '<p class="rl-group__hint">Topics you want more of. Once you have an account these decide what the newsletter sends you.</p>' : '') +
+      '<div class="rl-group__list">' + rows.map(([icon, t, small]) =>
+        `<div class="rl-row rl-row--${id}"><a class="rl-row__link" href="#"><span class="rl-row__art">${RL_ICONS[icon]}</span><span class="rl-row__text"><strong>${t}</strong>${small ? `<small>${small}</small>` : ''}</span></a><button class="rl-row__drop" type="button" aria-label="Remove">${X}</button></div>`).join('') +
+      '</div></section>').join('');
+    return '<div class="rl-drawer__veil" data-rl-close></div><aside class="rl-drawer__panel" role="dialog" aria-modal="true" aria-label="Saved items">' +
+      `<header class="rl-drawer__head"><h2>Saved</h2><button class="rl-drawer__close" type="button" aria-label="Close" data-rl-close>${X}</button></header>` +
+      `<div class="rl-drawer__body">${strip}${groups}</div>` +
+      '<footer class="rl-drawer__foot"><p class="rl-foot__note">Saved to your account. It follows you to any device you sign in on.</p></footer></aside>';
+  }
+  document.addEventListener('click', (event) => {
+    if (event.target.closest?.('[data-gq-drawer]')) {
+      document.getElementById('gq-sheet')?.remove();
+      document.documentElement.classList.remove('gq-sheet-open');
+      const d = document.createElement('div');
+      d.className = 'rl-drawer';
+      d.innerHTML = drawerHtml('all');
+      document.body.append(d);
+      document.documentElement.classList.add('rl-locked');
+      d.querySelector('.rl-drawer__close').focus();
+      return;
+    }
+    const drawerEl = document.querySelector('.rl-drawer');
+    if (!drawerEl) return;
+    if (event.target.closest('[data-rl-close]')) { drawerEl.remove(); document.documentElement.classList.remove('rl-locked'); return; }
+    const pick = event.target.closest('[data-rl-filter]');
+    if (pick) drawerEl.innerHTML = drawerHtml(pick.dataset.rlFilter);
+  });
+
   let busy = false;
   function run() {
     if (busy) return;
     busy = true;
-    try { forumHome(); systemName(); thread(); rows(); addSiteSection(); joinUs(); } finally { busy = false; }
+    try { forumHome(); systemName(); thread(); rows(); addSiteSection(); joinUs(); headerTools(); mobileMenu(); } finally { busy = false; }
   }
   new MutationObserver(run).observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('DOMContentLoaded', run);

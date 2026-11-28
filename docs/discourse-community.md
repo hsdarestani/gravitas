@@ -121,6 +121,21 @@ Native Forum logout ends its own session and opens a CSRF-protected GraviQuest
 sign-out form. Finishing that form ends the workspace session too; this is a
 two-step flow and must not be described as atomic single-click logout.
 
+**One header (2026-11-26).** graviquest.com and the Forum carry the same
+header row: theme, saved, a bell and the member's avatar menu (Summary,
+Activity, Drafts, Preferences, Log Out), or theme, saved and Join Us for a
+visitor. On the Forum these are theme components (`account-tools.gjs`);
+Discourse's own avatar button and Log In are hidden by CSS, not removed. Log
+Out is still Discourse's own logout and the two-step flow above is unchanged.
+graviquest.com's bell and saved drawer read `/notifications.json`,
+`/session/current.json` and `/u/<username>/bookmarks.json` from the browser
+with the member's own Forum session, which needs `DISCOURSE_ENABLE_CORS`,
+`DISCOURSE_CORS_ORIGIN` and `cors_origins` set to `https://graviquest.com`
+(`render_config.py`, `bootstrap.rb`). The env values are read at boot, so
+they take effect only after a container rebuild; until then graviquest.com's
+bell and the drawer's threads say they could not be loaded. No server API key
+is involved.
+
 Public feed and Topic integrations make **anonymous** Discourse reads. They
 never use the server API key, never expose private research categories, and
 do not cache a private authenticated response. All posting, attachment upload,

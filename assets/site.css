@@ -104,11 +104,12 @@
   .gh-actions .rl-trigger { border-color: transparent; background: transparent; color: var(--g-text-muted); }
   .gh-actions .theme-toggle:hover,
   .gh-actions .rl-trigger:hover { border-color: transparent; background: rgb(var(--g-tint) / 0.1); color: var(--g-text); }
-  /* Tools first, then the account control: order instead of DOM moves,
+  /* Theme leftmost (owner, 2026-11-26), then the other tools, then the
+     account control: order instead of DOM moves,
      because production-bridge mounts the saved trigger beside the theme
      toggle. */
   .gh-actions .rl-trigger { order: 1; }
-  .gh-actions .theme-toggle { order: 2; }
+  .gh-actions .theme-toggle { order: 0; }
   /* Sign out, for a member only (site.js makes it hidden; production-bridge
      shows it once the session answer says so): a third circle beside saved
      and theme, before the account pill, so the pill keeps its separator. */
@@ -271,6 +272,102 @@
   /* The theme proxy is a .theme-toggle, so it picks up the header circle's
      fixed size and muted colour; undone here, keeping the moon/sun swap. */
   .g-nav__foot .theme-toggle { width: 100%; height: auto; color: var(--g-text); }
+  /* The sheet's foot, for everyone since 2026-11-26 (a member's rows are
+     added by production-bridge-core.js, mountAccountSheet): one
+     list in the sheet's own row language, under the four sections - Theme
+     with a switch, Saved and Notifications with their counts, and the
+     account row, which opens the account panel from the right. Rows are
+     hairline-separated like the section links above, a size down, so the
+     sections stay the loudest thing in the sheet. */
+  .g-nav__foot.g-nav__foot { display: flex; flex-direction: column; gap: 0; padding-top: var(--g-space-md); }
+  .g-nav__foot.is-member .gh-nav-join { display: none; }
+  /* A visitor: Join Us under the list, the one filled control in the sheet. */
+  .g-nav__foot.g-nav__foot .gh-nav-join { order: 5; width: 100%; margin-top: var(--g-space-sm); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool {
+    position: relative; justify-content: flex-start; gap: var(--g-space-sm);
+    width: 100%; min-height: 3.25rem; padding: 0 var(--g-space-3xs);
+    border: 0; border-bottom: 1px solid var(--g-hairline); border-radius: 0;
+    background: transparent; color: var(--g-text);
+    font-size: var(--g-fs-body); font-weight: var(--g-w-medium); text-align: left;
+  }
+  .g-nav__foot.g-nav__foot > .theme-toggle { border-top: 1px solid var(--g-hairline); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool:active { background: rgb(var(--g-tint) / 0.06); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool > svg { color: var(--g-text-muted); }
+  .g-nav__foot.g-nav__foot .theme-toggle { order: 1; }
+  .g-nav__foot.g-nav__foot .g-nav__saved { order: 2; }
+  .g-nav__foot.g-nav__foot .g-nav__bell { order: 3; }
+  .g-nav__foot.g-nav__foot .g-nav__me { order: 4; border-bottom: 0; margin-top: var(--g-space-xs); min-height: 3.5rem; }
+  .g-nav__foot.g-nav__foot .g-nav__saved[hidden] + .theme-toggle { grid-column: auto; }
+  .g-nav__foot.g-nav__foot > .g-nav__tool > b { margin-left: auto; }
+  /* Theme's switch: the state shown, not a label to read. */
+  .g-nav__switch {
+    position: relative; margin-left: auto; width: 2.75rem; height: 1.625rem; flex: none;
+    border-radius: var(--g-radius-pill); background: rgb(var(--g-tint) / 0.18);
+    transition: background-color var(--g-dur) var(--g-ease-orbit);
+  }
+  .g-nav__switch::after {
+    content: ''; position: absolute; top: 0.1875rem; left: 0.1875rem;
+    width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--g-text);
+    transition: transform 240ms var(--g-ease-orbit);
+  }
+  .theme-toggle[aria-pressed="true"] .g-nav__switch { background: var(--g-accent); }
+  .theme-toggle[aria-pressed="true"] .g-nav__switch::after { transform: translateX(1.125rem); background: var(--g-bg); }
+  .g-nav__face {
+    display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none;
+    border: 1px solid var(--g-border); border-radius: 50%; background: rgb(var(--g-tint) / 0.08);
+    font-weight: var(--g-w-semibold); font-size: 0.9375rem; color: var(--g-text);
+  }
+  .g-nav__me-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__chev { margin-left: auto; color: var(--g-text-muted); }
+  .g-nav__saved b:not(:empty) + .g-nav__chev { margin-left: var(--g-space-xs); }
+  .g-nav__foot.g-nav__foot .g-nav__chev { width: 1.125rem; height: 1.125rem; }
+
+  /* The account panel: over the sheet, entering from the right and leaving
+     the same way; the sheet behind it does not move. */
+  .g-nav__account {
+    position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+    padding: var(--g-space-xs) var(--g-gutter) calc(var(--g-space-md) + env(safe-area-inset-bottom, 0px));
+    background: var(--g-bg); overflow-y: auto;
+    transform: translateX(100%); transition: transform 280ms var(--g-ease-orbit);
+  }
+  .g-nav__account.is-open { transform: none; }
+  .g-nav__account[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .g-nav__account { transform: none; opacity: 0; transition: opacity 160ms ease; }
+    .g-nav__account.is-open { opacity: 1; }
+  }
+  .g-nav__back {
+    display: inline-flex; align-items: center; gap: var(--g-space-3xs); align-self: flex-start;
+    min-height: 2.75rem; margin-left: calc(var(--g-space-2xs) * -1); padding: 0 var(--g-space-2xs);
+    border: 0; border-radius: var(--g-radius-pill); background: transparent;
+    color: var(--g-text-muted); font: inherit; font-size: var(--g-fs-body); cursor: pointer;
+  }
+  .g-nav__back svg { width: 1.25rem; height: 1.25rem; }
+  .g-nav__who { display: flex; align-items: center; gap: var(--g-space-sm); padding: var(--g-space-md) 0 var(--g-space-lg); }
+  .g-nav__who .g-nav__face { width: 3.5rem; height: 3.5rem; font-size: 1.375rem; }
+  .g-nav__names { display: grid; gap: 0.2rem; min-width: 0; }
+  .g-nav__names b { font-size: 1.25rem; font-weight: var(--g-w-semibold); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__names b:empty { display: none; }
+  .g-nav__names small { font-size: var(--g-fs-small, 0.875rem); color: var(--g-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__account-list { display: flex; flex-direction: column; border-top: 1px solid var(--g-hairline); }
+  .g-nav__account-list > a, .g-nav__account-list > .g-nav__signout {
+    display: flex; align-items: center; gap: var(--g-space-sm); width: 100%; min-height: 3.25rem;
+    margin: 0; padding: 0 var(--g-space-3xs); border: 0; border-bottom: 1px solid var(--g-hairline); border-radius: 0;
+    background: transparent; color: var(--g-text); font: inherit; font-size: var(--g-fs-body); font-weight: var(--g-w-medium);
+    text-align: left; text-decoration: none; cursor: pointer;
+  }
+  .g-nav__account-list > :active { background: rgb(var(--g-tint) / 0.06); }
+  .g-nav__account-list svg { width: 1.125rem; height: 1.125rem; flex: none; color: var(--g-text-muted); }
+  .g-nav__account-list > .g-nav__signout { margin-top: var(--g-space-lg); border-top: 1px solid var(--g-hairline); color: var(--g-text-muted); }
+  .g-nav__account-list > .g-nav__signout[hidden] { display: none; }
+  .g-nav__bell b:empty { display: none; }
+  .g-nav__bell b {
+    min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem;
+    border-radius: var(--g-radius-pill);
+    background: var(--g-accent); color: var(--g-bg);
+    font-size: var(--g-fs-caption); font-weight: var(--g-w-semibold);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
   .g-nav__saved b:empty { display: none; }
   .g-nav__saved b {
     min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem;

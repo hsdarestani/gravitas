@@ -2897,3 +2897,320 @@ html:not(.gq-staff) body .post-info.edits{display:none!important}
 
 /* Keep the main public feed public even for staff; private rooms remain accessible through native administration. */
 html body.navigation-topics .topic-list .topic-list-item.gq-nonpublic-room{display:none!important}
+/* ---- 2026-11-26: one header with graviquest.com ----------------------------
+   The site's row, in the site's order: theme, saved, bell, avatar for a
+   member; theme, saved and Join Us for a visitor (account-tools.gjs). Discourse's
+   own avatar button and Log In are hidden, not removed (see the component's
+   header). The panels are the site's .gh-pop panels (production-overrides.css):
+   a raised card under the control on the brand's hairline and shadow. */
+html body .d-header .header-dropdown-toggle.current-user,html body .d-header .auth-buttons .login-button{display:none!important}
+html body .d-header .gq-tool{position:relative}
+html body .d-header .gq-tool-btn{position:relative;color:var(--d-header-icon-color)}
+html body .d-header .gq-tool-btn:hover,html body .d-header .gq-tool-btn[aria-expanded="true"]{background:var(--gq-wash-strong);color:var(--g-text)}
+html body .d-header .gq-tool-btn svg{width:18px;height:18px;display:block;flex:none}
+html body .d-header .gq-tool-count{position:absolute;top:-.15rem;right:-.15rem;min-width:1.05rem;padding:0 .22rem;border-radius:999px;background:var(--g-accent);color:var(--g-bg);font:600 .6875rem/1.05rem "DM Sans",sans-serif;text-align:center}
+html body .d-header .gq-account{margin-left:.375rem}
+html body .d-header .btn.gq-avatar{width:40px;height:40px;min-height:0;padding:0;border:1px solid var(--g-border)!important;border-radius:50%!important;overflow:hidden;background:var(--gq-wash);color:var(--g-text);font:600 .9375rem/1 "DM Sans",sans-serif}
+html body .d-header .btn.gq-avatar:hover,html body .d-header .btn.gq-avatar[aria-expanded="true"]{border-color:var(--g-border-strong)!important;background:var(--gq-wash-strong)}
+html body .d-header .btn.gq-avatar img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+html body .d-header .gq-pop{position:absolute;top:calc(100% + .5rem);right:0;z-index:1100;box-sizing:border-box;width:17.5rem;padding:.375rem;border:1px solid var(--g-hairline);border-radius:var(--g-radius,12px);background:var(--g-surface-raised);box-shadow:var(--g-shadow);text-align:left;font-family:"DM Sans",sans-serif}
+html body .d-header .gq-pop--bell{width:21rem}
+html body .d-header .gq-pop__head{padding:.6rem .75rem .5rem}
+html body .d-header .gq-pop__head h2{margin:0;font-size:.8125rem;font-weight:600;letter-spacing:.02em;color:var(--g-text-muted)}
+html body .d-header .gq-pop__note{margin:0;padding:.5rem .75rem .75rem;font-size:.875rem;line-height:1.45;color:var(--g-text-muted)}
+html body .d-header .gq-pop__foot{margin-top:.25rem;padding-top:.25rem;border-top:1px solid var(--g-hairline)}
+html body .d-header .gq-pop__foot a{display:block;padding:.55rem .75rem;border-radius:6px;font-size:.875rem;color:var(--g-text)}
+html body .d-header .gq-pop__foot a:hover{background:var(--gq-wash)}
+html body .d-header .gq-pop__items{list-style:none;margin:0;padding:0;max-height:22rem;overflow:auto}
+html body .d-header .gq-pop__items a{display:grid;gap:.1rem;padding:.55rem .75rem;border-radius:6px;font-size:.875rem;line-height:1.4;color:var(--g-text-muted)}
+html body .d-header .gq-pop__items a:hover{background:var(--gq-wash);color:var(--g-text)}
+html body .d-header .gq-pop__items b{font-weight:600;color:var(--g-text)}
+html body .d-header .gq-pop__items .is-unread a{background:var(--gq-sunk,rgb(212 201 190 / .05))}
+html body .d-header .gq-pop__who{display:grid;gap:.15rem;margin-bottom:.25rem;padding-bottom:.65rem;border-bottom:1px solid var(--g-hairline)}
+html body .d-header .gq-pop__who b{font-size:.9375rem;font-weight:600;color:var(--g-text)}
+html body .d-header .gq-pop__who span{font-size:.8125rem;color:var(--g-text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html body .d-header .gq-pop__menu{list-style:none;margin:0;padding:0}
+html body .d-header .gq-pop__menu :is(a,button){display:flex;align-items:center;gap:.75rem;box-sizing:border-box;width:100%;padding:.55rem .75rem;border:0;border-radius:6px;background:transparent;color:var(--g-text);font:inherit;font-size:.9375rem;text-align:left;cursor:pointer}
+html body .d-header .gq-pop__menu :is(a,button):hover{background:var(--gq-wash)}
+html body .d-header .gq-pop__menu svg{width:18px;height:18px;flex:none;color:var(--g-text-muted)}
+html body .d-header .gq-pop__out{margin-top:.25rem;padding-top:.25rem;border-top:1px solid var(--g-hairline)}
+
+/* ---- 2026-11-26: the phone header and menu (MobileMenu) -------------------
+   Below 905px the header is the logo and one menu button, as on
+   graviquest.com (assets/site.css, "The sheet"); the four header tools,
+   Join Us and Discourse's own menu button leave the row. The sheet copies the
+   site's: the four sections as large rows, then one list a size down, and the
+   account menu and the saved list one level deeper, sliding in from the right. */
+html body .d-header .gq-menu{display:none}
+@media (max-width:904px){
+  html body .d-header :is(.gq-theme-toggle,.gq-saved,.gq-bell,.gq-account,.hamburger-dropdown){display:none!important}
+  html body .d-header .gq-join{display:none!important}
+  html body .d-header .gq-menu{display:flex}
+}
+html body.mobile-view .d-header :is(.gq-theme-toggle,.gq-saved,.gq-bell,.gq-account,.hamburger-dropdown){display:none!important}
+html body.mobile-view .d-header .gq-join{display:none!important}
+html body.mobile-view .d-header .gq-menu{display:flex}
+html body .d-header .btn.gq-menu-btn{position:relative;width:44px;height:44px;border-radius:999px;color:var(--g-text)}
+html body .d-header .btn.gq-menu-btn svg{width:22px;height:22px;display:block}
+html body .d-header .btn.gq-menu-btn[aria-expanded="true"]{background:var(--gq-wash-strong)}
+html body .d-header .btn.gq-menu-btn[data-unread]::after{content:"";position:absolute;top:9px;right:9px;width:8px;height:8px;border-radius:50%;background:var(--g-accent);box-shadow:0 0 0 2px var(--g-bg)}
+html body .d-header .btn.gq-menu-btn[aria-expanded="true"]::after{display:none}
+html.gq-sheet-open{overflow:hidden}
+
+.gq-sheet{position:fixed;top:var(--header-offset,60px);left:0;right:0;bottom:0;z-index:1150;display:flex;flex-direction:column;box-sizing:border-box;padding:.5rem clamp(1.25rem,.5rem + 3vw,2.5rem) calc(1.5rem + env(safe-area-inset-bottom,0px));background:var(--g-bg);color:var(--g-text);font-family:"DM Sans",sans-serif;overflow-y:auto;overscroll-behavior:contain;animation:gq-sheet-in 240ms cubic-bezier(.16,1,.3,1)}
+@keyframes gq-sheet-in{from{opacity:0}}
+@keyframes gq-row-in{from{opacity:0;transform:translateY(-6px)}}
+@keyframes gq-panel-in{from{transform:translateX(100%)}}
+@keyframes gq-panel-out{to{transform:translateX(100%)}}
+.gq-sheet__nav{display:flex;flex-direction:column}
+.gq-sheet__link{display:flex;align-items:center;gap:1rem;min-height:4rem;padding:0 .25rem;border-bottom:1px solid var(--g-hairline);font-size:clamp(1.3rem,1.15rem + .6vw,1.6rem);font-weight:600;letter-spacing:-.015em;color:var(--g-text)!important;text-decoration:none;-webkit-tap-highlight-color:transparent;animation:gq-row-in 320ms cubic-bezier(.16,1,.3,1) backwards}
+.gq-sheet__link:nth-child(2){animation-delay:25ms}.gq-sheet__link:nth-child(3){animation-delay:50ms}.gq-sheet__link:nth-child(4){animation-delay:75ms}
+.gq-sheet__link[aria-current="page"]{color:var(--g-accent)!important;border-bottom-color:var(--g-accent)}
+.gq-sheet__ic{display:block;width:1.5rem;height:1.5rem;flex:none;color:var(--g-text-muted)}
+.gq-sheet__link[aria-current="page"] .gq-sheet__ic{color:var(--g-accent)}
+.gq-sheet__list{display:flex;flex-direction:column;margin-top:auto;padding-top:1.5rem}
+.gq-sheet__row{position:relative;display:flex;align-items:center;gap:1rem;box-sizing:border-box;width:100%;min-height:3.25rem;margin:0;padding:0 .25rem;border:0;border-bottom:1px solid var(--g-hairline);border-radius:0;background:transparent;color:var(--g-text)!important;font:inherit;font-size:1rem;font-weight:500;text-align:left;text-decoration:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.gq-sheet__list>.gq-sheet__row:first-child{border-top:1px solid var(--g-hairline)}
+.gq-sheet__row:active{background:var(--gq-wash)}
+.gq-sheet__row>svg{width:1.125rem;height:1.125rem;flex:none;color:var(--g-text-muted)}
+.gq-sheet__row>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gq-sheet__row>.gq-sheet__chev,.gq-sheet__row>.gq-sheet__switch,.gq-sheet__row>.gq-sheet__count{margin-left:auto}
+.gq-sheet__switch{position:relative;width:2.75rem;height:1.625rem;flex:none;border-radius:999px;background:var(--gq-ring);transition:background-color .2s cubic-bezier(.16,1,.3,1)}
+.gq-sheet__switch::after{content:"";position:absolute;top:.1875rem;left:.1875rem;width:1.25rem;height:1.25rem;border-radius:50%;background:var(--g-text);transition:transform 240ms cubic-bezier(.16,1,.3,1)}
+.gq-sheet__row[aria-pressed="true"] .gq-sheet__switch{background:var(--g-accent)}
+.gq-sheet__row[aria-pressed="true"] .gq-sheet__switch::after{transform:translateX(1.125rem);background:var(--g-bg)}
+.gq-sheet__count{min-width:1.25rem;height:1.25rem;padding:0 .35rem;box-sizing:border-box;border-radius:999px;background:var(--g-accent);color:var(--g-bg);font-size:.75rem;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.gq-sheet__me{margin-top:.75rem;min-height:3.5rem;border-bottom:0}
+.gq-sheet__face{display:inline-grid;place-items:center;width:2.25rem;height:2.25rem;flex:none;overflow:hidden;border:1px solid var(--g-border);border-radius:50%;background:var(--gq-wash);font-weight:600;font-size:.9375rem;color:var(--g-text)}
+.gq-sheet__face img{width:100%;height:100%;object-fit:cover;display:block}
+.gq-sheet__face--big{width:3.5rem;height:3.5rem;font-size:1.375rem}
+.gq-sheet__join{display:inline-flex;align-items:center;justify-content:center;gap:.45rem;margin-top:1rem;min-height:3rem;border-radius:999px;background:var(--gq-solid);color:var(--gq-solid-fg)!important;font-weight:600;text-decoration:none}
+.gq-sheet__join svg{width:1.125rem;height:1.125rem}
+.gq-sheet__panel{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;box-sizing:border-box;padding:.5rem clamp(1.25rem,.5rem + 3vw,2.5rem) calc(1.5rem + env(safe-area-inset-bottom,0px));background:var(--g-bg);overflow-y:auto;animation:gq-panel-in 280ms cubic-bezier(.16,1,.3,1)}
+.gq-sheet__panel.is-leaving{animation:gq-panel-out 260ms cubic-bezier(.16,1,.3,1) forwards}
+.gq-sheet__back{display:inline-flex;align-items:center;gap:.25rem;align-self:flex-start;min-height:2.75rem;margin-left:-.5rem;padding:0 .5rem;border:0;border-radius:999px;background:transparent;color:var(--g-text-muted);font:inherit;font-size:1rem;cursor:pointer}
+.gq-sheet__back svg{width:1.25rem;height:1.25rem}
+.gq-sheet__who{display:flex;align-items:center;gap:1rem;padding:1.5rem 0 2rem}
+.gq-sheet__names{display:grid;gap:.2rem;min-width:0}
+.gq-sheet__names b{font-size:1.25rem;font-weight:600;line-height:1.2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gq-sheet__names small{font-size:.875rem;color:var(--g-text-muted)}
+.gq-sheet__plist{display:flex;flex-direction:column;border-top:1px solid var(--g-hairline)}
+.gq-sheet__out{margin-top:2rem;border-top:1px solid var(--g-hairline);color:var(--g-text-muted)!important}
+@media (prefers-reduced-motion:reduce){.gq-sheet,.gq-sheet__link,.gq-sheet__panel,.gq-sheet__panel.is-leaving{animation:none}}
+/* With the sections and tools gone, the one button sits at the right edge. */
+@media (max-width:904px){html body .d-header .contents>.panel{margin-left:auto}}
+html body.mobile-view .d-header .contents>.panel{margin-left:auto}
+
+/* ---- 2026-11-26: the Saved drawer, graviquest.com's own ---------------------
+   SavedDrawer in account-tools.gjs draws the site's drawer markup; these are
+   the rl-* rules from assets/production-overrides.css, copied as they are, and
+   the brand tokens they use that the Forum does not define, copied from
+   assets/gravitas.css and scoped to the drawer. Change one, change both. */
+.rl-drawer{--g-z-modal:1000;--g-dur:220ms;--g-ease-fall:cubic-bezier(0.55, 0, 0.35, 1);--g-ease-orbit:cubic-bezier(0.16, 1, 0.3, 1);--g-space-sm:1rem;--g-space-md:1.5rem;--g-fs-h4:1.15rem;--g-track-head:-0.014em;--g-radius-pill:999px;--g-space-lg:2rem;--g-space-2xs:0.5rem;--g-fs-caption:0.8125rem;--g-lh-snug:1.35;--g-fs-eyebrow:0.75rem;--g-w-semibold:600;--g-track-eyebrow:0.1em;--g-fs-small:0.875rem;--g-w-medium:500;--g-signal-critical:#c9705f;--g-tint:212 201 190;--g-lh-body:1.65;--g-space-xs:0.75rem;--g-signal-caution:#c9a86c;--g-radius-sm:6px;--g-space-3xs:0.25rem;--g-dur-fast:120ms;--g-w-regular:400;--g-font-mono:"DM Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;font-family:"DM Sans",sans-serif;color:var(--g-text)}
+:root[data-theme="light"] .rl-drawer{--g-signal-critical:#a2483a;--g-tint:0 48 73;--g-signal-caution:#8a6a2f}
+.rl-drawer .g-nums{font-variant-numeric:tabular-nums}
+.rl-drawer h2,.rl-drawer h3{font-family:"DM Sans",sans-serif}
+html.rl-locked{overflow:hidden}
+
+.rl-drawer { position: fixed; inset: 0; z-index: var(--g-z-modal); }
+.rl-drawer__veil {
+  position: absolute;
+  inset: 0;
+  background: rgb(3 3 3 / 0.55);
+  animation: rl-fade var(--g-dur) var(--g-ease-fall);
+}
+.rl-drawer__panel {
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(26rem, 100%);
+  background: var(--g-surface);
+  border-left: 1px solid var(--g-border);
+  box-shadow: var(--g-shadow);
+  animation: rl-slide var(--g-dur) var(--g-ease-orbit);
+}
+@keyframes rl-fade { from { opacity: 0; } }
+@keyframes rl-slide { from { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .rl-drawer__veil, .rl-drawer__panel { animation: none; }
+}
+
+.rl-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--g-space-sm);
+  padding: var(--g-space-sm) var(--g-space-md);
+  border-bottom: 1px solid var(--g-hairline);
+}
+.rl-drawer__head h2 {
+  margin: 0;
+  font-size: var(--g-fs-h4);
+  letter-spacing: var(--g-track-head);
+}
+.rl-drawer__close {
+  display: inline-flex;
+  width: 2rem;
+  height: 2rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--g-radius-pill);
+  background: transparent;
+  color: var(--g-text-muted);
+  cursor: pointer;
+}
+.rl-drawer__close > svg { width: 1.05rem; height: 1.05rem; }
+.rl-drawer__close:hover { color: var(--g-text); border-color: var(--g-border); }
+
+.rl-drawer__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--g-space-md);
+  display: grid;
+  gap: var(--g-space-lg);
+  align-content: start;
+}
+.rl-drawer__foot {
+  padding: var(--g-space-md);
+  border-top: 1px solid var(--g-hairline);
+  background: var(--g-surface-sunken);
+}
+
+.rl-foot__note {
+  margin: var(--g-space-2xs) 0 0;
+  color: var(--g-text-subtle);
+  font-size: var(--g-fs-caption);
+  line-height: var(--g-lh-snug);
+}
+
+.rl-group { display: grid; gap: var(--g-space-2xs); }
+.rl-group > h3 {
+  margin: 0;
+  font-size: var(--g-fs-eyebrow);
+  font-weight: var(--g-w-semibold);
+  letter-spacing: var(--g-track-eyebrow);
+  text-transform: uppercase;
+  color: var(--g-text-subtle);
+}
+.rl-group__hint {
+  margin: 0 0 var(--g-space-2xs);
+  color: var(--g-text-subtle);
+  font-size: var(--g-fs-caption);
+  line-height: var(--g-lh-snug);
+}
+
+.rl-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--g-space-2xs);
+  padding: var(--g-space-2xs) 0;
+  border-bottom: 1px solid var(--g-hairline);
+}
+.rl-row:last-child { border-bottom: 0; }
+.rl-row__link {
+  flex: 1;
+  display: grid;
+  gap: 0.2rem;
+  text-decoration: none;
+  color: inherit;
+}
+.rl-row__link > strong {
+  font-size: var(--g-fs-small);
+  font-weight: var(--g-w-medium);
+  line-height: var(--g-lh-snug);
+}
+.rl-row__link > small { color: var(--g-text-subtle); font-size: var(--g-fs-caption); }
+.rl-row__link:hover > strong { text-decoration: underline; }
+.rl-row__drop {
+  flex: none;
+  width: 1.65rem;
+  height: 1.65rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--g-radius-pill);
+  background: transparent;
+  color: var(--g-text-subtle);
+  cursor: pointer;
+}
+.rl-row__drop > svg { width: 0.85rem; height: 0.85rem; }
+.rl-row__drop:hover { color: var(--g-signal-critical); }
+
+.rl-meter {
+  height: 3px;
+  margin-top: 0.3rem;
+  border-radius: var(--g-radius-pill);
+  background: rgb(var(--g-tint) / 0.16);
+  overflow: hidden;
+}
+.rl-meter > i { display: block; height: 100%; background: var(--g-accent); }
+
+.rl-blank { color: var(--g-text-muted); font-size: var(--g-fs-small); line-height: var(--g-lh-body); }
+.rl-blank p { margin: 0 0 var(--g-space-2xs); }
+.rl-alert {
+  margin: 0;
+  padding: var(--g-space-2xs) var(--g-space-xs);
+  border: 1px solid var(--g-signal-caution);
+  border-radius: var(--g-radius-sm);
+  color: var(--g-text-muted);
+  font-size: var(--g-fs-caption);
+  line-height: var(--g-lh-snug);
+}
+
+
+.rl-filter { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; min-height: calc(2rem + .5rem + 2px); box-sizing: border-box; scrollbar-width: none; overscroll-behavior-x: contain; gap: 2px; padding: .25rem; border: 1px solid var(--g-hairline); border-radius: var(--g-radius-pill); background: var(--g-surface-sunken); }
+/* One line always (2026-11-26): the tabs share the width when they fit and the strip scrolls sideways when they do not; wrapping broke the capsule into two rows. The min-height keeps the strip whole: as a scroll container in the drawer body grid, it was squeezed to a hairline whenever the list outgrew the panel. */
+.rl-filter::-webkit-scrollbar { display: none; }
+.rl-filter__b {
+  flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: .35rem; white-space: nowrap;
+  min-height: 2rem; padding: 0 .6rem; border: 0; border-radius: var(--g-radius-pill);
+  background: transparent; color: var(--g-text-muted); font: inherit; font-size: var(--g-fs-caption); font-weight: var(--g-w-medium); cursor: pointer;
+  transition: color var(--g-dur-fast) var(--g-ease-fall), background-color var(--g-dur-fast) var(--g-ease-fall);
+}
+.rl-filter__b b { font-weight: var(--g-w-regular); font-size: var(--g-fs-eyebrow); color: var(--g-text-subtle); }
+.rl-filter__b:hover { color: var(--g-text); }
+.rl-filter__b[aria-pressed="true"] { background: var(--g-surface-raised); color: var(--g-text); box-shadow: 0 0 0 1px var(--g-border); }
+.rl-filter__b[aria-pressed="true"] b { color: var(--g-accent); }
+.rl-filter__b:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 1px; }
+
+.rl-group__head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--g-space-xs); }
+.rl-group__head h3 { margin: 0; font-size: var(--g-fs-small); font-weight: var(--g-w-semibold); letter-spacing: 0; text-transform: none; color: var(--g-text); }
+.rl-group__n { font-family: var(--g-font-mono); font-size: var(--g-fs-eyebrow); color: var(--g-text-subtle); }
+.rl-group__list { display: grid; gap: var(--g-space-2xs); }
+
+.rl-group .rl-row {
+  align-items: center; padding: .45rem; border: 1px solid var(--g-hairline); border-radius: var(--g-radius);
+  background: var(--g-surface-raised); transition: border-color var(--g-dur-fast) var(--g-ease-fall);
+}
+.rl-group .rl-row:last-child { border-bottom: 1px solid var(--g-hairline); }
+.rl-group .rl-row:hover { border-color: var(--g-border-strong); }
+.rl-group .rl-row__link { display: flex; align-items: center; gap: var(--g-space-xs); min-width: 0; }
+.rl-row__art {
+  position: relative; flex: none; display: grid; place-items: center; width: 2.75rem; height: 2.75rem;
+  border-radius: var(--g-radius-sm); background: var(--g-surface-sunken); color: var(--g-accent); overflow: hidden;
+}
+.rl-row__art svg { width: 1.2rem; height: 1.2rem; }
+.rl-row__art.has-still { width: 5rem; height: auto; aspect-ratio: 16 / 9; }
+.rl-row__art.has-still img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.rl-row__art small {
+  position: absolute; right: 3px; bottom: 3px; padding: 0 .3rem; border-radius: var(--g-radius-pill);
+  background: rgb(3 3 3 / .72); color: #f1efec; font-family: var(--g-font-mono); font-size: .6rem; line-height: 1.5;
+}
+.rl-row__text { display: grid; gap: .15rem; min-width: 0; }
+.rl-row__text strong {
+  font-size: var(--g-fs-small); font-weight: var(--g-w-medium); line-height: var(--g-lh-snug);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.rl-row__text small { color: var(--g-text-subtle); font-size: var(--g-fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rl-row__link:hover .rl-row__text strong { text-decoration: underline; text-underline-offset: .18em; }
+.rl-row__link:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 3px; border-radius: var(--g-radius-sm); }
+.rl-blank__art { display: grid; place-items: center; width: 3rem; height: 3rem; margin-bottom: var(--g-space-xs); border-radius: 50%; color: var(--g-accent); box-shadow: inset 0 0 0 1px var(--g-hairline); }
+.rl-blank__art svg { width: 1.3rem; height: 1.3rem; }
+/* Above the Forum header (z-index 1000) and the phone sheet, as on the site. */
+.rl-drawer{--g-z-modal:1200}
+/* Discourse colours every link; the drawer rows keep the text colour, as on the site. */
+.rl-drawer a.rl-row__link,.rl-drawer a.rl-row__link:visited,.rl-drawer a.rl-row__link:hover{color:var(--g-text)}

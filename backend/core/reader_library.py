@@ -51,9 +51,13 @@ without a second model and without picking up the interactive labs.
 import json
 import re
 
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
+from django.middleware.csrf import CsrfViewMiddleware, get_token
+from django.views.decorators.csrf import csrf_exempt
 from django.utils import timezone
+from django.utils.cache import patch_vary_headers
 
 from .models import LabProgress, ReaderSavedItem
 
@@ -305,7 +309,87 @@ def _mark_seen(user, seen):
             ).update(seen_at=now)
 
 
+class _LibraryCsrf(CsrfViewMiddleware):
+    """Django's own CSRF check, with one origin added for this route only.
+
+    The Forum's origin is deliberately not in CSRF_TRUSTED_ORIGINS: that
+    setting applies to every view, and together with the token the library GET
+    hands the Forum it would let any script on the Forum make CSRF-valid
+    writes to every API on this site (found in review, 2026-11-26). Here the
+    origin is accepted only for the one request this route allows from the
+    Forum, a DELETE of one library entry, and every other request gets the
+    unmodified check.
+    """
+
+    def __init__(self, extra_origin=''):
+        super().__init__(lambda request: None)
+        self.extra_origin = extra_origin
+
+    def _origin_verified(self, request):
+        if self.extra_origin and request.META.get('HTTP_ORIGIN') == self.extra_origin:
+            return True
+        return super()._origin_verified(request)
+
+
+@csrf_exempt
 def reader_library(request):
+    """The view below, usable from the Forum (2026-11-26).
+
+    The Forum's Saved drawer is this site's drawer: the same list, the same
+    rows, and the same remove button. So the Forum's origin, and only that
+    origin, may make two cross-origin calls with the member's session cookie
+    (the two hosts are one site, so the Lax cookie travels):
+
+    - GET, to read the library. The answer then also carries a CSRF token,
+      because the Forum cannot read this site's csrftoken cookie.
+    - DELETE, to remove one entry, after a preflight this answers, and only
+      with that token: Django's CSRF check runs here (_LibraryCsrf), with the
+      Forum's origin accepted for this DELETE and nowhere else.
+
+    POST and PUT from the Forum's origin are refused outright: nothing on the
+    Forum saves to this list. The view is csrf_exempt only so that the check
+    can run here with that one extra origin; every request that is not a safe
+    method still goes through it.
+    """
+    origin = request.headers.get('Origin', '')
+    forum = (getattr(settings, 'GRAVITAS_FORUM_URL', '') or '').rstrip('/')
+    from_forum = bool(forum) and origin == forum
+
+    if request.method == 'OPTIONS':
+        response = HttpResponse(status=204)
+        if from_forum:
+            response['Access-Control-Allow-Origin'] = origin
+            response['Access-Control-Allow-Credentials'] = 'true'
+            response['Access-Control-Allow-Methods'] = 'GET, DELETE'
+            response['Access-Control-Allow-Headers'] = 'Content-Type, X-CSRFToken'
+            response['Access-Control-Max-Age'] = '600'
+        patch_vary_headers(response, ['Origin'])
+        return response
+
+    if from_forum and request.method not in {'GET', 'HEAD', 'DELETE'}:
+        response = JsonResponse({'ok': False, 'error': 'forbidden_origin'}, status=403)
+        patch_vary_headers(response, ['Origin'])
+        return response
+
+    if request.method not in {'GET', 'HEAD'}:
+        check = _LibraryCsrf(forum if from_forum and request.method == 'DELETE' else '')
+        rejected = check.process_view(request, None, (), {})
+        if rejected is not None:
+            return rejected
+
+    response = _reader_library(request)
+    if from_forum and request.method in {'GET', 'DELETE'}:
+        if request.method == 'GET' and response.status_code == 200:
+            data = json.loads(response.content)
+            data['csrf'] = get_token(request)
+            response = JsonResponse(data)
+        response['Access-Control-Allow-Origin'] = origin
+        response['Access-Control-Allow-Credentials'] = 'true'
+    patch_vary_headers(response, ['Origin'])
+    return response
+
+
+def _reader_library(request):
     """GET the library, POST a merge into it, DELETE one entry.
 
     One route for all three because the client has one store. The POST body is

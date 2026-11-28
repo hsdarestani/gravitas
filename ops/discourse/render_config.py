@@ -25,7 +25,12 @@ def configuration(env):
                    'UNICORN_SIDEKIQS':1,'DISCOURSE_SIDEKIQ_CONCURRENCY':3,
                    'DISCOURSE_DISCOURSE_CONNECT_SECRET':env['GRAVITAS_DISCOURSE_CONNECT_SECRET'],
                    'DISCOURSE_DISCOURSE_CONNECT_URL':'https://graviquest.com/api/forum/sso/',
-                   'DISCOURSE_ENABLE_DISCOURSE_CONNECT':'true'})
+                   'DISCOURSE_ENABLE_DISCOURSE_CONNECT':'true',
+                   # graviquest.com's header bell reads the member's notifications
+                   # with the Forum's own session cookie (2026-11-26). CORS is
+                   # opened to that one origin only; read once at boot.
+                   'DISCOURSE_ENABLE_CORS':'true',
+                   'DISCOURSE_CORS_ORIGIN':'https://graviquest.com'})
     result = {
         'templates':['templates/postgres.template.yml','templates/redis.template.yml',
                      'templates/web.template.yml','templates/web.ratelimited.template.yml'],
