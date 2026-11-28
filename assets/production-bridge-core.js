@@ -258,12 +258,16 @@
      which proxies it; on desktop the menu's Log Out replaces it. */
   var FORUM_ORIGIN = 'https://forum.graviquest.com';
   var ACCOUNT_ICONS = {
-    bell: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 16.8V11a5.8 5.8 0 0 1 11.6 0v5.8l1.7 1.7H4.5z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/></svg>',
-    summary: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20.2v-.8a5 5 0 0 1 5-5h4.4a5 5 0 0 1 5 5v.8"/></svg>',
-    activity: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 12h4l2.4-6 4.4 12 2.4-6h5.2"/></svg>',
-    drafts: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15.6 4.4a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/><path d="M13.8 6.2l3 3"/></svg>',
-    preferences: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/></svg>',
-    logout: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.75H6.75a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H14"/><path d="M10.5 12h9"/><path d="M16.5 8.5 20 12l-3.5 3.5"/></svg>'
+    // Brand marks (brand.html, section 11), the same ones the Forum draws:
+    // My Learning for Saved, People, Activity, Notes, a Sign out cut from
+    // Sign in, and a bell and Preferences drawn to the book's procedure.
+    bell: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.24 -0.3) scale(0.98)" stroke-width="1.735"><path d="M12 3.4v2"/><path d="M6.2 16V11.2a5.8 5.8 0 0 1 11.6 0V16l1.9 2.2H4.3z"/><circle cx="12" cy="21" r="1.582" fill="currentColor" stroke="none"/></g></svg>',
+    saved: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z"/><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none"/></g></svg>',
+    summary: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.883 0.457) scale(0.952128)" stroke-width="1.785"><rect x="2.6" y="4.2" width="18.8" height="15.6" rx="3"/><circle cx="8.6" cy="10.2" r="2.3" fill="currentColor" stroke="none"/><path d="M5.4 16.4a3.2 3.2 0 0 1 6.4 0"/><path d="M14.6 10h3.8"/><path d="M14.6 13.6h2.4"/></g></svg>',
+    activity: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.957 -0.750) scale(0.949771)" stroke-width="1.790"><path d="M2.6 14.6h3.8l2.4-7.2 3.4 12 2.8-9.2 1.8 4.4h4.6"/></g></svg>',
+    drafts: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(1.586 0.550) scale(0.889943)" stroke-width="1.910"><path d="M5.6 3.6a1.6 1.6 0 0 1 1.6-1.6h6.2l5 5v13.4a1.6 1.6 0 0 1-1.6 1.6H7.2a1.6 1.6 0 0 1-1.6-1.6z"/><path d="M13.4 2v5h5"/><path d="M9.2 11.2h5.6"/><path d="M9.2 14.4h3.4"/><circle cx="10" cy="18" r="1.742" fill="currentColor" stroke="none"/></g></svg>',
+    preferences: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.06 0.85) scale(0.995)" stroke-width="1.709"><path d="M3 8h9.6"/><path d="M17.4 8H21"/><path d="M3 16h3.2"/><path d="M11.8 16H21"/><circle cx="15" cy="8" r="2.4"/><circle cx="9" cy="16" r="1.558" fill="currentColor" stroke="none"/></g></svg>',
+    logout: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(2.7 2.349) scale(0.967568)" stroke-width="1.757"><path d="M6.55.75h4.75c1.6,0,2.9,1.3,2.9,2.9v12.7c0,1.6-1.3,2.9-2.9,2.9h-4.75"/><path d="M4.35,10h5.4"/><path d="M7.05,7.3l-2.7,2.7 2.7,2.7"/><circle cx="0.77" cy="10" r="1.602" fill="currentColor" stroke="none"/></g></g></svg>'
   };
   var accountOpen = null;
 
@@ -435,8 +439,8 @@
      the way it came. A phone shows the common path first and keeps the rest
      a tap away, rather than stacking every control at once. The account pill
      leaves the sheet for a member, as it leaves the desktop row. */
-  var CHEVRON = '<svg class="g-nav__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>';
-  var BACK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 6-6 6 6 6"/></svg>';
+  var CHEVRON = '<svg class="g-nav__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></svg>';
+  var BACK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></g></svg>';
 
   function mountAccountSheet(user) {
     var foot = document.querySelector('.g-nav__foot');
@@ -1613,7 +1617,7 @@
     var actions = document.querySelector('.gh-actions');
     if (!actions || libTrigger) return;
 
-    libTrigger = libButton('rl-trigger', LIB_ICON_SAVE, 'Saved items');
+    libTrigger = libButton('rl-trigger', ACCOUNT_ICONS.saved, 'Saved items');
     libTrigger.append(document.createElement('b'));
     libTrigger.addEventListener('click', libOpen);
 
@@ -1967,7 +1971,7 @@
       var blank = document.createElement('div');
       blank.className = 'rl-blank';
       blank.innerHTML =
-        '<span class="rl-blank__art">' + LIB_ICON_SAVE + '</span>' +
+        '<span class="rl-blank__art">' + ACCOUNT_ICONS.saved + '</span>' +
         '<p><b>Nothing saved yet.</b></p>' +
         (libAuthed
           // A member has an account; the guest line about not needing one

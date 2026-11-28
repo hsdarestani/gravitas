@@ -110,7 +110,7 @@
     headerSignOut.setAttribute('data-sign-out', '');
     headerSignOut.setAttribute('aria-label', 'Sign out');
     headerSignOut.title = 'Sign out';
-    headerSignOut.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.75H6.75a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H14"/><path d="M10.5 12h9"/><path d="M16.5 8.5 20 12l-3.5 3.5"/></svg>';
+    headerSignOut.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(2.7 2.349) scale(0.967568)" stroke-width="1.757"><path d="M6.55.75h4.75c1.6,0,2.9,1.3,2.9,2.9v12.7c0,1.6-1.3,2.9-2.9,2.9h-4.75"/><path d="M4.35,10h5.4"/><path d="M7.05,7.3l-2.7,2.7 2.7,2.7"/><circle cx="0.77" cy="10" r="1.602" fill="currentColor" stroke="none"/></g></g></svg>';
     var themeButton = headerActions.querySelector('.theme-toggle');
     if (themeButton) themeButton.insertAdjacentElement('afterend', headerSignOut);
     else headerActions.appendChild(headerSignOut);
@@ -145,7 +145,8 @@
     savedTool.type = 'button';
     savedTool.className = 'g-nav__tool g-nav__saved';
     savedTool.hidden = true;  // until production-bridge mounts the drawer trigger
-    savedTool.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.75h12a1.25 1.25 0 0 1 1.25 1.25v15.25L12 15.9l-7.25 4.35V5A1.25 1.25 0 0 1 6 3.75Z"/></svg><span>Saved</span><b></b><svg class="g-nav__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 6 6 6-6 6"/></svg>';
+    // The brand's library mark, as on the header's Saved button (2026-11-26).
+    savedTool.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z"/><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none"/></g></svg><span>Saved</span><b></b><svg class="g-nav__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></svg>';
     // Saved goes in before Theme so that, while it is absent, Theme can widen
     // with a sibling selector; CSS restores the reading order. Workspace, the
     // one account control, takes the last row.
@@ -162,7 +163,7 @@
     signOutTool.className = 'g-nav__tool g-nav__signout';
     signOutTool.hidden = true;
     signOutTool.setAttribute('data-sign-out', '');
-    signOutTool.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.75H6.75a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H14"/><path d="M10.5 12h9"/><path d="M16.5 8.5 20 12l-3.5 3.5"/></svg><span>Sign out</span>';
+    signOutTool.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(2.7 2.349) scale(0.967568)" stroke-width="1.757"><path d="M6.55.75h4.75c1.6,0,2.9,1.3,2.9,2.9v12.7c0,1.6-1.3,2.9-2.9,2.9h-4.75"/><path d="M4.35,10h5.4"/><path d="M7.05,7.3l-2.7,2.7 2.7,2.7"/><circle cx="0.77" cy="10" r="1.602" fill="currentColor" stroke="none"/></g></g></svg><span>Sign out</span>';
     foot.appendChild(signOutTool);
     var sep = nav.querySelector('.g-nav__sep');
     if (sep) sep.remove();

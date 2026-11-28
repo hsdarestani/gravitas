@@ -188,20 +188,23 @@
   // to judge the design only; its links and Log Out do nothing real.
   const MEMBER = new URLSearchParams(location.search).has('gq-member') || sessionStorage.getItem('gq-member') === '1';
   if (MEMBER) sessionStorage.setItem('gq-member', '1');
-  const SVG = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+  const SVG = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const ICON = {
-    saved: '<path d="M7 3.8h10a1.2 1.2 0 0 1 1.2 1.2v15.2L12 16.4l-6.2 3.8V5A1.2 1.2 0 0 1 7 3.8z"/>',
-    bell: '<path d="M6.2 16.8V11a5.8 5.8 0 0 1 11.6 0v5.8l1.7 1.7H4.5z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/>',
-    summary: '<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20.2v-.8a5 5 0 0 1 5-5h4.4a5 5 0 0 1 5 5v.8"/>',
-    activity: '<path d="M2.8 12h4l2.4-6 4.4 12 2.4-6h5.2"/>',
-    drafts: '<path d="M15.6 4.4a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/><path d="M13.8 6.2l3 3"/>',
-    prefs: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"/>',
-    out: '<path d="M14 4.75H6.75a2 2 0 0 0-2 2v10.5a2 2 0 0 0 2 2H14"/><path d="M10.5 12h9"/><path d="M16.5 8.5 20 12l-3.5 3.5"/>',
+    saved: '<g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z"/><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none"/></g>',
+    bell: '<g transform="translate(0.24 -0.3) scale(0.98)" stroke-width="1.735"><path d="M12 3.4v2"/><path d="M6.2 16V11.2a5.8 5.8 0 0 1 11.6 0V16l1.9 2.2H4.3z"/><circle cx="12" cy="21" r="1.582" fill="currentColor" stroke="none"/></g>',
+    summary: '<g transform="translate(0.883 0.457) scale(0.952128)" stroke-width="1.785"><rect x="2.6" y="4.2" width="18.8" height="15.6" rx="3"/><circle cx="8.6" cy="10.2" r="2.3" fill="currentColor" stroke="none"/><path d="M5.4 16.4a3.2 3.2 0 0 1 6.4 0"/><path d="M14.6 10h3.8"/><path d="M14.6 13.6h2.4"/></g>',
+    activity: '<g transform="translate(0.957 -0.750) scale(0.949771)" stroke-width="1.790"><path d="M2.6 14.6h3.8l2.4-7.2 3.4 12 2.8-9.2 1.8 4.4h4.6"/></g>',
+    drafts: '<g transform="translate(1.586 0.550) scale(0.889943)" stroke-width="1.910"><path d="M5.6 3.6a1.6 1.6 0 0 1 1.6-1.6h6.2l5 5v13.4a1.6 1.6 0 0 1-1.6 1.6H7.2a1.6 1.6 0 0 1-1.6-1.6z"/><path d="M13.4 2v5h5"/><path d="M9.2 11.2h5.6"/><path d="M9.2 14.4h3.4"/><circle cx="10" cy="18" r="1.742" fill="currentColor" stroke="none"/></g>',
+    prefs: '<g transform="translate(0.06 0.85) scale(0.995)" stroke-width="1.709"><path d="M3 8h9.6"/><path d="M17.4 8H21"/><path d="M3 16h3.2"/><path d="M11.8 16H21"/><circle cx="15" cy="8" r="2.4"/><circle cx="9" cy="16" r="1.558" fill="currentColor" stroke="none"/></g>',
+    out: '<g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(2.7 2.349) scale(0.967568)" stroke-width="1.757"><path d="M6.55.75h4.75c1.6,0,2.9,1.3,2.9,2.9v12.7c0,1.6-1.3,2.9-2.9,2.9h-4.75"/><path d="M4.35,10h5.4"/><path d="M7.05,7.3l-2.7,2.7 2.7,2.7"/><circle cx="0.77" cy="10" r="1.602" fill="currentColor" stroke="none"/></g></g>',
   };
   function headerTools() {
     const theme = document.querySelector('.d-header .gq-theme-toggle');
-    if (!theme || document.querySelector('.d-header .gq-saved')) return;
-    const li = (cls, html) => { const el = document.createElement('li'); el.className = 'header-dropdown-toggle gq-tool ' + cls; el.innerHTML = html; return el; };
+    // The deployed theme draws its own tools; the checkout's are drawn in
+    // their place (data-shim), so the preview shows this checkout's icons.
+    if (!theme || document.querySelector('.d-header .gq-tool[data-shim]')) return;
+    document.querySelectorAll('.d-header .gq-tool:not([data-shim])').forEach((el) => el.remove());
+    const li = (cls, html) => { const el = document.createElement('li'); el.className = 'header-dropdown-toggle gq-tool ' + cls; el.dataset.shim = '1'; el.innerHTML = html; return el; };
     const saved = MEMBER
       ? li('gq-saved', `<button type="button" class="btn no-text btn-flat icon gq-tool-btn" aria-haspopup="dialog" data-gq-drawer aria-label="Saved items" title="Saved items">${SVG(ICON.saved)}</button>`)
       : li('gq-saved', `<a class="btn no-text btn-flat icon gq-tool-btn" href="https://graviquest.com/#saved" aria-label="Saved items" title="Saved items">${SVG(ICON.saved)}</a>`);
@@ -242,8 +245,8 @@
     ['Learn', 'https://graviquest.com/learn'], ['Community', 'https://graviquest.com/community'],
   ];
   const NAV_ICONS = {"Topics":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.282 2.283) scale(1.0407)\" stroke-width=\"1.634\"><rect x=\".75\" y=\".75\" width=\"17.2\" height=\"17.2\" rx=\"3.4\" ry=\"3.4\"/><path d=\"M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3\"/><path d=\"M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5\"/></g></svg>","Lab":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(4.844 0.9) scale(0.972826)\" stroke-width=\"1.747\"><path d=\"M4.7.75h5.2\"/><path d=\"M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95\"/><circle cx=\"7.3\" cy=\"14.8\" r=\"1.593\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","Learn":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.353 2.45) scale(0.962366)\" stroke-width=\"1.766\"><path d=\"M4.45,17.15c3-.8,3.2-5.8,5.6-7.2\"/><path d=\"M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2\"/><circle cx=\"2.35\" cy=\"17.55\" r=\"1.6\"/><circle cx=\"17.75\" cy=\"2.35\" r=\"1.6\"/><circle cx=\"10.05\" cy=\"9.95\" r=\"1.611\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","Community":"<svg class=\"gq-sheet__ic\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.252 1.167) scale(1.09681)\" stroke-width=\"1.55\"><circle cx=\"8.91\" cy=\"2.5\" r=\"1.75\"/><circle cx=\"15.32\" cy=\"13.6\" r=\"1.75\"/><circle cx=\"2.5\" cy=\"13.6\" r=\"1.75\"/><circle cx=\"8.91\" cy=\"9.9\" r=\"1.413\" fill=\"currentColor\" stroke=\"none\"/></g></svg>"};
-  const CHEV = SVG('<path d="m9.5 6 6 6-6 6"/>').replace('<svg', '<svg class="gq-sheet__chev"');
-  const BACKI = SVG('<path d="m14.5 6-6 6 6 6"/>');
+  const CHEV = SVG('<g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g>').replace('<svg', '<svg class="gq-sheet__chev"');
+  const BACKI = SVG('<g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></g>');
   const MOON = SVG('<g transform="translate(1.476 -1.425)"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.4 8.4 0 1 0 10.2 10.2z"/></g>');
   function sheetHtml() {
     const light = document.documentElement.getAttribute('data-theme') === 'light';
@@ -269,9 +272,11 @@
   }
   function mobileMenu() {
     const theme = document.querySelector('.d-header .gq-theme-toggle');
-    if (!theme || document.querySelector('.d-header .gq-menu')) return;
+    if (!theme || document.querySelector('.d-header .gq-menu[data-shim]')) return;
+    document.querySelectorAll('.d-header .gq-menu:not([data-shim])').forEach((el) => el.remove());
     const li = document.createElement('li');
     li.className = 'header-dropdown-toggle gq-menu';
+    li.dataset.shim = '1';
     li.innerHTML = `<button type="button" class="btn no-text btn-flat icon gq-menu-btn" aria-expanded="false" aria-label="Menu"${MEMBER ? ' data-unread="true"' : ''}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16M4 16h16"/></svg></button>`;
     (document.querySelector('.d-header .hamburger-dropdown') || theme).before(li);
   }

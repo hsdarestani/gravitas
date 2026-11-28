@@ -71,6 +71,10 @@
        reason Activity carries none: it draws a relation, not an object. The
        head on People is structural, as it is on Team. */
     dashboard: "<g transform=\"translate(0.552 0.414) scale(0.972826)\" stroke-width=\"1.747\"><rect x=\"2.8\" y=\"2.8\" width=\"8\" height=\"10.4\" rx=\"2.2\"/><rect x=\"13.2\" y=\"2.8\" width=\"8\" height=\"6\" rx=\"2.2\"/><rect x=\"13.2\" y=\"11.6\" width=\"8\" height=\"9.6\" rx=\"2.2\"/><rect x=\"2.8\" y=\"15.6\" width=\"8\" height=\"5.6\" rx=\"2.2\"/><circle cx=\"6.8\" cy=\"8\" r=\"1.593\" fill=\"currentColor\" stroke=\"none\"/></g>",
+    // Bell (2026-11-26), for Notifications in the site and Forum headers:
+    // drawn to the procedure above; a thing, so it carries the dot, and the
+    // dot is the clapper - the notification itself.
+    bell: "<g transform=\"translate(0.24 -0.3) scale(0.98)\" stroke-width=\"1.735\"><path d=\"M12 3.4v2\"/><path d=\"M6.2 16V11.2a5.8 5.8 0 0 1 11.6 0V16l1.9 2.2H4.3z\"/><circle cx=\"12\" cy=\"21\" r=\"1.582\" fill=\"currentColor\" stroke=\"none\"/></g>",
     library: "<g transform=\"translate(1.926 1.225) scale(0.844738)\" stroke-width=\"2.012\"><rect x=\"2.4\" y=\"3.2\" width=\"6.8\" height=\"17.6\" rx=\"1.8\"/><rect x=\"11\" y=\"6.4\" width=\"4\" height=\"14.4\" rx=\"1.4\"/><path d=\"M16.40 19.82 20.07 20.80 23.59 7.66 19.92 6.68z\"/><circle cx=\"5.8\" cy=\"8.2\" r=\"1.835\" fill=\"currentColor\" stroke=\"none\"/></g>",
     discussion: "<g transform=\"translate(0.446 0.882) scale(0.952128)\" stroke-width=\"1.785\"><path d=\"M4.6 3.2h9.8a2 2 0 0 1 2 2v6.4a2 2 0 0 1-2 2H9.2l-3.8 3.2v-3.2h-.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z\"/><path d=\"M19.4 9.2h-.2M19.4 9.2a2 2 0 0 1 2 2v5.6a2 2 0 0 1-2 2h-.6v3l-3.6-3h-3.4a2 2 0 0 1-2-2v-.6\"/><circle cx=\"9.6\" cy=\"8.4\" r=\"1.628\" fill=\"currentColor\" stroke=\"none\"/></g>",
     progress: "<g transform=\"translate(-0.822 -0.702) scale(1.040700)\" stroke-width=\"1.634\"><path d=\"M5.9 20.5A8.6 8.6 0 1 1 18.1 20.5\"/><path d=\"M12 14.4 16.4 9.6\"/><circle cx=\"12\" cy=\"14.4\" r=\"1.489\" fill=\"currentColor\" stroke=\"none\"/></g>",
