@@ -97,6 +97,10 @@ PY
   echo 'Recreating the Forum container from its current image (no rebuild).'
   recreate
   wait_ready
+  # A recreate drops what stage.sh and provision-pulsar.sh copied into the
+  # container itself (the object-storage and Pulsar plugins); put them back
+  # before anything else uses the Forum (restore-plugins.sh, 2026-11-28).
+  bash "$(dirname "$0")/restore-plugins.sh"
 else
   echo 'Both CORS keys are already in the container definition; no restart needed.'
 fi

@@ -49,7 +49,7 @@ jobs:
           TARGET="$LOGIN@$SSH_HOST"
           REMOTE="/tmp/graviquest-cors-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           ssh "${OPTS[@]}" "$TARGET" "umask 077 && mkdir '$REMOTE'"
-          scp -i ~/.ssh/forum-cors -P "$PORT" ops/discourse/enable-cors.sh "$TARGET:$REMOTE/enable-cors.sh"
+          scp -i ~/.ssh/forum-cors -P "$PORT" ops/discourse/enable-cors.sh ops/discourse/restore-plugins.sh ops/discourse/storage-plugin.rb ops/discourse/moderation-plugin.rb "$TARGET:$REMOTE/"
           ssh "${OPTS[@]}" "$TARGET" "sudo bash '$REMOTE/enable-cors.sh'; status=\$?; rm -rf '$REMOTE'; exit \$status"
       - name: Verify from outside
         run: |
