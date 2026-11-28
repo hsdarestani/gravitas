@@ -33,6 +33,7 @@ import { service } from "@ember/service";
 import { htmlSafe } from "@ember/template";
 import { schedule } from "@ember/runloop";
 import { ajax } from "discourse/lib/ajax";
+import logout from "discourse/lib/logout";
 
 const SITE = "https://graviquest.com";
 
@@ -663,14 +664,19 @@ export class AccountMenu extends Popover {
     return `${this.base}/preferences`;
   }
 
+  // Discourse's own logout (routes/application.js): end the Forum session,
+  // then go to logout_redirect, which is graviquest.com's sign-out page; coming
+  // from here it ends the GraviQuest session too and returns to the Forum.
+  // destroySession alone only ended the session and left the page as it was,
+  // until Discourse's "you were logged out" notice appeared on the next click.
   @action
   async logOut() {
     closeOpen();
     try {
-      await this.currentUser.destroySession();
+      const response = await this.currentUser.destroySession();
+      logout({ redirect: response?.redirect_url });
     } catch {
-      // Discourse's own menu swallows a failed logout the same way; the page
-      // stays signed in and the member can try again.
+      // As Discourse's menu does: a failed logout leaves the page signed in.
     }
   }
 
@@ -890,7 +896,8 @@ export class MobileMenu extends Component {
   async logOut() {
     this.close();
     try {
-      await this.currentUser.destroySession();
+      const response = await this.currentUser.destroySession();
+      logout({ redirect: response?.redirect_url });
     } catch {
       // As in AccountMenu: a failed logout leaves the member signed in to retry.
     }

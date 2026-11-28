@@ -117,16 +117,19 @@ retains a durable outbox entry retried every minute. Account suspension and
 removal from managed groups, managed-group rename/deletion, or admin authority revoke sessions after the access
 change commits. Account deletion preserves a retryable external-identity outbox
 even when the Django user row no longer exists.
-Native Forum logout ends its own session and opens a CSRF-protected GraviQuest
-sign-out form. Finishing that form ends the workspace session too; this is a
-two-step flow and must not be described as atomic single-click logout.
+Forum logout ends its own session and goes to logout_redirect, GraviQuest's
+sign-out page. Since 2026-11-28 that page ends the GraviQuest session too when
+the browser arrives from the Forum (its Referer carries the Forum's origin,
+which no other site can send) and returns the member to the Forum, so one
+click signs out of both. Arriving from anywhere else, the page still shows the
+CSRF-protected sign-out form: a third-party GET never signs a member out.
 
 **One header (2026-11-26).** graviquest.com and the Forum carry the same
 header row: theme, saved, a bell and the member's avatar menu (Summary,
 Activity, Drafts, Preferences, Log Out), or theme, saved and Join Us for a
 visitor. On the Forum these are theme components (`account-tools.gjs`);
 Discourse's own avatar button and Log In are hidden by CSS, not removed. Log
-Out is still Discourse's own logout and the two-step flow above is unchanged.
+Out is Discourse's own logout followed by its logout_redirect, as above.
 graviquest.com's bell and saved drawer read `/notifications.json`,
 `/session/current.json` and `/u/<username>/bookmarks.json` from the browser
 with the member's own Forum session, which needs `DISCOURSE_ENABLE_CORS`,

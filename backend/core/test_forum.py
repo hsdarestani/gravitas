@@ -279,6 +279,21 @@ class ForumIdentityTests(TestCase):
         self.assertIn('_auth_user_id', self.client.session)
 
     @patch('core.forum.revoke_forum_sessions')
+    def test_forum_logout_signs_out_of_graviquest_in_one_step(self, revoke):
+        self.sign_in()
+        response = self.client.get('/api/forum/signed-out/', HTTP_REFERER=BASE + '/')
+        self.assertRedirects(response, BASE + '/', fetch_redirect_response=False)
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertIn('no-store', response['Cache-Control'])
+
+    def test_landing_from_another_site_keeps_the_confirmation(self):
+        self.sign_in()
+        for referer in ('https://evil.example/', BASE + '.evil.example/', ''):
+            response = self.client.get('/api/forum/signed-out/', HTTP_REFERER=referer)
+            self.assertContains(response, 'Finish signing out')
+            self.assertIn('_auth_user_id', self.client.session)
+
+    @patch('core.forum.revoke_forum_sessions')
     def test_branded_signout_completes_session_logout(self, revoke):
         client = Client(enforce_csrf_checks=True)
         client.force_login(self.user)
