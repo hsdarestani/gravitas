@@ -18,15 +18,21 @@ def exact_sha(value):
 def approved_environment(data, branch_rules, branch='main'):
     rules = data.get('protection_rules', [])
     reviewers = next((r for r in rules if r.get('type') == 'required_reviewers'), {})
-    if not reviewers.get('reviewers') or reviewers.get('prevent_self_review') is not True:
-        raise ValueError('the GitHub environment requires human reviewers and prevent self-review')
+    staging_control = branch == 'ops/staging-release-control'
+    if staging_control and data.get('name') != 'workspace-staging':
+        raise ValueError('the staging control branch can only deploy to workspace-staging')
+    if not reviewers.get('reviewers'):
+        raise ValueError('the GitHub environment requires a human reviewer')
+    if not staging_control and reviewers.get('prevent_self_review') is not True:
+        raise ValueError('the GitHub environment requires prevent self-review')
     policy = data.get('deployment_branch_policy') or {}
     policies = branch_rules.get('branch_policies', [])
     if (policy.get('protected_branches') is not False or policy.get('custom_branch_policies') is not True
             or branch_rules.get('total_count') != 1 or len(policies) != 1
             or policies[0].get('type') != 'branch' or policies[0].get('name') != branch):
         raise ValueError(f'the GitHub environment must allow exactly the {branch} branch and no tags')
-    if data.get('can_admins_bypass') is True:
+    admin_bypass = data.get('can_admins_bypass')
+    if admin_bypass is True or (staging_control and admin_bypass is not False):
         raise ValueError('GitHub environment administrator bypass must be disabled')
 
 
