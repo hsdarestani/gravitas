@@ -36,10 +36,17 @@ jobs:
           config=/etc/gravitas-workspace-staging
           test "$(cat "$config/created-by")" = gravitas-workspace-staging
           revision=6337c23256f70480595e33fd4b3bc4d896243374
-          if [ -f "$config/qa-release" ] && [ "$(stat -c '%u:%a' "$config/qa-release")" = 0:600 ] && [ "$(cat "$config/qa-release")" = "$revision" ]; then
-            echo 'baseline_release_window=ready'
+          working=$(systemctl show gravitas-workspace-staging -p WorkingDirectory --value)
+          [[ "$working" =~ ^/opt/gravitas-workspace-staging/releases/([0-9a-f]{40})/source/backend$ ]]
+          current=${BASH_REMATCH[1]}
+          printf 'staging_live_revision=%s\n' "$current"
+          if [ -f "$config/qa-release" ] && [ "$(stat -c '%u:%a' "$config/qa-release")" = 0:600 ] && [ "$(cat "$config/qa-release")" = "$current" ]; then
+            echo 'qa_release_window=ready'
+          elif [ ! -e "$config/qa-release" ] && [ ! -L "$config/qa-release" ]; then
+            echo 'qa_release_window=closed'
           else
-            echo 'baseline_release_window=not_ready'
+            echo 'qa_release_window=unexpected'
+            exit 1
           fi
           if [ -f "$config/deployments/$revision.json" ] && [ -f "/opt/gravitas-workspace-staging/releases/$revision/source/backend/gravitas_backend/staging_metadata.py" ]; then
             echo 'baseline_rollback_prerequisites=present'
