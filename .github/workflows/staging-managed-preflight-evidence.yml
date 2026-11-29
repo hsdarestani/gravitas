@@ -1,0 +1,64 @@
+name: GraviQuest Managed Staging Preflight
+on:
+  push:
+    branches: [ops/staging-parity-host-evidence]
+    paths: [.github/workflows/staging-managed-preflight-evidence.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspection:
+    if: github.repository == 'hsdarestani/gravitas' && github.actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify public environment and branch policies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" | jq -c '{name,can_admins_bypass,deployment_branch_policy,review: [.protection_rules[]|select(.type=="required_reviewers")|{prevent_self_review,reviewers:[.reviewers[].reviewer.login]}]}'
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" | jq -c '[.branch_policies[]|{type,name}]'
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" | jq -c '[.[]|{type,approvals:.parameters.required_approving_review_count}]'
+          if gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/secrets" > secrets-index 2>/dev/null; then
+            jq -c '{enrolled_key_present: any(.secrets[]; .name=="GQ_STAGING_SSH_KEY")}' secrets-index
+          else
+            echo 'environment_secret_index_access=unavailable_to_workflow_token'
+          fi
+      - name: Verify staging revision and whether the STRATO operator has an existing GitHub CLI session
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$SSH_HOST" = 82.165.94.28
+          test "${SSH_PORT:-22}" = 22
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$temp/key"
+          unset SSH_KEY
+          printf '%s\n' '82.165.94.28 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$temp/known_hosts"
+          options=(-F /dev/null -i "$temp/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$temp/known_hosts" -o BatchMode=yes -o ConnectTimeout=10)
+          login=${SSH_USER:-deploy}
+          if ! ssh "${options[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          ssh "${options[@]}" "$login@$SSH_HOST" 'if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then echo strato_github_cli_session=available; else echo strato_github_cli_session=unavailable; fi'
+          command='bash -s'
+          if [ "$login" != root ]; then command='sudo -n bash -s'; fi
+          ssh "${options[@]}" "$login@$SSH_HOST" "$command" <<'HOST'
+          set -euo pipefail
+          config=/etc/gravitas-workspace-staging
+          test "$(cat "$config/created-by")" = gravitas-workspace-staging
+          dir=$(systemctl show gravitas-workspace-staging --property=WorkingDirectory --value)
+          [[ "$dir" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/source/backend$ ]]
+          live=$(git -C "$dir" rev-parse HEAD)
+          jq -e --arg revision "$live" '.revision==$revision' /var/lib/gravitas-workspace-staging/release.json >/dev/null
+          echo "verified_staging_revision=$live"
+          key=$config/operator-enrollment/actions_ed25519
+          test "$(stat -c '%u:%a' "$key")" = 0:600
+          ssh-keygen -y -f "$key" | grep -Fqf - /var/lib/gravitas-staging-operator/.ssh/authorized_keys
+          echo 'restricted_key_enrollment=verified'
+          if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then echo strato_root_github_cli_session=available; else echo strato_root_github_cli_session=unavailable; fi
+          HOST
