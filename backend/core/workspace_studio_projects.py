@@ -69,7 +69,14 @@ def studio_project(request, workspace, project_id=None):
     admin = core_role(user, workspace) in ('owner', 'admin')
     if request.method == 'POST' and project_id is None and action == 'create':
         if not admin:
-            return error('permission_denied', 403)
+            process_id = data.get('process_id')
+            if type(process_id) is not int:
+                return error('permission_denied', 403)
+            Workspace.objects.select_for_update().get(pk=workspace.pk)
+            if not OperatingProcess.objects.select_for_update().filter(
+                workspace=workspace, pk=process_id, active=True, owner_id=user.pk,
+            ).exists():
+                return error('permission_denied', 403)
         return _create_project(request, workspace, data)
     if request.method != 'PATCH' or project_id is None:
         return error('invalid_project_action', 400)

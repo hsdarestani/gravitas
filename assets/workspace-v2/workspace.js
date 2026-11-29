@@ -296,7 +296,7 @@ function sidebar() {
         </div>
       </nav>
       <div class="identity"><button class="nav-button" type="button" data-action="page" data-value="profile" aria-label="My profile">
-        ${avatar(member,'large')}<span>${esc(member.name)}<small>${esc(roleTitle(member))}</small></span>${symbol('down','nav-arrow')}</button>${iconButton('page','My profile','edit','profile','icon-btn profile-shortcut')}<small class="local-label">${esc(data.workspace.name)}</small></div>
+        ${avatar(member,'large')}<span>${esc(member.name)}<small>${esc(roleTitle(member))}</small></span>${symbol('down','nav-arrow')}</button>${iconButton('page','My profile','edit','profile','icon-btn profile-shortcut')}<small class="local-label">${esc(data.workspace.name)}</small>${navButton('logout','','Sign out','left',false)}</div>
     </aside>`;
 }
 const pageSymbols={mine:'user',inbox:'inbox',daily:'journal',showroom:'layout',ideas:'light',meetings:'people',calendar:'timeline',profile:'user',workload:'people',templates:'layout',areas:'briefcase',archive:'inbox',okrs:'target',allgraph:'flow'};
@@ -2872,9 +2872,9 @@ function setKickoffStep(form,step) {
   form.querySelector('[type="submit"]').innerHTML=kpis?'Create project'+symbol('check'):review?'Use template'+symbol('check'):'Continue'+symbol('chevron');
   form.querySelector(kpis?'[name="kpi-label"],[data-action="kickoff-add"]':review?'[type=submit]':'[name="title"]')?.focus();
 }
-const canManageArea = id => isAdmin() && id!==ideaArea.id && Boolean(area(id));
+const canManageArea = id => id!==ideaArea.id && Boolean(area(id)) && (isAdmin() || area(id)?.lead===ui.actor);
 function newFlowDialog(id,flow=null,templateId='') {
-  if (!isAdmin() || id&&!canManageArea(id) || flow&&!isActiveProject(flow)) return;
+  if ((flow || !id) && !isAdmin() || id&&!canManageArea(id) || flow&&!isActiveProject(flow)) return;
   const chosenTemplate=flow?null:templateById(templateId);
   const choices=templates();
   if (chosenTemplate&&!choices.some(entry=>entry.id===chosenTemplate.id)) choices.unshift(chosenTemplate);
@@ -3724,6 +3724,7 @@ function saveWorkflow(form,fields) {
   if (!canManageArea(areaId)) return;
   const title=fields.get('title').trim();
   const draft=project(fields.get('id'));
+  if (draft && !isAdmin()) return;
   const owner=person(fields.get('owner'))?.id || '';
   const error=!title?'Enter a project name.':data.projects.some(flow=>flow!==draft&&flow.area===areaId&&flow.title.toLowerCase()===title.toLowerCase())?'A project with this name already exists in this area.':'';
   if (error) {
@@ -4225,6 +4226,17 @@ const handlers = {
   ...calendar.handlers,
   'calendar-project':id=>openProject(id,null,'updates'),
   'profile-remove-photo':()=>runWrite(()=>workspaceApi.profile(null,{photo:null})),
+  logout: async (_,trigger)=>{
+    if (writePending || trigger.disabled) return;
+    trigger.disabled=true;
+    try {
+      await workspaceApi.logout();
+      window.location.replace('/login');
+    } catch (error) {
+      trigger.disabled=false;
+      announce(error.message,'error');
+    }
+  },
   'preview-report':previewWorkspaceReport,
   'report-reference':openReportReference,
   'export-report':exportWorkspaceReport,

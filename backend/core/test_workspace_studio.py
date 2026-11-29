@@ -372,6 +372,32 @@ class WorkspaceStudioTests(TestCase):
         project = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
         self.assertEqual(project['updates'][0]['resolution']['outcome'], 'approved')
 
+    def test_area_lead_can_create_projects_only_in_owned_active_areas(self):
+        from .operating_models import OperatingProcess
+        owned = self.post('areas/', {'action':'area','title':'Owned area','owner_id':self.member.pk}).json()['id']
+        other = self.post('areas/', {'action':'area','title':'Other area','owner_id':self.admin.pk}).json()['id']
+        payload = {'action':'create','title':'Lead project','owner_id':self.member.pk,
+                   'start_date':'2026-11-29','kpis':[]}
+        self.client.force_login(self.member)
+        for process_id in (None, other, 99999999, str(owned), True):
+            response = self.post('projects/', {**payload,'process_id':process_id})
+            self.assertEqual(response.status_code, 403, response.content)
+        self.assertFalse(ResearchProject.objects.filter(title=payload['title']).exists())
+        created = self.post('projects/', {**payload,'process_id':owned})
+        self.assertEqual(created.status_code, 201, created.content)
+        project = next(row for row in self.state()['projects'] if row['id']==created.json()['id'])
+        self.assertEqual(project['process_id'], owned)
+        OperatingProcess.objects.filter(pk=owned).update(active=False)
+        self.assertEqual(self.post('projects/', {**payload,'title':'Inactive area project','process_id':owned}).status_code, 403)
+        self.client.force_login(self.external)
+        self.assertEqual(self.post('projects/', {**payload,'process_id':other}).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post('projects/', {**payload,'title':'Admin project','process_id':other}).status_code, 201)
+
+    def test_logout_invalidates_workspace_session(self):
+        self.assertEqual(self.client.post('/api/auth/logout/', {}, content_type='application/json').status_code, 200)
+        self.assertEqual(self.client.get(STUDIO + 'state/').status_code, 401)
+
     def test_work_area_presets_and_team_members_use_canonical_records(self):
         created = self.post('areas/', {'action':'area','title':'Studio QA','owner_id':self.member.pk})
         self.assertEqual(created.status_code, 201, created.content)

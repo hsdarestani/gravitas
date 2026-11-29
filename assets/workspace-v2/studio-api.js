@@ -58,6 +58,7 @@ export async function request(path, method = 'GET', body) {
 
 export const workspaceApi = {
   load: () => request(studio + 'state/'),
+  logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
   create: payload => request(studio + 'tasks/', 'POST', payload),
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
