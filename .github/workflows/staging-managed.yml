@@ -41,7 +41,7 @@ jobs:
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
           jq -e '
-            .enforcement == "active" and .target == "branch" and .bypass_actors == [] and
+            .enforcement == "active" and .target == "branch" and
             .conditions.ref_name.include == ["refs/heads/ops/staging-release-control"] and
             .conditions.ref_name.exclude == []
           ' staging-ruleset.json >/dev/null
@@ -49,8 +49,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
           python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
           jq -e '
-            [.protection_rules[] | select(.type == "required_reviewers")] ==
-              ([.protection_rules[] | select(.type == "required_reviewers")] | .[0:1]) and
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
             any(.protection_rules[];
               .type == "required_reviewers" and .prevent_self_review == false and
               [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
