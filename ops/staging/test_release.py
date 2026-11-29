@@ -131,5 +131,21 @@ class ReleaseEvidence(unittest.TestCase):
                 approved_environment(environment, policy)
 
 
+    def test_self_review_is_limited_to_the_exact_staging_environment(self):
+        branch = 'ops/staging-release-control'
+        review = dict(type='required_reviewers', reviewers=[{'id': 1}], prevent_self_review=False)
+        rules = dict(total_count=1, branch_policies=[dict(type='branch', name=branch)])
+        environment = dict(name='workspace-staging', can_admins_bypass=False, protection_rules=[review],
+                           deployment_branch_policy=dict(protected_branches=False, custom_branch_policies=True))
+        approved_environment(environment, rules, branch)
+        for update in ({'name': 'staging-final-approval'}, {'name': 'production'},
+                       {'can_admins_bypass': True}, {'can_admins_bypass': None}, {'protection_rules': []}):
+            with self.subTest(update=update), self.assertRaises(ValueError):
+                approved_environment({**environment, **update}, rules, branch)
+        main_rules = dict(total_count=1, branch_policies=[dict(type='branch', name='main')])
+        with self.assertRaises(ValueError):
+            approved_environment(environment, main_rules)
+
+
 if __name__ == '__main__':
     unittest.main()
