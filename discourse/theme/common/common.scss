@@ -2242,10 +2242,15 @@ html body .gq-week__link{font-weight:600;font-size:.9375rem;color:var(--g-text);
 html body .gq-week__link span{display:inline-block;margin-left:.25rem;transition:transform .2s ease}
 html body .gq-week__link:hover{color:var(--g-accent)}
 html body .gq-week__link:hover span{transform:translateX(3px)}
-html body .gq-week__well{width:100%;height:auto;overflow:visible}
-html body .gq-week__well path{fill:none;stroke:var(--g-accent);stroke-width:1.5;stroke-linecap:round;opacity:.55}
-html body .gq-week__well circle{fill:var(--g-text-muted)}
-@media (max-width:760px){html body .gq-week{grid-template-columns:minmax(0,1fr);padding:1.5rem 1.375rem 1.625rem;margin-bottom:2.25rem}html body .gq-week__well{display:none}}
+/* Topic 01's art (2026-11-29). Drawn in a 1180-unit viewBox shown about 240px
+   wide, so 7 units is a 1.4px line. One line colour, the back half-turns of the
+   helix fainter, the prediction dotted, the dot solid. */
+html body .gq-week__art{display:block;width:100%;height:auto}
+html body .gq-week__art path{fill:none;stroke:var(--g-text);stroke-width:7;stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+html body .gq-week__art .gq-week__art-back{opacity:.3}
+html body .gq-week__art .gq-week__art-ghost{stroke-dasharray:0 24;stroke-width:8;opacity:.7}
+html body .gq-week__art circle{fill:var(--g-text)}
+@media (max-width:760px){html body .gq-week{grid-template-columns:minmax(0,1fr);padding:1.5rem 1.375rem 1.625rem;margin-bottom:2.25rem}html body .gq-week__art{display:none}}
 
 /* The row: rooms on the left, the list's tools on the right. */
 html body .gq-filters{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1rem;margin:0 0 1.75rem}
