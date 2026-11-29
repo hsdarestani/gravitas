@@ -1,6 +1,6 @@
 {
-  "operation": "deploy",
-  "revision": "3ceb12028963c0064d0a7d4936c770d75252911f",
-  "expected_current_sha": "6337c23256f70480595e33fd4b3bc4d896243374",
-  "ci_run": 46263008988
+  "operation": "rollback",
+  "revision": "6337c23256f70480595e33fd4b3bc4d896243374",
+  "expected_current_sha": "3ceb12028963c0064d0a7d4936c770d75252911f",
+  "ci_run": 46007909630
 }
