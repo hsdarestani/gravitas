@@ -1,0 +1,49 @@
+name: Check GraviQuest staging release window
+on:
+  push:
+    branches: [ops/staging-parity-host-evidence]
+    paths: [.github/workflows/staging-release-window-evidence.yml]
+permissions: {}
+jobs:
+  inspect-release-window:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check staging release prerequisites without changing them
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$SSH_HOST" = 82.165.94.28
+          test "${SSH_PORT:-22}" = 22
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$temp/key"
+          unset SSH_KEY
+          printf '%s\n' '82.165.94.28 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$temp/known_hosts"
+          options=(-F /dev/null -i "$temp/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$temp/known_hosts" -o BatchMode=yes -o ConnectTimeout=10)
+          login=${SSH_USER:-deploy}
+          if ! ssh "${options[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          command='bash -s'
+          if [ "$login" != root ]; then command='sudo -n bash -s'; fi
+          ssh "${options[@]}" "$login@$SSH_HOST" "$command" <<'HOST'
+          set -euo pipefail
+          config=/etc/gravitas-workspace-staging
+          test "$(cat "$config/created-by")" = gravitas-workspace-staging
+          revision=6337c23256f70480595e33fd4b3bc4d896243374
+          if [ -f "$config/qa-release" ] && [ "$(stat -c '%u:%a' "$config/qa-release")" = 0:600 ] && [ "$(cat "$config/qa-release")" = "$revision" ]; then
+            echo 'baseline_release_window=ready'
+          else
+            echo 'baseline_release_window=not_ready'
+          fi
+          if [ -f "$config/deployments/$revision.json" ] && [ -f "/opt/gravitas-workspace-staging/releases/$revision/source/backend/gravitas_backend/staging_metadata.py" ]; then
+            echo 'baseline_rollback_prerequisites=present'
+          else
+            echo 'baseline_rollback_prerequisites=missing'
+          fi
+          HOST
