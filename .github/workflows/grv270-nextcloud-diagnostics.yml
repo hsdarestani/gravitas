@@ -1,0 +1,85 @@
+name: Diagnose GRV-000270 native DAV access
+on:
+  push:
+    branches: [ops/grv270-nextcloud-diagnostics-20261130]
+    paths: ['.github/workflows/grv270-nextcloud-diagnostics.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      HOST: ${{ secrets.DEPLOY_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_USER }}
+      PORT: ${{ secrets.DEPLOY_PORT }}
+    steps:
+      - name: Inspect exact project permissions (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/grv270
+          chmod 600 ~/.ssh/grv270
+          ssh-keyscan -p "${PORT:-22}" -H "$HOST" >> ~/.ssh/known_hosts
+          OPTS=(-i ~/.ssh/grv270 -p "${PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10)
+          TARGET="${LOGIN:-deploy}"
+          if ! ssh "${OPTS[@]}" "$TARGET@$HOST" true 2>/dev/null; then
+            ssh "${OPTS[@]}" "root@$HOST" true
+            TARGET=root
+          fi
+          ssh "${OPTS[@]}" "$TARGET@$HOST" bash -s <<'REMOTE'
+          set -euo pipefail
+          BACKEND=/opt/gravitas-backend
+          sudo -u gravitas env PYTHONPATH="$BACKEND" DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+            bash -c 'set -a; . /etc/gravitas/backend.env; set +a; exec "$1" -' bash "$BACKEND/.venv/bin/python" <<'PY'
+          import django
+          django.setup()
+          from core import cloud, nextcloud_bridge
+          from core.models import ResearchProject, NextcloudIdentity
+          from core.canonical_projects import active
+          from core.platform_access import effective_role
+          from core.canonical_acl import read_acl
+          from urllib.parse import quote
+          from django.conf import settings
+          p = ResearchProject.objects.get(pk=270, archived=False)
+          root = cloud.project_mountpoint(p)
+          group = cloud.project_group_id(p)
+          print('project=', p.pk, 'canonical=', active(p))
+          folders = [f for f in cloud.list_team_folders() if f.get('mount_point') == root]
+          print('matching_team_folders=', len(folders))
+          if len(folders) != 1:
+              raise SystemExit('Missing or ambiguous native project folder')
+          groups = folders[0].get('groups') or {}
+          for label, name in {'project': group, **cloud.canonical_native_groups(p)}.items():
+              value = groups.get(name)
+              print('group=', label, 'ceiling=', value.get('permissions') if isinstance(value, dict) else value)
+          members = cloud.group_users(group)
+          print('native_group_member_count=', len(members))
+          def probe(url, auth):
+              try:
+                  cloud._request('PROPFIND', url, auth=auth, expected={207}, headers={'Depth':'0'})
+                  return '207'
+              except cloud.CloudError as exc:
+                  return str(exc)
+          print('service_project_dav=', probe(cloud._admin_dav_url(root), cloud._admin_auth()))
+          try:
+              acl = read_acl(root)
+              print('root_acl_rule_count=', len(acl['rules']))
+          except Exception as exc:
+              print('root_acl_error_type=', type(exc).__name__)
+          for user in nextcloud_bridge.project_users(p):
+              identity = NextcloudIdentity.objects.filter(user=user).first()
+              role = effective_role(user,p)
+              if not identity:
+                  print('participant role=',role,'identity=missing')
+                  continue
+              print('participant role=',role, 'member=',identity.username in members,
+                    'home_dav=',probe(settings.NEXTCLOUD_INTERNAL_URL+'/remote.php/dav/files/'+quote(identity.username,safe='')+'/',cloud._auth(identity)),
+                    'project_dav=',probe(cloud._dav_url(identity,root),cloud._auth(identity)))
+          print('READ_ONLY_COMPLETE')
+          PY
+          REMOTE
