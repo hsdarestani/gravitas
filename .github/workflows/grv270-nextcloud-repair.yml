@@ -1,0 +1,112 @@
+name: Repair GRV-000270 native DAV write ceiling
+on:
+  push:
+    branches: [ops/grv270-nextcloud-diagnostics-20261130]
+    paths: ['.github/workflows/grv270-nextcloud-repair.yml']
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-production
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      HOST: ${{ secrets.DEPLOY_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_USER }}
+      PORT: ${{ secrets.DEPLOY_PORT }}
+    steps:
+      - name: Apply only the verified all-writer project repair
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/grv270
+          chmod 600 ~/.ssh/grv270
+          ssh-keyscan -p "${PORT:-22}" -H "$HOST" >> ~/.ssh/known_hosts
+          OPTS=(-i ~/.ssh/grv270 -p "${PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10)
+          TARGET="${LOGIN:-deploy}"
+          if ! ssh "${OPTS[@]}" "$TARGET@$HOST" true 2>/dev/null; then
+            ssh "${OPTS[@]}" "root@$HOST" true
+            TARGET=root
+          fi
+          ssh "${OPTS[@]}" "$TARGET@$HOST" bash -s <<'REMOTE'
+          set -euo pipefail
+          BACKEND=/opt/gravitas-backend
+          sudo -u gravitas env PYTHONPATH="$BACKEND" DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+            bash -c 'set -a; . /etc/gravitas/backend.env; set +a; exec "$1" -' bash "$BACKEND/.venv/bin/python" <<'PY'
+          import django, uuid
+          django.setup()
+          from django.db import transaction
+          from django.test import RequestFactory
+          from django.core.files.uploadedfile import SimpleUploadedFile
+          from core import cloud, nextcloud_bridge
+          from core.models import ResearchProject, NextcloudIdentity, Collection, KnowledgeResource
+          from core.canonical_projects import active
+          from core.canonical_acl import read_acl, desired_rules
+          from core.canonical_api import project_files
+          from core.platform_access import can_edit
+          from xml.etree import ElementTree as ET
+          def require(condition, label):
+              if not condition:
+                  raise RuntimeError(label)
+          with transaction.atomic():
+              p = ResearchProject.objects.select_for_update().get(pk=270, archived=False)
+              require(not active(p), 'not_legacy_project')
+              root = cloud.project_mountpoint(p)
+              group = cloud.project_group_id(p)
+              admin, _ = cloud._admin_auth()
+              participants = nextcloud_bridge.project_users(p)
+              identities = [(u, NextcloudIdentity.objects.get(user=u)) for u in participants]
+              roles = nextcloud_bridge._project_root_roles(p)
+              require(len(identities) == 2 and all(can_edit(u,p) and roles.get(i.username) in {'edit','manage'} for u,i in identities), 'unexpected_participant_permissions')
+              expected_members = {i.username for u,i in identities} | {admin}
+              require(cloud.group_users(group) == expected_members, 'unexpected_native_group_members')
+              folders = [f for f in cloud.list_team_folders() if f.get('mount_point') == root]
+              require(len(folders) == 1, 'ambiguous_native_folder')
+              folder = folders[0]
+              groups = folder.get('groups') or {}
+              require(set(groups) == {group}, 'unexpected_native_groups')
+              value = groups[group]
+              ceiling = int(value.get('permissions') if isinstance(value,dict) else value)
+              require(ceiling == cloud.NC_PERMISSION_READ, 'unexpected_existing_ceiling')
+              expected_acl = desired_rules(group, roles, 'project')
+              require(read_acl(root)['rules'] == expected_acl, 'unexpected_root_acl')
+              require(not Collection.objects.filter(project=p).exists() and not KnowledgeResource.objects.filter(project=p).exclude(storage_path='').exists(), 'existing_managed_content_requires_review')
+              response = cloud._request('PROPFIND', cloud._admin_dav_url(root), auth=cloud._admin_auth(), expected={207}, headers={'Depth':'1'})
+              require(len(ET.fromstring(response.content).findall('{DAV:}response')) == 1, 'nonempty_native_folder_requires_review')
+              print('Verified empty legacy folder, exact root ACL, two eligible writers, no unexpected group members.')
+              try:
+                  cloud._attach_permission_ceiling(folder['id'], group, 15)
+                  require(cloud.group_users(group) == expected_members and read_acl(root)['rules'] == expected_acl, 'permission_snapshot_changed')
+                  for user, identity in identities:
+                      name = 'gravitas-upload-probe-' + uuid.uuid4().hex + '.txt'
+                      full = root + '/' + name
+                      payload = b'GraviQuest synthetic permission probe'
+                      request = RequestFactory().post('/api/platform/projects/270/structure/', {'action':'upload','path':name,'file':SimpleUploadedFile(name,payload,content_type='text/plain')})
+                      request.user = user
+                      url = cloud._dav_url(identity,full)
+                      auth = cloud._auth(identity)
+                      try:
+                          result = project_files(request,270)
+                          require(result.status_code == 200, 'upload_endpoint_status_'+str(result.status_code))
+                          fetched = cloud._request('GET',url,auth=auth,expected={200})
+                          require(fetched.content == payload, 'probe_readback_mismatch')
+                          print('UPLOAD_ENDPOINT_200_AND_READBACK_OK')
+                      finally:
+                          current = cloud._request('GET',url,auth=auth,expected={200,404})
+                          if current.status_code == 200:
+                              require(current.content == payload and current.headers.get('ETag'), 'probe_cleanup_guard_failed')
+                              cloud._request('DELETE',url,auth=auth,expected={204},headers={'If-Match':current.headers['ETag']})
+                              cloud._request('GET',url,auth=auth,expected={404})
+                  require(cloud.group_users(group) == expected_members and read_acl(root)['rules'] == expected_acl, 'permission_snapshot_changed_after_probe')
+                  print('PROJECT_270_UPLOAD_REPAIR_VERIFIED')
+              except BaseException:
+                  cloud._attach_permission_ceiling(folder['id'],group,cloud.NC_PERMISSION_READ)
+                  print('READ_ONLY_CEILING_RESTORED')
+                  raise
+          PY
+          REMOTE
