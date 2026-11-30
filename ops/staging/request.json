@@ -1,6 +1,6 @@
 {
   "operation": "deploy",
   "revision": "be5a2242c3a59c8107fd21a76d30f40414255e14",
-  "expected_current_sha": "127d33844ee9a6f56082bc9cdb55f61dac4ea5af",
+  "expected_current_sha": "6337c23256f70480595e33fd4b3bc4d896243374",
   "ci_run": 46409398788
 }
