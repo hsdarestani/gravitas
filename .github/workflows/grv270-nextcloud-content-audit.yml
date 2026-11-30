@@ -1,0 +1,104 @@
+name: Audit GRV-000270 existing native ACLs
+on:
+  push:
+    branches: [ops/grv270-nextcloud-diagnostics-20261130]
+    paths: ['.github/workflows/grv270-nextcloud-content-audit.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      HOST: ${{ secrets.DEPLOY_HOST }}
+      LOGIN: ${{ secrets.DEPLOY_USER }}
+      PORT: ${{ secrets.DEPLOY_PORT }}
+    steps:
+      - name: Audit metadata and ACL patterns without reading file contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$HOST"
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/grv270
+          chmod 600 ~/.ssh/grv270
+          ssh-keyscan -p "${PORT:-22}" -H "$HOST" >> ~/.ssh/known_hosts
+          OPTS=(-i ~/.ssh/grv270 -p "${PORT:-22}" -o BatchMode=yes -o ConnectTimeout=10)
+          TARGET="${LOGIN:-deploy}"
+          if ! ssh "${OPTS[@]}" "$TARGET@$HOST" true 2>/dev/null; then
+            ssh "${OPTS[@]}" "root@$HOST" true
+            TARGET=root
+          fi
+          ssh "${OPTS[@]}" "$TARGET@$HOST" bash -s <<'REMOTE'
+          set -euo pipefail
+          BACKEND=/opt/gravitas-backend
+          sudo -u gravitas env PYTHONPATH="$BACKEND" DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+            bash -c 'set -a; . /etc/gravitas/backend.env; set +a; exec "$1" -' bash "$BACKEND/.venv/bin/python" <<'PY'
+          import django
+          django.setup()
+          from core import cloud, nextcloud_bridge
+          from core.models import ResearchProject, Collection, KnowledgeResource
+          from core.canonical_acl import read_acl, desired_rules
+          from xml.etree import ElementTree as ET
+          from urllib.parse import unquote
+          from collections import Counter
+          p=ResearchProject.objects.get(pk=270,archived=False)
+          root=cloud.project_mountpoint(p)
+          group=cloud.project_group_id(p)
+          admin,_=cloud._admin_auth()
+          roles=nextcloud_bridge._project_root_roles(p)
+          expected={*roles,admin}
+          print('collection_count=',Collection.objects.filter(project=p).count())
+          print('resource_count=',KnowledgeResource.objects.filter(project=p).count())
+          print('stored_resource_count=',KnowledgeResource.objects.filter(project=p).exclude(storage_path='').count())
+          summary=Counter()
+          def audit(path):
+              r=cloud._request('PROPFIND',cloud._admin_dav_url(path),auth=cloud._admin_auth(),expected={207},headers={'Depth':'1','Content-Type':'application/xml'},data=b'<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>')
+              for item in ET.fromstring(r.content).findall('{DAV:}response'):
+                  name=unquote(item.findtext('{DAV:}href') or '').rstrip('/').rsplit('/',1)[-1]
+                  if name==path.rsplit('/',1)[-1]:
+                      continue
+                  child=path+'/'+name
+                  if summary['nodes']>=250:
+                      raise RuntimeError('audit_bound_exceeded')
+                  summary['nodes']+=1
+                  rules=read_acl(child)['rules']
+                  summary['direct_acl' if rules else 'inherited_acl']+=1
+                  if rules:
+                      summary['group_denied']+=int(any(x['type']=='group' and x['id']==group and x['mask']==31 and x['permissions']==0 for x in rules))
+                      summary['unexpected_principal']+=int(any(x['type']=='group' and x['id']!=group or x['type']=='user' and x['id'] not in expected for x in rules))
+                      summary['partial_mask']+=int(any(x['mask']!=31 for x in rules))
+                      summary['explicit_read_only_user']+=int(any(x['type']=='user' and x['id']!=admin and x['permissions'] & 14 !=14 for x in rules))
+                  if item.find('.//{DAV:}collection') is not None:
+                      summary['folders']+=1
+                      audit(child)
+                  else:
+                      summary['files']+=1
+          audit(root)
+          for c in Collection.objects.filter(project=p):
+              path=nextcloud_bridge.project_storage_path(p,c)
+              v=nextcloud_bridge._visibility(c)
+              summary['collection_policy_'+str(v)]+=1
+              try:
+                  current=read_acl(path)['rules']
+                  wanted=desired_rules(group,nextcloud_bridge._acl_user_roles(c,p,v),v)
+                  summary['collection_acl_match' if current==wanted else 'collection_acl_drift']+=1
+              except cloud.CloudError:
+                  summary['collection_missing_or_unreadable']+=1
+          for obj in KnowledgeResource.objects.filter(project=p).exclude(storage_path=''):
+              v=nextcloud_bridge._visibility(obj)
+              summary['resource_policy_'+str(v)]+=1
+              path=str(obj.storage_path).strip('/')
+              if not path.startswith(root+'/'):
+                  summary['resource_outside_native_root']+=1
+                  continue
+              try:
+                  current=read_acl(path)['rules']
+                  wanted=desired_rules(group,nextcloud_bridge._acl_user_roles(obj,p,v),v)
+                  summary['resource_acl_match' if current==wanted else 'resource_acl_drift']+=1
+              except cloud.CloudError:
+                  summary['resource_missing_or_unreadable']+=1
+          print('ACL_AUDIT_SUMMARY',dict(summary))
+          PY
+          REMOTE
