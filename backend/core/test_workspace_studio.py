@@ -292,6 +292,40 @@ class WorkspaceStudioTests(TestCase):
         self.client.force_login(self.member)
         self.assertIn(notices.get().pk, [row['id'] for row in self.state()['notifications']])
 
+    def test_portable_workflow_roundtrip_and_invalid_dependency(self):
+        first = self.task('Prepare', project=self.project, studio_duration_days=2)
+        second = self.task('Review', project=self.project, studio_duration_days=3)
+        third = self.task('Publish', project=self.project, studio_duration_days=1)
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        OperatingTaskPredecessor.objects.create(task=third, predecessor=first)
+        exported = self.post('templates/', {'action':'export_markdown', 'project_id':self.project.pk,
+                                           'name':'Portable QA', 'description':'Workflow'})
+        self.assertEqual(exported.status_code, 200, exported.content)
+        document = exported.json()['document']
+        workflow = document['workflow']
+        ids = {row['title']: row['id'] for row in workflow['tasks']}
+        workflow['groups'] = [{'id':'parallel-qa','title':'Parallel work','members':[ids['Review'],ids['Publish']]}]
+        from copy import deepcopy
+        invalid = deepcopy(document)
+        invalid['workflow']['edges'].append([ids['Review'], ids['Prepare']])
+        response = self.post('templates/', {'action':'import_markdown','document':invalid})
+        self.assertEqual(response.status_code, 400, response.content)
+        imported = self.post('templates/', {'action':'import_markdown','document':document})
+        self.assertEqual(imported.status_code, 201, imported.content)
+        self.assertEqual(self.post('templates/', {'action':'import_markdown','document':document}).status_code, 409)
+        result = self.post('projects/', {'action':'create','title':'Imported workflow project',
+            'owner_id':self.admin.pk,'start_date':'2026-11-30','template':imported.json()['id'],'duration':2})
+        self.assertEqual(result.status_code, 201, result.content)
+        rows = {row.title:row for row in OperatingTask.objects.filter(project_id=result.json()['id'])}
+        self.assertEqual(set(rows), {'Prepare','Review','Publish'})
+        self.assertEqual(rows['Review'].studio_duration_days, 3)
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task=rows['Review'], predecessor=rows['Prepare']).exists())
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task=rows['Publish'], predecessor=rows['Prepare']).exists())
+        self.assertEqual(set(rows['Review'].project.studio_layout.canvas['groups'][0]['members']),
+                         {str(rows['Review'].pk), str(rows['Publish'].pk)})
+        self.client.force_login(self.external)
+        self.assertEqual(self.post('templates/', {'action':'import_markdown','document':document}).status_code, 403)
+
     def test_template_revision_preserves_private_history_and_pinned_instantiation(self):
         source = self.task('Original step', project=self.project)
         draft = {'project_id':self.project.pk, 'name':'QA checklist', 'description':'First draft'}
