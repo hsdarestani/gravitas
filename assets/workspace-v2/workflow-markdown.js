@@ -7,12 +7,13 @@ export function workflowMarkdown(document) {
 export function parseWorkflowMarkdown(source) {
   if (typeof source !== 'string' || new TextEncoder().encode(source).length > maxBytes)
     throw new Error('Workflow file is too large.');
-  const match=source.replace(/^\uFEFF/,'').match(/^s*(?:# GraviQuest workflow[^\n]*\r?\n)?[\s\S]*?^```json[ \t]*\r?\n([\s\S]*?)^\s*```[ \t]*\r?$(?![\s\S]*^\s*```)/m);
-  // Require exactly one fenced block; never execute or interpret Markdown as HTML.
-  const fences=source.match(/^\s*```[^\n]*$/gm)||[];
-  if (!match || fences.length!==2) throw new Error('Expected one fenced JSON workflow block.');
+  const lines=source.replace(/^\uFEFF/,'').split(/\r?\n/);
+  const fences=lines.map((line,index)=>/^ {0,3}\x60{3}/.test(line)?index:-1).filter(index=>index>=0);
+  if (fences.length!==2 || lines[fences[0]].trim()!=='```json' || lines[fences[1]].trim()!=='```')
+    throw new Error('Expected one fenced JSON workflow block.');
   let document;
-  try { document=JSON.parse(match[1]); } catch { throw new Error('Invalid workflow JSON.'); }
+  try { document=JSON.parse(lines.slice(fences[0]+1,fences[1]).join('\n')); }
+  catch { throw new Error('Invalid workflow JSON.'); }
   if (!document || document.schema!==schema || !document.workflow || typeof document.name!=='string')
     throw new Error('Unsupported workflow format.');
   return document;
