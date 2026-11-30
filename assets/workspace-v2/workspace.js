@@ -22,6 +22,7 @@ import { canReadTask, canReadEvent } from './task-access.js';
 import { weightedMosaic } from './showroom-layout.js';
 
 import { tidyWorkflow } from './workflow-layout.js';
+import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
 import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData } from './studio-data.js';
@@ -793,7 +794,7 @@ async function previewTemplateVersion(number) {
 
 function templatesPage() {
   return hero('Team workspace','Templates','') +
-    `<div class="template-grid">${templates().map(template=>{
+    `<div class="form-actions">${button('workflow-md-import','Import workflow Markdown','file','primary')}</div><div class="template-grid">${templates().map(template=>{
       const stages=workflowStages(template,template.tasks.map(item=>({...item,status:item.idea?'idea':'backlog'})));
       const stageCount=stages.filter(stage=>stage.rank!==null).length;
       return `<section class="panel template-card">
@@ -877,6 +878,44 @@ function applyPreset(form) {
   announce('Preset checklist and done criteria added.');
 }
 
+function markdownWorkflowDialog(source='', name='Workflow Markdown') {
+  formDialog(name,'workflow-md-form',
+    '<p class="dim">Edit or import the versioned JSON block. Import saves a new personal template; it never replaces a live project. Owners, dates, status, history and external project links are not portable.</p>'+
+    '<label class="field">Markdown file <input name="file" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>'+
+    '<label class="field">Workflow definition <textarea name="source" rows="18" spellcheck="false" style="font-family:monospace;min-height:260px">'+esc(source)+'</textarea></label>'+
+    '<div class="form-actions">'+button('workflow-md-download','Export .md','download','ghost')+'</div>',
+    'Import as template');
+  const form=dialog.querySelector('#workflow-md-form');
+  form.elements.file.addEventListener('change',async()=>{
+    const file=form.elements.file.files[0];
+    if (!file) return;
+    if (file.size>maxBytes) return formError(form,'Workflow file is too large.');
+    try {const value=await file.text();parseWorkflowMarkdown(value);if(form.isConnected)form.elements.source.value=value;}
+    catch(error){if(form.isConnected)formError(form,error.message);}
+    finally{if(form.isConnected)form.elements.file.value='';}
+  });
+}
+async function openWorkflowMarkdown(id) {
+  const flow=project(id);
+  if (!flow || !canEdit(flow.id)) return;
+  try {
+    const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id),
+      name:flow.title.slice(0,120),description:(flow.description||'').slice(0,1600)});
+    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document),'Workflow text / Export');
+  } catch(error){announce(error.message,'danger');}
+}
+function importWorkflowMarkdown(form,fields) {
+  let document;
+  try {document=parseWorkflowMarkdown(fields.get('source'));}
+  catch(error){return formError(form,error.message);}
+  return runWrite(()=>workspaceApi.template({action:'import_markdown',document}),({id})=>previewTemplate(id),form);
+}
+function exportWorkflowMarkdown() {
+  const form=dialog.querySelector('#workflow-md-form');
+  if (!form) return;
+  try {downloadWorkflow(workflowMarkdown(parseWorkflowMarkdown(form.elements.source.value)));}
+  catch(error){formError(form,error.message);}
+}
 function saveTemplateDialog() {
   const flow=currentProject();
   if (!flow || !(isAdmin()||flow.owner===ui.actor) || !projectTasks(flow.id).some(item=>item.visibility!=='private')) return;
@@ -1486,6 +1525,7 @@ function canvas(flow,items) {
         ${hasSchedule&&ui.timeView==='schedule'&&!ui.editor?button('jump-today','Today','','ghost today-button'):''}
         ${graphical||ui.editor?`${iconButton('zoom-out','Zoom out','minus','','toolbar-btn')}<span class="zoom-text mono">100%</span>${iconButton('zoom-in','Zoom in','plus','','toolbar-btn')}${iconButton('fit','Fit workflow to canvas','fit','','toolbar-btn')}`:''}
         ${(edit||ui.editor)&&(graphical||flow.canvasVersions?.length)?iconButton('canvas-versions','Canvas versions','clock','','toolbar-btn'):''}
+        ${canEdit(flow.id)&&flow.id!=='unassigned'?button('workflow-md-text','Workflow text / Export','file','ghost',flow.id):''}
       </div>
     </div>
     ${ui.editor?builderToolbar():live.length?`<div class="mission-strip">
@@ -4237,6 +4277,9 @@ const handlers = {
       announce(error.message,'error');
     }
   },
+  'workflow-md-import':()=>markdownWorkflowDialog(),
+  'workflow-md-text':openWorkflowMarkdown,
+  'workflow-md-download':exportWorkflowMarkdown,
   'preview-report':previewWorkspaceReport,
   'report-reference':openReportReference,
   'export-report':exportWorkspaceReport,
@@ -5908,6 +5951,7 @@ const studioForms = new Map(Object.entries({
   'meeting-quick-check': addMeetingCheck,
   'profile-form': saveProfile,
   'person-form': savePerson,
+  'workflow-md-form': importWorkflowMarkdown,
   'template-form': (form,fields,_item,flow)=>saveTemplate(form,fields,flow),
   'task-attachment-form': (form,fields,item)=>runWrite(()=>workspaceApi.upload(item.id,fields.get('file')),null,form),
   'workflow-install-form': (form,fields,item)=>runWrite(()=>workspaceApi.workflow(item.id,{

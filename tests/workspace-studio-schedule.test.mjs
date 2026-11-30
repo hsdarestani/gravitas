@@ -42,3 +42,18 @@ test('an outer review loop reserves the nested loop again for each pass', () => 
   assert.equal(schedule.reviewDays,8);
   assert.equal(schedule.finish,'2026-12-12');
 });
+
+import { workflowMarkdown, parseWorkflowMarkdown } from '../assets/workspace-v2/workflow-markdown.js';
+
+test('portable Markdown preserves Unicode and the complete JSON structure', () => {
+  const document={schema:'graviquest.workflow/v1',name:'Workflow فارسی',description:'QA',
+    workflow:{tasks:[{id:'a',title:'Review',description:'A -> B\nB || C'}],edges:[['a','b']],
+      groups:[],frames:[],loops:[],layoutArrows:[]}};
+  const source=workflowMarkdown(document);
+  assert.deepEqual(parseWorkflowMarkdown(source),document);
+  assert.deepEqual(parseWorkflowMarkdown('\uFEFF'+source.replace(/\n/g,'\r\n')),document);
+  assert.throws(()=>parseWorkflowMarkdown(source+source),/one fenced/);
+  assert.throws(()=>parseWorkflowMarkdown('not Markdown'),/one fenced/);
+  assert.throws(()=>parseWorkflowMarkdown(source.replace('v1','v2')),/Unsupported/);
+  assert.throws(()=>parseWorkflowMarkdown('x'.repeat(512001)),/too large/);
+});
