@@ -767,7 +767,7 @@ def studio_template(request, workspace):
     data = _body(request) or {}
     user = request.user
     from django.core.exceptions import ValidationError
-    from .workflow_portable import SCHEMA, MAX_BYTES, validate_portable_workflow
+    from .workflow_portable import SCHEMA, MAX_BYTES, validate_portable_workflow, portable_ids
 
     action = data.get('action')
     if action == 'import_markdown':
@@ -777,7 +777,7 @@ def studio_template(request, workspace):
                 or not _text(document['name'], 120, True) or not _text(document['description'], 1600)):
             return error('invalid_workflow_document', 400)
         try:
-            snapshot = validate_portable_workflow(document['workflow'])
+            snapshot = portable_ids(validate_portable_workflow(document['workflow']))
         except ValidationError:
             return error('invalid_workflow_document', 400)
         template, created = WorkspaceStudioTemplate.objects.get_or_create(
@@ -790,6 +790,8 @@ def studio_template(request, workspace):
     if action not in (None, 'export_markdown'):
         return error('invalid_workflow_document', 400)
     template_id = data.get('template_id')
+    if action == 'export_markdown' and (template_id is not None or not _text(data.get('name'), 120, True)):
+        return error('invalid_workflow_document', 400)
     if (template_id is None and not _text(data.get('name'), 120, True)) or not _text(data.get('description', ''), 1600):
         return error('invalid_workflow_template', 400)
     template = None
@@ -853,6 +855,7 @@ def studio_template(request, workspace):
             validate_portable_workflow(snapshot)
         except ValidationError:
             return error('invalid_workflow_document', 400)
+        document['workflow'] = portable_ids(snapshot)
         if len(json.dumps(document, ensure_ascii=False).encode('utf-8')) > MAX_BYTES:
             return error('invalid_workflow_document', 400)
         return JsonResponse({'ok': True, 'document': document})
