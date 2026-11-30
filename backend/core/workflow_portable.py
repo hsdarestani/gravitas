@@ -13,7 +13,7 @@ def validate_portable_workflow(snapshot):
             raise ValidationError('invalid_workflow_document')
 
     def string(value, limit, required=False):
-        return isinstance(value, str) and len(value) <= limit and (not required or bool(value.strip()))
+        return isinstance(value, str) and '\x00' not in value and len(value) <= limit and (not required or bool(value.strip()))
 
     def integer(value, low, high):
         return type(value) is int and low <= value <= high
@@ -79,4 +79,22 @@ def validate_portable_workflow(snapshot):
         require(loop['count'] == 0 and pair not in loops and
                 (loop['from'] == loop['to'] or reaches(loop['to'], loop['from'])))
         loops.add(pair)
+    return snapshot
+
+def portable_ids(snapshot):
+    """Use local aliases; canonical task identifiers must not escape the project."""
+    from copy import deepcopy
+    snapshot = deepcopy(snapshot)
+    aliases = {task['id']: f'node-{i}' for i, task in enumerate(snapshot['tasks'], 1)}
+    for task in snapshot['tasks']:
+        task['id'] = aliases[task['id']]
+    snapshot['edges'] = [[aliases[a], aliases[b]] for a, b in snapshot['edges']]
+    for group in snapshot['groups']:
+        group['members'] = [aliases[key] for key in group['members']]
+    for arrow in snapshot['layoutArrows']:
+        for key in ('from', 'to'):
+            arrow[key] = aliases.get(arrow[key], arrow[key])
+    for loop in snapshot['loops']:
+        for key in ('from', 'to'):
+            loop[key] = aliases[loop[key]]
     return snapshot
