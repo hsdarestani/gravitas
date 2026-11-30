@@ -766,6 +766,29 @@ def studio_template(request, workspace):
 
     data = _body(request) or {}
     user = request.user
+    from django.core.exceptions import ValidationError
+    from .workflow_portable import SCHEMA, MAX_BYTES, validate_portable_workflow
+
+    action = data.get('action')
+    if action == 'import_markdown':
+        document = data.get('document')
+        if (not isinstance(document, dict) or set(document) != {'schema', 'name', 'description', 'workflow'}
+                or document['schema'] != SCHEMA or len(request.body) > MAX_BYTES
+                or not _text(document['name'], 120, True) or not _text(document['description'], 1600)):
+            return error('invalid_workflow_document', 400)
+        try:
+            snapshot = validate_portable_workflow(document['workflow'])
+        except ValidationError:
+            return error('invalid_workflow_document', 400)
+        template, created = WorkspaceStudioTemplate.objects.get_or_create(
+            workspace=workspace, author=user, name=document['name'].strip(),
+            defaults={'description': document['description'], 'snapshot': snapshot},
+        )
+        if not created:
+            return error('template_name_exists', 409)
+        return JsonResponse({'ok': True, 'id': f'saved-{template.pk}-r1'}, status=201)
+    if action not in (None, 'export_markdown'):
+        return error('invalid_workflow_document', 400)
     template_id = data.get('template_id')
     if (template_id is None and not _text(data.get('name'), 120, True)) or not _text(data.get('description', ''), 1600):
         return error('invalid_workflow_template', 400)
@@ -791,6 +814,8 @@ def studio_template(request, workspace):
     with access_batch(user, candidates):
         rows = [task for task in candidates if can_view(user, task)
                 and getattr(policy_for(task), 'visibility', None) not in ('private', 'specific')]
+    if action == 'export_markdown' and len(rows) != len(candidates):
+        return error('workflow_export_restricted_tasks', 409)
     if not 1 <= len(rows) <= 120:
         return error('invalid_workflow_template_size', 400)
     ids = {str(task.pk) for task in rows}
@@ -814,6 +839,23 @@ def studio_template(request, workspace):
         'layoutArrows': [arrow for arrow in canvas.get('arrows', []) if {arrow['from'], arrow['to']} <= shapes],
         'loops': [{**loop,'count':0} for loop in canvas.get('loops',[]) if {loop['from'],loop['to']} <= ids],
     }
+    if action == 'export_markdown':
+        # Do not silently omit linked projects or cross-project prerequisites.
+        if canvas.get('nodes') or canvas.get('handoffs') or any(
+            str(source) not in ids for sources in predecessors.values() for source in sources
+        ):
+            return error('workflow_export_external_links', 409)
+        for item, task in zip(snapshot['tasks'], rows):
+            item['importance'] = {'p0': 9, 'p1': 7, 'p2': 5, 'p3': 2}.get(task.priority, 5)
+        document = {'schema': SCHEMA, 'name': data['name'].strip(),
+                    'description': data.get('description', '').strip(), 'workflow': snapshot}
+        try:
+            validate_portable_workflow(snapshot)
+        except ValidationError:
+            return error('invalid_workflow_document', 400)
+        if len(json.dumps(document, ensure_ascii=False).encode('utf-8')) > MAX_BYTES:
+            return error('invalid_workflow_document', 400)
+        return JsonResponse({'ok': True, 'document': document})
     description = data.get('description', '').strip()
     if template:
         if template.snapshot != snapshot or template.description != description:
