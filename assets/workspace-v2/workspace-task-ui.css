@@ -216,3 +216,53 @@
   .workflow-schedule-cell:nth-child(2),.workflow-schedule-cell:nth-child(3){grid-column:1/-1}
   .workflow-schedule-edit{grid-column:2;grid-row:1}
 }
+
+
+/* Mobile containment and responsive actions. Keep wide data surfaces scrollable
+   locally; do not hide document overflow (which would mask clipped controls). */
+@media (max-width: 1000px) {
+  .admin-hero { flex-wrap: wrap; align-items: flex-start; }
+  .admin-hero > div:first-child { flex: 1 1 220px; min-width: 0; max-width: 100%; }
+  .admin-hero-meta { overflow-wrap: anywhere; }
+  .admin-hero-tools { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 8px; max-width: 100%; min-width: 0; }
+}
+@media (max-width: 720px) {
+  .app, .main, .topbar { min-width: 0; max-width: 100%; }
+  .main > *, .hero > *, .project-hero > *, .workspace-hero > * { min-width: 0; max-width: 100%; }
+  .hero-actions, .panel-head, .panel-head .tools, .admin-filter-bar, .admin-filter-bar > div {
+    min-width: 0; max-width: 100%; flex-wrap: wrap;
+  }
+  .hero-actions .btn, .admin-hero-tools .btn, .form-actions .btn, .panel-head .btn {
+    min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; min-height: 44px;
+  }
+  .admin-hero { flex-direction: column; align-items: stretch; gap: 12px; }
+  .admin-hero > div:first-child { flex: 0 1 auto; }
+  .admin-hero-tools { width: 100%; }
+  .admin-hero-tools .btn { flex: 1 1 135px; }
+  .views { min-width: 0; max-width: 100%; }
+  .admin-tabs { flex-wrap: wrap; overflow: visible; gap: 4px 12px; }
+  .admin-tabs .tab { flex: 0 0 auto; min-height: 44px; }
+  .project-views, .task-tabs { min-width: 0; max-width: 100%; overflow-x: auto; }
+  .project-views .tab, .task-tabs .tab { flex: 0 0 auto; }
+  .workspace-split, .admin-dashboard, .admin-overview-grid { grid-template-columns: minmax(0,1fr); }
+  .workspace-cards { grid-template-columns: repeat(auto-fit,minmax(min(100%,213px),1fr)); }
+  .workspace-cards > *, .admin-list > *, .admin-dashboard > *, .admin-overview-grid > * { min-width: 0; }
+  .board, .canvas, .task-table-scroll { min-width: 0; max-width: 100%; }
+  .person-line { gap: 8px; padding-inline: 10px; }
+  .person-line > div { min-width: 0; overflow-wrap: anywhere; }
+  .person-line .icon-btn { flex: none; }
+  .form-actions { flex-wrap: wrap; min-width: 0; }
+  .form-actions .btn { flex: 0 1 auto; }
+  .dialog-body, .dialog-body form, .field { min-width: 0; max-width: 100%; }
+  .field input:not([type=checkbox]):not([type=radio]), .field select, .field textarea { min-width: 0; max-width: 100%; }
+  #dialog, #task-dialog { max-width: calc(100% - 24px); max-height: calc(100dvh - 24px); }
+  .dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
+  .dialog-head .icon-btn { flex: none; }
+}
+@media (max-width: 480px) {
+  .form-actions .btn { flex: 1 1 135px; }
+  .admin-tabs { gap: 2px 9px; }
+  .panel-head { align-items: flex-start; }
+  .person-line { flex-wrap: wrap; }
+  .person-line > div { flex: 1 1 135px; }
+}
