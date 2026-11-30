@@ -75,10 +75,10 @@ jobs:
               require(ceiling == cloud.NC_PERMISSION_READ, 'unexpected_existing_ceiling')
               expected_acl = desired_rules(group, roles, 'project')
               require(read_acl(root)['rules'] == expected_acl, 'unexpected_root_acl')
-              require(not Collection.objects.filter(project=p).exists() and not KnowledgeResource.objects.filter(project=p).exclude(storage_path='').exists(), 'existing_managed_content_requires_review')
+              require(all(nextcloud_bridge._visibility(c) == 'inherit' for c in Collection.objects.filter(project=p)) and not KnowledgeResource.objects.filter(project=p).exists(), 'existing_restricted_or_resource_content_requires_review')
               response = cloud._request('PROPFIND', cloud._admin_dav_url(root), auth=cloud._admin_auth(), expected={207}, headers={'Depth':'1'})
               require(len(ET.fromstring(response.content).findall('{DAV:}response')) == 1, 'nonempty_native_folder_requires_review')
-              print('Verified empty legacy folder, exact root ACL, two eligible writers, no unexpected group members.')
+              print('Verified empty native folder, only inherited collection records, exact root ACL and two eligible writers.')
               try:
                   cloud._attach_permission_ceiling(folder['id'], group, 15)
                   require(cloud.group_users(group) == expected_members and read_acl(root)['rules'] == expected_acl, 'permission_snapshot_changed')
@@ -102,6 +102,10 @@ jobs:
                               require(current.content == payload and current.headers.get('ETag'), 'probe_cleanup_guard_failed')
                               cloud._request('DELETE',url,auth=auth,expected={204},headers={'If-Match':current.headers['ETag']})
                               cloud._request('GET',url,auth=auth,expected={404})
+                  for collection in Collection.objects.filter(project=p).order_by('id'):
+                      nextcloud_bridge._ensure_collection_folder(p, collection, identities[0][1])
+                      for user, identity in identities:
+                          cloud._request('PROPFIND',cloud._dav_url(identity,nextcloud_bridge.project_storage_path(p,collection)),auth=cloud._auth(identity),expected={207},headers={'Depth':'0'})
                   require(cloud.group_users(group) == expected_members and read_acl(root)['rules'] == expected_acl, 'permission_snapshot_changed_after_probe')
                   print('PROJECT_270_UPLOAD_REPAIR_VERIFIED')
               except BaseException:
