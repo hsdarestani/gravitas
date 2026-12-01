@@ -261,9 +261,18 @@
 .trail__stairs > li { display: flex; flex-direction: column; gap: var(--g-space-2xs); padding: var(--g-space-sm); border: 1px solid var(--g-hairline); border-radius: var(--g-radius); background: var(--g-surface-sunken); }
 .trail__stairs > li:nth-child(1) { min-height: 60%; }
 .trail__stairs > li:nth-child(2) { min-height: 78%; }
-.trail__stairs > li:nth-child(3) { min-height: 96%; border-color: var(--g-accent); }
+.trail__stairs > li:nth-child(3) { min-height: 96%; }
 .trail__stairs { height: 100%; }
-.trail__lvl { margin: 0; display: grid; }
+.trail__lvl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--g-space-xs); }
+.trail__lvl > span:not(.trail__gauge) { grid-column: 1; }
+/* The level, as a gauge: one, two or three filled bars, rising like the
+   stairs. It sits top right, beside the level's name; it is not a control. */
+.trail__gauge { grid-column: 2; grid-row: 1 / span 2; align-self: start; display: inline-flex; align-items: flex-end; gap: 2px; height: .8rem; margin-top: .3rem; }
+.trail__gauge i { display: block; width: 3px; border-radius: 1px; background: var(--g-hairline); }
+.trail__gauge i:nth-child(1) { height: 40%; }
+.trail__gauge i:nth-child(2) { height: 70%; }
+.trail__gauge i:nth-child(3) { height: 100%; }
+.trail__gauge i.is-on { background: var(--g-text-subtle); }
 .trail__lvl b { font-size: var(--g-fs-body); }
 .trail__lvl span { font-family: var(--g-font-mono); font-size: var(--g-fs-caption); color: var(--g-text-subtle); }
 .trail__stairs ul { list-style: none; margin: auto 0 0; padding: 0; display: grid; gap: .35rem; }
@@ -276,8 +285,6 @@
 .trail__time time { font-family: var(--g-font-mono); font-size: var(--g-fs-small); color: var(--g-text); }
 .trail__time li::before { content: ""; order: 1; width: .55rem; height: .55rem; border-radius: 50%; background: var(--g-text-subtle); margin: .25rem 0; }
 .trail__time span { order: 2; font-size: var(--g-fs-caption); color: var(--g-text-muted); line-height: var(--g-lh-snug); }
-.trail__time li.is-key::before { background: var(--g-accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--g-accent) 25%, transparent); }
-.trail__time li.is-key time { color: var(--g-accent); }
 
 /* Viewpoints — the two readings. Not site.css's .view: that one carries a
    coloured bar down its left edge, which the brand no longer uses. A reading
@@ -300,6 +307,7 @@
 .trail__next li > a:hover { border-color: var(--g-border-strong); background: var(--g-surface-hover); }
 .trail__next small { font-size: var(--g-fs-eyebrow); text-transform: uppercase; letter-spacing: var(--g-track-eyebrow); color: var(--g-text-subtle); }
 .trail__next b { font-weight: var(--g-w-semibold); }
+.trail__next-say { font-size: var(--g-fs-caption); color: var(--g-text-muted); line-height: var(--g-lh-snug); }
 /* A card whose Topic is not open yet carries the PLANNED pill, centred on the
    card's right edge, and keeps its own background on hover (.is-soon:hover
    would otherwise inherit the list's transparent one). */
