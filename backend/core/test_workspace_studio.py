@@ -541,6 +541,44 @@ class WorkspaceStudioTests(TestCase):
     def patch_studio(self, suffix, payload):
         return self.client.patch(STUDIO + suffix, payload, content_type='application/json')
 
+    def test_project_kpi_lifecycle_as_non_owner_admin(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+
+        WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='admin')
+        ProjectMembership.objects.create(project=self.project, user=self.member, role=ProjectMembership.Role.EDITOR)
+        self.client.force_login(self.member)
+        legacy = {'id': 'existing', 'label': 'Coverage', 'target': '100%'}
+        studio = WorkspaceStudioProject.objects.create(project=self.project, kpis=[legacy])
+        kpi = {'id': 'video-design', 'label': 'video design manners', 'target': '80',
+               'result': '20', 'direction': '', 'measuredAt': '2026-12-01T11:00:00.000Z'}
+        route = f'projects/{self.project.pk}/'
+        row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+        self.assertTrue(row['can_edit'])
+
+        def verify(revision, kpis):
+            studio.refresh_from_db()
+            self.assertEqual((studio.revision, studio.kpis), (revision, kpis))
+            row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+            self.assertEqual((row['revision'], row['kpis']), (revision, kpis))
+
+        added = self.patch_studio(route, {'action': 'kpis', 'revision': 0, 'kpis': [legacy, kpi]})
+        self.assertEqual(added.status_code, 200, added.content)
+        verify(1, [legacy, kpi])
+
+        stale = self.patch_studio(route, {'action': 'kpis', 'revision': 0, 'kpis': [legacy]})
+        self.assertEqual(stale.status_code, 409, stale.content)
+        self.assertEqual(stale.json()['error'], 'project_changed_elsewhere')
+        verify(1, [legacy, kpi])
+
+        updated = {**kpi, 'result': '25'}
+        edited = self.patch_studio(route, {'action': 'kpis', 'revision': 1, 'kpis': [legacy, updated]})
+        self.assertEqual(edited.status_code, 200, edited.content)
+        verify(2, [legacy, updated])
+
+        deleted = self.patch_studio(route, {'action': 'kpis', 'revision': 2, 'kpis': [legacy]})
+        self.assertEqual(deleted.status_code, 200, deleted.content)
+        verify(3, [legacy])
+
     def test_project_lifecycle_requires_owner_report_and_preserves_project_identity(self):
         result = self.post('projects/', {
             'action':'create','title':'Studio lifecycle','owner_id':self.admin.pk,
