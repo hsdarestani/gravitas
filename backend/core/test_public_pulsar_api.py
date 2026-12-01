@@ -136,7 +136,7 @@ class PublicPulsarApiTests(TestCase):
         self.assertIn('Is AI reliable in research', payload['reply'])
         self.assertNotIn('Is the universe computable', payload['reply'])
         self.assertEqual(
-            payload['links'][0]['href'], '/topic-answer-that-looked-right',
+            payload['links'][0]['href'], '/topic-is-ai-reliable-in-research',
         )
         model.assert_not_called()
 

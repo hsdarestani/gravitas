@@ -335,7 +335,7 @@ class TopicEssayPublicationTests(TestCase):
             'topic_catalog': [{'title': 'Obsolete Topic', 'status': 'open', 'href': 'topic-obsolete.html'}],
         }, content_type='application/json')
         self.assertEqual(result.status_code, 200, result.content)
-        self.assertEqual(result.json()['links'][0]['href'], TOPIC_URL + '#essay')
+        self.assertEqual(result.json()['links'][0]['href'], '/topic-is-ai-reliable-in-research#essay')
         prompt = model.call_args.kwargs['user']
         self.assertIn('Published material from Nextcloud.', prompt)
         self.assertIn('Synchronized public page copy', prompt)

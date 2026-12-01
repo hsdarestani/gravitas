@@ -385,8 +385,37 @@ server {
     # internally redirect / to /index.html, whose canonical 301
     # otherwise loops forever back to /.
     location = / {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/index/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_index_fallback;
+    }
+    location @topic_link_index_fallback {
         default_type text/html;
         try_files /index.html =404;
+    }
+    location = /topics {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/topics/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_topics_fallback;
+    }
+    location @topic_link_topics_fallback {
+        default_type text/html;
+        try_files /topics.html =404;
+    }
+    location = /about {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/about/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_about_fallback;
+    }
+    location @topic_link_about_fallback {
+        default_type text/html;
+        try_files /about.html =404;
     }
     location = /index.html { return 301 /; }
     location = /dossiers.html { return 301 /topics; }
@@ -505,8 +534,37 @@ server {
     # internally redirect / to /index.html, whose canonical 301
     # otherwise loops forever back to /.
     location = / {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/index/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_index_fallback;
+    }
+    location @topic_link_index_fallback {
         default_type text/html;
         try_files /index.html =404;
+    }
+    location = /topics {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/topics/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_topics_fallback;
+    }
+    location @topic_link_topics_fallback {
+        default_type text/html;
+        try_files /topics.html =404;
+    }
+    location = /about {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/about/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_intercept_errors on;
+        error_page 502 503 504 = @topic_link_about_fallback;
+    }
+    location @topic_link_about_fallback {
+        default_type text/html;
+        try_files /about.html =404;
     }
     location = /index.html { return 301 /; }
     location = /dossiers.html { return 301 /topics; }

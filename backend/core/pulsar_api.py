@@ -10,6 +10,7 @@ from django.views.decorators.http import require_POST
 
 from . import topic_01
 from .models import ContentItem, PublicPageSnapshot
+from .topic_public_url import published_dedicated_topic, rewrite_topic_href, topic_public_path
 from .topic_essay_api import TOPIC_01_PAGE, public_essay_context, public_essay_label, published_essays
 from .pulsar import PulsarError, configured, run_text
 from .pulsar_runtime.errors import PulsarProviderError
@@ -103,10 +104,10 @@ def _synced_page_context(snapshot, message, anchor):
     )[:4200]
 
 
-def _essay_context(page, message, snapshot, anchor='', reading=None):
+def _essay_context(page, message, snapshot, anchor='', reading=None, topic_path=TOPIC_01_PAGE):
     if not (anchor.startswith('essay') or re.search(r'\b(essay|essays|reference|citation|citations)\b', message, re.I)):
         return ''
-    if page not in ('/', '/', TOPIC_01_PAGE):
+    if page not in ('/', TOPIC_01_PAGE, topic_path):
         if not re.search(r'topic\s+0?1\b|answer that looked right', message, re.I):
             return ''
         snapshot = PublicPageSnapshot.objects.filter(path=TOPIC_01_PAGE).values_list('content', flat=True).first() or {}
@@ -159,11 +160,24 @@ def public_pulsar_ask(request):
     # One query supplies a small public inventory; only selected excerpts are
     # transmitted. It contains no account, private research or draft records.
     pages = dict(PublicPageSnapshot.objects.values_list('path', 'content'))
+    dedicated = published_dedicated_topic()
+    topic_path = topic_public_path(dedicated) if dedicated else TOPIC_01_PAGE
+    def canonical_links(value):
+        if isinstance(value, list):
+            return [canonical_links(part) for part in value]
+        if isinstance(value, dict):
+            return {k: rewrite_topic_href(v, dedicated) if k in ('href', 'featured_href') else canonical_links(v)
+                    for k, v in value.items()}
+        return value
     live = topic_01.snapshot()
     if live:
         prior = pages.get(TOPIC_01_PAGE, {})
         pages[TOPIC_01_PAGE] = {**prior, 'sections': live['sections'],
             'observation': {**prior.get('observation', {}), 'heading': live['title']}}
+        pages[topic_path] = pages[TOPIC_01_PAGE]
+    pages = canonical_links(pages)
+    if key not in pages and rewrite_topic_href(key, dedicated) == topic_path:
+        key = topic_path
     if key == '/topic':
         slug = clean_text(data.get('topic_slug'), 140)
         dynamic = topic_01.snapshot(slug) if re.fullmatch(r'[a-z0-9-]+', slug) else None
@@ -174,7 +188,9 @@ def public_pulsar_ask(request):
     snapshot = pages.get(key, {})
     observation = snapshot.get('observation') or page_observation(data.get('page_context') if key else {})
     catalog = public_topic_catalog(pages.get('/topics', {}).get('topic_catalog', data.get('topic_catalog')))
-    history = recent_history(data.get('history'))
+    observation = canonical_links(observation)
+    catalog = canonical_links(catalog)
+    history = canonical_links(recent_history(data.get('history')))
     if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
         return JsonResponse({'ok': True,
             'reply': 'I do not have verified content for this page, so I cannot summarize it. You can ask about a specific concept or choose a published Topic.',
@@ -184,18 +200,18 @@ def public_pulsar_ask(request):
         db_topics = topic_rows_from_db(ContentItem.objects.filter(kind='topic', status='published')[:20])
     allowed = destinations(pages, catalog, key)
     anchor = clean_text(data.get('section'), 90)
-    suggested = data.get('suggested') if isinstance(data.get('suggested'), list) else []
+    suggested = canonical_links(data.get('suggested')) if isinstance(data.get('suggested'), list) else []
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
     if progression:
         reply, links = progression
-        return JsonResponse({'ok': True, 'reply': reply, 'links': links,
+        return JsonResponse({'ok': True, 'reply': reply, 'links': canonical_links(links),
             'provider': 'public_progression', 'version': 'public-guide-v2'})
-    answer = short_public_answer(message, page=page, observation=observation,
+    answer = short_public_answer(message, page=key, observation=observation,
                                  catalog=catalog, db_topics=db_topics, history=history)
     if answer is not None:
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
-            'links': [link for link in links if link['href'] in allowed],
+            'links': canonical_links([link for link in links if link['href'] in allowed]),
             'provider': 'public_navigation', 'version': 'public-guide-v2'})
 
     reading = data.get('reading') if isinstance(data.get('reading'), dict) else {}
@@ -205,16 +221,16 @@ def public_pulsar_ask(request):
     section_key = 'essay' if anchor.startswith('essay-') else 'video' if anchor.startswith('video-') else anchor
     query = message + ' ' + ' '.join(turn['content'] for turn in history[-2:])
     synced_context = _synced_page_context(snapshot, query, section_key)
-    essay_context = _essay_context(page, query, snapshot, anchor, reading)
+    essay_context = _essay_context(key, query, snapshot, anchor, reading, topic_path)
     # Follow-ups from home can progress into the featured Topic's actual
     # sections, rather than choosing a second generic site destination.
     related = ''
     featured_href = observation.get('featured_href', '')
     if key in ('/', '/topics') and featured_href in pages:
         related = _synced_page_context(pages[featured_href], query, '')[:1600]
-    elif key in ('/', '/topics') and TOPIC_01_PAGE in pages:
-        related = _synced_page_context(pages[TOPIC_01_PAGE], query, '')[:1600]
-    relevant_paths = {key, featured_href, TOPIC_01_PAGE if related else ''}
+    elif key in ('/', '/topics') and topic_path in pages:
+        related = _synced_page_context(pages[topic_path], query, '')[:1600]
+    relevant_paths = {key, featured_href, topic_path if related else ''}
     relevant = {href: label for href, label in allowed.items() if href.split('#')[0] in relevant_paths}
     offered = dict(list({**relevant, **{href: label for href, label in allowed.items() if '#' not in href}}.items())[:40])
     visible_context = '\n'.join(f'- {row["status"]}: {row["title"]}' for row in catalog)
@@ -261,9 +277,9 @@ def public_pulsar_ask(request):
                 r'\b(under construction|pre-launch|not (?:yet |publicly )?(?:available|operational|open)|planned|marked Soon)\b', reply, re.I,
             ):
                 reply = preview + ' ' + reply
-            if essay_context and not links and key == TOPIC_01_PAGE and key + '#essay' in offered:
+            if essay_context and not links and key in (TOPIC_01_PAGE, topic_path) and key + '#essay' in offered:
                 links = [{'label': 'Read the essays', 'href': key + '#essay'}]
-            return JsonResponse({'ok': True, 'reply': reply, 'links': links,
+            return JsonResponse({'ok': True, 'reply': reply, 'links': canonical_links(links),
                 'provider': result.provider, 'run_id': result.run_id, 'version': 'public-guide-v2',
                 'metrics': {'latency_ms': int((time.monotonic() - started) * 1000),
                             'input_tokens': getattr(result, 'input_tokens', 0),

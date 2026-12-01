@@ -54,3 +54,17 @@ class DedicatedTopicPublicUrlTests(TestCase):
         response = self.client.patch(self.url, json.dumps({'public_slug': 'not-authorized'}),
                                      content_type='application/json')
         self.assertEqual(response.status_code, 401)
+
+    def test_navigation_pages_and_forum_manifest_follow_changed_slug(self):
+        from .forum_content import published_manifest
+        self.client.force_login(self.admin)
+        response = self.client.patch(self.url, json.dumps({'public_slug': 'research-updated'}),
+                                     content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        for page in ('index', 'topics', 'about'):
+            response = self.client.get(f'/api/content/topic-link-page/{page}/')
+            self.assertContains(response, 'href="/topic-research-updated')
+            self.assertNotContains(response, 'href="/topic-answer-that-looked-right')
+        self.assertEqual(self.client.get('/api/content/topic-link-page/workspace/').status_code, 404)
+        item = next(row for row in published_manifest()['published_content'] if row['key'] == INTERNAL_SLUG)
+        self.assertTrue(item['url'].endswith('/topic-research-updated'))
