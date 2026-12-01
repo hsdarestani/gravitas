@@ -587,6 +587,19 @@ jobs:
                   try_files /workspace.html =404;
               }
 
+              # Dedicated topic public aliases are resolved against its stable CMS record.
+              location ~ ^/topic-([a-z0-9][a-z0-9-]*)$ {
+                  rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/\$1/ break;
+                  proxy_pass http://127.0.0.1:8000;
+                  proxy_set_header Host \$host;
+                  proxy_set_header X-Forwarded-Proto \$scheme;
+              }
+              location = /sitemap.xml {
+                  proxy_pass http://127.0.0.1:8000/api/content/public-sitemap/;
+                  proxy_set_header Host \$host;
+                  proxy_set_header X-Forwarded-Proto \$scheme;
+              }
+
               location / {
                   try_files \$uri \$uri.html \$uri/ /index.html;
               }
@@ -692,6 +705,19 @@ jobs:
               location ^~ /workspace/ {
                   rewrite ^/workspace/.+?/(assets/.*)$ /\$1 last;
                   try_files /workspace.html =404;
+              }
+
+              # Dedicated topic public aliases are resolved against its stable CMS record.
+              location ~ ^/topic-([a-z0-9][a-z0-9-]*)$ {
+                  rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/\$1/ break;
+                  proxy_pass http://127.0.0.1:8000;
+                  proxy_set_header Host \$host;
+                  proxy_set_header X-Forwarded-Proto \$scheme;
+              }
+              location = /sitemap.xml {
+                  proxy_pass http://127.0.0.1:8000/api/content/public-sitemap/;
+                  proxy_set_header Host \$host;
+                  proxy_set_header X-Forwarded-Proto \$scheme;
               }
 
               location / {

@@ -12,6 +12,7 @@ from django.shortcuts import get_object_or_404, render
 
 from .models import ContentItem, ContentTranslation, TopicPollVote
 from .topic_progress import mark_topic_progress
+from .topic_public_url import public_data, public_slug
 
 
 SUPPORTED_LOCALES = {'en', 'de', 'fa'}
@@ -57,7 +58,8 @@ def _content_json(item, locale='en', include_body=False):
         'updated_at': translation.updated_at.isoformat() if translation else item.updated_at.isoformat(),
     }
     if item.kind == ContentItem.Kind.TOPIC:
-        data['topic_data'] = item.topic_data if isinstance(item.topic_data, dict) else {}
+        data['topic_data'] = public_data(item)
+        data['public_slug'] = public_slug(item)
     if include_body:
         data['body'] = translation.body if translation else item.body
     return data

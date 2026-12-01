@@ -1296,6 +1296,7 @@
         return response.json();
       })
       .then(function (payload) {
+        if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
         if (shell) renderPage(payload.item);
         if (rail) renderRail(payload.item);
         return payload.item;
