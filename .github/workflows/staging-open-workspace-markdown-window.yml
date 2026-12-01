@@ -31,10 +31,10 @@ jobs:
           options=(-F /dev/null -i "$temp/key" -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$temp/known_hosts" -o BatchMode=yes -o ConnectTimeout=10)
           login=${SSH_USER:-deploy}
           if ! ssh "${options[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
-          run=46411133379
+          run=46645123951
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '
             .path == ".github/workflows/staging-managed.yml" and
-            .head_branch == "ops/staging-release-control" and .head_sha == "11e38707b8fa5c8043d8c7cc58caab94d984f10b"
+            .head_branch == "ops/staging-release-control" and .head_sha == "f7bfa63a48dc9fb1954fdba4613a4149efe93bf5"
           ' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=latest" | jq -e '
             any(.jobs[]; .name == "validate" and .conclusion == "success") and
@@ -49,7 +49,7 @@ jobs:
           service=gravitas-workspace-staging
           config=/etc/$service
           marker=$config/qa-release
-          expected=6337c23256f70480595e33fd4b3bc4d896243374
+          expected=be5a2242c3a59c8107fd21a76d30f40414255e14
           test "$(id -u)" = 0
           test "$(cat "$config/created-by")" = "$service"
           exec 9>/run/lock/gravitas-workspace-staging.lock
