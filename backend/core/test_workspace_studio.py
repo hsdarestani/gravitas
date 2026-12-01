@@ -541,14 +541,21 @@ class WorkspaceStudioTests(TestCase):
     def patch_studio(self, suffix, payload):
         return self.client.patch(STUDIO + suffix, payload, content_type='application/json')
 
-    def test_project_kpi_lifecycle_as_non_owner_admin(self):
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_project_kpi_lifecycle_as_non_owner_admin_with_pending_team_folder(self):
+        from django.utils import timezone
+
         from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import ProjectAuditEvent
 
         WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='admin')
         ProjectMembership.objects.create(project=self.project, user=self.member, role=ProjectMembership.Role.EDITOR)
         self.client.force_login(self.member)
         legacy = {'id': 'existing', 'label': 'Coverage', 'target': '100%'}
-        studio = WorkspaceStudioProject.objects.create(project=self.project, kpis=[legacy])
+        queued_at = timezone.now()
+        studio = WorkspaceStudioProject.objects.create(
+            project=self.project, kpis=[legacy], nextcloud_provision_at=queued_at,
+        )
         kpi = {'id': 'video-design', 'label': 'video design manners', 'target': '80',
                'result': '20', 'direction': '', 'measuredAt': '2026-12-01T11:00:00.000Z'}
         route = f'projects/{self.project.pk}/'
@@ -558,6 +565,10 @@ class WorkspaceStudioTests(TestCase):
         def verify(revision, kpis):
             studio.refresh_from_db()
             self.assertEqual((studio.revision, studio.kpis), (revision, kpis))
+            self.assertEqual(studio.nextcloud_provision_at, queued_at)
+            self.assertEqual(ProjectAuditEvent.objects.filter(
+                project=self.project, actor=self.member, action='studio_project_kpis',
+            ).count(), revision)
             row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
             self.assertEqual((row['revision'], row['kpis']), (revision, kpis))
 
