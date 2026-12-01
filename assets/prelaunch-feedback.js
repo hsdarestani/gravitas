@@ -20,7 +20,7 @@
      character that rendered in whatever font the system had.
    - Hidden questions are disabled as well as hidden, so they neither submit
      nor take focus. gather() also re-checks every gate on its own. */
-import { GROUPS, FIELDS } from './prelaunch-feedback-schema.js?v=20261122-brand1';
+import { GROUPS, FIELDS } from './prelaunch-feedback-schema.js?v=20261201-topic1';
 
 const form = document.getElementById('prelaunch-form');
 const host = document.getElementById('fb-question-groups');

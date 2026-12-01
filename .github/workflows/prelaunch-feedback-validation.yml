@@ -5,6 +5,7 @@ on:
     paths:
       - 'prelaunch-feedback.html'
       - 'assets/prelaunch-feedback.*'
+      - 'assets/prelaunch-feedback-schema.js'
       - 'assets/ws/ws-prelaunch-feedback.*'
       - 'assets/ws/ws-five-layer.js'
       - 'assets/ws/ws-admin.js'
