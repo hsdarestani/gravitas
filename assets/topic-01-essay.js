@@ -38,7 +38,7 @@
   'use strict';
   const API = '/api/topics/answer-that-looked-right/essays/';
   const SLUG = 'answer-that-looked-right';
-  const TOPIC_PAGE = 'topic-answer-that-looked-right';
+  let TOPIC_PAGE = 'topic-is-ai-reliable-in-research';
   const LEVELS = [
     ['curious', 'Curious', 'Plain language, the main idea'],
     ['undergrad', 'Undergrad', 'The full line of reasoning'],
@@ -1072,6 +1072,7 @@
   (window.GQTopic01 || Promise.resolve(null))
     .then(record => getJSON(API).then(data => ({ record, found: group(data.essays) })))
     .then(({ record, found }) => {
+      if (record?.public_slug) TOPIC_PAGE = 'topic-' + record.public_slug;
       fillRail(found);
       if (host) drawPage(found, record);
       const total = drawSources(record, found);

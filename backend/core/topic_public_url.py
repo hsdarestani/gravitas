@@ -45,10 +45,24 @@ def apply_public_slug(item, data, previous):
                            public_slug_aliases=sorted(aliases), page_url='/topic-' + new_slug)
 
 
-def _published_topic():
+def published_dedicated_topic():
     return ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC,
                                       slug=INTERNAL_SLUG,
                                       status=ContentItem.Status.PUBLISHED).first()
+
+
+def topic_public_path(item):
+    return '/topic-' + public_slug(item)
+
+
+def rewrite_topic_href(value, item):
+    """Rewrite exact topic routes, retaining queries and section anchors."""
+    if not isinstance(value, str) or item is None:
+        return value
+    aliases = set(item.topic_data.get('public_slug_aliases', [])) | {INTERNAL_SLUG, DEFAULT_PUBLIC_SLUG}
+    paths = '|'.join(re.escape('topic-' + alias) for alias in sorted(aliases))
+    pattern = r'^(https://graviquest\.com/|/)?(?:' + paths + r')(?:\.html)?(?=$|[?#])'
+    return re.sub(pattern, lambda match: ('https://graviquest.com' if match.group(1) == 'https://graviquest.com/' else '') + topic_public_path(item), value)
 
 
 def _site_file(name):
@@ -61,8 +75,25 @@ def _site_file(name):
 
 
 @require_safe
+def public_topic_link_page(request, page):
+    """Render only the three known public navigation pages, without a template interpreter."""
+    if page not in {'index', 'topics', 'about'}:
+        raise Http404
+    html = _site_file(page + '.html')
+    item = published_dedicated_topic()
+    if item is not None:
+        # Keep the source filenames and private identifiers unchanged; only
+        # replace actual HTML navigation attributes.
+        html = re.sub(r'(\b(?:href|data-public-featured-topic)=")([^"]+)(")',
+                      lambda match: match.group(1) + rewrite_topic_href(match.group(2), item) + match.group(3), html)
+    response = HttpResponse(html, content_type='text/html; charset=utf-8')
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@require_safe
 def dedicated_topic_page(request, slug):
-    item = _published_topic()
+    item = published_dedicated_topic()
     if item is None:
         raise Http404
     canonical = public_slug(item)
@@ -84,7 +115,7 @@ def dedicated_topic_page(request, slug):
 @require_safe
 def public_sitemap(request):
     xml = _site_file('sitemap.xml')
-    item = _published_topic()
+    item = published_dedicated_topic()
     if item:
         xml = xml.replace('https://graviquest.com/topic-' + INTERNAL_SLUG,
                           'https://graviquest.com/topic-' + public_slug(item))
