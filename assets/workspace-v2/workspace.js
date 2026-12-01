@@ -494,11 +494,13 @@ function kpiDialog(id) {
     ${entry?button('remove-kpi','Remove KPI','trash','ghost',entry.id):''}</div>`,'Save KPI');
 }
 function saveKpi(form,fields,flow) {
-  if (!canManagePlan(flow)) return;
-  const entry=flow.kpis.find(item=>item.id===fields.get('id'));
+  if (!canManagePlan(flow)) return formError(form,'KPIs can only be changed on a project you can edit that is still active.');
+  const id=fields.get('id');
+  const entry=flow.kpis.find(item=>item.id===id);
+  if (id && !entry) return formError(form,'This KPI is no longer available. Reopen Project KPIs.');
   const label=fields.get('label').trim(), target=fields.get('target').trim(), result=fields.get('result').trim();
   if (!label || !target) return formError(form,'Enter a metric and its target.');
-  if (flow.kpis.some(other=>other!==entry&&other.label.toLowerCase()===label.toLowerCase())) return formError(form,'This metric already exists.');
+  if (flow.kpis.some(other=>other!==entry&&String(other.label??'').toLowerCase()===label.toLowerCase())) return formError(form,'This metric already exists.');
   const direction=['min','max'].includes(fields.get('direction'))?fields.get('direction'):'';
   const measuredAt=result?(entry?.result===result&&entry.measuredAt||new Date().toISOString()):'';
   const updated={id:entry?.id||newId(),label,target,result,direction,measuredAt};
@@ -4462,13 +4464,14 @@ const handlers = {
   },
   'new-task':status=>editTaskDialog(null,status==='idea'?'idea':'backlog'),
   'edit-kpi':kpiDialog,
-  'remove-kpi':id=>{
+  'remove-kpi':(id,trigger)=>{
+    const form=trigger.form;
     const flow=currentProject();
-    if (!canManagePlan(flow)) return;
+    if (!canManagePlan(flow)) return formError(form,'KPIs can only be changed on a project you can edit that is still active.');
     const entry=flow.kpis.find(item=>item.id===id);
-    if (!entry) return;
+    if (!entry) return formError(form,'This KPI is no longer available. Reopen Project KPIs.');
     const kpis=flow.kpis.filter(item=>item!==entry);
-    runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close());
+    runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form);
   },
   'write-report':reportDialog,
   'complete-project':finishProject,
@@ -5637,7 +5640,24 @@ async function loadTaskDetails(item) {
 }
 
 async function runWrite(request, complete, form) {
-  if (writePending) return;
+  const formAlert=form?.querySelector('.form-error');
+  if (writePending) {
+    if (form?.hasAttribute('aria-busy')) return;
+    const message='Another change is saving. Wait a moment and try again.';
+    if (formAlert) formError(form,message);
+    else announce(message,'danger');
+    return;
+  }
+  const kpiForm=form?.getAttribute('id')==='kpi-form';
+  const submit=kpiForm ? form.querySelector('button[type="submit"]') : null;
+  const remove=kpiForm ? form.querySelector('[data-action="remove-kpi"]') : null;
+  const submitLabel=submit?.textContent;
+  if (submit) {
+    submit.disabled=true;
+    submit.textContent='Saving…';
+  }
+  if (remove) remove.disabled=true;
+  if (formAlert) formAlert.hidden=true;
   writePending = true;
   form?.setAttribute('aria-busy','true');
   let committed = false;
@@ -5653,10 +5673,16 @@ async function runWrite(request, complete, form) {
     announce('Saved.','success');
   } catch (error) {
     const message = committed ? 'Saved. Reload the workspace to see the updated records.' : error.message;
-    if (form?.querySelector('.form-error') && !committed) formError(form,message);
+    if (kpiForm && committed && dialog.contains(form)) dialog.close();
+    if (formAlert && !committed) formError(form,message || 'The change could not be saved. Try again.');
     else announce(message,'danger');
     if (!form && !committed) render();
   } finally {
+    if (submit) {
+      submit.disabled=false;
+      submit.textContent=submitLabel;
+    }
+    if (remove) remove.disabled=false;
     form?.removeAttribute('aria-busy');
     writePending = false;
   }

@@ -6,11 +6,13 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
+from .canonical_projects import suppress
 from .models import (
     ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
     WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
@@ -80,7 +82,9 @@ def studio_project(request, workspace, project_id=None):
         return _create_project(request, workspace, data)
     if request.method != 'PATCH' or project_id is None:
         return error('invalid_project_action', 400)
-    project = _projects_for_workspace(workspace).select_for_update(of=('self',)).filter(pk=project_id).first()
+    project = _projects_for_workspace(workspace).select_for_update(
+        of=('self',), no_key=action == 'kpis',
+    ).filter(pk=project_id).first()
     own_decision = action == 'resolve_decision' and project and can_view(user, project)
     if not own_decision and not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
@@ -175,8 +179,23 @@ def studio_project(request, workspace, project_id=None):
     else:
         return error('invalid_project_action', 400)
     studio.revision += 1
-    studio.save()
-    _audit(project, user, f'studio_project_{action}', project)
+    pending_kpi_audit = False
+    if action == 'kpis':
+        # A provisioning worker can clear its queue marker while this request
+        # waits for the Studio row. Do not write back a stale marker.
+        studio.save(update_fields=['kpis', 'revision'])
+        if settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS:
+            studio.refresh_from_db(fields=['nextcloud_provision_at'])
+            pending_kpi_audit = studio.nextcloud_provision_at is not None
+    else:
+        studio.save()
+    if pending_kpi_audit:
+        # Folder adoption exports existing audit rows after this transaction
+        # releases the Studio row.
+        with suppress():
+            _audit(project, user, 'studio_project_kpis', project)
+    else:
+        _audit(project, user, f'studio_project_{action}', project)
     return JsonResponse({'ok': True, 'id': project.pk, 'revision': studio.revision})
 
 
