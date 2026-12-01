@@ -2,7 +2,7 @@
    Question labels and scales come from the same definition as the public form. */
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import * as K from './ws-admin-kit.js?v=20261016-task1';
-import { GROUPS, FIELDS, FIELD_BY_KEY, LEGACY_LABELS } from '../prelaunch-feedback-schema.js?v=20261201-topic1';
+import { GROUPS, FIELDS, FIELD_BY_KEY, LEGACY_LABELS } from '../prelaunch-feedback-schema.js?v=20261201topic1';
 
 const el=K.el;
 const endpoint='/platform/admin/prelaunch-feedback/';
