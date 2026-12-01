@@ -5,6 +5,7 @@ from django.urls import path
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
+from core.topic_public_url import dedicated_topic_page, public_sitemap
 from core.core_links_api import task_cross_layer_links
 from core.email_verification import account_email_confirm, account_email_resend
 from core.kpi import kpi_summary
@@ -280,6 +281,8 @@ urlpatterns = [
     path('platform/work-reports/<uuid:report_id>/', report_decision_api),
     path('health/', health),
     path('content/', content_list),
+    path('content/topic-page/<slug:slug>/', dedicated_topic_page),
+    path('content/public-sitemap/', public_sitemap),
     path('content/<slug:slug>/', content_detail),
     path('content/<slug:slug>/poll/', topic_poll),
     path('content/<slug:slug>/progress/', topic_progress),

@@ -28,7 +28,7 @@ const { el } = K;
 const ADMIN = '/workspace/core/admin';
 /* Topic 01 has a page of its own with parts other Topics do not have: a cast,
    stills, a transcript, an exercise and its panels on the home page. Its page
-   looks the record up by this slug, so the slug is not editable there. */
+   uses this stable integration key; the public address is edited separately. */
 const TOPIC_01 = 'answer-that-looked-right';
 
 function mountTopic01EssayPicker(host) {
@@ -671,7 +671,7 @@ export async function renderAdminContent(host, { go }) {
       const shown = items.filter((entry) => !filter || entry.status === filter);
       listHost.replaceChildren(shown.length ? K.list(shown.map((entry, index) => K.row({
         title: entry.title,
-        meta: P.meta([entry.slug, entry.updated_at ? `Updated ${P.formatDate(entry.updated_at)}` : '']),
+        meta: P.meta([entry.public_slug || entry.slug, entry.updated_at ? `Updated ${P.formatDate(entry.updated_at)}` : '']),
         lead: K.avatar(entry.title, { mark: 'topic', series: (index % 4) + 1 }),
         badges: [K.stateBadge(entry.status || 'draft')],
         onClick: () => go(`${ADMIN}/content/${entry.id}`),
@@ -708,7 +708,7 @@ export async function renderAdminContentEditor(host, id, { go }) {
   const wrap = K.page(host, {
     title: current ? current.title : 'New Topic',
     meta: current
-      ? P.meta([K.label(current.status || 'draft'), current.slug, 'English content; German and Persian controls are hidden for now'])
+      ? P.meta([K.label(current.status || 'draft'), current.public_slug || current.slug, 'English content; German and Persian controls are hidden for now'])
       : 'English Topic content only for now. German and Persian translation controls are intentionally hidden.',
     actions: [
       K.link(go, 'All Topics', `${ADMIN}/content`),
@@ -722,13 +722,12 @@ export async function renderAdminContentEditor(host, id, { go }) {
 
   /* Topic ----------------------------------------------------------------- */
   const title = K.input(current?.title || '', 'text', 'Question / Topic title');
-  const slug = K.input(current?.slug || '', 'text', 'topic-slug');
+  const slug = K.input(current?.public_slug || current?.slug || '', 'text', 'topic-slug');
   const status = K.select([['draft', 'Draft'], ['published', 'Published']], current?.status || 'draft');
   const number = K.input(data.number || '', 'text', 'e.g. 04');
   const summary = K.textarea(current?.summary || '', 4, 'Short summary used on cards and the main landing page');
   const heroLead = K.textarea(data.hero_lead || current?.summary || '', 3, 'Lead paragraph on the Topic page');
   const tags = K.input(Array.isArray(data.tags) ? data.tags.join(', ') : '', 'text', 'Comma-separated tags');
-  if (isTopic01) slug.disabled = true;
   let touched = !!current;
   slug.addEventListener('input', () => { touched = true; });
   title.addEventListener('input', () => { if (!touched) slug.value = K.slugify(title.value); });
@@ -740,7 +739,7 @@ export async function renderAdminContentEditor(host, id, { go }) {
   );
   const publishing = K.card({ title: 'Publishing', note: 'Address, order and labels.', span: 4 });
   publishing.body.append(K.fields([
-    K.field('Status', status), K.field('Slug', slug), K.field('Topic number', number), K.field('Tags', tags, 'Comma-separated'),
+    K.field('Status', status), K.field('Slug', slug, isTopic01 ? 'Public address. Previous URLs redirect automatically.' : ''), K.field('Topic number', number), K.field('Tags', tags, 'Comma-separated'),
   ], 1));
 
   /* Repeated parts -------------------------------------------------------- */
@@ -988,11 +987,12 @@ export async function renderAdminContentEditor(host, id, { go }) {
       landing: data.landing || {},
       ...topic01Parts,
     };
-    const payload = { title: title.value.trim(), slug: slug.value.trim(), kind: 'topic', status: status.value, summary: summary.value, body: '', topic_data: topicData, translations: [] };
+    const payload = { title: title.value.trim(), slug: isTopic01 ? TOPIC_01 : slug.value.trim(), ...(isTopic01 ? { public_slug: slug.value.trim() } : {}), kind: 'topic', status: status.value, summary: summary.value, body: '', topic_data: topicData, translations: [] };
     try {
       const result = current ? await P.adminUpdateSiteContent(current.id, payload) : await P.adminCreateSiteContent(payload);
       K.setStatus(statusLine, 'Topic saved. Landing, Topics and the Topic page now read this record.', 'ok');
       if (!current) go(`${ADMIN}/content/` + result.item.id, { replace: true });
+      else if (isTopic01 && result.item.public_slug !== current.public_slug) go(`${ADMIN}/content/` + result.item.id, { replace: true });
     } catch (error) {
       K.setStatus(statusLine, error.message || 'Topic was not saved.', 'bad');
     } finally {

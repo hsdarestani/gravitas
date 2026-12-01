@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from .content_api import _poll_definitions
+from .topic_public_url import apply_public_slug, is_dedicated_topic, public_data, public_slug
 from .layer_access import record_activity
 from .layer_models import ActivityEvent
 from .models import Comment, ContentItem, ContentTranslation
@@ -65,9 +66,10 @@ def _content_json(item, include_body=False):
         'kind': item.kind,
         'status': item.status,
         'slug': item.slug,
+        'public_slug': public_slug(item),
         'title': item.title,
         'summary': item.summary,
-        'topic_data': item.topic_data if isinstance(item.topic_data, dict) else {},
+        'topic_data': public_data(item),
         'poll_results': (_topic_poll_results(item) or [None])[0],
         'poll_results_list': _topic_poll_results(item),
         'published_at': _iso(item.published_at),
@@ -131,6 +133,10 @@ def _apply_translation(content, raw):
 
 
 def _apply_content(item, data, *, creating=False):
+    dedicated = not creating and is_dedicated_topic(item)
+    previous = dict(item.topic_data) if dedicated else {}
+    if dedicated and ('slug' in data and data['slug'] != item.slug or 'kind' in data and data['kind'] != item.kind):
+        raise ValueError('stable_topic_key_required')
     if creating or 'kind' in data:
         kind = str(data.get('kind') or ContentItem.Kind.ARTICLE)
         if kind not in ContentItem.Kind.values:
@@ -161,6 +167,8 @@ def _apply_content(item, data, *, creating=False):
         item.published_at = timezone.now()
     if item.status != ContentItem.Status.PUBLISHED:
         item.published_at = None
+    if dedicated:
+        apply_public_slug(item, data, previous)
     item.save()
     if 'translations' in data:
         translations = data.get('translations')
