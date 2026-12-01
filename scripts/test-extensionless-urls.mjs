@@ -69,15 +69,15 @@ try {
   assert.ok(sitemap.includes('<loc>https://graviquest.com/topics</loc>'));
   assert.ok(!/\.html<\/loc>/.test(sitemap), 'no legacy .html URLs in sitemap');
 
-  const deploy = await readFile('.github/workflows/deploy.yml', 'utf8');
+  const deploy = await readFile('ops/bootstrap-production.sh', 'utf8');
   // Reproduce the production root/index conflict: / must serve the HTML file
   // directly or an internal index redirect reaches the legacy /index.html 301.
-  const rootHandler = String.raw`location = / {
-                  default_type text/html;
-                  try_files /index.html =404;
-              }`;
-  assert.equal(deploy.split(rootHandler).length - 1, 2,
-    'both HTTP and HTTPS nginx blocks must break the /index.html redirect loop');
+  for (const [route, page] of [['/', 'index'], ['/topics', 'topics'], ['/about', 'about']]) {
+    const handler = 'location = ' + route + ' {\n        proxy_pass http://127.0.0.1:8000/api/content/topic-link-page/' + page + '/;';
+    assert.equal(deploy.split(handler).length - 1, 2, 'both nginx sites must use the CMS public address');
+    const fallback = 'location @topic_link_' + page + '_fallback {\n        default_type text/html;\n        try_files /' + page + '.html =404;';
+    assert.equal(deploy.split(fallback).length - 1, 2, 'static fallback must not loop through the legacy HTML redirect');
+  }
   const cleanResolution = String.raw`try_files \$uri \$uri.html \$uri/ /index.html;`;
   assert.equal(deploy.split(cleanResolution).length - 1, 2,
     'both HTTP and HTTPS nginx blocks need clean URL resolution');
