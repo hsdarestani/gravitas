@@ -88,6 +88,13 @@ test "$(git -C "$live" rev-parse HEAD)" = "$expected"
 test "$(realpath "$state")" = "$state"
 test -f "$file" && test ! -L "$file"
 test "$(stat -c '%u:%a' "$file")" = "$(id -u "$identity"):600"
+runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+[[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+test -x "$runtime/bin/python"
+systemd-run --quiet --wait --pipe --collect --unit "$service-benchmark-retrieval-12f89a0" \
+  -p User="$identity" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
+  -p MemoryMax=512M -p CPUQuota=75% /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" -m django evaluate_pulsar_public' stage "$runtime/bin/python" |
+python3 -c 'import json,sys; d=json.load(sys.stdin); rows=d.pop("cases"); d["source_audit"]=[{k:x.get(k) for k in ("id","expected_source","expected_source_rank")} for x in rows if "expected_source" in x]; print("RETRIEVAL "+json.dumps(d,ensure_ascii=False))'
 status 20
 for p in "$drop" "$envfile" "$restore"; do test ! -e "$p" && test ! -L "$p"; done
 test ! -L "$dir"
