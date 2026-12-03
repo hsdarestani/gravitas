@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
 
-from .models import ResearchProject, WorkspaceMembership
+from .models import ResearchProject, WorkspaceMembership, WorkspaceStudioMeetingDetails
 from .operating_models import OperatingTask, OperatingTaskPredecessor, WorkStatus
 from .platform_access import policy_for
 from .platform_models import ObjectPolicy
@@ -750,6 +750,41 @@ class WorkspaceStudioTests(TestCase):
         matching = [row for row in self.state()['meetings'] if row['id']==key]
         self.assertEqual(len(matching),1)
         self.assertTrue(matching[0]['agenda'][0]['done'])
+        self.assertEqual(series['agenda_authors']['Review open work']['author_id'], self.admin.pk)
+        self.assertEqual(matching[0]['agenda'][0]['author_id'], self.admin.pk)
+
+    def test_meeting_agenda_records_writers_and_preserves_legacy_items(self):
+        payload = {'title':'Planning','date':'2026-12-03','time':'09:00',
+                   'owner_id':self.admin.pk,'agenda':[{'text':'Written by admin'}]}
+        created = self.post('meetings/', payload)
+        self.assertEqual(created.status_code, 201, created.content)
+        meeting_id = created.json()['meeting']['id']
+        route = f'meetings/{meeting_id}/'
+        details = WorkspaceStudioMeetingDetails.objects.get(meeting_id=meeting_id)
+        details.agenda.append({'text':'Imported agenda','done':True})
+        details.save(update_fields=['agenda'])
+        self.client.force_login(self.member)
+        self.assertEqual(self.patch_studio(route, {'agenda_action':'add','agenda_text':'Written by member'}).status_code, 200)
+        self.client.force_login(self.admin)
+        before = ['Written by admin', 'Imported agenda', 'Written by member']
+        agenda = [{'text':'Member wording revised','previous':'Written by member'},
+                  {'text':'Imported agenda','previous':'Imported agenda'},
+                  {'text':'Written by admin','previous':'Written by admin'},
+                  {'text':'Added in edit'}]
+        stale = self.patch_studio(route, {**payload,'agenda':agenda,'agenda_original':before[:2]})
+        self.assertEqual(stale.status_code, 409, stale.content)
+        updated = self.patch_studio(route, {**payload,'agenda':agenda,'agenda_original':before})
+        self.assertEqual(updated.status_code, 200, updated.content)
+        meeting = next(row for row in self.state()['meetings'] if row['real_id'] == meeting_id)
+        first, legacy, third, fourth = meeting['agenda']
+        self.assertEqual(first['author_id'], self.member.pk)
+        self.assertEqual(first['author_name'], self.member.get_username())
+        self.assertEqual(first['text'], 'Member wording revised')
+        self.assertEqual(legacy, {'text':'Imported agenda','done':True})
+        self.assertEqual(third['author_id'], self.admin.pk)
+        self.assertEqual(fourth['author_id'], self.admin.pk)
+        rejected = self.patch_studio(route, {**payload,'agenda':[{'text':'Fake', 'author_id':self.member.pk}]})
+        self.assertEqual(rejected.status_code, 400, rejected.content)
 
     def test_meeting_participants_persist_validate_and_inherit(self):
         payload = {'title':'Participant planning','date':'2026-12-03','time':'09:00',

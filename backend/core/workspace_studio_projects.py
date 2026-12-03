@@ -1046,8 +1046,10 @@ def studio_meeting_record(workspace, key):
         workspace=workspace, owner_id=int(defaults['owner']), title=defaults['title'],
         scheduled_for=moment, duration_minutes=defaults['duration'], kind=OperatingMeeting.Kind.WEEKLY,
     )
+    agenda_authors = defaults.get('agenda_authors', {})
     WorkspaceStudioMeetingDetails.objects.create(
-        meeting=meeting, series=series, slot=slot, agenda=[{'text':text,'done':False} for text in defaults['agenda']],
+        meeting=meeting, series=series, slot=slot,
+        agenda=[{'text':text,'done':False, **agenda_authors.get(text, {})} for text in defaults['agenda']],
         references=defaults['refs'], participant_ids=defaults.get('participant_ids', []),
     )
     return meeting
