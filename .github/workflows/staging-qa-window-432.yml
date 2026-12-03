@@ -1,4 +1,4 @@
-name: Prepare STRATO staging QA window for PR 432
+name: Check STRATO staging database readiness for PR 432
 on:
   push:
     branches: [ops/staging-qa-window-432]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Authorize one release from the verified staging baseline
+      - name: Verify release window and check staging migration state
         shell: bash
         run: |
           set -euo pipefail
@@ -46,24 +46,26 @@ jobs:
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
           test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9
-          if [[ "$(systemctl show "$service" -p WorkingDirectory --value)" != "/opt/$service/releases/$expected/source/backend" ]]; then
-            echo 'The staging revision differs from the release request.' >&2
-            exit 1
-          fi
-          if [[ -e "$file" || -L "$file" ]]; then
-            test ! -L "$file"
-            test -f "$file"
-            test "$(stat -c '%u:%a' "$file")" = '0:600'
-            test "$(cat "$file")" = "$expected"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "/opt/$service/releases/$expected/source/backend"
+          if [[ -f "$file" && ! -L "$file" && "$(stat -c '%u:%a' "$file")" == '0:600' && "$(cat "$file")" == "$expected" ]]; then
+            echo qa_release_window=verified
           else
-            pending=$(mktemp "$config/.qa-release-432.XXXXXX")
-            trap 'rm -f -- "$pending"' EXIT
-            printf '%s\n' "$expected" > "$pending"
-            mv -T -- "$pending" "$file"
+            echo qa_release_window=unavailable
           fi
-          test "$(stat -c '%u:%a' "$file")" = '0:600'
-          test "$(cat "$file")" = "$expected"
-          printf 'qa_release_window=verified for %s\n' "$expected"
+          if grep -Fq 'django migrate --check' /usr/local/lib/gravitas-staging/release.sh; then
+            echo managed_release_requires_applied_migrations=yes
+          else
+            echo managed_release_requires_applied_migrations=unknown
+          fi
+          docker exec -i "$service-postgres" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
+          BEGIN READ ONLY;
+          SELECT 'meeting_participants_migration=' || CASE WHEN EXISTS (
+            SELECT 1 FROM django_migrations WHERE app = 'core' AND name = '0130_studio_meeting_participants'
+          ) THEN 'applied' ELSE 'pending' END;
+          SELECT 'meeting_participants_column=' || CASE WHEN EXISTS (
+            SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+              AND table_name = 'core_workspacestudiomeetingdetails' AND column_name = 'participant_ids'
+          ) THEN 'present' ELSE 'absent' END;
+          COMMIT;
+          SQL
           REMOTE
