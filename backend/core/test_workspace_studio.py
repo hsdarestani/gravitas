@@ -777,3 +777,11 @@ class WorkspaceStudioTests(TestCase):
         updated = self.patch_studio(f'meetings/{first}/', {**payload, 'participant_ids':[]})
         self.assertEqual(updated.status_code, 200, updated.content)
         self.assertEqual(next(row for row in self.state()['meetings'] if row['id'] == first)['participant_ids'], [])
+
+    def test_core_dashboard_accepts_tasks_without_initiative(self):
+        task = self.task('Independent dashboard task')
+        self.assertIsNone(task.initiative_id)
+        response = self.client.get('/api/platform/dashboard/?workspace=core')
+        self.assertEqual(response.status_code, 200, response.content)
+        item = next(row for row in response.json()['tasks'] if row['id'] == task.pk)
+        self.assertIsNone(item['initiative'])
