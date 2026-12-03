@@ -655,6 +655,7 @@ class WorkspaceStudioMeetingDetails(models.Model):
     meeting = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE, related_name='studio_details')
     series = models.ForeignKey(WorkspaceStudioMeetingSeries, on_delete=models.SET_NULL, null=True, blank=True)
     slot = models.DateField(null=True, blank=True)
+    participant_ids = models.JSONField(default=list, blank=True)
     agenda = models.JSONField(default=list)
     references = models.JSONField(default=list)
     followups = models.JSONField(default=list)

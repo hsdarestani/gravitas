@@ -750,3 +750,38 @@ class WorkspaceStudioTests(TestCase):
         matching = [row for row in self.state()['meetings'] if row['id']==key]
         self.assertEqual(len(matching),1)
         self.assertTrue(matching[0]['agenda'][0]['done'])
+
+    def test_meeting_participants_persist_validate_and_inherit(self):
+        payload = {'title':'Participant planning','date':'2026-12-03','time':'09:00',
+                   'owner_id':self.admin.pk,'participant_ids':[self.member.pk, self.member.pk, self.admin.pk],
+                   'repeat':'weekly','agenda':['Review']}
+        rejected = self.post('meetings/', {**payload, 'participant_ids':[self.external.pk]})
+        self.assertEqual(rejected.status_code, 400, rejected.content)
+        created = self.post('meetings/', payload)
+        self.assertEqual(created.status_code, 201, created.content)
+        first = created.json()['studio_id']
+        row = next(row for row in self.state()['meetings'] if row['id'] == first)
+        self.assertEqual(row['participant_ids'], [self.member.pk])
+        series = self.state()['meeting_series'][0]
+        self.assertEqual(series['participant_ids'], [self.member.pk])
+        key = f"weekly:{series['id']}:2026-12-10"
+        self.assertEqual(self.patch_studio(f'meetings/{key}/', {'agenda_action':'check',
+                         'agenda_index':0,'agenda_text':'Review'}).status_code, 200)
+        session = next(row for row in self.state()['meetings'] if row['id'] == key)
+        self.assertEqual(session['participant_ids'], [self.member.pk])
+        self.client.force_login(self.member)
+        self.assertEqual(next(row for row in self.state()['meetings'] if row['id'] == first)['participant_ids'], [self.member.pk])
+        denied = self.patch_studio(f'meetings/{first}/', {**payload, 'participant_ids':[]})
+        self.assertEqual(denied.status_code, 403, denied.content)
+        self.client.force_login(self.admin)
+        updated = self.patch_studio(f'meetings/{first}/', {**payload, 'participant_ids':[]})
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(next(row for row in self.state()['meetings'] if row['id'] == first)['participant_ids'], [])
+
+    def test_core_dashboard_accepts_tasks_without_initiative(self):
+        task = self.task('Independent dashboard task')
+        self.assertIsNone(task.initiative_id)
+        response = self.client.get('/api/platform/dashboard/?workspace=core')
+        self.assertEqual(response.status_code, 200, response.content)
+        item = next(row for row in response.json()['tasks'] if row['id'] == task.pk)
+        self.assertIsNone(item['initiative'])

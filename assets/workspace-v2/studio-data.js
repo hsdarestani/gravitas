@@ -103,7 +103,7 @@ export function workspaceData(payload) {
     return {id:id(row.id), date:dayFormat.format(start), time:timeFormat.format(start),
       seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
       end:dayFormat.format(start) === dayFormat.format(end) ? timeFormat.format(end) : '',
-      owner:id(row.owner.id), title:row.title, note:row.notes, agenda:row.agenda||[], refs:row.refs||[],
+      owner:id(row.owner.id), participants:(row.participant_ids||[]).map(id), title:row.title, note:row.notes, agenda:row.agenda||[], refs:row.refs||[],
       followups:[...new Set([...(row.followups||[]),...tasks.filter(task=>task.meetingId === id(row.real_id||row.id)).map(task=>'task:'+task.id)])],
       completedAt:completed ? row.scheduled_for : null};
   });

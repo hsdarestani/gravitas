@@ -3906,9 +3906,9 @@ function calendarSource(scope,start,end) {
   for (const meeting of meetingsInWindow(data,start,end)) {
     const refs=[...meeting.refs,...meeting.followups].filter(taskRefVisible);
     const related=refs.map(ref=>ref.startsWith('workflow:')?project(ref.slice(9)):ref.startsWith('task:')?project(task(ref.slice(5))?.project):null).filter(Boolean);
-    if (own&&meeting.owner!==ui.actor&&!related.some(flow=>flow.owner===ui.actor)&&!refs.some(ref=>ref.startsWith('task:')&&taskIds.has(ref.slice(5)))) continue;
+    if (own&&meeting.owner!==ui.actor&&!(meeting.participants||[]).includes(ui.actor)&&!related.some(flow=>flow.owner===ui.actor)&&!refs.some(ref=>ref.startsWith('task:')&&taskIds.has(ref.slice(5)))) continue;
     if (specific&&!related.some(flow=>included.has(flow.id))) continue;
-    const meta={id:meeting.id,title:meeting.title,date:meeting.date,owners:[meeting.owner],area:related[0]?.area,areas:related.map(flow=>flow.area)};
+    const meta={id:meeting.id,title:meeting.title,date:meeting.date,owners:[...new Set([meeting.owner,...(meeting.participants||[])])],area:related[0]?.area,areas:related.map(flow=>flow.area)};
     if (!meeting.completedAt) entries.push({...meta,kind:'meeting',action:'open-meeting',context:ownerName(meeting.owner),
       time:meeting.time,end:meeting.end,repeat:Boolean(meeting.seriesId)});
     if (meeting.pinnedNote&&meeting.note?.trim()) entries.push({...meta,kind:'note',action:'open-pinned-meeting',
@@ -4916,7 +4916,10 @@ document.addEventListener('change',event=>{
     if (!entry.id) return;
     return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked));
   }
-  if (field.form?.getAttribute('id')==='meeting-form'&&['date','time','repeat'].includes(field.name)) updateRepeatFields(field.form);
+  if (field.form?.id==='meeting-form') {
+    if (['date','time','repeat'].includes(field.name)) updateRepeatFields(field.form);
+    if (field.name==='owner') updateMeetingOwnerParticipant(field.form);
+  }
   if (field.hasAttribute('data-mention-picker')&&field.value) {
     const input=field.form.elements.body;
     const handle='@'+field.value+' ';
@@ -5310,12 +5313,19 @@ function openMeeting(id) {
 function meetingsPage() {
   return hero('Workspace','Meetings','',button('edit-meeting','New meeting','plus','primary'))+meetingsPanel();
 }
+function isMeetingServiceAccount(member) {
+  return [member?.email,member?.name].some(value=>{
+    const account=String(value||'').trim().toLowerCase();
+    return account==='info@graviquest.com'||/^workspace-staging-qa-[^@]+@example\.test$/.test(account);
+  });
+}
 function meetingsPanel(archived=false) {
   const current=meetingRecord(ui.meeting);
   const selected=current&&Boolean(current.completedAt)===archived?current:null;
   const series=selected&&meetingSeriesRecord(selected.seriesId);
   const linked=selected?.refs.filter(taskRefVisible)||[];
   const followups=selected?.followups.filter(taskRefVisible)||[];
+  const participants=(selected?.participants||[]).filter(id=>!isMeetingServiceAccount(person(id)));
   const now=today(), period=ui.periods.meetings;
   const available=archived?data.meetings:listedMeetings(period);
   const ordered=available.filter(item=>Boolean(item.completedAt)===archived&&(archived||inPeriod({dueDate:item.date},period)));
@@ -5325,7 +5335,7 @@ function meetingsPanel(archived=false) {
   return `<div class="workspace-split"><section class="panel meetings-list"><div class="panel-head"><h2>${archived?'Archived meetings':'Sessions'}</h2>${archived?'':periodFilter('meetings')}</div>
     ${ordered.map(item=>`<button class="meeting-preview ${item.id===selected?.id?'current':''}" data-action="open-meeting" data-value="${esc(item.id)}" type="button">
       <span class="meeting-date-tile"><strong>${esc(item.date.slice(8))}</strong><small>${esc(asDate(item.date).split(' ')[0])}</small></span>
-      <span class="reference-copy"><strong>${esc(item.title)}</strong><small>${esc(item.time)} · ${esc(ownerName(item.owner))}${item.seriesId?` <span class="meeting-repeat-tag">${symbol('loop')} Weekly</span>`: ''}</small></span>
+      <span class="reference-copy"><strong>${esc(item.title)}</strong><small>${esc(item.time)} · ${esc(ownerName(item.owner))}${(item.participants||[]).includes(ui.actor)?' · You’re participating':''}${item.seriesId?` <span class="meeting-repeat-tag">${symbol('loop')} Weekly</span>`: ''}</small></span>
       ${symbol('chevron')}</button>`).join('')||`<p class="detail-empty">${archived?'No archived meetings yet.':'No meetings scheduled yet.'}</p>`}</section>
     <section class="panel project-document">${selected?`<header class="project-document-head"><span class="document-mark">${symbol('people')}</span><div>
       <div class="eyebrow">${esc(meetingWhen(selected))}</div><h2>${esc(selected.title)}</h2>
@@ -5338,6 +5348,7 @@ function meetingsPanel(archived=false) {
         ${isAdmin()||selected.owner===ui.actor?
           button('meeting-done',archived?'Reopen meeting':'Mark meeting done',archived?'loop':'check','ghost',selected.id):''}
       </div></header>
+      <section class="document-section"><h3>Participants</h3>${participants.length?`<div class="reference-grid">${participants.map(id=>`<div class="document-meta">${esc(ownerName(id))}</div>`).join('')}</div>`:'<p class="dim">No additional participants.</p>'}</section>
       <section class="document-section meeting-checklist">${meetingChecklist(selected)}</section>
       ${linked.length?`<section class="document-section"><h3>${symbol('link')} Discussion material</h3><div class="reference-grid">${linked.map(objectLink).join('')}</div></section>`:''}
       <section class="document-section" id="meeting-report" tabindex="-1">
@@ -5401,6 +5412,10 @@ function editMeetingDialog(id) {
   const item=meetingRecord(id);
   if (item&&!meetingOwnerCanEdit(item)) return;
   const refs=meetingReferences();
+  const currentOwner=item?.owner||ui.actor;
+  const members=data.team.filter(member=>!isMeetingServiceAccount(member));
+  const ownerChoices=members.map(member=>option(member.id,member.name,currentOwner));
+  if (isMeetingServiceAccount(person(currentOwner))) ownerChoices.unshift(option(currentOwner,'Current owner',currentOwner));
   formDialog(item?.seriesId?'Edit this session':item?'Edit meeting':'New meeting','meeting-form',`<input type="hidden" name="id" value="${esc(id)}">
     ${textField('title','Meeting name',item?.title,100)}
     <div class="meeting-fields"><label class="field">Date<input type="date" name="date" required value="${esc(item?.date||today())}"></label>
@@ -5413,7 +5428,12 @@ function editMeetingDialog(id) {
           <label class="field">Repeat through <small>Optional</small><input type="date" name="repeatEnd"></label>
         </div>
       </div>`}
-    ${selectField('owner','Meeting owner',data.team.map(member=>option(member.id,member.name,item?.owner||ui.actor)).join(''))}
+    ${selectField('owner','Meeting owner',ownerChoices.join(''))}
+    <fieldset class="reference-shelf"><legend>Participants</legend>
+      <p class="dim">Selected members see this session in their personal calendar. The meeting owner is included automatically.</p>
+      <input type="search" data-reference-search placeholder="Find a team member" aria-label="Find a team member">
+      ${referenceChoices('participants',members.map(member=>({value:member.id,label:member.name,content:esc(member.name),search:member.name})),item?.participants||[])}
+    </fieldset>
     ${checkEditor('agenda','Agenda checklist',(item?.agenda||[]).map(entry=>({label:entry.text})))}
 
     ${areaField('note','Meeting report',item?.note)}
@@ -5424,7 +5444,23 @@ function editMeetingDialog(id) {
       <input type="search" class="reference-search" data-reference-search placeholder="Find a task" aria-label="Search follow-up tasks">
       ${referenceChoices('followups',refs.tasks,item?.followups)}</details>`, 'Save meeting');
   dialog.classList.add('workspace-picker-dialog');
-  updateRepeatFields(dialog.querySelector('#meeting-form'));
+  const form=dialog.querySelector('#meeting-form');
+  updateRepeatFields(form);
+  updateMeetingOwnerParticipant(form);
+}
+function updateMeetingOwnerParticipant(form) {
+  const owner=form.elements.owner.value;
+  for (const checkbox of form.querySelectorAll('input[name="participants"]')) {
+    if (checkbox.value===owner&&!checkbox.disabled) {
+      checkbox.dataset.additionalParticipant=String(checkbox.checked);
+      checkbox.checked=true;
+      checkbox.disabled=true;
+    } else if (checkbox.value!==owner&&checkbox.disabled) {
+      checkbox.checked=checkbox.dataset.additionalParticipant==='true';
+      checkbox.disabled=false;
+      delete checkbox.dataset.additionalParticipant;
+    }
+  }
 }
 function saveMeeting(form,fields) {
   const item=meetingRecord(fields.get('id'));
@@ -5437,8 +5473,10 @@ function saveMeeting(form,fields) {
   if (repeatEnd&&(!isScheduleDate(repeatEnd)||repeatEnd<date)) return formError(form,'Choose a repeat end date on or after the first meeting.');
   if (end&&end<=time) return formError(form,'End time must be after start time on the same day.');
   const agenda=fields.getAll('agenda').map(text=>text.trim()).filter(Boolean);
+  const hiddenParticipants=(item?.participants||[]).filter(id=>isMeetingServiceAccount(person(id)));
+  const participants=[...fields.getAll('participants'),...hiddenParticipants];
   return runWrite(()=>workspaceApi.meeting(item?.id,{
-    title,date,time,end,owner_id:Number(owner.id),agenda,notes:fields.get('note').trim(),
+    title,date,time,end,owner_id:Number(owner.id),participant_ids:participants.filter(id=>id!==owner.id).map(Number),agenda,notes:fields.get('note').trim(),
     refs:fields.getAll('refs'),followups:fields.getAll('followups'),repeat:weekly?'weekly':'',repeat_end:repeatEnd,
   }),result=>{dialog.close();openMeeting(result.studio_id||String(result.meeting.id));},form);
 }

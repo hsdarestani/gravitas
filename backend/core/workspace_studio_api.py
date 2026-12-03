@@ -753,7 +753,7 @@ def studio_meeting(request, workspace, meeting_id=None):
         return error('permission_denied', 403)
     payload = _body(request)
     if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','refs','followups',
-                                          'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned'}:
+                                          'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned','participant_ids'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
     meeting = None
@@ -816,6 +816,15 @@ def studio_meeting(request, workspace, meeting_id=None):
         return error('invalid_meeting_owner', 400)
     if meeting and owner_id != meeting.owner_id:
         return error('meeting_owner_change_unavailable', 400)
+    participant_ids = payload.get('participant_ids', details.participant_ids if details else [])
+    if (not isinstance(participant_ids, list) or len(participant_ids) > 250
+            or any(type(pk) is not int or pk <= 0 for pk in participant_ids)):
+        return error('invalid_meeting_participants', 400)
+    participant_ids = list(dict.fromkeys(pk for pk in participant_ids if pk != owner_id))
+    if 'participant_ids' in payload and set(participant_ids) != set(WorkspaceMembership.objects.filter(
+        workspace=workspace, user__is_active=True, user_id__in=participant_ids,
+    ).values_list('user_id', flat=True)):
+        return error('invalid_meeting_participants', 400)
     scheduled = datetime.combine(date, start, ZoneInfo('Asia/Tehran'))
     duration = int((datetime.combine(date, stop) - scheduled.replace(tzinfo=None)).total_seconds() / 60) if stop else 60
     changes = {'title': title.strip(), 'notes': notes.strip(), 'scheduled_for': scheduled.isoformat(), 'duration_minutes': duration}
@@ -846,6 +855,7 @@ def studio_meeting(request, workspace, meeting_id=None):
     result = json.loads(response.content)
     if create:
         details = WorkspaceStudioMeetingDetails(meeting_id=result['meeting']['id'])
+    details.participant_ids = participant_ids
     checked = {entry['text'] for entry in details.agenda if entry['done']}
     details.agenda=[{'text':text,'done':text in checked} for text in dict.fromkeys(t.strip() for t in agenda if t.strip())]
     details.references=list(dict.fromkeys([*(ref for ref in details.references if not visible(ref)),*refs]))
@@ -855,6 +865,7 @@ def studio_meeting(request, workspace, meeting_id=None):
             first_id=details.meeting_id,start=date,end=until,
             defaults={'title':title.strip(),'time':start.strftime('%H:%M'),'end':stop.strftime('%H:%M') if stop else '',
                       'owner':str(owner_id),'duration':duration,'agenda':[entry['text'] for entry in details.agenda],
+                      'participant_ids':participant_ids,
                       'refs':details.references},
         )
         details.slot=date
