@@ -1,0 +1,56 @@
+name: Verify live staging Google Calendar delivery
+on:
+  push:
+    branches: [ops/staging-qa-window-432]
+    paths: [.github/workflows/staging-calendar-live-verification.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Read delivery and sync status from staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          expected=cedea2c1d95f2214ec82fb53fea2b74eea9f0868
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "/opt/$service/releases/$expected/source/backend"
+          docker exec -i "$service-postgres" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
+          BEGIN READ ONLY;
+          SELECT 'active_calendar_channels=' || count(*) FROM core_workspacestudiogooglecalendar WHERE watch_channel IS NOT NULL AND watch_expires_at > now();
+          SELECT 'channels_with_google_delivery=' || count(*) FROM core_workspacestudiogooglecalendar WHERE watch_expires_at > now() AND watch_message_number > 0;
+          SELECT 'active_channels_with_calendar_changes=' || count(*) FROM core_workspacestudiogooglecalendar WHERE watch_expires_at > now() AND watch_message_number > 1;
+          SELECT 'calendars_synced_recently=' || count(*) FROM core_workspacestudiogooglecalendar WHERE last_sync_at > now() - interval '20 minutes' AND sync_error = '';
+          COMMIT;
+          SQL
+          REMOTE
