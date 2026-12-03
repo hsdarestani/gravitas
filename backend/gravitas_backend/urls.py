@@ -29,6 +29,8 @@ from core.pulsar_runtime_api import pulsar_runtime_status
 from core.pulsar_memory_api import pulsar_memories, pulsar_memory_disable, pulsar_thread_state
 from core.pulsar_agent_api import pulsar_agent_run
 from core.pulsar_schedule_api import pulsar_reminders, pulsar_reminder_detail
+from core.brain_map_install import publish_staging_brain_map
+from core.pulsar_lab_api import lab_controller
 from core.lab_api import public_lab_detail, public_labs, run_lab_file, public_lab_coach
 from core.lab_knowledge import public_knowledge, public_scenarios, lab_snapshots
 from core.project_space_api import platform_projects_with_space
@@ -162,6 +164,8 @@ urlpatterns = [
     path('api/labs/<slug:slug>/snapshots/', lab_snapshots),
     path('api/labs/<slug:slug>/', public_lab_detail),
     path('api/labs/<slug:slug>/coach/', public_lab_coach),
+    path('api/labs/<slug:slug>/controller/', lab_controller),
+    path('api/platform/admin/labs/brain-map/install/', publish_staging_brain_map),
     path('lab-run/<slug:slug>/', run_lab_file),
     path('lab-run/<slug:slug>/<path:file_path>', run_lab_file),
     path('api/platform/ai/providers/', ai_providers),

@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
@@ -17,8 +18,12 @@ class PublicGuideTests(TestCase):
     def setUpTestData(cls):
         call_command('sync_public_pages', source=Path(__file__).resolve().parents[2], verbosity=0)
 
+    def setUp(self):
+        cache.clear()
+
     def ask(self, question, **data):
-        return self.client.post('/api/pulsar/ask/', {'message': question, 'page': '/', **data}, content_type='application/json')
+        return self.client.post('/api/pulsar/ask/', {'message': question, 'page': '/', **data},
+                                content_type='application/json', REMOTE_ADDR=data.get('page', '/'))
 
     def test_navigation_uses_exact_published_destinations(self):
         pages = dict(PublicPageSnapshot.objects.values_list('path', 'content'))
@@ -32,6 +37,37 @@ class PublicGuideTests(TestCase):
         self.assertNotIn('/workspace', reply)
         self.assertNotIn('javascript:', reply)
         self.assertEqual([row['href'] for row in result], ['/topic-answer-that-looked-right#sources'])
+
+    def test_staging_uses_the_deployed_tree_with_no_database_snapshots(self):
+        from tempfile import TemporaryDirectory
+        from shutil import copyfile
+        from .pulsar_public_pages import PAGES
+
+        root = Path(__file__).resolve().parents[2]
+        PublicPageSnapshot.objects.all().delete()
+        with TemporaryDirectory() as directory:
+            for name in PAGES:
+                copyfile(root / f'{name}.html', Path(directory) / f'{name}.html')
+            with override_settings(PULSAR_STAGING_PUBLIC_ROOT=Path(directory)):
+                response = self.ask('Where should I start?', page='/site').json()
+                self.assertEqual(response['provider'], 'public_progression')
+                self.assertEqual(response['links'][0]['href'], '/topic-answer-that-looked-right#video')
+                ContentItem.objects.filter(slug='answer-that-looked-right').update(status='draft')
+                response = self.ask('Where should I start?', page='/site').json()
+                self.assertFalse(response['links'])
+
+    @patch('core.pulsar_api.configured', return_value=True)
+    @patch('core.pulsar_api.run_text')
+    def test_site_alias_supplies_compact_authoritative_home_context(self, model, configured):
+        model.return_value = SimpleNamespace(text='A short explanation.', provider='test', run_id='one')
+        self.ask('What is GraviQuest?', page='/site')
+        args = model.call_args.kwargs
+        prompt = json.loads(args['user'])
+        self.assertEqual(prompt['Current page']['route'], '/')
+        self.assertTrue(prompt['Current page']['page_context_available'])
+        self.assertEqual(args['operation'], 'public_brief')
+        self.assertEqual(args['max_tokens'], 128)
+        self.assertLess(len(args['user']), 4500)
 
     @patch('core.pulsar_api.configured', return_value=True)
     @patch('core.pulsar_api.run_text')
