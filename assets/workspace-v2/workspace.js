@@ -2801,14 +2801,14 @@ function formError(form,message) {
   const element = form.querySelector('.form-error');
   element.textContent=message; element.hidden=false;
 }
-function checkFieldRow(key,value='') {
+function checkFieldRow(key,value='',previous) {
   const label=key==='agenda'?'Discussion item':key==='checklist'?'Checklist item':'Acceptance criterion';
-  return `<div class="check-field-row">${symbol('circle')}<input type="text" name="${key}" aria-label="${label}" value="${esc(value)}" placeholder="${label}" maxlength="160">
+  return `<div class="check-field-row">${symbol('circle')}<input type="text" name="${key}" aria-label="${label}" value="${esc(value)}" placeholder="${label}" maxlength="160" ${previous===undefined?'':`data-agenda-previous="${esc(previous)}"`}>
     ${iconButton('row-remove',`Remove ${label.toLowerCase()}`,'close')}</div>`;
 }
 function checkEditor(key,label,items) {
   return `<fieldset class="check-editor"><legend>${label}</legend>
-    <div class="check-fields" data-items="${key}">${items.map(entry=>checkFieldRow(key,entry.label)).join('')}</div>
+    <div class="check-fields" data-items="${key}">${items.map(entry=>checkFieldRow(key,entry.label,entry.previous)).join('')}</div>
     ${button('row-add',key==='agenda'?'Add discussion item':key==='checklist'?'Add checklist item':'Add criterion','plus','ghost',key)}</fieldset>`;
 }
 function editorDialog(title,formId,icon,fields,submit,{navigation='',kickoff=false,status=''}={}) {
@@ -4117,9 +4117,17 @@ function meetingChecklist(meeting) {
   const complete=meeting.agenda.filter(entry=>entry.done).length;
   return `<div class="detail-line"><h3>${symbol('checklist')} Agenda</h3><small class="dim mono">${complete}/${meeting.agenda.length}</small></div>
     ${meeting.agenda.length?`<div class="check-progress"><span style="width:${100*complete/meeting.agenda.length}%"></span></div>
-      <ul class="checks check-items">${meeting.agenda.map((entry,i)=>`<li><label for="agenda-${i}">
-        <input type="checkbox" id="agenda-${i}" data-meeting-check="${esc(meeting.id)}" data-index="${i}" ${entry.done?'checked':''} ${editable?'':'disabled'}>
-        <span>${esc(entry.text)}</span></label></li>`).join('')}</ul>`:'<p class="dim">No discussion items yet.</p>'}
+      <ul class="checks check-items meeting-agenda-items">${meeting.agenda.map((entry,i)=>{
+        const member=entry.author_id?person(String(entry.author_id)):null;
+        const author=member?.name||entry.author_name;
+        return `<li><label for="agenda-${i}">
+          <input type="checkbox" id="agenda-${i}" data-meeting-check="${esc(meeting.id)}" data-index="${i}" ${entry.done?'checked':''} ${editable?'':'disabled'}>
+          <span>${esc(entry.text)}</span></label>
+          <small class="meeting-agenda-author ${author?'':'unknown'}" ${author?`title="Written by ${esc(author)}"`:''}>
+            ${author?`<span aria-hidden="true">${avatar(member||{name:author,color:'var(--accent)'},'small')}</span>`:''}
+            <span>${esc(author||'Author not recorded')}</span>
+          </small></li>`;
+      }).join('')}</ul>`:'<p class="dim">No discussion items yet.</p>'}
     ${editable?`<form id="meeting-quick-check" class="inline-check-form">
       <input type="hidden" name="id" value="${esc(meeting.id)}">
       <input type="text" name="label" aria-label="New discussion item" placeholder="Add a discussion item" maxlength="160" required>
@@ -5318,7 +5326,7 @@ function meetingsPage() {
   const actions=button('edit-meeting','New meeting','plus','primary');
   if (!calendar?.available) return hero('Workspace','Meetings','',actions)+meetingsPanel();
   const status=calendar.active
-    ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?'Google Calendar connected':'Google Calendar import queued'}</span>`
+    ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?(calendar.push_active?'Google Calendar · Change notifications':'Google Calendar · Periodic check'):'Google Calendar import queued'}</span>`
     : calendar.authorized
       ? button('enable-google-calendar','Sync GraviQuest calendar','calendar','ghost')
       : '<a class="button ghost" href="/api/calendar/google/connect/?next=/workspace-v2%23page%3Dmeetings">Connect Google Calendar</a>';
@@ -5447,7 +5455,8 @@ function editMeetingDialog(id) {
       <input type="search" data-reference-search placeholder="Find a team member" aria-label="Find a team member">
       ${referenceChoices('participants',members.map(member=>({value:member.id,label:member.name,content:esc(member.name),search:member.name})),item?.participants||[])}
     </fieldset>
-    ${checkEditor('agenda','Agenda checklist',(item?.agenda||[]).map(entry=>({label:entry.text})))}
+    <input type="hidden" name="agendaOriginal" value="${esc(JSON.stringify((item?.agenda||[]).map(entry=>entry.text)))}">
+    ${checkEditor('agenda','Agenda checklist',(item?.agenda||[]).map(entry=>({label:entry.text,previous:entry.text})))}
 
     ${areaField('note','Meeting report',item?.note)}
     <details class="reference-shelf" ${item?.refs.length?'open':''}><summary>${symbol('link')} Discussion material</summary>
@@ -5485,11 +5494,14 @@ function saveMeeting(form,fields) {
   const repeatEnd=weekly?fields.get('repeatEnd')||'':'';
   if (repeatEnd&&(!isScheduleDate(repeatEnd)||repeatEnd<date)) return formError(form,'Choose a repeat end date on or after the first meeting.');
   if (end&&end<=time) return formError(form,'End time must be after start time on the same day.');
-  const agenda=fields.getAll('agenda').map(text=>text.trim()).filter(Boolean);
+  const agenda=[...form.querySelectorAll('input[name="agenda"]')].map(input=>({
+    text:input.value.trim(),...(input.hasAttribute('data-agenda-previous')?{previous:input.dataset.agendaPrevious}:{}),
+  })).filter(entry=>entry.text);
   const hiddenParticipants=(item?.participants||[]).filter(id=>isMeetingServiceAccount(person(id)));
   const participants=[...fields.getAll('participants'),...hiddenParticipants];
   return runWrite(()=>workspaceApi.meeting(item?.id,{
-    title,date,time,end,owner_id:Number(owner.id),participant_ids:participants.filter(id=>id!==owner.id).map(Number),agenda,notes:fields.get('note').trim(),
+    title,date,time,end,owner_id:Number(owner.id),participant_ids:participants.filter(id=>id!==owner.id).map(Number),
+    agenda,agenda_original:JSON.parse(fields.get('agendaOriginal')),notes:fields.get('note').trim(),
     refs:fields.getAll('refs'),followups:fields.getAll('followups'),repeat:weekly?'weekly':'',repeat_end:repeatEnd,
   }),result=>{dialog.close();openMeeting(result.studio_id||String(result.meeting.id));},form);
 }

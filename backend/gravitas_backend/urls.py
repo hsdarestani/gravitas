@@ -83,6 +83,7 @@ from core.shared_service_access import (
     shared_with_me_layer_safe,
 )
 from core.sharing_consistency_api import sharing_v5
+from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
 from core.workspace_studio_api import (
     studio_google_calendar,
     studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
@@ -105,6 +106,7 @@ urlpatterns = [
     path('api/workspace-v2/notebook/', studio_notebook),
     path('api/workspace-v2/projects/<int:project_id>/notes/', studio_project_note),
     path('api/workspace-v2/calendar/google/', studio_google_calendar),
+    path(WEBHOOK_PATH.lstrip('/'), google_calendar_notification),
     path('api/workspace-v2/calendar/notes/', studio_calendar_note),
     path('api/workspace-v2/calendar/notes/<int:note_id>/', studio_calendar_note),
     path('api/workspace-v2/notebook/images/', studio_notebook_image),
