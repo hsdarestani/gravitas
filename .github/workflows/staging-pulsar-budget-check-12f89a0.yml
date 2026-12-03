@@ -55,6 +55,11 @@ jobs:
           test "$(realpath "$state")" = "$state"
           test -f "$file" && test ! -L "$file"
           test "$(stat -c '%u:%a' "$file")" = "$(id -u "$identity"):600"
+          systemctl is-active --quiet "$service"
+          curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"])==("ok","ok"); print("staging_health=verified")'
+          test ! -e "/run/systemd/system/$service.service.d/99-pulsar-benchmark-12f89a0.conf"
+          test ! -e "/run/$service-pulsar-benchmark-12f89a0.env"
+          echo "temporary_benchmark_override=absent"
           pid=$(systemctl show "$service" -p MainPID --value)
           [[ "$pid" =~ ^[1-9][0-9]*$ ]]
           python3 - "$file" "$pid" <<'PY'
