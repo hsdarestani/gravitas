@@ -66,6 +66,6 @@ jobs:
           test ! -L "$key" && test -f "$key"
           test "$(stat -c '%u:%a' "$key")" = "$uid:600"
           public=$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)
-          [[ "$public" =~ ^[A-Za-z0-9+/]{58}==$ ]]
+          [[ "$public" =~ ^[A-Za-z0-9+/]{59}=$ ]]
           printf 'pulsar_staging_public_key=%s\n' "$public"
           REMOTE
