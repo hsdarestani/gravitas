@@ -73,11 +73,12 @@ export default {
     try {
       const result=await env.AI.run(data.model,{
         messages:data.messages.map(m=>({role:m.role,content:m.content})),
-        max_tokens:data.max_tokens,temperature:data.temperature
+        max_tokens:data.max_tokens,temperature:data.temperature,
+        ...(data.model === "@cf/google/gemma-4-26b-a4b-it" ? {chat_template_kwargs:{enable_thinking:false}} : {})
       },{gateway:{id:"default",skipCache:true,collectLog:false}});
       const first=result?.choices?.[0];
       const answer=first?.message?.content||result?.response;
-      if(typeof answer!=="string"||!answer.trim())return reject(502,502);
+      if(typeof answer!=="string"||!answer.trim())return reject(502,10001);
       const usage=result.usage||{};
       return replies(200,{success:true,result:{
         response:answer,
@@ -87,7 +88,8 @@ export default {
     } catch (error) {
       // Only safe diagnostics; never disclose user prompts or upstream credentials.
       const quota=Number(error?.code)===4006||/\b4006\b/.test(String(error?.message||""));
-      return reject(quota?429:502,quota?4006:502);
+      const code=Number(error?.code);
+      return reject(quota?429:502,quota?4006:(Number.isInteger(code)&&code>=1000&&code<=99999?code:10002));
     }
   }
 };
