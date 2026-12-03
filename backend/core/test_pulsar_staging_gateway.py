@@ -1,8 +1,12 @@
 """Staging gateway contract; no real inference or production credentials in CI."""
+import base64
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption
 from django.test import SimpleTestCase, override_settings
 from core.pulsar_runtime.errors import PulsarProviderError
 from core.pulsar_runtime.providers import ModelGateway
@@ -11,9 +15,7 @@ from core.pulsar_runtime.staging_provider import StagingCloudflareGateway, model
 
 @override_settings(
     GRAVIQUEST_STAGING=True, GQ_STAGING_PULSAR_ENABLED=True,
-    GQ_STAGING_PULSAR_CF_ACCOUNT_ID='a' * 32,
-    GQ_STAGING_PULSAR_CF_TOKEN='test-only-token',
-    GQ_STAGING_PULSAR_CF_GATEWAY='default',
+    GQ_STAGING_PULSAR_CF_WORKER_URL='https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run',
     GQ_STAGING_PULSAR_CF_MODEL_FAST='@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     GQ_STAGING_PULSAR_CF_MODEL_GENERAL='@cf/google/gemma-4-26b-a4b-it',
     GQ_STAGING_PULSAR_CF_MODEL_DEEP='@cf/google/gemma-4-26b-a4b-it',
@@ -25,7 +27,11 @@ class StagingGatewayTests(SimpleTestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        cfg = override_settings(STAGING_STATE=Path(self.temp.name))
+        self.key = Ed25519PrivateKey.generate()
+        path = Path(self.temp.name) / 'signing.pem'
+        path.write_bytes(self.key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+        path.chmod(0o600)
+        cfg = override_settings(STAGING_STATE=Path(self.temp.name), GQ_STAGING_PULSAR_CF_SIGNING_KEY=path)
         cfg.enable()
         self.addCleanup(cfg.disable)
 
@@ -43,10 +49,13 @@ class StagingGatewayTests(SimpleTestCase):
         self.assertEqual(result.provider, 'cloudflare-ai-gateway')
         self.assertEqual(result.input_tokens, 10)
         args, kwargs = post.call_args
-        self.assertEqual(args[0], 'https://api.cloudflare.com/client/v4/accounts/' + 'a' * 32 + '/ai/run')
-        self.assertEqual(kwargs['json']['model'], '@cf/google/gemma-4-26b-a4b-it')
-        self.assertEqual(kwargs['json']['options']['gateway'], {'id':'default','skipCache':True})
-        self.assertEqual(kwargs['json']['options']['extraHeaders']['cf-aig-collect-log'], 'false')
+        self.assertEqual(args[0], 'https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run')
+        body = kwargs['data']
+        self.assertEqual(json.loads(body)['model'], '@cf/google/gemma-4-26b-a4b-it')
+        headers = kwargs['headers']
+        self.key.public_key().verify(base64.b64decode(headers['X-Pulsar-Signature']),
+                                     headers['X-Pulsar-Timestamp'].encode() + bytes([10]) + body)
+        self.assertNotIn('Authorization', headers)
         self.assertFalse(kwargs['allow_redirects'])
         self.assertTrue(models_for_surface(ModelGateway(providers=[]), 'lab_controller').configured())
 
@@ -55,7 +64,7 @@ class StagingGatewayTests(SimpleTestCase):
         post.return_value = Mock(status_code=200)
         post.return_value.json.return_value = {'success': True, 'result': {'response':'OK'}}
         self.complete(tier='fast')
-        self.assertEqual(post.call_args.kwargs['json']['model'], '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+        self.assertEqual(json.loads(post.call_args.kwargs['data'])['model'], '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
         self.complete()
         with self.assertRaisesRegex(PulsarProviderError, 'staging_ai_budget_exhausted'):
             self.complete()
