@@ -1,4 +1,4 @@
-name: Check STRATO staging database readiness for PR 432
+name: Apply meeting participants migration on STRATO staging
 on:
   push:
     branches: [ops/staging-qa-window-432]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Verify release window and check staging migration state
+      - name: Apply and verify the single staging migration
         shell: bash
         run: |
           set -euo pipefail
@@ -40,32 +40,88 @@ jobs:
           set -euo pipefail
           umask 077
           expected=5dfbf834711e95944f73070dd2fd40738cf1a455
+          candidate=03d4ceecc1efa295b195460530305d4a879f866d
           service=gravitas-workspace-staging
           config="/etc/$service"
-          file="$config/qa-release"
+          base="/opt/$service"
+          live="$base/releases/$expected"
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
           test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "/opt/$service/releases/$expected/source/backend"
-          if [[ -f "$file" && ! -L "$file" && "$(stat -c '%u:%a' "$file")" == '0:600' && "$(cat "$file")" == "$expected" ]]; then
-            echo qa_release_window=verified
-          else
-            echo qa_release_window=unavailable
-          fi
-          if grep -Fq 'django migrate --check' /usr/local/lib/gravitas-staging/release.sh; then
-            echo managed_release_requires_applied_migrations=yes
-          else
-            echo managed_release_requires_applied_migrations=unknown
-          fi
-          docker exec -i "$service-postgres" psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
-          BEGIN READ ONLY;
-          SELECT 'meeting_participants_migration=' || CASE WHEN EXISTS (
-            SELECT 1 FROM django_migrations WHERE app = 'core' AND name = '0130_studio_meeting_participants'
-          ) THEN 'applied' ELSE 'pending' END;
-          SELECT 'meeting_participants_column=' || CASE WHEN EXISTS (
-            SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
-              AND table_name = 'core_workspacestudiomeetingdetails' AND column_name = 'participant_ids'
-          ) THEN 'present' ELSE 'absent' END;
-          COMMIT;
-          SQL
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live/source/backend"
+          test "$(stat -c '%u:%a' "$config/qa-release")" = '0:600'
+          test "$(cat "$config/qa-release")" = "$expected"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          check_health() {
+            curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+              https://staging.graviquest.com/api/health/ | python3 -c 'import json, sys; data = json.load(sys.stdin); assert (data["status"], data["database"]) == ("ok", "ok")'
+          }
+          check_health
+          work=$(mktemp -d "$base/.meeting-migration-432.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/repo"
+          git -C "$work/repo" fetch -q --depth=1 --no-tags https://github.com/hsdarestani/gravitas.git "$candidate"
+          test "$(git -C "$work/repo" rev-parse FETCH_HEAD)" = "$candidate"
+          git -C "$work/repo" ls-tree -r FETCH_HEAD -- backend | awk '$1 == 120000 || $1 == 160000 {invalid = 1} END {exit invalid+0}'
+          install -d -m 0755 "$work/source"
+          git -C "$work/repo" archive FETCH_HEAD backend | tar -xf - -C "$work/source"
+          cmp "$live/source/backend/requirements.txt" "$work/source/backend/requirements.txt"
+          chmod 0755 "$work"
+          chmod -R a+rX "$work/source"
+          cat > "$work/apply.py" <<'PYTHON'
+          import django
+          from django.core.management import call_command
+          from django.db import connection, transaction
+          from django.db.migrations.executor import MigrationExecutor
+
+          django.setup()
+          target = ('core', '0130_studio_meeting_participants')
+          table = 'core_workspacestudiomeetingdetails'
+
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute("SET LOCAL lock_timeout = '5s'")
+                  cursor.execute("SET LOCAL statement_timeout = '45s'")
+              executor = MigrationExecutor(connection)
+              executor.loader.check_consistent_history(connection)
+              plan = [(migration.app_label, migration.name, backwards)
+                      for migration, backwards in executor.migration_plan([target])]
+              if plan == [(*target, False)]:
+                  call_command("migrate", *target, interactive=False)
+                  # Keep the older staged version able to insert meetings until the switch.
+                  with connection.cursor() as cursor:
+                      cursor.execute(
+                          "ALTER TABLE core_workspacestudiomeetingdetails "
+                          "ALTER COLUMN participant_ids SET DEFAULT '[]'::jsonb"
+                      )
+              elif plan or target not in executor.loader.applied_migrations:
+                  raise SystemExit(f"Unexpected staging migration plan: {plan!r}")
+
+              with connection.cursor() as cursor:
+                  cursor.execute(
+                      "SELECT column_default FROM information_schema.columns "
+                      "WHERE table_schema = current_schema() AND table_name = %s AND column_name = %s",
+                      [table, 'participant_ids'],
+                  )
+                  if cursor.fetchone() != ("'[]'::jsonb",):
+                      raise SystemExit("The participant field lacks the default required by the live staging code")
+
+          if target not in MigrationExecutor(connection).loader.applied_migrations:
+              raise SystemExit("Migration was not recorded after commit")
+          print("meeting_participants_migration=verified")
+          PYTHON
+          chmod 0644 "$work/apply.py"
+          systemd-run --quiet --wait --pipe --collect --unit "$service-meeting-migration-432" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+            -p "WorkingDirectory=$work/source/backend" -p MemoryMax=512M -p CPUQuota=75% \
+            /bin/bash -eu -c '
+              export PYTHONPATH="$PWD"
+              "$1" /usr/local/lib/gravitas-staging/check_target.py
+              "$1" "$2"
+              "$1" -m django migrate --check
+            ' staging "$live/venv/bin/python" "$work/apply.py"
+          check_health
+          echo staging_health=verified
           REMOTE
