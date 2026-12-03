@@ -39,7 +39,7 @@ jobs:
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
           umask 077
-          expected=a41b075bd0acddba782118f3135fa368706eebc3
+          expected=f4ccb12388e022414ffafb3e70a63e3296b158a8
           service=gravitas-workspace-staging
           config="/etc/$service"
           file="$config/qa-release"
