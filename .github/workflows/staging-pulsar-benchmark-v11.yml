@@ -1,0 +1,113 @@
+name: Benchmark deployed Pulsar V1.1 public quality and latency
+on:
+  push:
+    branches: [ops/pulsar-staging-benchmark-v11]
+    paths: [.github/workflows/staging-pulsar-benchmark-v11.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Run bounded live staging benchmark with historical matched questions
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=f4ccb12388e022414ffafb3e70a63e3296b158a8
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          live="/opt/$service/releases/$expected/source/backend"
+          state="/var/lib/$service"
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          test -x "$runtime/bin/python"
+          work=$(mktemp -d /tmp/gq-pulsar-bench.XXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          systemd-run --quiet --wait --pipe --collect --unit "$service-benchmark-retrieval" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
+            -p MemoryMax=512M -p CPUQuota=75% /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" -m django evaluate_pulsar_public' stage "$runtime/bin/python" > "$work/retrieval.json"
+          python3 - "$work/retrieval.json" <<'PYTHON'
+          import json,sys,statistics,math
+          d=json.load(open(sys.argv[1])); rows=d.pop("cases")
+          lat=sorted(x["latency_ms"] for x in rows)
+          d.update({"hit_at_1":sum(x["first_hit"]==1 for x in rows),"mrr":round(sum(1/x["first_hit"] for x in rows if x["first_hit"])/len(rows),4),"median_ms":statistics.median(lat),"p95_ms":lat[math.ceil(.95*len(lat))-1],"miss_ids":[x["id"] for x in rows if x["first_hit"] is None]})
+          print("RETRIEVAL "+json.dumps(d,ensure_ascii=False))
+          PYTHON
+          python3 - "$live/../qa/pulsar/published-conversations.json" "$state/pulsar-public-budget.json" "$config/application.env" <<'PYTHON'
+          import json,sys,datetime,time,subprocess
+          from pathlib import Path
+          from collections import Counter
+          old=json.load(open(sys.argv[1]))["conversations"]
+          budget=Path(sys.argv[2])
+          cfg={}
+          for line in Path(sys.argv[3]).read_text().splitlines():
+              k,sep,v=line.partition("=")
+              if sep and k in ("GQ_STAGING_PULSAR_DAILY_CALLS","GQ_STAGING_PULSAR_CF_MODEL_FAST","GQ_STAGING_PULSAR_CF_MODEL_GENERAL","GQ_STAGING_PULSAR_CF_MODEL_DEEP"):
+                  cfg[k]=v.strip("'\"")
+          limit=int(cfg.get("GQ_STAGING_PULSAR_DAILY_CALLS","40"))
+          print("BENCH_CONFIG "+json.dumps({"revision":"f4ccb12388e022414ffafb3e70a63e3296b158a8","limit":limit,"models":{k:v for k,v in cfg.items() if "MODEL" in k}}))
+          def counters():
+              b=json.loads(budget.read_text() or "{}")
+              now=datetime.datetime.now(datetime.timezone.utc)
+              return (b.get("daily",0) if b.get("day")==now.strftime("%Y-%m-%d") else 0,b.get("burst",0) if b.get("minute")==now.strftime("%Y-%m-%dT%H:%M") else 0)
+          # Historical questions use the same page/section and wording, independent
+          # turns. Historical fixture history and runtime are not fully reproducible.
+          selected=[0,19,22,4,5,7,11,13,24,25]
+          cases=[{"id":"old-"+str(i),"message":old[i]["question"],"page":old[i]["page"],"section":old[i]["section"],"old_ms":old[i]["elapsed_ms"],"old_provider":old[i]["provider"],"old_reply":old[i]["reply"],"old_links":old[i]["links"]} for i in selected]
+          cases.extend([
+              {"id":"site-alias","message":"what is this website purpose?","page":"/site","section":""},
+              {"id":"fa","message":"چطور بفهمیم یک ارجاع از ادعای پژوهش پشتیبانی می‌کند؟","page":old[5]["page"],"section":"sources","locale":"fa"},
+              {"id":"de","message":"Warum sind echte DOI keine Garantie für belastbare Aussagen?","page":old[5]["page"],"section":"sources","locale":"de"},
+          ])
+          print("BUDGET_BEFORE "+json.dumps({"daily":counters()[0],"burst":counters()[1],"limit":limit}))
+          for n,c in enumerate(cases):
+              daily,burst=counters()
+              if daily>=min(limit-3,17) or burst>=7:
+                  print("BENCH_SKIPPED "+json.dumps({"id":c["id"],"reason":"preserve shared staging budget or per-minute quota"}))
+                  continue
+              data={k:c[k] for k in ("message","page","section")}
+              data["locale"]=c.get("locale","en")
+              started=time.monotonic()
+              try:
+                  p=subprocess.run(["curl","--noproxy","*","-sS","--max-time","60","--resolve","staging.graviquest.com:443:127.0.0.1","-H","Content-Type: application/json","--data",json.dumps(data,ensure_ascii=False),"https://staging.graviquest.com/api/pulsar/ask/"],capture_output=True,text=True,timeout=65,check=True)
+                  elapsed=round((time.monotonic()-started)*1000)
+                  d=json.loads(p.stdout)
+                  row={**c,"ms":elapsed,"ok":d.get("ok"),"provider":d.get("provider"),"reply":d.get("reply"),"links":d.get("links"),"metrics":d.get("metrics"),"error":d.get("error")}
+                  print("BENCH_ROW "+json.dumps(row,ensure_ascii=False),flush=True)
+                  if d.get("error") in ("cloudflare_ai_quota_exhausted","staging_ai_budget_exhausted","cloudflare_ai_rate_limited","staging_cloudflare_rate_limited"):
+                      print("BENCH_STOP quota",flush=True);break
+              except (ValueError,subprocess.SubprocessError) as e:
+                  print("BENCH_ROW "+json.dumps({"id":c["id"],"ok":False,"error":type(e).__name__,"ms":round((time.monotonic()-started)*1000)}),flush=True)
+          print("BUDGET_AFTER "+json.dumps({"daily":counters()[0],"burst":counters()[1],"limit":limit}))
+          PYTHON
+          REMOTE
