@@ -1,0 +1,150 @@
+name: Verify Pulsar Worker and authorize isolated staging release
+on:
+  push:
+    branches: [ops/pulsar-staging-worker-activate]
+    paths: [.github/workflows/staging-pulsar-worker-activate.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Test signed Worker inference and enable only the staging configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=69e83704b7f037dc161ac0a43e44e9e3390d1f3b
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          state="/var/lib/$service"
+          identity=gq-workspace-stage
+          key="$state/pulsar-worker-signing.pem"
+          live="/opt/$service/releases/$expected/source/backend"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          test ! -L "$key" && test -f "$key"
+          test "$(stat -c '%u:%a' "$key")" = "$(id -u "$identity"):600"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
+          work=$(mktemp -d /tmp/gq-pulsar-worker.XXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          cat > "$work/probe.py" <<'PYTHON'
+          import base64, json, time, uuid
+          from pathlib import Path
+          import requests
+          from cryptography.hazmat.primitives.serialization import load_pem_private_key
+          url = "https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run"
+          key = load_pem_private_key(Path("/var/lib/gravitas-workspace-staging/pulsar-worker-signing.pem").read_bytes(), password=None)
+          unsigned = requests.post(url, json={}, timeout=(8, 15), allow_redirects=False)
+          if unsigned.status_code != 401:
+              raise SystemExit("Unsigned Worker request not denied: HTTP %s" % unsigned.status_code)
+          print("unsigned_worker_request=denied")
+          for model in ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/google/gemma-4-26b-a4b-it"]:
+              data = {"model":model, "nonce":uuid.uuid4().hex,
+                      "messages":[{"role":"system","content":"Answer in one sentence, no analysis."},
+                                  {"role":"user","content":"What is a DOI?"}],
+                      "max_tokens":512, "temperature":0.2}
+              raw=json.dumps(data,ensure_ascii=False,separators=(",",":")).encode()
+              stamp=str(int(time.time()))
+              signature=base64.b64encode(key.sign(stamp.encode()+bytes([10])+raw)).decode()
+              r=requests.post(url,data=raw,headers={"Content-Type":"application/json","X-Pulsar-Timestamp":stamp,"X-Pulsar-Signature":signature},timeout=(8,40),allow_redirects=False)
+              if r.status_code != 200:
+                  raise SystemExit("Signed Worker probe failed for %s: HTTP %s" % (model,r.status_code))
+              payload=r.json()
+              result=payload.get("result",{})
+              reply=result.get("response","")
+              if not payload.get("success") or not isinstance(reply,str) or not reply.strip():
+                  raise SystemExit("Signed Worker returned no answer for "+model)
+              if result.get("choices",[{}])[0].get("finish_reason") == "length":
+                  raise SystemExit("Signed Worker returned a truncated answer for "+model)
+              print("signed_worker_model=verified "+model)
+          PYTHON
+          chmod 0644 "$work/probe.py"
+          systemd-run --quiet --wait --pipe --collect --unit "$service-worker-probe" \
+            -p User="$identity" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
+            -p MemoryMax=256M -p CPUQuota=50% /bin/bash -eu -c '
+              export PYTHONPATH="$PWD"
+              "$1" /usr/local/lib/gravitas-staging/check_target.py
+              "$1" "$2"
+            ' staging "$runtime/bin/python" "$work/probe.py"
+          curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+            https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"])==("ok","ok")'
+          test ! -L "$config/application.env" && test -f "$config/application.env"
+          python3 - "$config/application.env" <<'PYTHON'
+          import os, sys, tempfile
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          old=p.stat()
+          values={
+              "GQ_STAGING_PULSAR_ENABLED":"1",
+              "GQ_STAGING_PULSAR_CF_ALLOW_THIRD_PARTY":"0",
+              "GQ_STAGING_PULSAR_CF_MODEL_FAST":"@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+              "GQ_STAGING_PULSAR_CF_MODEL_GENERAL":"@cf/google/gemma-4-26b-a4b-it",
+              "GQ_STAGING_PULSAR_CF_MODEL_DEEP":"@cf/google/gemma-4-26b-a4b-it",
+          }
+          lines=p.read_text().splitlines()
+          if not any(line.startswith("GQ_STAGING_PULSAR_DAILY_CALLS=") for line in lines):
+              values["GQ_STAGING_PULSAR_DAILY_CALLS"]="20"
+          revised=[line for line in lines if line.split("=",1)[0] not in values]
+          revised.extend(f"{k}={v}" for k,v in values.items())
+          fd,name=tempfile.mkstemp(prefix=".application.env.pulsar.",dir=p.parent)
+          try:
+              with os.fdopen(fd,"w") as out:
+                  out.write("\n".join(revised)+"\n")
+                  out.flush()
+                  os.fsync(out.fileno())
+              os.chown(name,old.st_uid,old.st_gid)
+              os.chmod(name,old.st_mode & 0o777)
+              os.replace(name,p)
+          finally:
+              if os.path.exists(name):os.unlink(name)
+          print("staging_pulsar_worker_configuration=enabled_for_next_release")
+          PYTHON
+          file="$config/qa-release"
+          if [[ -e "$file" || -L "$file" ]]; then
+            test ! -L "$file" && test -f "$file"
+            test "$(stat -c '%u:%a' "$file")" = '0:600'
+            test "$(cat "$file")" = "$expected"
+          else
+            pending=$(mktemp "$config/.qa-release-pulsar.XXXXXX")
+            printf '%s\n' "$expected" > "$pending"
+            mv -T -- "$pending" "$file"
+          fi
+          test "$(stat -c '%u:%a' "$file")" = '0:600'
+          test "$(cat "$file")" = "$expected"
+          printf 'qa_release_window=verified for %s\n' "$expected"
+          REMOTE
