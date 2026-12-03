@@ -13,6 +13,7 @@ export function seriesOccurrence(series,date) {
   return {
     id:prefix+series.id+':'+date, seriesId:series.id, date,
     title:series.title,time:series.time,end:series.end,owner:series.owner,
+    participants:(series.participant_ids||[]).map(String),
     agenda:series.agenda.map(text=>({text,done:false})),
     refs:[...series.refs], followups:[], note:''
   };
