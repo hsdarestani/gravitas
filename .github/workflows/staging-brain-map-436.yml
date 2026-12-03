@@ -1,0 +1,77 @@
+name: Publish Brain Map on verified staging revision
+on:
+  push:
+    branches: [ops/staging-brain-map-436]
+    paths: [.github/workflows/staging-brain-map-436.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Publish Brain Map through the isolated staging Lab Studio service
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=69e83704b7f037dc161ac0a43e44e9e3390d1f3b
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          live="/opt/$service/releases/$expected/source/backend"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
+          check_health() {
+            curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+              https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"])==("ok","ok")'
+          }
+          check_health
+          systemd-run --quiet --wait --pipe --collect --unit "$service-brain-map-436" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+            -p "WorkingDirectory=$live" -p MemoryMax=512M -p CPUQuota=75% \
+            /bin/bash -eu -c '
+              export PYTHONPATH="$PWD"
+              "$1" /usr/local/lib/gravitas-staging/check_target.py
+              "$1" -m django install_brain_map --publish-staging
+              "$1" -m django shell -c "from core.pulsar_runtime.staging_provider import StagingPublicGemini; print(\"staging_gemini_configured=\"+str(StagingPublicGemini().configured()).lower())"
+            ' staging "$runtime/bin/python"
+          curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+            https://staging.graviquest.com/api/labs/brain-map/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["lab"]["slug"]=="brain-map"; print("brain_map_public_api=verified")'
+          curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+            'https://staging.graviquest.com/lab?lab=brain-map' -o /dev/null
+          check_health
+          echo staging_health=verified
+          REMOTE
