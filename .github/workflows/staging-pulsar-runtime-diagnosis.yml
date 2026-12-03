@@ -51,7 +51,7 @@ jobs:
           work=$(mktemp -d /tmp/gq-pulsar-diag.XXXXXX)
           trap 'rm -rf -- "$work"' EXIT
           chmod 0755 "$work"
-          cat > "$work/inspect.py" <<'PYTHON'
+          cat > "$work/pulsar_runtime_probe.py" <<'PYTHON'
           import django, os
           from pathlib import Path
           django.setup()
@@ -64,10 +64,10 @@ jobs:
           print("gateway_configured",StagingCloudflareGateway().configured(),"public_configured",configured(surface="public"))
           print("budget_file_exists",(p.parent/"pulsar-public-budget.json").is_file())
           PYTHON
-          chmod 0644 "$work/inspect.py"
+          chmod 0644 "$work/pulsar_runtime_probe.py"
           systemd-run --quiet --wait --pipe --collect --unit "$service-pulsar-diag" \
             -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
-            /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" "$2"' staging "$runtime/bin/python" "$work/inspect.py"
+            /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" "$2"' staging "$runtime/bin/python" "$work/pulsar_runtime_probe.py"
           curl --noproxy '*' -sS --max-time 60 --resolve staging.graviquest.com:443:127.0.0.1 \
             -H 'Content-Type: application/json' --data '{"message":"what is this website purpose?","page":"/site","locale":"en"}' \
             https://staging.graviquest.com/api/pulsar/ask/ | python3 -c 'import json,sys; d=json.load(sys.stdin); print("public_probe",json.dumps({k:d.get(k) for k in ("ok","provider","error","provider_codes","request_id")})); print("answer",str(d.get("reply",""))[:500])'
