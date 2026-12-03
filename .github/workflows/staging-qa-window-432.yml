@@ -59,6 +59,9 @@ jobs:
               https://staging.graviquest.com/api/health/ | python3 -c 'import json, sys; data = json.load(sys.stdin); assert (data["status"], data["database"]) == ("ok", "ok")'
           }
           check_health
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
           work=$(mktemp -d "$base/.meeting-migration-432.XXXXXX")
           trap 'rm -rf -- "$work"' EXIT
           git init -q "$work/repo"
@@ -121,7 +124,7 @@ jobs:
               "$1" /usr/local/lib/gravitas-staging/check_target.py
               "$1" "$2"
               "$1" -m django migrate --check
-            ' staging "$live/venv/bin/python" "$work/apply.py"
+            ' staging "$runtime/bin/python" "$work/apply.py"
           check_health
           echo staging_health=verified
           REMOTE
