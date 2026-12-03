@@ -84,6 +84,7 @@ from core.shared_service_access import (
 )
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_api import (
+    studio_google_calendar,
     studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
 )
 from core.workspace_pages_api import workspace_page_detail, workspace_pages
@@ -103,6 +104,7 @@ urlpatterns = [
     path('api/workspace-v2/projects/<int:project_id>/', studio_project),
     path('api/workspace-v2/notebook/', studio_notebook),
     path('api/workspace-v2/projects/<int:project_id>/notes/', studio_project_note),
+    path('api/workspace-v2/calendar/google/', studio_google_calendar),
     path('api/workspace-v2/calendar/notes/', studio_calendar_note),
     path('api/workspace-v2/calendar/notes/<int:note_id>/', studio_calendar_note),
     path('api/workspace-v2/notebook/images/', studio_notebook_image),

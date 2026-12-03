@@ -644,6 +644,32 @@ class WorkspaceStudioTemplateRevision(models.Model):
         constraints = [models.UniqueConstraint(fields=('template', 'number'), name='studio_unique_template_revision')]
 
 
+class WorkspaceStudioGoogleCalendar(models.Model):
+    workspace = models.OneToOneField(Workspace, on_delete=models.CASCADE)
+    connection = models.ForeignKey('GoogleCalendarConnection', on_delete=models.CASCADE)
+    calendar_id = models.CharField(max_length=255)
+    next_sync_at = models.DateTimeField(null=True, blank=True)
+    sync_error = models.CharField(max_length=80, blank=True)
+    last_sync_at = models.DateTimeField(null=True, blank=True)
+
+
+class WorkspaceStudioGoogleEvent(models.Model):
+    calendar = models.ForeignKey(WorkspaceStudioGoogleCalendar, on_delete=models.CASCADE)
+    meeting = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE, related_name='studio_google_event')
+    event_id = models.CharField(max_length=255)
+    snapshot = models.JSONField(default=dict, blank=True)
+    meet_url = models.URLField(max_length=500, blank=True)
+    cancelled = models.BooleanField(default=False)
+    all_day = models.BooleanField(default=False)
+    recurring = models.BooleanField(default=False)
+    sync_error = models.CharField(max_length=80, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('calendar', 'event_id'), name='studio_google_event_identity'),
+        ]
+
+
 class WorkspaceStudioMeetingSeries(models.Model):
     first = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE)
     start = models.DateField()

@@ -373,12 +373,17 @@ def auth_google_callback(request):
         or '/workspace/core/tasks'
     )
 
+    def calendar_redirect(key, value):
+        destination, fragment_separator, fragment = calendar_next.partition('#')
+        separator = '&' if '?' in destination else '?'
+        return HttpResponseRedirect(
+            f'{settings.PUBLIC_BASE_URL}{destination}{separator}{key}={quote(value)}'
+            f'{fragment_separator}{fragment}'
+        )
+
     def error_redirect(code_name):
         if flow == 'calendar':
-            separator = '&' if '?' in calendar_next else '?'
-            return HttpResponseRedirect(
-                f'{settings.PUBLIC_BASE_URL}{calendar_next}{separator}calendar_error={quote(code_name)}'
-            )
+            return calendar_redirect('calendar_error', code_name)
         return HttpResponseRedirect(
             f'{settings.PUBLIC_BASE_URL}/account.html?google_error={quote(code_name)}#in'
         )
@@ -390,14 +395,24 @@ def auth_google_callback(request):
             f'{settings.PUBLIC_BASE_URL}/login?next={quote(calendar_next)}'
         )
 
+    if flow == 'calendar':
+        from .google_calendar_api import calendar_oauth_credentials
+        client_id, client_secret, redirect_uri = calendar_oauth_credentials()
+    else:
+        client_id = settings.GOOGLE_OAUTH_CLIENT_ID
+        client_secret = settings.GOOGLE_OAUTH_CLIENT_SECRET
+        redirect_uri = settings.GOOGLE_OAUTH_REDIRECT_URI
+    if not client_id or not client_secret:
+        return error_redirect('not_configured')
+
     try:
         token_response = requests.post(
             'https://oauth2.googleapis.com/token',
             data={
                 'code': code,
-                'client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
-                'client_secret': settings.GOOGLE_OAUTH_CLIENT_SECRET,
-                'redirect_uri': settings.GOOGLE_OAUTH_REDIRECT_URI,
+                'client_id': client_id,
+                'client_secret': client_secret,
+                'redirect_uri': redirect_uri,
                 'grant_type': 'authorization_code',
             },
             timeout=(5, 20),
@@ -429,10 +444,7 @@ def auth_google_callback(request):
         except Exception:
             logger.exception('Google Calendar OAuth connection failed')
             return error_redirect('calendar_connection')
-        separator = '&' if '?' in calendar_next else '?'
-        return HttpResponseRedirect(
-            f'{settings.PUBLIC_BASE_URL}{calendar_next}{separator}calendar_connected=1'
-        )
+        return calendar_redirect('calendar_connected', '1')
 
     user = User.objects.filter(email__iexact=email).first()
     created = user is None
