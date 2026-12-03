@@ -858,6 +858,10 @@ def studio_meeting(request, workspace, meeting_id=None):
             raise ValueError
     except (ValueError,TypeError):
         return error('invalid_series_end',400)
+    shared_changed = meeting is not None and (
+        title.strip() != meeting.title or scheduled != meeting.scheduled_for
+        or duration != meeting.duration_minutes or set(participant_ids) != set(details.participant_ids)
+    )
     request._body = json.dumps(changes).encode()
     response = operating_api.meetings(request) if create else operating_api.meeting_detail(request, meeting.pk)
     if response.status_code >= 400:
@@ -884,6 +888,9 @@ def studio_meeting(request, workspace, meeting_id=None):
     if create:
         from .workspace_studio_google_calendar import queue_new_meeting
         queue_new_meeting(details)
+    elif shared_changed:
+        from .workspace_studio_google_calendar import queue_meeting_edit
+        queue_meeting_edit(details.meeting_id)
     if details.series_id and details.slot:
         result['studio_id']=f'weekly:{details.series_id}:{details.slot.isoformat()}'
     return JsonResponse(result,status=response.status_code)

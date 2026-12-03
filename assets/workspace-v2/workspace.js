@@ -5318,7 +5318,7 @@ function meetingsPage() {
   const actions=button('edit-meeting','New meeting','plus','primary');
   if (!calendar?.available) return hero('Workspace','Meetings','',actions)+meetingsPanel();
   const status=calendar.active
-    ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?'Google Calendar connected':'Google Calendar import queued'}</span>`
+    ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?(calendar.push_active?'Google Calendar · Change notifications':'Google Calendar · Periodic check'):'Google Calendar import queued'}</span>`
     : calendar.authorized
       ? button('enable-google-calendar','Sync GraviQuest calendar','calendar','ghost')
       : '<a class="button ghost" href="/api/calendar/google/connect/?next=/workspace-v2%23page%3Dmeetings">Connect Google Calendar</a>';

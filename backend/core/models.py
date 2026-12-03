@@ -651,6 +651,16 @@ class WorkspaceStudioGoogleCalendar(models.Model):
     next_sync_at = models.DateTimeField(null=True, blank=True)
     sync_error = models.CharField(max_length=80, blank=True)
     last_sync_at = models.DateTimeField(null=True, blank=True)
+    sync_token = models.TextField(blank=True, db_default='')
+    full_sync_at = models.DateTimeField(null=True, blank=True)
+    requested_revision = models.PositiveBigIntegerField(default=0, db_default=0)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    watch_channel = models.UUIDField(unique=True, null=True, blank=True)
+    watch_token_digest = models.CharField(max_length=64, blank=True, db_default='')
+    watch_resource = models.CharField(max_length=255, blank=True, db_default='')
+    watch_expires_at = models.DateTimeField(null=True, blank=True)
+    watch_retry_at = models.DateTimeField(null=True, blank=True)
+    watch_message_number = models.PositiveBigIntegerField(default=0, db_default=0)
 
 
 class WorkspaceStudioGoogleEvent(models.Model):
@@ -662,6 +672,8 @@ class WorkspaceStudioGoogleEvent(models.Model):
     cancelled = models.BooleanField(default=False)
     all_day = models.BooleanField(default=False)
     recurring = models.BooleanField(default=False)
+    recurring_parent = models.CharField(max_length=255, blank=True, db_default='', db_index=True)
+    pending_push = models.BooleanField(default=False, db_default=False)
     sync_error = models.CharField(max_length=80, blank=True)
 
     class Meta:
