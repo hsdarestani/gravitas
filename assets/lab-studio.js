@@ -1029,7 +1029,8 @@ window.addEventListener('message',function(e){
 var labs=[];
 // The catalog is off /lab since 2026-11-17, at the owner's request: the
 // page shows only its under-construction card until the Lab is agreed. A
-// direct ?lab=<slug> link still opens that Lab. Set true to list them again.
+// direct ?lab=<slug> link still opens that Lab. A published command
+// manifest explicitly enables discovery for the staged interactive Lab.
 var CATALOG_PUBLIC=false;
 var directSlug=new URLSearchParams(location.search).get('lab');
 function showUnavailableLab(){
@@ -1055,6 +1056,7 @@ fetch('/api/labs/',{credentials:'same-origin',cache:'no-store'})
       if(requested)runLab(requested);else showUnavailableLab();
     }else if(requested){
       if(enteredLab(requested.slug))runLab(requested);else{showCatalog();previewLab(requested);}
-    }else if(labs.length&&(CATALOG_PUBLIC||labs.some(lab=>lab.config?.command_manifest)))showCatalog();
+    }else if(labs.length&&CATALOG_PUBLIC)showCatalog();
+    else if(labs.some(lab=>lab.config?.command_manifest))showCatalog();
   }).catch(function(){if(directSlug==='science-universe')showUnavailableLab();});
 })();
