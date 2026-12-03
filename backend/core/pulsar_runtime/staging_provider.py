@@ -114,7 +114,7 @@ class StagingCloudflareGateway:
             key = load_pem_private_key(path.read_bytes(), password=None)
             if not isinstance(key, Ed25519PrivateKey):
                 raise ValueError('unexpected_signing_key')
-            signature = base64.b64encode(key.sign(stamp.encode() + b'\\n' + body)).decode('ascii')
+            signature = base64.b64encode(key.sign(stamp.encode() + bytes([10]) + body)).decode('ascii')
         except (OSError, ValueError, TypeError):
             raise PulsarProviderError('staging_cloudflare_signing_key_unavailable', provider=self.name) from None
         try:
