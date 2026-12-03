@@ -61,7 +61,7 @@ def platform_dashboard(request):
                 'status': item.status,
                 'priority': item.priority,
                 'due_date': _json_date(item.due_date),
-                'initiative': item.initiative.title,
+                'initiative': item.initiative.title if item.initiative_id else None,
                 'project_id': item.project_id,
             } for item in tasks],
             'initiatives': [{
