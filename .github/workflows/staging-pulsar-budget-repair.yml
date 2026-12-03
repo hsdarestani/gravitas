@@ -70,11 +70,44 @@ jobs:
           test "$(stat -c '%u:%a' "$file")" = "$uid:600"
           sudo -u "$identity" test -w "$file"
           echo "staging_budget_file=verified"
-          systemctl show "$service" -p ProtectSystem -p ReadWritePaths -p ReadOnlyPaths -p InaccessiblePaths -p User -p DynamicUser -p MainPID
-          pid=$(systemctl show "$service" -p MainPID --value)
-          test "$pid" -gt 1
-          nsenter -t "$pid" -m -- runuser -u "$identity" -- test -w "$file" && echo budget_namespace_writable=yes || echo budget_namespace_writable=no
-          nsenter -t "$pid" -m -- findmnt -T "$file" -n -o TARGET,OPTIONS | cut -c1-300
+          test "$(systemctl show "$service" -p ProtectSystem --value)" = strict
+          dir="/etc/systemd/system/$service.service.d"
+          drop="$dir/60-pulsar-budget.conf"
+          test ! -L "$dir"
+          install -d -o root -g root -m 0755 "$dir"
+          test ! -L "$drop"
+          if [[ -e "$drop" ]]; then
+            test "$(cat "$drop")" = "$(printf '[Service]\nReadWritePaths=%s' "$file")"
+          else
+            tmp=$(mktemp "$dir/.pulsar-budget.XXXXXX")
+            printf '[Service]\nReadWritePaths=%s\n' "$file" > "$tmp"
+            chmod 0644 "$tmp"
+            mv -T -- "$tmp" "$drop"
+            systemctl daemon-reload
+            if ! systemctl restart "$service"; then
+              rm -f -- "$drop"
+              systemctl daemon-reload
+              systemctl restart "$service"
+              exit 1
+            fi
+          fi
+          test "$(systemctl show "$service" -p ProtectSystem --value)" = strict
+          systemctl show "$service" -p ReadWritePaths --value | tr ' ' '\n' | grep -Fxq "$file"
+          healthy=0
+          for i in $(seq 1 15); do
+            if curl --noproxy '*' -fsS --max-time 5 --resolve staging.graviquest.com:443:127.0.0.1 \
+                https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"])==("ok","ok")'; then
+              healthy=1; break
+            fi
+            sleep 2
+          done
+          if [[ "$healthy" != 1 ]]; then
+            rm -f -- "$drop"
+            systemctl daemon-reload
+            systemctl restart "$service"
+            exit 1
+          fi
+          echo "staging_sandbox_budget_write=enabled"
           curl --noproxy '*' -sS --max-time 60 --resolve staging.graviquest.com:443:127.0.0.1 \
             -H 'Content-Type: application/json' --data '{"message":"what is this website purpose?","page":"/site","locale":"en"}' \
             https://staging.graviquest.com/api/pulsar/ask/ | python3 -c 'import json,sys; d=json.load(sys.stdin); print("public_probe",json.dumps({k:d.get(k) for k in ("ok","provider","error","provider_codes")})); print("answer",str(d.get("reply",""))[:800]); assert d.get("ok") and d.get("provider")=="cloudflare-ai-gateway" and d.get("reply"), "Live model answer not verified"'
