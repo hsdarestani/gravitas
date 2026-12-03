@@ -374,6 +374,14 @@ class ManagedAnthropicProvider:
 class ManagedGeminiProvider:
     name = 'gemini'
 
+    def configuration(self, tier):
+        return (
+            _clean_setting('PULSAR_GEMINI_API_KEY'),
+            _managed_model('GEMINI', tier),
+            _clean_setting('PULSAR_GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com').rstrip('/'),
+            int(getattr(settings, 'PULSAR_GEMINI_TIMEOUT', 45) or 45),
+        )
+
     def configured(self):
         return bool(
             _clean_setting('PULSAR_GEMINI_API_KEY')
@@ -389,40 +397,46 @@ class ManagedGeminiProvider:
         temperature=0.2,
         tier='general',
         model_override=None,
+        public_url_context=False,
     ):
-        key = _clean_setting('PULSAR_GEMINI_API_KEY')
-        model = str(model_override or _managed_model('GEMINI', tier)).strip()
-        base_url = _clean_setting(
-            'PULSAR_GEMINI_BASE_URL',
-            'https://generativelanguage.googleapis.com',
-        ).rstrip('/')
-        timeout = int(getattr(settings, 'PULSAR_GEMINI_TIMEOUT', 45) or 45)
+        key, model, base_url, timeout = self.configuration(tier)
+        model = str(model_override or model).strip()
         if not key or not model:
             raise PulsarError('gemini_not_configured')
         started = time.monotonic()
         encoded_model = quote(model, safe='-_./')
+        envelope = {
+            'systemInstruction': {'parts': [{'text': str(system)}]},
+            'contents': [{'role': 'user', 'parts': [{'text': str(user)}]}],
+            'generationConfig': {'temperature': float(temperature), 'maxOutputTokens': int(max_tokens)},
+        }
+        if public_url_context:
+            envelope['tools'] = [{'urlContext': {}}]
         try:
             response = requests.post(
                 f'{base_url}/v1beta/models/{encoded_model}:generateContent',
-                params={'key': key},
-                headers={'Content-Type': 'application/json'},
-                json={
-                    'systemInstruction': {'parts': [{'text': str(system)}]},
-                    'contents': [{'role': 'user', 'parts': [{'text': str(user)}]}],
-                    'generationConfig': {
-                        'temperature': float(temperature),
-                        'maxOutputTokens': int(max_tokens),
-                    },
-                },
+                headers={'Content-Type': 'application/json', 'x-goog-api-key': key},
+                json=envelope,
                 timeout=(8, max(15, timeout)),
             )
             response.raise_for_status()
             payload = response.json()
-            parts = payload['candidates'][0]['content']['parts']
-            answer = ''.join(str(part.get('text') or '') for part in parts)
+            candidate = payload['candidates'][0]
+            if public_url_context and not any(
+                row.get('urlRetrievalStatus') == 'URL_RETRIEVAL_STATUS_SUCCESS'
+                for row in candidate.get('urlContextMetadata', {}).get('urlMetadata', [])
+            ):
+                raise ValueError('public_url_retrieval_failed')
+            parts = candidate['content']['parts']
+            answer = ''.join(str(part.get('text') or '') for part in parts if not part.get('thought'))
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning('Pulsar Gemini request failed: %s', exc)
-            raise PulsarError('gemini_failed') from exc
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            code = ('gemini_rate_limited' if status == 429 else
+                    'gemini_authentication_failed' if status in (401, 403) else
+                    'gemini_timeout' if isinstance(exc, requests.Timeout) else 'gemini_failed')
+            error = PulsarProviderError(code, provider='gemini', http_status=status)
+            logger.warning('pulsar_provider_failure %s', json.dumps(error.diagnostics()))
+            raise error from None
         return _response(
             answer,
             provider=self.name,

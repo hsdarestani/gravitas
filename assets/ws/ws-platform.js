@@ -655,6 +655,7 @@ export const adminTicket = (id) => call(`/platform/admin/tickets/${id}/`);
 export const adminReplyTicket = (id, message) => call(`/platform/admin/tickets/${id}/`, { method: 'POST', body: { message } });
 export const adminUpdateTicket = (id, body) => call(`/platform/admin/tickets/${id}/`, { method: 'PATCH', body });
 export const adminLabs = () => call('/platform/admin/labs/');
+export const adminInstallBrainMap = () => call('/platform/admin/labs/brain-map/install/', { method: 'POST', body: {} });
 export const adminCreateLab = (body) => call('/platform/admin/labs/', { method: 'POST', body });
 export const adminUpdateLab = (id, body) => call(`/platform/admin/labs/${id}/`, { method: 'PATCH', body });
 export const adminDeleteLab = (id) => call(`/platform/admin/labs/${id}/`, { method: 'DELETE' });

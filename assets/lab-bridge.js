@@ -74,7 +74,71 @@
     document.addEventListener('DOMContentLoaded',startSizeObserver,{once:true});
   else startSizeObserver();
 
+  // The host provisions a unique channel for the current iframe. Capability
+  // checks and effect deduplication also run inside the sandbox.
+  var controllerRuntime=null;
+  var controllerSession='';
+  var receipts=new Map();
+  var idPattern=/^[a-f0-9]{32}$/;
+  function controllerArgs(runtime, command, args){
+    var definition=Object.hasOwn(runtime.manifest.commands,command)?runtime.manifest.commands[command]:null;
+    if(!definition||definition.confirmation||!args||typeof args!=='object'||Array.isArray(args))return false;
+    var fields=Object.entries(definition.parameters);
+    if(Object.keys(args).length!==fields.length)return false;
+    function valid(value,type){
+      var schema=runtime.manifest.parameter_types[type];
+      if(schema.type==='boolean')return typeof value==='boolean';
+      if(schema.type==='string')return typeof value==='string'&&(schema.enum?
+        schema.enum.includes(value):Object.hasOwn(runtime.manifest[schema.enum_from],value));
+      return Array.isArray(value)&&value.length>=schema.min_items&&value.length<=schema.max_items&&
+        value.every(x=>valid(x,schema.items))&&new Set(value).size===value.length;
+    }
+    return fields.every(([key,type])=>Object.hasOwn(args,key)&&valid(args[key],type));
+  }
+  function controllerMessage(event,data){
+    if(!controllerRuntime||event.origin!==location.origin)return;
+    const runtime=controllerRuntime;
+    if(data.type==='lab:controller:bind'){
+      if(controllerSession||typeof data.session_id!=='string'||!idPattern.test(data.session_id)||
+         data.lab_id!==runtime.manifest.lab_id||data.simulator_version!==runtime.manifest.simulator_version)return;
+      controllerSession=data.session_id;
+      window.GraviLab.publishControllerState(runtime.read());
+      return;
+    }
+    const cmd=data.command;
+    if(!cmd||cmd.session_id!==controllerSession||!controllerSession||cmd.lab_id!==runtime.manifest.lab_id||
+       typeof cmd.command_id!=='string'||!idPattern.test(cmd.command_id))return;
+    if(receipts.has(cmd.command_id)){
+      send('lab:controller:receipt',{receipt:receipts.get(cmd.command_id)});
+      return;
+    }
+    const previous=runtime.read().revision;
+    const receipt={command_id:cmd.command_id,lab_id:cmd.lab_id,session_id:cmd.session_id,
+      previous_state_revision:previous,status:'rejected'};
+    if(typeof cmd.command==='string'&&previous===cmd.expected_state_revision&&controllerArgs(runtime,cmd.command,cmd.arguments)){
+      try {
+        runtime.execute(cmd.command,cmd.arguments);
+        receipt.status='succeeded';
+      } catch(_) {
+        receipt.status='failed';
+      }
+    }
+    receipt.observed_state=JSON.parse(JSON.stringify(runtime.read()));
+    receipt.state_revision=receipt.observed_state.revision;
+    receipts.set(cmd.command_id,receipt);
+    if(receipts.size>64)receipts.delete(receipts.keys().next().value);
+    send('lab:controller:receipt',{receipt:receipt});
+  }
+
   window.GraviLab={
+    registerController:function(manifest,read,execute){
+      if(controllerRuntime||!manifest||!validKey.test(String(manifest.lab_id||''))||
+         location.pathname!=='/lab-run/'+manifest.lab_id+'/'||typeof read!=='function'||typeof execute!=='function')return;
+      controllerRuntime={manifest:manifest,read:read,execute:execute};
+    },
+    publishControllerState:function(state){
+      if(controllerSession)send('lab:controller:state',{session_id:controllerSession,state:state});
+    },
     usage:function(kind,data){if(validKey.test(String(kind||'')))send('lab:usage',{usage:{kind:kind,data:data||{}}});},
     shellAction:function(action){if(['catalog','tour','fullscreen','sources','navigate:home','navigate:topics','navigate:essays','navigate:learn','navigate:community','navigate:youtube','navigate:linkedin','navigate:instagram','navigate:about'].includes(action))send('lab:shell-action',{action:action});},
     companionLayout:function(payload){
@@ -165,6 +229,9 @@
   window.addEventListener('message',function(e){
     if(e.source!==window.parent)return;
     var data=e.data;if(!data||data.schema!==schema)return;
+    if(data.type==='lab:controller:bind'||data.type==='lab:controller:command'){
+      controllerMessage(e,data);return;
+    }
     if(data.type==='lab:measure'){lastHeight=0;queueHeight();return;}
     if(data.type==='lab:theme'){
       if(applyTheme(data.theme))themeListeners.forEach(function(fn){try{fn(data.theme);}catch(_){}});

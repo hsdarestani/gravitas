@@ -119,3 +119,11 @@ PULSAR_SEMANTIC_ENABLED = False
 GRAVITAS_PRIVATE_PULSAR_MERGE_ENABLED = False
 GRAVITAS_PROJECT_DATABASE_ALIASES = {}
 GRAVITAS_PROJECT_DATABASE_DATASETS = {}
+
+# External inference remains opt-in and is available only to the scoped public
+# and Lab Controller lanes. Standard provider credentials above stay empty.
+GQ_STAGING_PULSAR_ENABLED = os.environ.get('GQ_STAGING_PULSAR_ENABLED') == '1'
+GQ_STAGING_PULSAR_GEMINI_KEY = os.environ.get('GQ_STAGING_PULSAR_GEMINI_KEY', '').strip()
+GQ_STAGING_PULSAR_GEMINI_MODEL = os.environ.get('GQ_STAGING_PULSAR_GEMINI_MODEL', '').strip()
+GQ_STAGING_PULSAR_DAILY_CALLS = max(1, min(160, int(os.environ.get('GQ_STAGING_PULSAR_DAILY_CALLS', '40'))))
+PULSAR_GEMINI_MODEL_FALLBACK = ''

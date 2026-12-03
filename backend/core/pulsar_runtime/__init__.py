@@ -18,8 +18,8 @@ Pulsar should be concise, transparent about uncertainty and never invent private
 default_harness = PulsarHarness()
 
 
-def configured():
-    return default_harness.configured()
+def configured(surface=None):
+    return default_harness.configured(surface)
 
 
 def run_text(

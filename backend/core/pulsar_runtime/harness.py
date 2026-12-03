@@ -3,6 +3,7 @@ from .decisions import DecisionRouter
 from .profiles import assert_skill_allowed, snapshot
 from .providers import ModelGateway
 from .skills import SkillRegistry
+from .staging_provider import models_for_surface
 from .tools import ToolRegistry
 from .trace import emit
 from .types import HarnessResult, InvocationContext
@@ -21,8 +22,8 @@ class PulsarHarness:
         self.decisions = decisions or DecisionRouter()
         self.models = models or ModelGateway()
 
-    def configured(self):
-        return self.models.configured()
+    def configured(self, surface=None):
+        return models_for_surface(self.models, surface).configured()
 
     def run_text(
         self,
@@ -149,7 +150,7 @@ class PulsarHarness:
                         'additionalProperties': False,
                     },
                 }
-            response = self.models.complete(
+            response = models_for_surface(self.models, invocation.surface).complete(
                 system=system,
                 user=effective_user,
                 max_tokens=max_tokens,

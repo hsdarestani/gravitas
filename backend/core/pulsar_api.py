@@ -1,9 +1,11 @@
+import hashlib
 import json
 import logging
 import re
 import time
 from uuid import uuid4
 
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
@@ -14,6 +16,8 @@ from .topic_essay_api import TOPIC_01_PAGE, public_essay_context, public_essay_l
 from .pulsar import PulsarError, configured, run_text
 from .pulsar_runtime.errors import PulsarProviderError
 from .pulsar_public_guide import PUBLIC_SYSTEM, destinations, present_answer, recent_history, progression_answer, public_thread_context
+from .pulsar_public_knowledge import published_labs, records, retrieve, topic_href, topic_inventory
+from .pulsar_public_routing import answer_tokens, public_intent
 from .pulsar_public_context import (
     clean_text,
     page_observation,
@@ -50,11 +54,13 @@ def _unavailable(error, started):
         'cloudflare_ai_rate_limited': 'Pulsar’s AI provider is temporarily limiting requests. Please wait before trying again.',
         'cloudflare_ai_authentication_failed': 'Pulsar’s AI connection needs attention from the site team. Please try again later.',
         'cloudflare_ai_timeout': 'Pulsar’s AI provider took too long to respond. Please try again later.',
+        'staging_ai_budget_exhausted': 'Pulsar has reached its staging AI budget. Try again later.',
+        'gemini_rate_limited': 'Pulsar’s AI provider is limiting requests. Try again later.',
     }.get(code, 'Pulsar could not answer just now. Please try your question again in a moment.')
     response = JsonResponse({'ok': False, 'reply': reply, 'links': [], 'provider': 'fallback',
         'retryable': code != 'cloudflare_ai_authentication_failed', 'error': code,
         'provider_codes': info['provider_codes'], 'request_id': request_id,
-        'version': 'public-guide-v2'}, status=429 if code in (
+        'version': 'public-guide-v2'}, status=429 if info['http_status'] == 429 or code in (
             'cloudflare_ai_quota_exhausted', 'cloudflare_ai_rate_limited') else 503)
     if info.get('retry_after') is not None:
         response['Retry-After'] = str(info['retry_after'])
@@ -155,10 +161,12 @@ def public_pulsar_ask(request):
         return JsonResponse({'ok': False, 'error': 'message_required'}, status=400)
 
     page = public_page(data.get('page')) if data.get('page') else ''
-    key = '/' if page == '/' else page
+    key = page
     # One query supplies a small public inventory; only selected excerpts are
     # transmitted. It contains no account, private research or draft records.
     pages = dict(PublicPageSnapshot.objects.values_list('path', 'content'))
+    topics = topic_inventory()
+    labs = published_labs()
     live = topic_01.snapshot()
     if live:
         prior = pages.get(TOPIC_01_PAGE, {})
@@ -183,7 +191,25 @@ def public_pulsar_ask(request):
     if not catalog:
         db_topics = topic_rows_from_db(ContentItem.objects.filter(kind='topic', status='published')[:20])
     allowed = destinations(pages, catalog, key)
+    authoritative_links = {topic_href(slug): title for slug, title in topics.items()}
+    lab_links = {f'/lab?lab={lab.slug}': lab.title for lab in labs}
+    allowed.update(authoritative_links)
+    allowed.update(lab_links)
+    if lab_links:
+        allowed['/lab'] = 'Browse Labs'
     anchor = clean_text(data.get('section'), 90)
+    route = public_intent(message, anchor, history)
+    q = message.casefold().strip(' .?!')
+    lab_availability = re.fullmatch(
+        r'(?:where (?:is|are|can i (?:find|open)) (?:the )?labs?|'
+        r'can i (?:use|open|access) (?:the )?lab(?: now)?|(?:what|which) labs are available)', q,
+    )
+    if lab_availability:
+        links = [{'href': href, 'label': title} for href, title in list(lab_links.items())[:2]]
+        return JsonResponse({'ok': True, 'reply': (
+            'Published Labs include ' + ', '.join(lab_links.values()) + '.'
+            if lab_links else 'Interactive Labs are not available in this environment right now.'
+        ), 'links': links, 'provider': 'public_navigation', 'version': 'public-guide-v2'})
     suggested = data.get('suggested') if isinstance(data.get('suggested'), list) else []
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
     if progression:
@@ -192,7 +218,7 @@ def public_pulsar_ask(request):
             'provider': 'public_progression', 'version': 'public-guide-v2'})
     answer = short_public_answer(message, page=page, observation=observation,
                                  catalog=catalog, db_topics=db_topics, history=history)
-    if answer is not None:
+    if answer is not None and route not in ('evidence', 'science', 'page_explanation', 'follow_up'):
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
             'links': [link for link in links if link['href'] in allowed],
@@ -214,9 +240,26 @@ def public_pulsar_ask(request):
         related = _synced_page_context(pages[featured_href], query, '')[:1600]
     elif key in ('/', '/topics') and TOPIC_01_PAGE in pages:
         related = _synced_page_context(pages[TOPIC_01_PAGE], query, '')[:1600]
+    scoped_topic = (topic_01.SLUG if key == TOPIC_01_PAGE else
+                    clean_text(data.get('topic_slug'), 140) if key == '/topic' and snapshot else '')
+    level = reading.get('level')
+    level = level if level in ('curious', 'undergrad', 'researcher') else ''
+    language = clean_text(data.get('locale'), 12).split('-')[0] or 'en'
+    if re.search(r'[\u0600-\u06ff]', message):
+        language = 'fa'
+    peer = hashlib.sha256(request.META.get('REMOTE_ADDR', 'unknown').encode()).hexdigest()[:24]
+    bucket = f'gq:pulsar-public:{peer}:{int(time.time() // 60)}'
+    if not cache.add(bucket, 1, 120) and cache.incr(bucket) > 24:
+        return JsonResponse({'ok': False, 'error': 'rate_limited', 'links': []}, status=429)
+    retrieval_started = time.monotonic()
+    evidence = retrieve(records(pages, topics, labs), question=message, history=history,
+                        page=key, topic=scoped_topic, section=anchor, level=level, language=language)
+    retrieval_ms = int((time.monotonic() - retrieval_started) * 1000)
     relevant_paths = {key, featured_href, TOPIC_01_PAGE if related else ''}
     relevant = {href: label for href, label in allowed.items() if href.split('#')[0] in relevant_paths}
-    offered = dict(list({**relevant, **{href: label for href, label in allowed.items() if '#' not in href}}.items())[:40])
+    evidence_links = {row['url']: allowed[row['url']] for row in evidence if row['url'] in allowed}
+    offered = dict(list({**relevant, **evidence_links, **lab_links,
+                        **{href: label for href, label in allowed.items() if '#' not in href}}.items())[:40])
     visible_context = '\n'.join(f'- {row["status"]}: {row["title"]}' for row in catalog)
     prompt = json.dumps({
         'Current page': {'route': key or '(unknown)', 'heading': observation.get('heading', ''),
@@ -226,7 +269,14 @@ def public_pulsar_ask(request):
         'Visible main-page actions:': [a['label'] for a in observation.get('actions', [])],
         'Public website topic cards': visible_context,
         'Synchronized public page copy': synced_context or '(Unavailable: do not invent the current page.)',
-        'Related published Topic': related,
+        'Retrieved published evidence': [
+            {k: row[k] for k in ('source_id', 'revision', 'title', 'text', 'url', 'level', 'language')}
+            for row in evidence
+        ],
+        'Verified availability': {'published_labs': [lab.slug for lab in labs],
+                                  'current_interactive_preview': key.startswith(('/lab-', '/game-'))},
+        'Intent': route,
+        'Reply language hint': language,
         'Topic essay as shown to readers': essay_context,
         'Current public Forum thread': ((public_thread_context(data.get('forum_topic')) or '(This thread is not available as an anonymous public read.)')
                                        if key == '/forum' and data.get('forum_topic') else ''),
@@ -234,33 +284,26 @@ def public_pulsar_ask(request):
         'Available destinations': offered,
         'Visitor question': message,
     }, ensure_ascii=False)
-    if configured():
+    if configured(surface='public'):
         try:
             result = run_text(system=PUBLIC_SYSTEM, user=prompt,
-                max_tokens=550 if re.search(r'\b(detailed|in depth|step by step)\b', message, re.I) else 240,
+                max_tokens=answer_tokens(route),
                 surface='public', skill='public', operation='answer',
                 thread_id=clean_text(data.get('thread_id'), 160) or None,
                 # Public continuity is the visitor's bounded local thread.
                 # Never resolve an anonymous client-supplied thread to DB memory.
                 locale=clean_text(data.get('locale'), 40) or None,
                 metadata={'page': key, 'continuity': False})
+            logger.info('pulsar_public_evidence %s', json.dumps({
+                'run_id': result.run_id, 'route': route, 'retrieval_ms': retrieval_ms,
+                'evidence': [(row['source_id'], row['revision']) for row in evidence],
+            }))
             reply, links = present_answer(result.text, offered, key)
             if not reply:
                 raise PulsarError('public_answer_empty')
-            # A model must not turn legacy product copy into a launch claim.
-            # The boundary is enforced for summaries as well as direct FAQs.
-            preview = next((note for prefix, note in (
-                ('/lab', 'The Lab is under construction and is not publicly available yet.'),
-                ('/education', 'This is a pre-launch preview; the learning product is not publicly available yet.'),
-                ('/learn', 'Learning courses are under construction and are not open for enrollment.'),
-                ('/path-', 'This course is planned and is not open for enrollment.'),
-                ('/game-', 'This interactive experience is a pre-launch preview, not a publicly launched product.'),
-                ('/newsletter', 'The newsletter is marked Soon; this page describes its planned format.'),
-            ) if key.startswith(prefix)), '')
-            if preview and re.search(r'\b(summari[sz]e|summary|this page|this about|what next|open|use|enroll)\b', message, re.I) and not re.search(
-                r'\b(under construction|pre-launch|not (?:yet |publicly )?(?:available|operational|open)|planned|marked Soon)\b', reply, re.I,
-            ):
-                reply = preview + ' ' + reply
+            # The legacy simulator pages have no active Lab session or catalog entry.
+            if key.startswith(('/lab-', '/game-')) and route == 'page_explanation' and language == 'en':
+                reply = 'This preview is not publicly available as an interactive Lab. ' + reply
             if essay_context and not links and key == TOPIC_01_PAGE and key + '#essay' in offered:
                 links = [{'label': 'Read the essays', 'href': key + '#essay'}]
             return JsonResponse({'ok': True, 'reply': reply, 'links': links,

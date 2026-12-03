@@ -22,6 +22,13 @@ DEFAULT_SKILLS = (
         requires_auth=False,
     ),
     SkillDefinition(
+        name='lab_controller',
+        description='Operate the authorized active simulator and explain observed state.',
+        surfaces=('lab_controller',),
+        capabilities=('read_simulator', 'session_visualization'),
+        requires_auth=False,
+    ),
+    SkillDefinition(
         name='learning',
         description='Learning assistant for course context, tutoring and learner continuity.',
         surfaces=('lms', 'learning'),

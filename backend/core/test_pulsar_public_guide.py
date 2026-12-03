@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.management import call_command
 from django.test import TestCase, override_settings
 
@@ -17,8 +18,12 @@ class PublicGuideTests(TestCase):
     def setUpTestData(cls):
         call_command('sync_public_pages', source=Path(__file__).resolve().parents[2], verbosity=0)
 
+    def setUp(self):
+        cache.clear()
+
     def ask(self, question, **data):
-        return self.client.post('/api/pulsar/ask/', {'message': question, 'page': '/', **data}, content_type='application/json')
+        return self.client.post('/api/pulsar/ask/', {'message': question, 'page': '/', **data},
+                                content_type='application/json', REMOTE_ADDR=data.get('page', '/'))
 
     def test_navigation_uses_exact_published_destinations(self):
         pages = dict(PublicPageSnapshot.objects.values_list('path', 'content'))
