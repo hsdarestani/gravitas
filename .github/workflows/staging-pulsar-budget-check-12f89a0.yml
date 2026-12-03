@@ -1,0 +1,88 @@
+name: Read Pulsar staging budget and sandbox status
+on:
+  push:
+    branches: [ops/pulsar-12f89a0-budget-check]
+    paths: [.github/workflows/staging-pulsar-budget-check-12f89a0.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Read only the live staging budget and file access
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=12f89a0b3c2a74bfa628edb4ad83650f20d6799f
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          state="/var/lib/$service"
+          file="$state/pulsar-public-budget.json"
+          live="/opt/$service/releases/$expected/source/backend"
+          identity=gq-workspace-stage
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(systemctl show "$service" -p User --value)" = "$identity"
+          test "$(systemctl show "$service" -p ProtectSystem --value)" = strict
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          test "$(realpath "$state")" = "$state"
+          test -f "$file" && test ! -L "$file"
+          test "$(stat -c '%u:%a' "$file")" = "$(id -u "$identity"):600"
+          pid=$(systemctl show "$service" -p MainPID --value)
+          [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+          python3 - "$file" "$pid" <<'PY'
+          import fcntl
+          import json
+          import os
+          import pathlib
+          import sys
+          from datetime import datetime, timezone
+
+          budget, pid = sys.argv[1:]
+          paths = pathlib.Path(f'/proc/{pid}/mountinfo').read_text().splitlines()
+          assert any(row[4] == budget and 'rw' in row[5].split(',') for row in map(str.split, paths))
+          binding = pathlib.Path(f'/proc/{pid}/environ').read_bytes().split(b'\0')
+          settings = b'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings'
+          assert settings in binding
+          prefix = b'GQ_STAGING_PULSAR_DAILY_CALLS='
+          raw = next((item[len(prefix):] for item in binding if item.startswith(prefix)), b'40')
+          limit = max(1, min(160, int(raw)))
+          with open(budget, 'r', encoding='utf-8') as file:
+              fcntl.flock(file, fcntl.LOCK_SH)
+              data = json.load(file)
+          now = datetime.now(timezone.utc)
+          day = now.strftime('%Y-%m-%d')
+          minute = now.strftime('%Y-%m-%dT%H:%M')
+          daily = data.get('daily', 0) if data.get('day') == day else 0
+          burst = data.get('burst', 0) if data.get('minute') == minute else 0
+          assert type(daily) is int and type(burst) is int and min(daily, burst) >= 0
+          print('staging_budget_status=' + json.dumps(dict(day_utc=day, daily=daily, limit=limit, remaining=max(0, limit-daily), burst=burst, burst_remaining=max(0, 8-burst), sandbox_file_writable=True), sort_keys=True))
+          PY
+          REMOTE
