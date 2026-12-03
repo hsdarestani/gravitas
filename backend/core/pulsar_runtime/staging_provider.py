@@ -4,17 +4,21 @@ Requests use a staging-only key with a fixed vendor endpoint. The budget is
 shared across workers and restarts, and a failed provider call consumes a slot.
 """
 from datetime import datetime, timezone
+import base64
 import fcntl
 import json
 import re
 import time
+from uuid import uuid4
 
 import requests
 from pathlib import Path
 
 from django.conf import settings
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from .errors import PulsarError, PulsarProviderError
+from .errors import PulsarProviderError
 from .providers import ManagedGeminiProvider, ModelGateway, _response
 
 
@@ -60,7 +64,7 @@ def _consume_budget(provider):
 class StagingCloudflareGateway:
     """Cloudflare's unified Workers AI / AI Gateway endpoint, staging only.
 
-    The token and model selection are isolated from the normal provider settings.
+    The worker signing key and model selection are isolated from production.
     Only operator-approved model IDs can be sent. Third-party billing is opt-in.
     """
     name = 'cloudflare-ai-gateway'
@@ -79,9 +83,9 @@ class StagingCloudflareGateway:
     def configured(self):
         return bool(getattr(settings, 'GRAVIQUEST_STAGING', False)
                     and getattr(settings, 'GQ_STAGING_PULSAR_ENABLED', False)
-                    and re.fullmatch(r'[a-f0-9]{32}', getattr(settings, 'GQ_STAGING_PULSAR_CF_ACCOUNT_ID', ''))
-                    and getattr(settings, 'GQ_STAGING_PULSAR_CF_TOKEN', '')
-                    and re.fullmatch(r'[A-Za-z0-9_-]{1,64}', getattr(settings, 'GQ_STAGING_PULSAR_CF_GATEWAY', ''))
+                    and getattr(settings, 'GQ_STAGING_PULSAR_CF_WORKER_URL', '') ==
+                        'https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run'
+                    and Path(getattr(settings, 'GQ_STAGING_PULSAR_CF_SIGNING_KEY', '/nonexistent')).is_file()
                     and self._allowed(self._models()['general']))
 
     def complete(self, *, system, user, max_tokens=900, temperature=0.2,
@@ -94,30 +98,31 @@ class StagingCloudflareGateway:
             raise PulsarProviderError('staging_cloudflare_model_not_allowed', provider=self.name)
         _consume_budget(self.name)
         started = time.monotonic()
-        account = settings.GQ_STAGING_PULSAR_CF_ACCOUNT_ID
-        headers = {
-            'Authorization': 'Bearer ' + settings.GQ_STAGING_PULSAR_CF_TOKEN,
-            'Content-Type': 'application/json',
-        }
-        options = {
-            'gateway': {'id': settings.GQ_STAGING_PULSAR_CF_GATEWAY, 'skipCache': True},
-            'extraHeaders': {
-                'cf-aig-collect-log': 'false',
-                'cf-aig-collect-log-payload': 'false',
-                'cf-aig-max-attempts': '1',
-            },
-        }
+        body = json.dumps({
+            'model': model, 'nonce': uuid4().hex,
+            'messages': [{'role': 'system', 'content': str(system)},
+                         {'role': 'user', 'content': str(user)}],
+            'max_tokens': min(2400, max(512, int(max_tokens))),
+            'temperature': float(temperature),
+        }, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        stamp = str(int(time.time()))
+        try:
+            path = Path(settings.GQ_STAGING_PULSAR_CF_SIGNING_KEY)
+            # Do not accept an unrelated key, symlink or group/world-readable key.
+            if path.is_symlink() or path.stat().st_mode & 0o077:
+                raise ValueError('unsafe_signing_key')
+            key = load_pem_private_key(path.read_bytes(), password=None)
+            if not isinstance(key, Ed25519PrivateKey):
+                raise ValueError('unexpected_signing_key')
+            signature = base64.b64encode(key.sign(stamp.encode() + b'\\n' + body)).decode('ascii')
+        except (OSError, ValueError, TypeError):
+            raise PulsarProviderError('staging_cloudflare_signing_key_unavailable', provider=self.name) from None
         try:
             response = requests.post(
-                'https://api.cloudflare.com/client/v4/accounts/' + account + '/ai/run',
-                headers=headers,
-                json={'model': model, 'input': {
-                    'messages': [{'role': 'system', 'content': str(system)},
-                                 {'role': 'user', 'content': str(user)}],
-                    'max_tokens': min(2400, max(512, int(max_tokens))),
-                    'temperature': float(temperature),
-                }, 'options': options},
-                timeout=(8, 40), allow_redirects=False)
+                settings.GQ_STAGING_PULSAR_CF_WORKER_URL,
+                headers={'Content-Type': 'application/json',
+                         'X-Pulsar-Timestamp': stamp, 'X-Pulsar-Signature': signature},
+                data=body, timeout=(8, 40), allow_redirects=False)
         except requests.Timeout:
             raise PulsarProviderError('staging_cloudflare_timeout', provider=self.name) from None
         except requests.RequestException:
