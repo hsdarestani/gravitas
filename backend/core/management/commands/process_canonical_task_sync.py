@@ -1,5 +1,6 @@
 from django.core.management.base import BaseCommand
 from core.canonical_task_outbox import process_task_sync_outbox
+from core.workspace_studio_google_calendar import sync_due_calendars
 
 
 class Command(BaseCommand):
@@ -14,3 +15,4 @@ class Command(BaseCommand):
             "canonical_task_synced={synced} deferred={deferred} "
             "conflicts={conflict} skipped={skipped}".format(**result)
         )
+        sync_due_calendars()
