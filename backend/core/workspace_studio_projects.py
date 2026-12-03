@@ -965,16 +965,22 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
         allowed = {'task':task_ids, 'workflow':project_ids, 'idea':idea_ids}
         return [ref for ref in refs if int(ref.split(':')[1]) in allowed.get(ref.split(':')[0], ())]
 
-    meetings = OperatingMeeting.objects.filter(workspace=workspace).select_related('studio_details')
+    meetings = (OperatingMeeting.objects.filter(workspace=workspace)
+                .exclude(studio_google_event__sync_error='google_event_not_shared')
+                .select_related('studio_details', 'studio_google_event'))
     result = []
     for meeting in meetings:
         details = getattr(meeting, 'studio_details', None)
+        external = getattr(meeting, 'studio_google_event', None)
         studio_key = (f'weekly:{details.series_id}:{details.slot.isoformat()}'
                       if details and details.series_id and details.slot else str(meeting.pk))
         result.append({
             'id':studio_key, 'real_id':meeting.pk, 'title':meeting.title, 'scheduled_for':meeting.scheduled_for,
             'duration_minutes':meeting.duration_minutes, 'owner':{'id':meeting.owner_id},
             'participant_ids':details.participant_ids if details else [],
+            'google': {'meet_url':external.meet_url, 'cancelled':external.cancelled,
+                       'all_day':external.all_day, 'recurring':external.recurring,
+                       'sync_error':external.sync_error} if external else None,
             'notes':meeting.notes, 'status':meeting.status, 'seriesId':str(details.series_id) if details and details.series_id else '',
             'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),

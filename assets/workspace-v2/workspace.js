@@ -4322,6 +4322,9 @@ const handlers = {
   'okr-project-milestone':openOkrMilestone,
   'task-to-meeting':taskMeetingDialog,
   'meeting-done':toggleMeetingDone,
+  'enable-google-calendar':()=>runWrite(()=>workspaceApi.connectGoogleCalendar(),()=>{
+    ui.page='meetings'; render(); announce('Google Calendar import queued.','success');
+  }),
   'archive-view':view=>{if (['projects','meetings','tasks'].includes(view)) {ui.archiveView=view;render();}},
   'edit-meeting':editMeetingDialog,
   'meeting-series-window':repeatWindowDialog,
@@ -5300,7 +5303,7 @@ function meetingWhen(item) {
   return [item.date?asDate(item.date,true):'Unscheduled',item.time||'',item.end?'– '+item.end:''].filter(Boolean).join(' ');
 }
 function meetingOwnerCanEdit(item) {
-  return Boolean(item&&!item.completedAt&&(isAdmin()||item.owner===ui.actor));
+  return Boolean(item&&!item.google?.all_day&&!item.completedAt&&(isAdmin()||item.owner===ui.actor));
 }
 function openMeeting(id) {
   const meeting=meetingRecord(id);
@@ -5311,7 +5314,15 @@ function openMeeting(id) {
   render();
 }
 function meetingsPage() {
-  return hero('Workspace','Meetings','',button('edit-meeting','New meeting','plus','primary'))+meetingsPanel();
+  const calendar=data.googleCalendar;
+  const actions=button('edit-meeting','New meeting','plus','primary');
+  if (!calendar?.available) return hero('Workspace','Meetings','',actions)+meetingsPanel();
+  const status=calendar.active
+    ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?'Google Calendar connected':'Google Calendar import queued'}</span>`
+    : calendar.authorized
+      ? button('enable-google-calendar','Sync GraviQuest calendar','calendar','ghost')
+      : '<a class="button ghost" href="/api/calendar/google/connect/?next=/workspace-v2%23page%3Dmeetings">Connect Google Calendar</a>';
+  return hero('Workspace','Meetings','',status+actions)+meetingsPanel();
 }
 function isMeetingServiceAccount(member) {
   return [member?.email,member?.name].some(value=>{
@@ -5338,14 +5349,16 @@ function meetingsPanel(archived=false) {
       <span class="reference-copy"><strong>${esc(item.title)}</strong><small>${esc(item.time)} · ${esc(ownerName(item.owner))}${(item.participants||[]).includes(ui.actor)?' · You’re participating':''}${item.seriesId?` <span class="meeting-repeat-tag">${symbol('loop')} Weekly</span>`: ''}</small></span>
       ${symbol('chevron')}</button>`).join('')||`<p class="detail-empty">${archived?'No archived meetings yet.':'No meetings scheduled yet.'}</p>`}</section>
     <section class="panel project-document">${selected?`<header class="project-document-head"><span class="document-mark">${symbol('people')}</span><div>
-      <div class="eyebrow">${esc(meetingWhen(selected))}</div><h2>${esc(selected.title)}</h2>
+      <div class="eyebrow">${selected.google?.all_day?esc(asDate(selected.date))+' · All day':esc(meetingWhen(selected))}</div><h2>${esc(selected.title)}</h2>
       <div class="document-meta">${avatar(person(selected.owner),'small')}${esc(ownerName(selected.owner))}
         ${series?`<span class="meeting-repeat-tag">${symbol('loop')}${esc(meetingRepeatLabel(selected))}</span>`:''}</div></div>
       <div class="meeting-record-actions">
-        ${archived?`<span class="status done">${symbol('check')} Done</span>`:
+        ${selected.google?.meet_url&&!archived?`<a class="button ghost" href="${esc(selected.google.meet_url)}" target="_blank" rel="noopener noreferrer">Join Google Meet</a>`:''}
+        ${selected.google?.sync_error==='calendar_edit_conflict'?'<span class="dim">Calendar edits conflict</span>':''}
+        ${archived?`<span class="status done">${symbol('check')} ${selected.google?.cancelled?'Cancelled':'Done'}</span>`:
           meetingOwnerCanEdit(selected)?iconButton('edit-meeting','Edit meeting','edit',selected.id):''}
         ${series&&!archived&&(isAdmin()||series.owner===ui.actor)?button('meeting-series-window','Manage repeat','loop','ghost',selected.id):''}
-        ${isAdmin()||selected.owner===ui.actor?
+        ${!selected.google?.cancelled&&(isAdmin()||selected.owner===ui.actor)?
           button('meeting-done',archived?'Reopen meeting':'Mark meeting done',archived?'loop':'check','ghost',selected.id):''}
       </div></header>
       <section class="document-section"><h3>Participants</h3>${participants.length?`<div class="reference-grid">${participants.map(id=>`<div class="document-meta">${esc(ownerName(id))}</div>`).join('')}</div>`:'<p class="dim">No additional participants.</p>'}</section>

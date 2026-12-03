@@ -229,6 +229,8 @@ def studio_state(request, workspace):
         item for item in json.loads(notification_response.content)['notifications']
         if item['task_id'] is None or item['task_id'] in visible_ids
     ]
+    from .workspace_studio_google_calendar import calendar_status
+
     return JsonResponse({
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
@@ -252,6 +254,7 @@ def studio_state(request, workspace):
         'areas': list(OperatingProcess.objects.filter(workspace=workspace, active=True)
                       .values('id', 'key', 'name', 'owner_id', 'studio_task_presets')),
         'meetings': meetings, 'meeting_series': series,
+        'google_calendar': calendar_status(request, workspace),
         'calendar_notes': calendar_notes(workspace, user),
         'activity': [{'id': str(row.pk), 'actor': str(row.actor_id or ''), 'task': row.object_id,
                       'project': str(activity_tasks[row.object_id]['project_id'] or 'unassigned'),
@@ -739,6 +742,14 @@ def studio_project_canvas(request, workspace, project_id):
     return JsonResponse({'ok':True, 'revision':revision})
 
 
+@require_http_methods(['GET', 'POST'])
+@studio_access
+def studio_google_calendar(request, workspace):
+    from .workspace_studio_google_calendar import calendar_view
+
+    return calendar_view(request, workspace)
+
+
 @require_http_methods(['POST', 'PATCH'])
 @studio_access
 @transaction.atomic
@@ -870,6 +881,9 @@ def studio_meeting(request, workspace, meeting_id=None):
         )
         details.slot=date
     details.save()
+    if create:
+        from .workspace_studio_google_calendar import queue_new_meeting
+        queue_new_meeting(details)
     if details.series_id and details.slot:
         result['studio_id']=f'weekly:{details.series_id}:{details.slot.isoformat()}'
     return JsonResponse(result,status=response.status_code)

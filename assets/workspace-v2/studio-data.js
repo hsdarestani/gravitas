@@ -99,9 +99,9 @@ export function workspaceData(payload) {
   const meetings = payload.meetings.map(row => {
     const start = new Date(row.scheduled_for);
     const end = new Date(start.getTime() + row.duration_minutes * 60000);
-    const completed = ['done', 'archived'].includes(row.status);
+    const completed = row.google?.cancelled||['done', 'archived'].includes(row.status);
     return {id:id(row.id), date:dayFormat.format(start), time:timeFormat.format(start),
-      seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
+      google:row.google, seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
       end:dayFormat.format(start) === dayFormat.format(end) ? timeFormat.format(end) : '',
       owner:id(row.owner.id), participants:(row.participant_ids||[]).map(id), title:row.title, note:row.notes, agenda:row.agenda||[], refs:row.refs||[],
       followups:[...new Set([...(row.followups||[]),...tasks.filter(task=>task.meetingId === id(row.real_id||row.id)).map(task=>'task:'+task.id)])],
@@ -135,7 +135,7 @@ export function workspaceData(payload) {
     (dailyLogs[actor] ||= {})[entry.date] = entry;
   }
   return {
-    actor:id(payload.actor.id), workspace:payload.workspace,
+    actor:id(payload.actor.id), workspace:payload.workspace, googleCalendar:payload.google_calendar||{},
     team:payload.members.map((person,index)=>({...person,id:id(person.id),color:person.color||colors[index % colors.length],
       role:['owner', 'admin'].includes(person.role) ? 'Admin' : 'Member'})),
     areas, projects, tasks, meetings, notifications, objectives, okrs:{owners, results},

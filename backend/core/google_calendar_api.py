@@ -118,6 +118,10 @@ def _safe_next(value):
 def google_calendar_connect(request):
     if not request.user.is_authenticated:
         return HttpResponseRedirect('/login')
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        from .platform_runtime_v3 import core_role
+        if core_role(request.user) not in {'owner', 'admin'}:
+            return JsonResponse({'ok': False, 'error': 'permission_denied'}, status=403)
     client_id, client_secret, redirect_uri = calendar_oauth_credentials()
     if not all((client_id, client_secret, redirect_uri)):
         return HttpResponseRedirect('/workspace/core/tasks?calendar_error=not_configured')
@@ -144,6 +148,10 @@ def google_calendar_connect(request):
 def finish_calendar_oauth(user, info, token_data):
     if not user or not user.is_authenticated:
         raise GoogleCalendarError('calendar_authentication_required')
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        from .platform_runtime_v3 import core_role
+        if core_role(user) not in {'owner', 'admin'}:
+            raise GoogleCalendarError('permission_denied')
     email = str((info or {}).get('email') or '').strip().lower()
     refresh_token = str((token_data or {}).get('refresh_token') or '').strip()
     connection = GoogleCalendarConnection.objects.filter(user=user).first()
@@ -292,6 +300,8 @@ def sync_meeting_to_google(user, meeting):
 
 
 def sync_existing_meeting_links(meeting):
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return
     for link in list(meeting.google_calendar_links.select_related('user').all()):
         try:
             sync_meeting_to_google(link.user, meeting)
@@ -304,6 +314,8 @@ def sync_existing_meeting_links(meeting):
 
 
 def delete_existing_meeting_events(meeting):
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return
     links = list(meeting.google_calendar_links.select_related('user').all())
     for link in links:
         connection = GoogleCalendarConnection.objects.filter(user=link.user).first()
@@ -366,6 +378,8 @@ def google_calendar_status(request):
 
 @require_http_methods(['POST'])
 def google_calendar_meeting_sync(request, meeting_id):
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return JsonResponse({'ok': False, 'error': 'use_workspace_meetings_calendar'}, status=409)
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
     meeting = _meeting_for_user(request.user, meeting_id)

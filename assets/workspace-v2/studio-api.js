@@ -132,6 +132,7 @@ export const workspaceApi = {
   },
   workflow: (id, payload) => request(taskUrl(id) + 'workflow/', 'POST', payload),
   workflowTemplates: () => request('/api/platform/task-workflow-templates/'),
+  connectGoogleCalendar: () => request(studio+'calendar/google/', 'POST', {}),
   meeting: (id, payload) => request(studio+'meetings/'+(id?encodeURIComponent(id)+'/':''), id?'PATCH':'POST', payload),
   markRead: ids => request('/api/task-notifications/in-app/', 'PATCH', {ids:ids.map(Number)}),
 };
