@@ -17,8 +17,6 @@ jobs:
     env:
       BRAIN_MAP_URL: https://staging.graviquest.com
       BRAIN_MAP_LIVE_PROVIDER: cloudflare-ai-gateway
-      BRAIN_MAP_STORAGE_STATE: ${{ runner.temp }}/pulsar-benchmark-owner.json
-      NODE_PATH: ${{ runner.temp }}/pulsar-qa/node_modules
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -35,7 +33,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/pulsar-qa" --ignore-scripts --no-audit --no-fund playwright@1.56.1
           chrome=$(command -v google-chrome || command -v chromium)
           test -x "$chrome"
-          printf 'BRAIN_MAP_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
+          printf 'BRAIN_MAP_CHROMIUM=%s\nBRAIN_MAP_STORAGE_STATE=%s\nNODE_PATH=%s\n' "$chrome" "$RUNNER_TEMP/pulsar-benchmark-owner.json" "$RUNNER_TEMP/pulsar-qa/node_modules" >> "$GITHUB_ENV"
           bash -n ops/staging/pulsar-benchmark-window.sh
           python3 -m py_compile ops/staging/pulsar-benchmark-public.py
       - name: Verify the named staging owner and exact deployed SHA
@@ -98,7 +96,7 @@ jobs:
         run: bash ops/staging/pulsar-benchmark-window.sh close
       - name: Remove temporary authentication state
         if: always()
-        run: rm -f -- "$BRAIN_MAP_STORAGE_STATE"
+        run: rm -f -- "$RUNNER_TEMP/pulsar-benchmark-owner.json"
       - name: Report acceptance outcomes
         if: always()
         env:
