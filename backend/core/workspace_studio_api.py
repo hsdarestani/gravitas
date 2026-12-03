@@ -750,6 +750,44 @@ def studio_google_calendar(request, workspace):
     return calendar_view(request, workspace)
 
 
+def _new_meeting_agenda_item(text, user):
+    return {'text': text, 'done': False, 'author_id': user.pk, 'author_name': _person(user)['name']}
+
+
+def _edited_meeting_agenda(payload, current, user):
+    if not isinstance(payload, list) or len(payload) > 100:
+        return None, 'invalid_meeting_agenda', 400
+    by_text = {entry['text']: entry for entry in current}
+    result = {}
+    reused = set()
+    for item in payload:
+        previous = None
+        if isinstance(item, str):
+            text = item
+        elif isinstance(item, dict) and not set(item) - {'text', 'previous'}:
+            text = item.get('text')
+            previous = item.get('previous')
+            if previous is not None and (not isinstance(previous, str) or len(previous) > 160):
+                return None, 'invalid_meeting_agenda', 400
+        else:
+            return None, 'invalid_meeting_agenda', 400
+        if not isinstance(text, str) or len(text) > 160:
+            return None, 'invalid_meeting_agenda', 400
+        text = text.strip()
+        if not text or text in result:
+            continue
+        if previous is not None and (previous not in by_text or previous in reused):
+            return None, 'meeting_agenda_changed', 409
+        source = previous if previous is not None else text
+        original = by_text.get(source)
+        if original and source not in reused:
+            result[text] = {**original, 'text': text}
+            reused.add(source)
+        else:
+            result[text] = _new_meeting_agenda_item(text, user)
+    return list(result.values()), '', None
+
+
 @require_http_methods(['POST', 'PATCH'])
 @studio_access
 @transaction.atomic
@@ -763,7 +801,7 @@ def studio_meeting(request, workspace, meeting_id=None):
     if not operating_api._editable(request, workspace):
         return error('permission_denied', 403)
     payload = _body(request)
-    if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','refs','followups',
+    if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
                                           'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned','participant_ids'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
@@ -786,7 +824,7 @@ def studio_meeting(request, workspace, meeting_id=None):
             if payload['agenda_action']=='add':
                 if any(row['text'].casefold() == text.strip().casefold() for row in details.agenda):
                     return error('meeting_agenda_duplicate', 409)
-                details.agenda.append({'text':text.strip(),'done':False})
+                details.agenda.append(_new_meeting_agenda_item(text.strip(), request.user))
             else:
                 index = payload.get('agenda_index')
                 if type(index) is not int or not 0<=index<len(details.agenda) or details.agenda[index]['text']!=text:
@@ -841,9 +879,12 @@ def studio_meeting(request, workspace, meeting_id=None):
     changes = {'title': title.strip(), 'notes': notes.strip(), 'scheduled_for': scheduled.isoformat(), 'duration_minutes': duration}
     if create:
         changes.update({'owner_id':owner_id, 'kind':OperatingMeeting.Kind.WEEKLY})
-    agenda = payload.get('agenda', [])
-    if not isinstance(agenda, list) or len(agenda)>100 or any(not isinstance(text,str) or len(text)>160 for text in agenda):
-        return error('invalid_meeting_agenda',400)
+    current_agenda = details.agenda if details else []
+    if 'agenda_original' in payload and payload['agenda_original'] != [entry['text'] for entry in current_agenda]:
+        return error('meeting_agenda_changed', 409)
+    agenda, agenda_error, agenda_status = _edited_meeting_agenda(payload.get('agenda', []), current_agenda, request.user)
+    if agenda_error:
+        return error(agenda_error, agenda_status)
     refs, followups = payload.get('refs',[]), payload.get('followups',[])
     visible = lambda ref: meeting_visible_reference(workspace, request.user, ref)
     for collection in (refs,followups):
@@ -871,8 +912,7 @@ def studio_meeting(request, workspace, meeting_id=None):
     if create:
         details = WorkspaceStudioMeetingDetails(meeting_id=result['meeting']['id'])
     details.participant_ids = participant_ids
-    checked = {entry['text'] for entry in details.agenda if entry['done']}
-    details.agenda=[{'text':text,'done':text in checked} for text in dict.fromkeys(t.strip() for t in agenda if t.strip())]
+    details.agenda = agenda
     details.references=list(dict.fromkeys([*(ref for ref in details.references if not visible(ref)),*refs]))
     details.followups=list(dict.fromkeys([*(ref for ref in details.followups if not visible(ref)),*followups]))
     if repeats and create:
@@ -880,6 +920,8 @@ def studio_meeting(request, workspace, meeting_id=None):
             first_id=details.meeting_id,start=date,end=until,
             defaults={'title':title.strip(),'time':start.strftime('%H:%M'),'end':stop.strftime('%H:%M') if stop else '',
                       'owner':str(owner_id),'duration':duration,'agenda':[entry['text'] for entry in details.agenda],
+                      'agenda_authors': {entry['text']: {'author_id': entry['author_id'], 'author_name': entry['author_name']}
+                                         for entry in details.agenda},
                       'participant_ids':participant_ids,
                       'refs':details.references},
         )

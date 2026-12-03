@@ -5,6 +5,7 @@ const messages = {
   authentication_required: 'Sign in to GraviQuest to open this workspace.',
   core_workspace_required: 'Your account needs GraviQuest Core workspace access.',
   studio_preview_unavailable: 'Workspace Studio preview is unavailable.',
+  meeting_agenda_changed: 'Someone changed the agenda. Reopen this meeting to see the latest items.',
   permission_denied: 'Your workspace role does not allow this change.',
   project_edit_required: 'You need permission to edit this project.',
   project_not_found: 'This project is unavailable or you no longer have edit access.',
