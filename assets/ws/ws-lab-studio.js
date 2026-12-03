@@ -1,7 +1,7 @@
 /* GraviQuest Lab Studio — uses the shared admin kit and Brand Book tokens.
    Never executes draft source inside the admin document. */
 import * as K from './ws-admin-kit.js?v=20261016-task1';
-import * as P from './ws-platform.js?v=20261016-task1&patch=staging-brain-map';
+import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {renderLabUsage} from './ws-lab-analytics.js?v=20261016-task1&patch=20261102labusage1';
 
 const { el } = K;
@@ -78,7 +78,7 @@ export async function renderLabStudio(host) {
     const publication=K.button('Publish Brain Map on staging',async()=>{
       publication.disabled=true;
       try{
-        await P.adminInstallBrainMap();
+        await P.call('/platform/admin/labs/brain-map/install/', {method:'POST',body:{}});
         await renderLabStudio(host);
       }catch(error){
         publication.disabled=false;
