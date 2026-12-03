@@ -85,6 +85,27 @@ def decrypt_refresh_token(value):
         raise GoogleCalendarError('calendar_token_unreadable') from exc
 
 
+def calendar_oauth_credentials():
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return (
+            getattr(settings, 'GOOGLE_CALENDAR_OAUTH_CLIENT_ID', ''),
+            getattr(settings, 'GOOGLE_CALENDAR_OAUTH_CLIENT_SECRET', ''),
+            getattr(settings, 'GOOGLE_CALENDAR_OAUTH_REDIRECT_URI', ''),
+        )
+    return (
+        settings.GOOGLE_OAUTH_CLIENT_ID,
+        settings.GOOGLE_OAUTH_CLIENT_SECRET,
+        settings.GOOGLE_OAUTH_REDIRECT_URI,
+    )
+
+
+def _calendar_scopes():
+    scopes = [GOOGLE_CALENDAR_SCOPE, GOOGLE_CALENDAR_LIST_SCOPE]
+    if not getattr(settings, 'GRAVIQUEST_STAGING', False):
+        scopes.append(GOOGLE_TASKS_SCOPE)
+    return ' '.join(scopes)
+
+
 def _safe_next(value):
     value = str(value or '').strip()
     if not value.startswith('/workspace'):
@@ -97,8 +118,8 @@ def _safe_next(value):
 def google_calendar_connect(request):
     if not request.user.is_authenticated:
         return HttpResponseRedirect('/login')
-    client_id = str(getattr(settings, 'GOOGLE_OAUTH_CLIENT_ID', '') or '').strip()
-    if not client_id:
+    client_id, client_secret, redirect_uri = calendar_oauth_credentials()
+    if not all((client_id, client_secret, redirect_uri)):
         return HttpResponseRedirect('/workspace/core/tasks?calendar_error=not_configured')
 
     state = secrets.token_urlsafe(32)
@@ -107,9 +128,9 @@ def google_calendar_connect(request):
     request.session['google_calendar_next'] = _safe_next(request.GET.get('next'))
     params = {
         'client_id': client_id,
-        'redirect_uri': settings.GOOGLE_OAUTH_REDIRECT_URI,
+        'redirect_uri': redirect_uri,
         'response_type': 'code',
-        'scope': f'openid email profile {GOOGLE_CALENDAR_SCOPE} {GOOGLE_CALENDAR_LIST_SCOPE} {GOOGLE_TASKS_SCOPE}',
+        'scope': f'openid email profile {_calendar_scopes()}',
         'state': state,
         'access_type': 'offline',
         'prompt': 'consent',
@@ -139,7 +160,7 @@ def finish_calendar_oauth(user, info, token_data):
         # unchanged from the authorization request. The previous code treated
         # that omission as "Tasks was not granted" and kept stale metadata,
         # which sent users through an endless reconnect loop.
-        granted_scopes = f'{GOOGLE_CALENDAR_SCOPE} {GOOGLE_CALENDAR_LIST_SCOPE} {GOOGLE_TASKS_SCOPE}'
+        granted_scopes = _calendar_scopes()
     defaults = {
         'google_email': email,
         'calendar_id': (connection.calendar_id if connection else 'primary'),
@@ -157,11 +178,14 @@ def finish_calendar_oauth(user, info, token_data):
 
 
 def _access_token(connection):
+    client_id, client_secret, _ = calendar_oauth_credentials()
+    if not client_id or not client_secret:
+        raise GoogleCalendarError('calendar_oauth_not_configured')
     response = requests.post(
         TOKEN_URL,
         data={
-            'client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
-            'client_secret': settings.GOOGLE_OAUTH_CLIENT_SECRET,
+            'client_id': client_id,
+            'client_secret': client_secret,
             'refresh_token': decrypt_refresh_token(connection.refresh_token_encrypted),
             'grant_type': 'refresh_token',
         },
@@ -790,6 +814,7 @@ def _resolve_meetings_calendar(connection, token=None):
     token = token or _access_token(connection)
     headers = {'Authorization': f'Bearer {token}'}
     target = _meetings_calendar_name()
+    pinned_id = str(getattr(settings, 'GOOGLE_MEETINGS_CALENDAR_ID', '') or '').strip()
     url = f'{CALENDAR_API_ROOT}/users/me/calendarList'
     params = {'maxResults': '250', 'showHidden': 'true'}
     matches = []
@@ -808,7 +833,11 @@ def _resolve_meetings_calendar(connection, token=None):
             summary = str(row.get('summary') or '').strip()
             summary_override = str(row.get('summaryOverride') or '').strip()
             names = {summary.casefold(), summary_override.casefold()}
-            if target.casefold() in names or calendar_id.casefold() == target.casefold():
+            matches_calendar = (
+                calendar_id == pinned_id if pinned_id else
+                target.casefold() in names or calendar_id.casefold() == target.casefold()
+            )
+            if calendar_id and matches_calendar:
                 matches.append({
                     'id': calendar_id,
                     'name': summary_override or summary or target,

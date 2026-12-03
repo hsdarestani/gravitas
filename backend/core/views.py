@@ -390,14 +390,24 @@ def auth_google_callback(request):
             f'{settings.PUBLIC_BASE_URL}/login?next={quote(calendar_next)}'
         )
 
+    if flow == 'calendar':
+        from .google_calendar_api import calendar_oauth_credentials
+        client_id, client_secret, redirect_uri = calendar_oauth_credentials()
+    else:
+        client_id = settings.GOOGLE_OAUTH_CLIENT_ID
+        client_secret = settings.GOOGLE_OAUTH_CLIENT_SECRET
+        redirect_uri = settings.GOOGLE_OAUTH_REDIRECT_URI
+    if not client_id or not client_secret:
+        return error_redirect('not_configured')
+
     try:
         token_response = requests.post(
             'https://oauth2.googleapis.com/token',
             data={
                 'code': code,
-                'client_id': settings.GOOGLE_OAUTH_CLIENT_ID,
-                'client_secret': settings.GOOGLE_OAUTH_CLIENT_SECRET,
-                'redirect_uri': settings.GOOGLE_OAUTH_REDIRECT_URI,
+                'client_id': client_id,
+                'client_secret': client_secret,
+                'redirect_uri': redirect_uri,
                 'grant_type': 'authorization_code',
             },
             timeout=(5, 20),
