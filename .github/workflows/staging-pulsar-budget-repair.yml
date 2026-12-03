@@ -70,6 +70,11 @@ jobs:
           test "$(stat -c '%u:%a' "$file")" = "$uid:600"
           sudo -u "$identity" test -w "$file"
           echo "staging_budget_file=verified"
+          systemctl show "$service" -p ProtectSystem -p ReadWritePaths -p ReadOnlyPaths -p InaccessiblePaths -p User -p DynamicUser -p MainPID
+          pid=$(systemctl show "$service" -p MainPID --value)
+          test "$pid" -gt 1
+          nsenter -t "$pid" -m -- runuser -u "$identity" -- test -w "$file" && echo budget_namespace_writable=yes || echo budget_namespace_writable=no
+          nsenter -t "$pid" -m -- findmnt -T "$file" -n -o TARGET,OPTIONS | cut -c1-300
           curl --noproxy '*' -sS --max-time 60 --resolve staging.graviquest.com:443:127.0.0.1 \
             -H 'Content-Type: application/json' --data '{"message":"what is this website purpose?","page":"/site","locale":"en"}' \
             https://staging.graviquest.com/api/pulsar/ask/ | python3 -c 'import json,sys; d=json.load(sys.stdin); print("public_probe",json.dumps({k:d.get(k) for k in ("ok","provider","error","provider_codes")})); print("answer",str(d.get("reply",""))[:800]); assert d.get("ok") and d.get("provider")=="cloudflare-ai-gateway" and d.get("reply"), "Live model answer not verified"'
