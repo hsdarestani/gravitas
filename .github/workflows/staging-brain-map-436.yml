@@ -59,15 +59,68 @@ jobs:
               https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"])==("ok","ok")'
           }
           check_health
+          work=$(mktemp -d /tmp/gq-brain-map-436.XXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          cat > "$work/publish.py" <<'PYTHON'
+          import json
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.db import transaction
+          from core.brain_map_install import bundle, isolated_staging
+          from core.lab_api import create_lab_draft, publish_lab_draft, _public
+          from core.models import InteractiveLab, WorkspaceMembership, OrganizationMembership
+          from core.platform_models import WorkspaceProfile
+          from core.platform_runtime_v3 import _canonical_workspace, core_role
+
+          assert isolated_staging() and settings.PUBLIC_BASE_URL == "https://staging.graviquest.com"
+          core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+          if core is None:
+              raise SystemExit("No existing Core workspace")
+          members = list(WorkspaceMembership.objects.filter(
+              workspace=core, user__is_active=True, role__in=["owner", "admin"]
+          ).select_related("user"))
+          allowed = [m for m in members if core_role(m.user, core) in {"owner", "admin"}]
+          owners = [m for m in allowed if m.role == "owner"]
+          if not owners:
+              org_owners = set(OrganizationMembership.objects.filter(
+                  organization_id=core.organization_id, role="owner"
+              ).values_list("user_id", flat=True))
+              owners = [m for m in allowed if m.user_id in org_owners]
+          if not owners and len(allowed) == 1:
+              owners = allowed
+          if len(owners) != 1:
+              raise SystemExit("No unique existing authorized Core owner; no publication performed")
+          actor = owners[0].user
+          with transaction.atomic():
+              existing = InteractiveLab.objects.filter(slug="brain-map").first()
+              if existing is None:
+                  draft = create_lab_draft(actor, bundle())
+                  if draft.status_code != 201:
+                      raise SystemExit("Normal Lab Studio draft creation rejected")
+                  lab = json.loads(draft.content)["lab"]
+                  published = publish_lab_draft(actor, lab["id"], lab["version"])
+                  if published.status_code != 200:
+                      raise SystemExit("Normal Lab Studio publication rejected")
+                  print("brain_map_publication=created")
+              else:
+                  if not _public(existing):
+                      raise SystemExit("Existing nonpublic Brain Map preserved for owner review")
+                  print("brain_map_publication=already_public")
+              assert _public(InteractiveLab.objects.get(slug="brain-map"))
+          print("existing_core_publication_role=verified")
+          PYTHON
+          chmod 0644 "$work/publish.py"
           systemd-run --quiet --wait --pipe --collect --unit "$service-brain-map-436" \
             -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
             -p "WorkingDirectory=$live" -p MemoryMax=512M -p CPUQuota=75% \
             /bin/bash -eu -c '
               export PYTHONPATH="$PWD"
               "$1" /usr/local/lib/gravitas-staging/check_target.py
-              "$1" -m django install_brain_map --publish-staging
+              "$1" "$2"
               "$1" -m django shell -c "from core.pulsar_runtime.staging_provider import StagingPublicGemini; print(\"staging_gemini_configured=\"+str(StagingPublicGemini().configured()).lower())"
-            ' staging "$runtime/bin/python"
+            ' staging "$runtime/bin/python" "$work/publish.py"
           curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
             https://staging.graviquest.com/api/labs/brain-map/ | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["ok"] and d["lab"]["slug"]=="brain-map"; print("brain_map_public_api=verified")'
           curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
