@@ -11,6 +11,12 @@ _LOCATION = re.compile(r'^(?:where\b|can i (?:use|open|access|join)\b|is\b.+\bav
 
 
 def public_intent(question, section, history):
+    if re.search(r'\b(?:in (?:great )?depth|comprehensive|deep dive|systematic comparison)\b', question, re.I):
+        return 'deep'
+    if re.search(r'^(?:what is|what are|define|who is)\b', question, re.I) and (
+        len(question.split()) <= 12 and not section and not history
+    ):
+        return 'simple'
     if re.search(r'\b(?:sources?|evidence|citations?|references?)\b|منابع|ارجاع|quellen', question, re.I):
         return 'evidence'
     if _EXPLANATION.search(question):
@@ -23,5 +29,9 @@ def public_intent(question, section, history):
 
 
 def answer_tokens(intent):
-    return {'science': 1150, 'page_explanation': 1000, 'evidence': 1000,
-            'follow_up': 900, 'navigation': 320}.get(intent, 720)
+    return {'simple': 128, 'navigation': 128, 'public': 240, 'follow_up': 320,
+            'page_explanation': 440, 'science': 540, 'evidence': 520, 'deep': 900}[intent]
+
+
+def model_operation(intent):
+    return {'simple': 'public_brief', 'navigation': 'public_brief', 'deep': 'deep'}.get(intent, 'answer')

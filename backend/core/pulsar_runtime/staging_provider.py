@@ -61,6 +61,20 @@ def _consume_budget(provider):
         raise PulsarProviderError('staging_ai_budget_unavailable', provider=provider) from exc
 
 
+def staging_budget_status():
+    """Read the real shared budget without creating or changing its state."""
+    path = Path(settings.STAGING_STATE) / 'pulsar-public-budget.json'
+    with path.open(encoding='utf-8') as budget:
+        fcntl.flock(budget, fcntl.LOCK_SH)
+        data = json.load(budget)
+    now = datetime.now(timezone.utc)
+    daily = data['daily'] if data.get('day') == now.strftime('%Y-%m-%d') else 0
+    burst = data['burst'] if data.get('minute') == now.strftime('%Y-%m-%dT%H:%M') else 0
+    limit = settings.GQ_STAGING_PULSAR_DAILY_CALLS
+    return {'daily': daily, 'limit': limit, 'remaining': max(0, limit - daily),
+            'burst': burst, 'burst_remaining': max(0, 8 - burst)}
+
+
 class StagingCloudflareGateway:
     """Cloudflare's unified Workers AI / AI Gateway endpoint, staging only.
 
@@ -102,7 +116,7 @@ class StagingCloudflareGateway:
             'model': model, 'nonce': uuid4().hex,
             'messages': [{'role': 'system', 'content': str(system)},
                          {'role': 'user', 'content': str(user)}],
-            'max_tokens': min(2400, max(512, int(max_tokens))),
+            'max_tokens': min(2400, max(1, int(max_tokens))),
             'temperature': float(temperature),
         }, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         stamp = str(int(time.time()))

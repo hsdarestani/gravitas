@@ -156,7 +156,8 @@ class PublicKnowledgeTests(TestCase):
         item.status = 'draft'
         item.save()
         self.assertNotIn('Retinal circuit evidence', str(ask()))
-        self.assertGreater(model.call_args.kwargs['max_tokens'], 900)
+        self.assertEqual(model.call_args.kwargs['operation'], 'answer')
+        self.assertEqual(model.call_args.kwargs['max_tokens'], 540)
 
     @patch('core.pulsar_api.configured', return_value=True)
     @patch('core.pulsar_api.run_text')

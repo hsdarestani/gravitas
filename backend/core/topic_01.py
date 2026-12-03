@@ -82,6 +82,7 @@ def snapshot_from_item(item):
         ])
     return {
         'title': item.title,
+        'revision': item.updated_at.isoformat(),
         'sections': [
             {'id': key, 'title': title, 'text': re.sub(r'\s+', ' ', text).strip()[:60000]}
             for key, title, text in sections if text.strip()

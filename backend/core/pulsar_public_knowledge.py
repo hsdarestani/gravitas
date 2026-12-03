@@ -4,6 +4,7 @@ Records are projected from the live publication tables on each read. There is
 no independent copy of a draft or superseded publication to invalidate.
 """
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 import hashlib
 import json
 import re
@@ -80,7 +81,8 @@ def records(pages, topics, labs):
         language = 'de' if path.endswith('-de') else 'en'
         topic = topic_01.SLUG if path == TOPIC_01_PAGE else ''
         yield from sections('topic' if topic else 'page', path, path, snapshot.get('sections', []),
-                            language=language, topic=topic)
+                            language=language, topic=topic, revision=snapshot.get('revision', ''),
+                            updated=snapshot.get('updated', ''))
 
     for item in ContentItem.objects.filter(kind='topic', status='published', slug__in=topics).exclude(slug=topic_01.SLUG):
         snapshot = topic_01.snapshot_from_item(item)
@@ -99,7 +101,10 @@ def records(pages, topics, labs):
         )
 
     for essay in TopicEssayPublication.objects.all() if topic_01.SLUG in topics else ():
-        number, level = SLOTS[essay.depth]
+        slot = SLOTS.get(essay.depth)
+        if not slot:
+            continue
+        number, level = slot
         yield from sections(
             'essay', essay.pk, TOPIC_01_PAGE + '#essay',
             [{'id': f'essay-{number}', 'title': f'Essay {number} · {level}', 'text': public_essay_context(essay)}],
@@ -108,11 +113,42 @@ def records(pages, topics, labs):
         )
 
     for lab in labs:
-        config = lab.published_config
+        url = '/lab?' + urlencode({'lab': lab.slug})
+        revision = str(lab.published_version)
+        updated = lab.updated_at.isoformat()
+        config = lab.published_config if isinstance(lab.published_config, dict) else {}
         text = f'{lab.title}. {lab.summary} {lab.description} {config.get("learning_goal", "")}'
-        yield from sections('lab', lab.pk, '/lab?' + urlencode({'lab': lab.slug}),
-                            [{'id': '', 'title': lab.title, 'text': text}],
-                            topic=lab.topic_slug, revision=str(lab.published_version))
+        yield from sections('lab', lab.pk, url, [{'id': '', 'title': lab.title, 'text': text}],
+                            topic=lab.topic_slug, revision=revision, updated=updated)
+        if lab.slug != 'brain-map':
+            continue
+        published_manifest = next((f.get('content', '') for f in lab.published_files
+                                   if isinstance(f, dict) and f.get('name') == 'capabilities.js'), '')
+        prefix = 'window.BrainMapCapabilities = '
+        if not isinstance(published_manifest, str) or not published_manifest.startswith(prefix):
+            continue
+        try:
+            manifest = json.loads(published_manifest[len(prefix):].removesuffix(';'))
+        except ValueError:
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        regions, pathway = manifest.get('regions'), manifest.get('pathway')
+        if not isinstance(regions, dict) or not isinstance(pathway, list):
+            continue
+        # These are the current published simulator's displayed facts.
+        for locale, label_key, fact_key in (('en', 'label', 'fact'), ('fa', 'fa', 'fact_fa'),
+                                           ('de', 'de', 'fact_de')):
+            region_rows = [{'id': name, 'title': row.get(label_key), 'text': row.get(fact_key)}
+                           for name, row in regions.items() if isinstance(row, dict)]
+            pathway_text = ' '.join(
+                f'{clean_text(row.get(label_key))}. {clean_text(row.get(fact_key), 1000)}'
+                for row in pathway if isinstance(row, dict)
+            )
+            title = {'en': 'Visual pathway', 'fa': 'مسیر بینایی', 'de': 'Sehbahn'}[locale]
+            yield from sections('lab', f'{lab.pk}-{locale}', url, [
+                *region_rows, {'id': 'visual-pathway', 'title': title, 'text': pathway_text},
+            ], topic=lab.topic_slug, language=locale, revision=revision, updated=updated)
 
 
 _QUERY_ALIASES = {
@@ -135,8 +171,16 @@ def terms(value):
     return list(dict.fromkeys(word for word in words if word not in stop))[:24]
 
 
-def retrieve(rows, *, question, history, page, topic, section, level, language):
+@lru_cache(maxsize=2048)
+def lexical_terms(value):
+    return frozenset(re.findall(r'[^\W_]{3,}', value.casefold()))
+
+
+def retrieve(rows, *, question, history, page, topic, section, level, language, limit=5):
+    section = 'video' if section.startswith('video-') else section
     query = terms(question)
+    local_question = bool(re.search(r'\bthis (?:page|home|topic|section|video|essay|timeline|'
+                                    r'viewpoint|source|education|lab|learn)', question, re.I))
     if len(query) < 3 or re.search(r'\b(it|that|previous|continue|more|deeper)\b', question, re.I):
         previous = next((turn['content'] for turn in reversed(history) if turn['role'] == 'user'), '')
         query = list(dict.fromkeys([*query, *terms(previous)]))[:24]
@@ -145,7 +189,15 @@ def retrieve(rows, *, question, history, page, topic, section, level, language):
     if not selected:
         return []
     if connection.vendor == 'postgresql' and query:
-        payload = json.dumps([{'id': i, 'title': r.title, 'body': r.text} for i, r in enumerate(selected)])
+        # Preselect text with at least one query token before PostgreSQL ranks
+        # it. The bounded cache holds token sets for immutable section text.
+        query_words = set(query)
+        candidates = [
+            {'id': i, 'title': row.title, 'body': row.text}
+            for i, row in enumerate(selected)
+            if query_words & (lexical_terms(row.title) | lexical_terms(row.text))
+        ]
+        payload = json.dumps(candidates, ensure_ascii=False)
         with connection.cursor() as cursor:
             cursor.execute("""
                 SELECT id, ts_rank_cd(vector, query)
@@ -161,8 +213,8 @@ def retrieve(rows, *, question, history, page, topic, section, level, language):
     else:
         matches = {}
         for i, row in enumerate(selected):
-            title = set(terms(row.title))
-            body = set(re.findall(r'[^\W_]{3,}', row.text.casefold()))
+            title = lexical_terms(row.title)
+            body = lexical_terms(row.text)
             lexical = sum(0.08 if word in title else 0.035 for word in query if word in title or word in body)
             if lexical:
                 matches[i] = lexical
@@ -170,11 +222,12 @@ def retrieve(rows, *, question, history, page, topic, section, level, language):
     def score(i, row):
         same_topic = bool(topic and row.topic == topic)
         same_page = row.url.split('#')[0] == page
+        scoped_lab = page == '/lab' and row.kind == 'lab' and i in matches
         if i not in matches and not (same_topic or same_page):
             return 0
-        return (min(matches.get(i, 0), 0.9) + 0.12 * same_topic + 0.07 * same_page
+        return (min(matches.get(i, 0), 0.9) + 0.12 * same_topic + (0.50 if local_question else 0.07) * same_page
                 + 0.26 * bool(section and row.section == section and (same_topic or same_page))
-                + 0.045 * (row.language == language) + 0.02 * bool(level and row.level == level))
+                + 0.12 * scoped_lab + 0.045 * (row.language == language) + 0.02 * bool(level and row.level == level))
 
     ranked = sorted(((score(i, row), row) for i, row in enumerate(selected)),
                     key=lambda pair: (-pair[0], pair[1].source_id))
@@ -184,6 +237,6 @@ def retrieve(rows, *, question, history, page, topic, section, level, language):
             continue
         result.append(asdict(row))
         seen.add(row.checksum)
-        if len(result) >= 5:
+        if len(result) >= limit:
             break
     return result

@@ -37,17 +37,54 @@ const scenarios = [
     if (output) await page.screenshot({path:path.join(output,'Brain-Map-Desktop-Before.png'),fullPage:true});
 
     async function question(text, status='succeeded') {
-      const expected = page.waitForResponse(response => response.url().endsWith('/controller/')
-        && response.request().method() === 'POST'
-        && (status === 'answered' ? !response.request().postDataJSON().receipt : !!response.request().postDataJSON().receipt));
-      await ask.fill(text);
-      await ask.press('Enter');
-      const response = await (await expected).json();
-      assert.equal(response.status,status,JSON.stringify(response));
-      if (liveProvider) assert.equal(response.provider,liveProvider);
-      await log.getByText(response.reply,{exact:true}).last().waitFor();
-      evidence.push({question:text,provider:response.provider,status:response.status,receipt:response.receipt});
-      return response;
+      const initial = page.waitForResponse(response => response.url().endsWith('/controller/')
+        && response.request().method() === 'POST' && !!response.request().postDataJSON().question);
+      const submittedReceipts = [];
+      const recordReceipt = networkResponse => {
+        if (!networkResponse.url().endsWith('/controller/') || networkResponse.request().method() !== 'POST') return;
+        const submitted = networkResponse.request().postDataJSON().receipt;
+        if (submitted) submittedReceipts.push({submitted, networkResponse});
+      };
+      page.on('response', recordReceipt);
+      try {
+        await ask.fill(text);
+        await ask.press('Enter');
+        let response = await (await initial).json();
+        const firstCommand = response.command;
+        if (status === 'answered') assert.equal(firstCommand, undefined);
+        else {
+          assert.equal(response.status, 'accepted', JSON.stringify(response));
+          assert.ok(firstCommand?.command_id && firstCommand.command);
+          assert.equal(response.reply, undefined);
+          for (let i = 0; i < 4 && response.status === 'accepted'; i++) {
+            const command = response.command;
+            const exchange = submittedReceipts.find(row => row.submitted.command_id === command.command_id)?.networkResponse
+              || await page.waitForResponse(candidate =>
+                candidate.url().endsWith('/controller/') && candidate.request().method() === 'POST'
+                && candidate.request().postDataJSON().receipt?.command_id === command.command_id,
+                {timeout: 30000},
+              );
+            assert.ok(exchange, 'The browser must submit a receipt for each accepted command.');
+            const receipt = exchange.request().postDataJSON().receipt;
+            assert.equal(receipt.previous_state_revision, command.expected_state_revision);
+            assert.equal(receipt.state_revision, receipt.observed_state.revision);
+            response = await exchange.json();
+          }
+        }
+        assert.equal(response.status,status,JSON.stringify(response));
+        if (liveProvider) assert.equal(response.provider,liveProvider);
+        if (response.receipt) {
+          const last = submittedReceipts.find(row => row.submitted.command_id === response.receipt.command_id);
+          assert.equal(last?.submitted.state_revision, response.receipt.state_revision);
+        }
+        await log.getByText(response.reply,{exact:true}).last().waitFor();
+        evidence.push({question:text,provider:response.provider,status:response.status,receipt:response.receipt,
+          firstCommand:firstCommand?.command,
+          observations:submittedReceipts.map(row => row.submitted.observed_state)});
+        return response;
+      } finally {
+        page.off('response', recordReceipt);
+      }
     }
 
     for (const [text, selector] of scenarios) {
@@ -55,9 +92,10 @@ const scenarios = [
       assert.equal(await frame.locator(selector).getAttribute('aria-pressed'),'true');
       if (selector === '#occipital_lobe') assert.equal(await frame.locator('.region.is-active').count(),3);
     }
+    const beforeRead = await frame.locator('.region.is-active').evaluateAll(nodes => nodes.map(node => node.id));
     await question('What does this region do?','answered');
     await question('Compare the frontal and temporal lobes.','answered');
-    assert.equal(await frame.locator('#frontal_lobe').getAttribute('aria-pressed'),'true');
+    assert.deepEqual(await frame.locator('.region.is-active').evaluateAll(nodes => nodes.map(node => node.id)), beforeRead);
     await question('Show me how visual information reaches the visual cortex.');
     assert.equal(await frame.getByRole('region',{name:'Primary visual pathway'}).isVisible(),true);
     await frame.getByRole('button',{name:'Pause',exact:true}).click();

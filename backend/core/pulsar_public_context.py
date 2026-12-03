@@ -42,7 +42,7 @@ def public_page(value):
     path = parsed.path
     if re.match(r'^/(workspace|account|admin|login|signup)(?:[/.]|$)', path):
         return ''
-    if path in ('', '/', '/index', '/index.html'):
+    if path in ('', '/', '/site', '/index', '/index.html'):
         return '/'
     if re.fullmatch(r'/[a-z0-9-]+(?:\.html)?', path):
         return path.removesuffix('.html')
@@ -159,7 +159,6 @@ def short_public_answer(message, *, page='/', observation=None, catalog=None, db
     q = clean_text(message, 500).casefold().strip(' .?!')
     page = public_page(page)
     observation = page_observation(observation)
-    catalog = public_topic_catalog(catalog)
     rows = catalog or (db_topics or [])
     if not q:
         return None

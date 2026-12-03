@@ -14,6 +14,7 @@ RELEASE_CENTER_ENABLED = os.environ.get('GQ_STAGING_RELEASE_CENTER_ENABLED') == 
 STAGING_HOST = 'staging.graviquest.com'
 STAGING_ORIGIN = f'https://{STAGING_HOST}'
 STAGING_STATE = Path('/var/lib/gravitas-workspace-staging')
+PULSAR_STAGING_PUBLIC_ROOT = Path(__file__).resolve().parents[2] / '.staging-public'
 
 
 def _required(name):
