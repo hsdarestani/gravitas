@@ -1,0 +1,121 @@
+name: Publish Brain Map as staging owner
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-brain-map-owner-436.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: workspace-staging
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 69e83704b7f037dc161ac0a43e44e9e3390d1f3b
+          persist-credentials: false
+      - name: Publish only the validated Brain Map bundle through normal staging Lab Studio
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '69e83704b7f037dc161ac0a43e44e9e3390d1f3b'
+          python3 - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          from http.cookiejar import CookieJar
+          from urllib.request import build_opener, HTTPCookieProcessor, HTTPRedirectHandler, Request
+          from urllib.error import HTTPError
+
+          origin = "https://staging.graviquest.com"
+          expected = "69e83704b7f037dc161ac0a43e44e9e3390d1f3b"
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          cookies = CookieJar()
+          session = build_opener(NoRedirect(), HTTPCookieProcessor(cookies))
+          def get(path):
+              return session.open(origin + path, timeout=20)
+          def post(path, data):
+              csrf = next(c.value for c in cookies if c.name == "gravitas_staging_csrftoken")
+              return session.open(Request(origin + path, json.dumps(data).encode(), {
+                  "Origin": origin, "Referer": origin + "/login", "X-CSRFToken": csrf,
+                  "Content-Type": "application/json",
+              }), timeout=20)
+          def read(path):
+              with get(path) as r:
+                  return json.load(r)
+          def send(path, data):
+              with post(path, data) as r:
+                  return json.load(r)
+          def check_revision():
+              assert read("/api/staging/release/").get("revision") == expected, "Unexpected live revision"
+          def main():
+              with get("/api/auth/csrf/"):
+                  pass
+              assert send("/api/auth/login/", {
+                  "email": os.environ["STAGE_OWNER_EMAIL"],
+                  "password": os.environ["STAGE_OWNER_PASSWORD"], "keep": False
+              }).get("ok"), "Owner login failed"
+              assert any(c.name=="gravitas_staging_sessionid" and c.secure and not c.domain_specified for c in cookies)
+              try:
+                  check_revision()
+                  assert read("/api/health/").get("database")=="ok"
+                  root = Path("lab-sources/brain-map")
+                  data = json.loads((root / "manifest.json").read_text())
+                  cap = data.pop("capabilities")
+                  assert data["slug"] == cap["lab_id"] == "brain-map"
+                  data["config"]["command_manifest"] = cap["simulator_version"]
+                  data["files"] = [{"name": name, "content": (root / name).read_text()} for name in ("index.html","styles.css","app.js")]
+                  data["files"].append({"name":"capabilities.js","content":"window.BrainMapCapabilities = " + json.dumps(cap) + ";"})
+                  index = read("/api/platform/admin/labs/")
+                  assert index.get("ok"), "Lab Studio role unavailable"
+                  matches = [lab for lab in index["labs"] if lab.get("slug") == "brain-map"]
+                  if not matches:
+                      check_revision()
+                      created = send("/api/platform/admin/labs/", data)
+                      assert created.get("ok")
+                      lab = created["lab"]
+                      assert lab["slug"] == "brain-map"
+                      check_revision()
+                      published = send("/api/platform/admin/labs/%d/publish/" % lab["id"], {"version":lab["version"]})
+                      assert published.get("ok")
+                      print("brain_map_publication=created")
+                  else:
+                      assert len(matches)==1
+                      assert read("/api/labs/brain-map/").get("ok"), "Existing draft preserved; review required"
+                      print("brain_map_publication=already_public")
+                  check_revision()
+                  assert read("/api/labs/brain-map/")["lab"]["slug"]=="brain-map"
+                  assert any(x.get("slug")=="brain-map" for x in read("/api/labs/")["labs"])
+                  with get("/lab?lab=brain-map") as r:
+                      assert r.status==200 and "noindex" in r.headers.get("X-Robots-Tag","").lower()
+                  with get("/lab-run/brain-map/") as r:
+                      assert r.status==200 and "sandbox allow-scripts" in r.headers.get("Content-Security-Policy","")
+                  print("brain_map_api_catalog_route_sandbox=verified")
+                  try:
+                      reply = send("/api/pulsar/ask/", {"message":"Explain what a DOI is used for in scientific research.","page":"/"})
+                      print("public_pulsar_probe_ok="+str(bool(reply.get("ok"))).lower())
+                      print("public_pulsar_provider="+str(reply.get("provider","unknown"))[:50])
+                  except HTTPError as exc:
+                      print("public_pulsar_probe_http="+str(exc.code))
+                      try:
+                          error = json.load(exc)
+                          print("public_pulsar_probe_error="+str(error.get("error",error.get("code","unknown")))[:100])
+                      except (ValueError,TypeError):
+                          pass
+              finally:
+                  with post("/api/auth/logout/", {}):
+                      pass
+          try:
+              main()
+          except HTTPError as exc:
+              raise SystemExit("Staging request returned HTTP %d; operation stopped" % exc.code) from None
+          PYTHON
