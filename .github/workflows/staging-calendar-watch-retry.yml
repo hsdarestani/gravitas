@@ -1,0 +1,121 @@
+name: Verify and retry the staging Google Calendar channel
+on:
+  push:
+    branches: [ops/staging-qa-window-432]
+    paths: [.github/workflows/staging-calendar-watch-retry.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Retry registration against the authorized calendar
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          set -euo pipefail
+          expected=cedea2c1d95f2214ec82fb53fea2b74eea9f0868
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          cwd="/opt/$service/releases/$expected/source/backend"
+          unit="/etc/systemd/system/$service.service"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$cwd"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
+          work=$(mktemp -d "/opt/$service/.calendar-watch-verify.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          cat >"$work/verify.py" <<'PYTHON'
+          import re
+          from unittest.mock import patch
+          import django
+          django.setup()
+          import requests
+          from django.db import transaction
+          from django.utils import timezone
+          from core.models import WorkspaceStudioGoogleCalendar
+          from core.workspace_studio_calendar_watch import maintain_watch, watch_active, wake_calendar
+          from core.workspace_studio_google_calendar import _headers, _event_url, enabled
+
+          post = requests.post
+          def inspect_post(url, **kwargs):
+              try:
+                  response = post(url, **kwargs)
+              except requests.RequestException as exc:
+                  print('watch_transport=' + type(exc).__name__)
+                  raise
+              if not url.endswith('/watch'):
+                  return response
+              print(f'watch_http_status={response.status_code}')
+              try:
+                  data = response.json()
+              except ValueError:
+                  print('watch_json=invalid')
+                  return response
+              if response.ok:
+                  print('watch_has_expiration=' + str(bool(data.get('expiration'))))
+              else:
+                  details = data.get('error', {})
+                  errors = details.get('errors') or [{}]
+                  reason = str(errors[0].get('reason') or details.get('status') or 'unknown')
+                  print('watch_provider_reason=' + (reason if re.fullmatch(r'[A-Za-z0-9_.-]{1,80}', reason) else 'unknown'))
+                  message = str(details.get('message') or '').lower()
+                  for phrase, label in [('not whitelisted','callback_not_whitelisted'), ('not authorized','callback_not_authorized'), ('webhook','mentions_webhook'), ('privilege','insufficient_privilege')]:
+                      if phrase in message:
+                          print('watch_provider_detail=' + label)
+              return response
+
+          if not enabled():
+              raise SystemExit('Calendar feature is not configured in staging')
+          with transaction.atomic():
+              calendar = WorkspaceStudioGoogleCalendar.objects.select_for_update().select_related('connection').get()
+              now = timezone.now()
+              if calendar.lease_until and calendar.lease_until > now:
+                  print('watch_verification=worker_active')
+              elif watch_active(calendar, now):
+                  print('watch_verification=already_active')
+              else:
+                  print('watch_had_prior_retry=' + str(bool(calendar.watch_retry_at)))
+                  headers = _headers(calendar.connection)
+                  calendar.watch_retry_at = None
+                  with patch('core.workspace_studio_calendar_watch.requests.post', side_effect=inspect_post):
+                      maintain_watch(calendar, headers, _event_url(calendar), now)
+                  print('watch_verification=' + ('registered' if watch_active(calendar, now) else 'still_unavailable'))
+                  if watch_active(calendar, now):
+                      wake_calendar(WorkspaceStudioGoogleCalendar.objects.filter(pk=calendar.pk))
+          PYTHON
+          chmod 0644 "$work/verify.py"
+          systemd-run --quiet --wait --pipe --collect --unit "$service-calendar-watch-verify" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$cwd" \
+            /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" "$2"' \
+            staging "$runtime/bin/python" "$work/verify.py"
+          REMOTE
