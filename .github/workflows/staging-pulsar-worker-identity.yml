@@ -1,0 +1,71 @@
+name: Provision isolated Pulsar staging Worker identity
+on:
+  push:
+    branches: [ops/pulsar-staging-worker-identity]
+    paths: [.github/workflows/staging-pulsar-worker-identity.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Provision and print only the staging Worker public key
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=69e83704b7f037dc161ac0a43e44e9e3390d1f3b
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          state="/var/lib/$service"
+          identity=gq-workspace-stage
+          key="$state/pulsar-worker-signing.pem"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "/opt/$service/releases/$expected/source/backend"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          test -d "$state" && test ! -L "$state"
+          test "$(realpath "$state")" = "$state"
+          uid=$(id -u "$identity")
+          if [[ ! -e "$key" && ! -L "$key" ]]; then
+            pending=$(mktemp "$state/.pulsar-worker-signing.XXXXXX")
+            trap 'rm -f -- "$pending"' EXIT
+            openssl genpkey -algorithm ED25519 -out "$pending"
+            chown "$identity:$(id -gn "$identity")" "$pending"
+            chmod 0600 "$pending"
+            mv -T -- "$pending" "$key"
+          fi
+          test ! -L "$key" && test -f "$key"
+          test "$(stat -c '%u:%a' "$key")" = "$uid:600"
+          public=$(openssl pkey -in "$key" -pubout -outform DER | base64 -w0)
+          [[ "$public" =~ ^[A-Za-z0-9+/]{58}==$ ]]
+          printf 'pulsar_staging_public_key=%s\n' "$public"
+          REMOTE
