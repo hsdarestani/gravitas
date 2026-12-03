@@ -1,0 +1,84 @@
+name: Diagnose live Pulsar staging API
+on:
+  push:
+    branches: [ops/pulsar-staging-runtime-diagnosis]
+    paths: [.github/workflows/staging-pulsar-runtime-diagnosis.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Inspect sanitized staging diagnostics and reproduce one public request
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=f4ccb12388e022414ffafb3e70a63e3296b158a8
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          live="/opt/$service/releases/$expected/source/backend"
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          test -x "$runtime/bin/python"
+          work=$(mktemp -d /tmp/gq-pulsar-diag.XXXXXX)
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          cat > "$work/inspect.py" <<'PYTHON'
+          import django, os
+          from pathlib import Path
+          django.setup()
+          from django.conf import settings
+          from core.pulsar_runtime.staging_provider import StagingCloudflareGateway
+          from core.pulsar import configured
+          p=Path(settings.GQ_STAGING_PULSAR_CF_SIGNING_KEY)
+          print("settings_stage",settings.GRAVIQUEST_STAGING,"enabled",settings.GQ_STAGING_PULSAR_ENABLED)
+          print("signing_key_exists",p.is_file(),"readable",os.access(p,os.R_OK),"state_writable",os.access(p.parent,os.W_OK))
+          print("gateway_configured",StagingCloudflareGateway().configured(),"public_configured",configured(surface="public"))
+          print("budget_file_exists",(p.parent/"pulsar-public-budget.json").is_file())
+          PYTHON
+          chmod 0644 "$work/inspect.py"
+          systemd-run --quiet --wait --pipe --collect --unit "$service-pulsar-diag" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
+            /bin/bash -eu -c 'export PYTHONPATH="$PWD"; "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" "$2"' staging "$runtime/bin/python" "$work/inspect.py"
+          curl --noproxy '*' -sS --max-time 60 --resolve staging.graviquest.com:443:127.0.0.1 \
+            -H 'Content-Type: application/json' --data '{"message":"what is this website purpose?","page":"/site","locale":"en"}' \
+            https://staging.graviquest.com/api/pulsar/ask/ | python3 -c 'import json,sys; d=json.load(sys.stdin); print("public_probe",json.dumps({k:d.get(k) for k in ("ok","provider","error","provider_codes","request_id")})); print("answer",str(d.get("reply",""))[:500])'
+          journalctl -u "$service" --since '45 minutes ago' --no-pager -o cat | python3 -c '
+          import sys,json,re
+          for line in sys.stdin:
+              if "pulsar_public_failure " in line:
+                  try:
+                      d=json.loads(line.split("pulsar_public_failure ",1)[1]); print("failure",json.dumps({k:d.get(k) for k in ("code","provider","http_status","provider_codes","elapsed_ms")}))
+                  except ValueError: pass
+              elif "pulsar_lab_plan_failed" in line: print("lab_plan_failed")
+              elif re.search(r"(PermissionError|TimeoutError|TypeError|AttributeError|ValueError|NameError):",line): print("exception_type",line.strip().split(":")[0][:100])
+          '
+          REMOTE
