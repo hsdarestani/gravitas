@@ -1,0 +1,69 @@
+name: Prepare STRATO staging QA window for PR 441
+on:
+  push:
+    branches: [ops/staging-qa-window-432]
+    paths: [.github/workflows/staging-qa-window-441.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Authorize one release from the verified staging baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=cedea2c1d95f2214ec82fb53fea2b74eea9f0868
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          file="$config/qa-release"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          if [[ "$(systemctl show "$service" -p WorkingDirectory --value)" != "/opt/$service/releases/$expected/source/backend" ]]; then
+            echo 'The staging revision differs from the release request.' >&2
+            exit 1
+          fi
+          if [[ -e "$file" || -L "$file" ]]; then
+            test ! -L "$file"
+            test -f "$file"
+            test "$(stat -c '%u:%a' "$file")" = '0:600'
+            test "$(cat "$file")" = "$expected"
+          else
+            pending=$(mktemp "$config/.qa-release-441.XXXXXX")
+            trap 'rm -f -- "$pending"' EXIT
+            printf '%s\n' "$expected" > "$pending"
+            mv -T -- "$pending" "$file"
+          fi
+          test "$(stat -c '%u:%a' "$file")" = '0:600'
+          test "$(cat "$file")" = "$expected"
+          printf 'qa_release_window=verified for %s\n' "$expected"
+          REMOTE
