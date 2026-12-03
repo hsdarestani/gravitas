@@ -974,6 +974,7 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
         result.append({
             'id':studio_key, 'real_id':meeting.pk, 'title':meeting.title, 'scheduled_for':meeting.scheduled_for,
             'duration_minutes':meeting.duration_minutes, 'owner':{'id':meeting.owner_id},
+            'participant_ids':details.participant_ids if details else [],
             'notes':meeting.notes, 'status':meeting.status, 'seriesId':str(details.series_id) if details and details.series_id else '',
             'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
@@ -1041,7 +1042,7 @@ def studio_meeting_record(workspace, key):
     )
     WorkspaceStudioMeetingDetails.objects.create(
         meeting=meeting, series=series, slot=slot, agenda=[{'text':text,'done':False} for text in defaults['agenda']],
-        references=defaults['refs'],
+        references=defaults['refs'], participant_ids=defaults.get('participant_ids', []),
     )
     return meeting
 
