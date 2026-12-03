@@ -1,0 +1,110 @@
+name: Pulsar V1.1 live benchmark and temporary staging budget
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-pulsar-live-benchmark-12f89a0.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    environment: workspace-staging
+    timeout-minutes: 18
+    env:
+      BRAIN_MAP_URL: https://staging.graviquest.com
+      BRAIN_MAP_LIVE_PROVIDER: cloudflare-ai-gateway
+      BRAIN_MAP_STORAGE_STATE: ${{ runner.temp }}/pulsar-benchmark-owner.json
+      NODE_PATH: ${{ runner.temp }}/pulsar-qa/node_modules
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 12f89a0b3c2a74bfa628edb4ad83650f20d6799f
+          path: candidate
+          persist-credentials: false
+      - name: Prepare browser before opening any temporary budget
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = '12f89a0b3c2a74bfa628edb4ad83650f20d6799f'
+          npm install --prefix "$RUNNER_TEMP/pulsar-qa" --ignore-scripts --no-audit --no-fund playwright@1.56.1
+          chrome=$(command -v google-chrome || command -v chromium)
+          test -x "$chrome"
+          printf 'BRAIN_MAP_CHROMIUM=%s\n' "$chrome" >> "$GITHUB_ENV"
+          bash -n ops/staging/pulsar-benchmark-window.sh
+          python3 -m py_compile ops/staging/pulsar-benchmark-public.py
+      - name: Verify the named staging owner and exact deployed SHA
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: node ops/staging/pulsar-benchmark-login.cjs
+      - name: Measure live retrieval and temporarily open the approved budget
+        id: window
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash ops/staging/pulsar-benchmark-window.sh open
+      - name: Run matched live public latency and quality cases
+        id: public
+        continue-on-error: true
+        run: python3 ops/staging/pulsar-benchmark-public.py "$RUNNER_TEMP/pulsar-public-results.json"
+      - name: Execute the original live Brain Map browser acceptance suite
+        id: lab
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/pulsar-public-results.json" <<'PY'
+          import json,sys
+          from pathlib import Path
+          p=Path(sys.argv[1])
+          assert p.exists(), "No public benchmark evidence; fail closed"
+          rows=json.loads(p.read_text())
+          assert not any(x.get("http")==429 or x.get("error") in ("cloudflare_ai_quota_exhausted","staging_ai_budget_exhausted","staging_cloudflare_rate_limited") for x in rows), "Provider or staging quota reached; do not make further requests"
+          PY
+          python3 - "$RUNNER_TEMP/pulsar-brain-map-benchmark.cjs" <<'PY'
+          import sys
+          from pathlib import Path
+          source=Path("candidate/scripts/test-brain-map-browser.cjs").read_text()
+          changes=[
+            ("const page = await context.newPage();","const page = await context.newPage();\n    page.setDefaultTimeout(60000);"),
+            ("async function question(text, status='succeeded') {","async function question(text, status='succeeded') {\n      await new Promise(resolve=>setTimeout(resolve,9000));\n      const began=Date.now();\n      console.log('LAB_CASE_START '+JSON.stringify({question:text}));"),
+            ("const firstCommand = response.command;","console.log('LAB_INITIAL '+JSON.stringify({question:text,status:response.status,ok:response.ok,error:response.error,provider:response.provider}));\n        const firstCommand = response.command;"),
+            ("assert.equal(response.status, 'accepted', JSON.stringify(response));","assert.equal(response.status, 'accepted', 'Unexpected initial plan status');"),
+            ("assert.equal(response.status,status,JSON.stringify(response));","console.log('LAB_FINAL '+JSON.stringify({question:text,status:response.status,provider:response.provider,ms:Date.now()-began}));\n        assert.equal(response.status,status,'Unexpected final controller status');"),
+            ("observations:submittedReceipts.map(row => row.submitted.observed_state)});","observations:submittedReceipts.map(row => row.submitted.observed_state)});\n        console.log('LAB_CASE '+JSON.stringify({...evidence.at(-1),ms:Date.now()-began}));"),
+            ("console.error(error); process.exitCode = 1;","console.error('LAB_FAILED '+error.name); process.exitCode = 1;"),
+          ]
+          for old,new in changes:
+              assert source.count(old)==1, "Browser instrumentation source changed"
+              source=source.replace(old,new)
+          Path(sys.argv[1]).write_text(source)
+          PY
+          node "$RUNNER_TEMP/pulsar-brain-map-benchmark.cjs" | tee "$RUNNER_TEMP/pulsar-lab-results.log"
+      - name: Always restore the original 20-call limit and verify staging health
+        if: always() && steps.window.outcome != 'skipped' && steps.window.outcome != ''
+        id: restore
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash ops/staging/pulsar-benchmark-window.sh close
+      - name: Remove temporary authentication state
+        if: always()
+        run: rm -f -- "$BRAIN_MAP_STORAGE_STATE"
+      - name: Report acceptance outcomes
+        if: always()
+        env:
+          PUBLIC_OUTCOME: ${{ steps.public.outcome }}
+          LAB_OUTCOME: ${{ steps.lab.outcome }}
+          RESTORE_OUTCOME: ${{ steps.restore.outcome }}
+        run: |
+          printf 'Public benchmark: %s\nLive Lab: %s\nBudget restoration: %s\n' "$PUBLIC_OUTCOME" "$LAB_OUTCOME" "$RESTORE_OUTCOME" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$PUBLIC_OUTCOME" = success && test "$LAB_OUTCOME" = success && test "$RESTORE_OUTCOME" = success
