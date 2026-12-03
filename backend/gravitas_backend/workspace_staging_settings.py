@@ -134,9 +134,8 @@ PULSAR_GEMINI_MODEL_FALLBACK = ''
 
 # Unified Cloudflare inference lane; deliberately separate from production
 # credentials and from private Workspace surfaces.
-GQ_STAGING_PULSAR_CF_ACCOUNT_ID = os.environ.get('GQ_STAGING_PULSAR_CF_ACCOUNT_ID', '').strip()
-GQ_STAGING_PULSAR_CF_TOKEN = os.environ.get('GQ_STAGING_PULSAR_CF_TOKEN', '').strip()
-GQ_STAGING_PULSAR_CF_GATEWAY = os.environ.get('GQ_STAGING_PULSAR_CF_GATEWAY', 'default').strip()
+GQ_STAGING_PULSAR_CF_WORKER_URL = 'https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run'
+GQ_STAGING_PULSAR_CF_SIGNING_KEY = STAGING_STATE / 'pulsar-worker-signing.pem'
 GQ_STAGING_PULSAR_CF_MODEL_FAST = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_FAST', '@cf/meta/llama-3.3-70b-instruct-fp8-fast').strip()
 GQ_STAGING_PULSAR_CF_MODEL_GENERAL = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_GENERAL', '@cf/google/gemma-4-26b-a4b-it').strip()
 GQ_STAGING_PULSAR_CF_MODEL_DEEP = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_DEEP', '@cf/google/gemma-4-26b-a4b-it').strip()
