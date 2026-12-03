@@ -1,0 +1,135 @@
+name: Prepare the staging Google Calendar release
+on:
+  push:
+    branches: [ops/staging-qa-window-432]
+    paths: [.github/workflows/staging-google-calendar-migration.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Back up staging and apply the Google Calendar schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          expected=8510e749deea3c9d435c54f1e6bd41562c5bd3d5
+          candidate=335c1339c98fb06c6c957192938ee979b1eec57c
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          base="/opt/$service"
+          live="$base/releases/$expected"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live/source/backend"
+          window="$config/qa-release"
+          if [[ -e "$window" || -L "$window" ]]; then
+            test ! -L "$window"
+            test -f "$window"
+            test "$(stat -c '%u:%a' "$window")" = '0:600'
+            test "$(cat "$window")" = "$expected"
+          fi
+          grep -q '^GQ_STAGING_GOOGLE_CALENDAR_CLIENT_ID=.' "$config/application.env"
+          grep -q '^GQ_STAGING_GOOGLE_CALENDAR_CLIENT_SECRET=.' "$config/application.env"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          check_health() {
+            curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 \
+              https://staging.graviquest.com/api/health/ | python3 -c 'import json, sys; data = json.load(sys.stdin); assert (data["status"], data["database"]) == ("ok", "ok")'
+          }
+          check_health
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
+          work=$(mktemp -d "$base/.calendar-migration-435.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          git init -q "$work/repo"
+          git -C "$work/repo" fetch -q --depth=1 --no-tags https://github.com/hsdarestani/gravitas.git "$candidate"
+          test "$(git -C "$work/repo" rev-parse FETCH_HEAD)" = "$candidate"
+          git -C "$work/repo" ls-tree -r FETCH_HEAD -- backend | awk '$1 == 120000 || $1 == 160000 {invalid = 1} END {exit invalid+0}'
+          install -d -m 0755 "$work/source"
+          git -C "$work/repo" archive FETCH_HEAD backend | tar -xf - -C "$work/source"
+          cmp "$live/source/backend/requirements.txt" "$work/source/backend/requirements.txt"
+          chmod 0755 "$work"
+          chmod -R a+rX "$work/source"
+          cat > "$work/apply.py" <<'PYTHON'
+          import django
+          from django.core.management import call_command
+          from django.db import connection, transaction
+          from django.db.migrations.executor import MigrationExecutor
+
+          django.setup()
+          target = ('core', '0131_workspace_studio_google_calendar')
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute("SET LOCAL lock_timeout = '8s'")
+                  cursor.execute("SET LOCAL statement_timeout = '60s'")
+              executor = MigrationExecutor(connection)
+              executor.loader.check_consistent_history(connection)
+              plan = [(migration.app_label, migration.name, backwards)
+                      for migration, backwards in executor.migration_plan([target])]
+              if plan == [(*target, False)]:
+                  call_command("migrate", *target, interactive=False)
+              elif plan or target not in executor.loader.applied_migrations:
+                  raise SystemExit("Unexpected staging migration plan")
+              tables = set(connection.introspection.table_names())
+              if not {'core_workspacestudiogooglecalendar', 'core_workspacestudiogoogleevent'} <= tables:
+                  raise SystemExit("Calendar schema is incomplete")
+          if target not in MigrationExecutor(connection).loader.applied_migrations:
+              raise SystemExit("Migration was not recorded after commit")
+          print("calendar_migration=verified")
+          PYTHON
+          chmod 0644 "$work/apply.py"
+          backup_dir="/var/backups/$service"
+          install -d -m 0700 -o root -g root "$backup_dir"
+          archive="$backup_dir/before-calendar-0131-$(date -u +%Y%m%dT%H%M%SZ).dump"
+          docker exec "$service-postgres" pg_dump --lock-wait-timeout=5s -U postgres -Fc gravitas_workspace_staging >"$work/checkpoint.dump"
+          docker exec -i "$service-postgres" pg_restore --list <"$work/checkpoint.dump" >/dev/null
+          install -o root -g root -m 0600 "$work/checkpoint.dump" "$archive"
+          echo staging_db_checkpoint=verified
+          systemd-run --quiet --wait --pipe --collect --unit "$service-calendar-migration-435" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+            -p "WorkingDirectory=$work/source/backend" -p MemoryMax=512M -p CPUQuota=75% \
+            /bin/bash -eu -c '
+              export PYTHONPATH="$PWD"
+              "$1" /usr/local/lib/gravitas-staging/check_target.py
+              "$1" "$2"
+              "$1" -m django migrate --check
+            ' staging "$runtime/bin/python" "$work/apply.py"
+          check_health
+          if [[ ! -e "$window" ]]; then
+            printf '%s\n' "$expected" >"$work/qa-release"
+            install -o root -g root -m 0600 "$work/qa-release" "$window"
+          fi
+          test "$(stat -c '%u:%a' "$window")" = '0:600'
+          test "$(cat "$window")" = "$expected"
+          echo calendar_staging_release_window=verified
+          REMOTE
