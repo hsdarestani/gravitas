@@ -1,9 +1,11 @@
 import uuid
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 
 from .models import ResearchProject, WorkspaceMembership, WorkspaceStudioMeetingDetails
 from .operating_models import OperatingTask, OperatingTaskPredecessor, WorkStatus
@@ -114,6 +116,93 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(self.client.get(BOARD + f'{task.pk}/').json()['task']['title'], 'V2 edited')
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_provisioning_recovery_conflict_does_not_hold_other_projects(self):
+        from .canonical_journal import RecoveryRequired
+        from .canonical_models import CanonicalProject
+        from .models import WorkspaceStudioProject
+        from .studio_storage import provision_next_team_folder, queue_team_folder
+
+        WorkspaceStudioProject.objects.create(project=self.project)
+        queue_team_folder(self.project.pk)
+        next_project = ResearchProject.objects.create(
+            workspace=self.project.workspace, owner=self.admin, title='Second queued project',
+        )
+        WorkspaceStudioProject.objects.create(project=next_project)
+        queue_team_folder(next_project.pk)
+
+        def adopt(project, owner):
+            CanonicalProject.objects.create(project=project, enabled=True)
+            if project == self.project:
+                raise RecoveryRequired('canonical_acl_recovery_review_required:private-path')
+
+        with patch('core.studio_storage.adopt_project', side_effect=adopt), \
+             self.assertLogs('core.studio_storage', level='WARNING') as logs:
+            self.assertEqual(provision_next_team_folder(), 'deferred')
+            self.assertEqual(provision_next_team_folder(), 'ready')
+        self.assertIn('canonical_acl_recovery_review_required', logs.output[0])
+        self.assertNotIn('private-path', logs.output[0])
+        self.assertFalse(CanonicalProject.objects.filter(project=self.project, enabled=True).exists())
+        self.assertTrue(CanonicalProject.objects.filter(project=next_project, enabled=True).exists())
+        self.assertIsNotNone(WorkspaceStudioProject.objects.get(project=self.project).nextcloud_provision_at)
+        self.assertIsNone(WorkspaceStudioProject.objects.get(project=next_project).nextcloud_provision_at)
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_task_work_continues_during_provisioning_and_sync_waits_for_adoption(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .canonical_task_outbox import process_task_sync_outbox
+        from .models import WorkspaceStudioProject
+        from .studio_storage import provision_next_team_folder
+
+        task = self.task('QA task', project=self.project, studio_duration_days=1)
+        dependent = self.task('Dependent QA task', project=self.project, studio_duration_days=1)
+        OperatingTaskPredecessor.objects.create(task=dependent, predecessor=task)
+        studio = WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        structure = f'/api/platform/projects/{self.project.pk}/structure/'
+        job = CanonicalTaskSyncOutbox.objects.filter(project=self.project, task_id=task.pk)
+
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('No DAV refresh')), \
+             patch('core.canonical_signals.export_object', side_effect=AssertionError('No inline export')):
+            self.client.force_login(self.external)
+            self.assertEqual(self.patch(task, {'status': 'active'}).status_code, 403)
+            self.assertFalse(job.exists())
+            self.client.force_login(self.admin)
+            response = self.patch(task, {'status': 'active'})
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response['X-Canonical-Sync'], 'pending')
+            task.refresh_from_db()
+            self.assertEqual(task.status, WorkStatus.ACTIVE)
+            self.assertEqual(self.patch(task, {'title': 'QA edited task'}).status_code, 200)
+            self.assertEqual(self.post(f'tasks/{task.pk}/comments/', {'body': 'QA note'}).status_code, 201)
+            response = self.post(f'tasks/{task.pk}/checklist/', {'title': 'Verify'})
+            self.assertEqual(response.status_code, 201, response.content)
+            item_id = response.json()['item']['id']
+            task.refresh_from_db()
+            self.assertEqual(self.patch(task, {'status': 'done'}).json()['error'], 'task_checklist_incomplete')
+            self.assertEqual(self.patch(dependent, {'status': 'active'}).json()['error'], 'task_prerequisites_incomplete')
+            self.assertEqual(job.get().generation, 2)
+            response = self.client.patch(STUDIO + f'tasks/{task.pk}/checklist/{item_id}/',
+                {'is_completed': True}, content_type='application/json')
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(self.patch(task, {'status': 'done'}).status_code, 200)
+            self.assertEqual(self.patch(dependent, {'status': 'active'}).status_code, 200)
+            task.refresh_from_db()
+            self.assertEqual(self.patch(task, {'visibility': 'private'}).json()['error'], 'studio_project_storage_pending')
+
+        self.assertEqual(self.client.get(structure).json()['error'], 'studio_project_storage_pending')
+        self.assertEqual(process_task_sync_outbox()['synced'], 0)
+        self.assertTrue(job.exists())
+        with patch('core.studio_storage.adopt_project', side_effect=lambda project, owner:
+                   CanonicalProject.objects.create(project=project, enabled=True)):
+            self.assertEqual(provision_next_team_folder(), 'ready')
+        studio.refresh_from_db()
+        self.assertIsNone(studio.nextcloud_provision_at)
+        with patch('core.canonical_task_outbox.export_object') as export:
+            self.assertEqual(process_task_sync_outbox()['synced'], 2)
+            self.assertFalse(job.exists())
+            self.assertEqual(export.call_args_list[0].args[0].title, 'QA edited task')
+            self.assertEqual(export.call_args_list[0].args[0].status, WorkStatus.DONE)
+
     def test_retried_create_and_csrf(self):
         payload = {
             'title':'One task', 'definition_of_done':'Reviewed', 'status':'ready',
@@ -131,6 +220,83 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(csrf.post(STUDIO+'tasks/', payload, content_type='application/json').status_code, 403)
         token = csrf.get(STUDIO+'csrf/').json()['csrf_token']
         self.assertEqual(csrf.post(STUDIO+'tasks/', payload, content_type='application/json', HTTP_X_CSRFTOKEN=token).status_code, 200)
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_sequential_task_creation_during_and_after_team_folder_adoption(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .models import WorkspaceStudioProject
+        from .studio_storage import provision_next_team_folder
+
+        WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        ids = []
+        # Assert even an unavailable Nextcloud cannot enter the POST path,
+        # whether a project's Team Folder is pending or already canonical.
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('No DAV refresh')), \
+             patch('core.canonical_signals.export_object', side_effect=AssertionError('No inline export')), \
+             patch('core.canonical_signals.flush_pending', side_effect=AssertionError('No project-wide ACL flush')):
+            for index in range(10):
+                if index == 5:
+                    with patch('core.studio_storage.adopt_project', side_effect=lambda project, owner:
+                               CanonicalProject.objects.create(project=project, enabled=True)):
+                        self.assertEqual(provision_next_team_folder(), 'ready')
+                payload = {
+                    'title': f'Isolated QA task {index}', 'description': f'Description {index}',
+                    'project_id': self.project.pk, 'status': 'ready', 'duration_days': index + 1,
+                    'owner_id': self.admin.pk if index % 2 else self.member.pk,
+                    'definition_of_done': f'Criterion {index}\nIndependent verification',
+                    'checklist': [f'Prepare {index}', 'Verify', 'Record evidence'],
+                    'visibility': 'workspace', 'client_create_id': str(uuid.uuid4()),
+                }
+                response = self.post('tasks/', payload)
+                self.assertEqual(response.status_code, 201, response.content)
+                self.assertEqual(response['X-Canonical-Sync'], 'pending')
+                task = OperatingTask.objects.get(pk=response.json()['id'])
+                self.assertEqual(task.project_id, self.project.pk)
+                self.assertEqual(task.owner_id, payload['owner_id'])
+                self.assertEqual(task.description, payload['description'])
+                self.assertEqual(task.definition_of_done, payload['definition_of_done'])
+                self.assertEqual(task.studio_duration_days, index + 1)
+                self.assertEqual(list(task.checklist_items.order_by('position').values_list('title', flat=True)), payload['checklist'])
+                self.assertTrue(CanonicalTaskSyncOutbox.objects.filter(project=self.project, task_id=task.pk).exists())
+                replay = self.post('tasks/', payload)
+                self.assertEqual(replay.status_code, 200, replay.content)
+                self.assertEqual(replay.json()['id'], task.pk)
+                self.assertTrue(replay.json()['replayed'])
+                self.assertEqual(self.post('tasks/', {**payload, 'description': 'Changed retry'}).status_code, 409)
+                ids.append(task.pk)
+        self.assertEqual(OperatingTask.objects.filter(project=self.project).count(), 10)
+        # Dependencies are a separate Studio operation. Exercise sequential
+        # writes after all creates and verify their persisted graph.
+        for index in range(1, len(ids)):
+            response = self.post('dependencies/', {'action': 'add', 'task_id': ids[index], 'predecessor_id': ids[index-1]})
+            self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(OperatingTaskPredecessor.objects.filter(task_id__in=ids).count(), 9)
+        state = self.state()
+        self.assertEqual({row['id'] for row in state['tasks'] if row['id'] in ids}, set(ids))
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_private_new_task_defers_only_initial_acl_and_rolls_back_if_queue_fails(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .canonical_task_outbox import process_task_sync_outbox
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        payload = {
+            'title': 'Private QA task', 'definition_of_done': 'Reviewed\nRecorded',
+            'status': 'ready', 'project_id': self.project.pk, 'visibility': 'private',
+            'client_create_id': str(uuid.uuid4()), 'checklist': ['One', 'Two'],
+        }
+        with patch('core.canonical_task_outbox.queue_task_sync', side_effect=RuntimeError('outbox unavailable')):
+            with self.assertRaises(RuntimeError):
+                self.post('tasks/', payload)
+        self.assertFalse(OperatingTask.objects.filter(title=payload['title']).exists())
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=self.project).exists())
+        response = self.post('tasks/', payload)
+        self.assertEqual(response.status_code, 201, response.content)
+        task = OperatingTask.objects.get(pk=response.json()['id'])
+        self.assertEqual(policy_for(task).visibility, ObjectPolicy.Visibility.PRIVATE)
+        with patch('core.canonical_task_outbox.export_object') as export:
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+            self.assertEqual(export.call_args_list[0].args[0].pk, task.pk)
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=self.project).exists())
 
     def test_multiple_dependencies_merge_with_legacy_and_reject_cycles(self):
         first, second = self.task('First'), self.task('Second')

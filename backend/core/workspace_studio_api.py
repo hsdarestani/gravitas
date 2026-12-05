@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import defaultdict
+from contextlib import nullcontext
 from functools import wraps
 
 from django.conf import settings
@@ -484,6 +485,20 @@ def studio_task(request, workspace, task_id=None):
             return error('invalid_task_access', 400)
     # Delegate the authoritative task write, including its V1 validation,
     # audit history, date tracking and canonical synchronization hooks.
+    # Only a NEW task can defer its initial native ACL: there is no existing
+    # content to revoke access to. The worker applies the task ACL before
+    # exporting content. Existing task permission edits retain the strict
+    # canonical middleware boundary.
+    from .canonical_projects import suppress
+    with suppress() if create else nullcontext():
+        return _persist_studio_task(request, workspace, user, payload, create, task_id,
+                                    duration, contributors, visibility, allowed_members,
+                                    titles, key if create else None, signature if create else None)
+
+
+def _persist_studio_task(request, workspace, user, payload, create, task_id,
+                         duration, contributors, visibility, allowed_members, titles,
+                         key, signature):
     request._body = json.dumps(payload).encode()
     response = task_board(request) if create else task_board_detail(request, task_id)
     if response.status_code >= 400:
@@ -516,7 +531,23 @@ def studio_task(request, workspace, task_id=None):
             added_contributors, 'You were added as a contributor',
         )
     _sync_checklist(request, task, titles)
-    return JsonResponse({'ok': True, 'id': task_id}, status=201 if create else 200)
+    pending = False
+    if create and task.project_id:
+        from .canonical_models import CanonicalProject
+        from .canonical_task_outbox import queue_task_sync
+        from .studio_storage import team_folder_pending
+        # Observe the provisioning marker first: adoption enables canonical
+        # storage and clears this marker in the same transaction. The outbox
+        # covers both states, including a task created during adoption.
+        if team_folder_pending(task.project_id) or CanonicalProject.objects.filter(
+                project_id=task.project_id, enabled=True).exists():
+            queue_task_sync(task)
+            pending = True
+    response = JsonResponse({'ok': True, 'id': task_id, **({'canonical_sync': 'pending'} if pending else {})},
+                            status=201 if create else 200)
+    if pending:
+        response['X-Canonical-Sync'] = 'pending'
+    return response
 
 
 @require_http_methods(['POST'])
@@ -612,6 +643,7 @@ def studio_task_details(request, workspace, task_id):
 
 
 @studio_access
+@transaction.atomic
 def studio_task_content(request, workspace, task_id, kind, item_id=None):
     from .platform_access import downloads_allowed
     from .task_board_api import task_attachment_download, task_attachments, task_checklist, task_checklist_item, task_comments

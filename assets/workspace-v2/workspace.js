@@ -3748,8 +3748,15 @@ function saveTask(form,fields) {
     checklist:fields.getAll('checklist').map(text=>text.trim()).filter(Boolean),
   };
   if (fields.has('visibility')) {
-    changes.visibility=fields.get('visibility');
-    changes.allowed_members=changes.visibility==='private'?fields.getAll('allowedMembers').map(Number):[];
+    const visibility=fields.get('visibility');
+    const allowed=visibility==='private'?fields.getAll('allowedMembers').map(Number):[];
+    const current=item?.visibility==='private'?'private':'workspace';
+    const currentAllowed=current==='private'?(item.allowedMembers||[]).map(Number):[];
+    if (!item || visibility!==current || allowed.length!==currentAllowed.length ||
+        allowed.some(id=>!currentAllowed.includes(id))) {
+      changes.visibility=visibility;
+      changes.allowed_members=allowed;
+    }
   }
   const request=()=>item ? workspaceApi.patch(item,changes) : workspaceApi.create({...changes,
     project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status],
@@ -5712,12 +5719,13 @@ async function runWrite(request, complete, form) {
     return;
   }
   const kpiForm=form?.getAttribute('id')==='kpi-form';
-  const submit=kpiForm ? form.querySelector('button[type="submit"]') : null;
+  const taskForm=['task-form','canvas-task-form'].includes(form?.getAttribute('id'));
+  const submit=kpiForm || taskForm ? form.querySelector('button[type="submit"]') : null;
   const remove=kpiForm ? form.querySelector('[data-action="remove-kpi"]') : null;
   const submitLabel=submit?.textContent;
   if (submit) {
     submit.disabled=true;
-    submit.textContent='Saving…';
+    submit.textContent=taskForm && submitLabel==='Create task' ? 'Creating task…' : 'Saving…';
   }
   if (remove) remove.disabled=true;
   if (formAlert) formAlert.hidden=true;
@@ -5727,7 +5735,7 @@ async function runWrite(request, complete, form) {
   try {
     const result=await request();
     committed = true;
-    const next=workspaceData(await workspaceApi.load());
+    const next=workspaceData(await workspaceApi.load(taskForm ? 20000 : undefined));
     availableDetails.clear();
     detailsErrors.clear();
     setStudioState(next);
@@ -5736,7 +5744,9 @@ async function runWrite(request, complete, form) {
     announce('Saved.','success');
   } catch (error) {
     const message = committed ? 'Saved. Reload the workspace to see the updated records.' : error.message;
-    if (kpiForm && committed && dialog.contains(form)) dialog.close();
+    // The POST returned a confirmed task ID. A failed board refresh is not
+    // a failed creation; do not leave a submit button inviting a duplicate.
+    if ((kpiForm || taskForm) && committed && dialog.contains(form)) dialog.close();
     if (formAlert && !committed) formError(form,message || 'The change could not be saved. Try again.');
     else announce(message,'danger');
     if (!form && !committed) render();

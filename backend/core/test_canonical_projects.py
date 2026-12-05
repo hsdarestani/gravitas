@@ -728,6 +728,44 @@ class CanonicalProjectTests(TestCase):
         self.assertEqual(native['fields']['title'],'Independent project work')
         self.assertEqual(task.project_id,self.project.pk)
 
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_studio_creation_exports_only_new_native_task_with_initial_acl(self):
+        import uuid
+        from .operating_models import OperatingTask
+        from .platform_access import policy_for
+        from .platform_models import ObjectPolicy
+        from .canonical_task_outbox import process_task_sync_outbox
+        self.adopt()
+        previous = dict(self.dav.files)
+        payload = {'title': 'QA private task', 'description': 'Synthetic content',
+                   'project_id': self.project.pk, 'owner_id': self.owner.pk,
+                   'definition_of_done': 'First criterion\nSecond criterion',
+                   'checklist': ['One', 'Two'], 'duration_days': 4, 'visibility': 'private',
+                   'status': 'ready', 'client_create_id': str(uuid.uuid4())}
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('No DAV refresh')), \
+             patch('core.canonical_projects.file_acl', side_effect=AssertionError('No inline ACL')):
+            response = self.client.post('/api/workspace-v2/tasks/', payload, content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(self.dav.files, previous)
+        task = OperatingTask.objects.get(pk=response.json()['id'])
+        self.assertEqual(policy_for(task).visibility, ObjectPolicy.Visibility.PRIVATE)
+        path = self.full(relative_path(task))
+        self.assertNotIn(path, self.dav.files)
+        acl_calls = []
+
+        def verify_acl(obj, folder):
+            if isinstance(obj, OperatingTask):
+                self.assertEqual(policy_for(obj).visibility, ObjectPolicy.Visibility.PRIVATE)
+                self.assertNotIn(path, self.dav.files)
+                acl_calls.append(obj.pk)
+
+        with patch('core.canonical_projects.file_acl', side_effect=verify_acl):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertEqual(acl_calls, [task.pk])
+        self.assertEqual(json.loads(self.dav.files[path]['content'])['fields']['definition_of_done'], payload['definition_of_done'])
+        for key, value in previous.items():
+            self.assertEqual(self.dav.files[key], value)
+
 
 @override_settings(NEXTCLOUD_ADMIN_USER='service', NEXTCLOUD_ADMIN_PASSWORD='fixture')
 class NativeCanonicalRepresentationTests(TestCase):

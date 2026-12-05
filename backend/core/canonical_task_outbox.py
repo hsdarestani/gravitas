@@ -32,14 +32,15 @@ def queue_task_sync(task):
 
 def process_task_sync_outbox(*, limit=5):
     now = timezone.now()
-    ids = list(CanonicalTaskSyncOutbox.objects.filter(
-        next_attempt_at__lte=now, state='pending',
-    ).order_by('next_attempt_at', 'pk').values_list('pk', flat=True)[:max(1, min(limit, 10))])
+    # Adoption may have captured an earlier task snapshot. Keep the durable
+    # edit queued until the native folder and its initial export have committed.
+    due = CanonicalTaskSyncOutbox.objects.filter(
+        next_attempt_at__lte=now, state='pending', project__canonical_storage__enabled=True,
+    )
+    ids = list(due.order_by('next_attempt_at', 'pk').values_list('pk', flat=True)[:max(1, min(limit, 10))])
     totals = {'synced': 0, 'deferred': 0, 'conflict': 0, 'skipped': 0}
     for pk in ids:
-        claimed = CanonicalTaskSyncOutbox.objects.filter(
-            pk=pk, next_attempt_at__lte=now, state='pending',
-        ).update(
+        claimed = due.filter(pk=pk).update(
             next_attempt_at=timezone.now() + timedelta(minutes=8),
             attempts=F('attempts') + 1,
         )
