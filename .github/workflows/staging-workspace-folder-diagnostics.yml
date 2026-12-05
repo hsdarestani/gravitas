@@ -67,6 +67,57 @@ jobs:
           docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d workspace_staging_nextcloud <<'SQL'
           SELECT appid, configkey, CASE WHEN configkey='service_user' THEN CASE WHEN configvalue<>'' THEN 'configured' ELSE 'empty' END ELSE configvalue END AS status
           FROM oc_appconfig WHERE appid IN ('gravitascanonical','groupfolders') AND configkey IN ('installed_version','enabled','service_user') ORDER BY 1,2;
-          SELECT name FROM oc_group_folders WHERE name ~ '^GRV-[0-9]+$' ORDER BY name;
+          SELECT column_name FROM information_schema.columns WHERE table_name='oc_group_folders' AND column_name IN ('mount_point','name');
           SQL
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p 'Environment=PGOPTIONS=-c\x20default_transaction_read_only=on' "$runtime/bin/python" - <<'PY'
+          import json, os
+          from pathlib import PurePosixPath
+          from xml.etree import ElementTree
+          os.environ['PGOPTIONS'] = '-c default_transaction_read_only=on -c statement_timeout=5000'
+          import django
+          django.setup()
+          from django.conf import settings
+          from core import cloud
+          from core.canonical_acl import read_acl
+          from core.canonical_models import CanonicalWriteCommit
+          from core.canonical_projects import dav_read
+          from core.models import ResearchProject
+          project = ResearchProject.objects.get(pk=12)
+          root = cloud.project_mountpoint(project)
+          folder = root + '/06_Archive/CanonicalTransactions'
+          try:
+              mounts = cloud.list_team_folders()
+              print('staging_service_ocs=ok', 'native_project_12_exists=' + str(any(row.get('mount_point') == root for row in mounts)))
+              response = cloud._request('PROPFIND', cloud._admin_dav_url(folder), auth=cloud._admin_auth(), expected={207,404}, headers={'Depth':'1'})
+              print('project_12_journal_collection_status=' + str(response.status_code))
+              if response.status_code == 404: raise SystemExit()
+              manifests = [PurePosixPath(n.findtext('{DAV:}href') or '').name for n in ElementTree.fromstring(response.content).findall('{DAV:}response')]
+              totals = {'pending': 0, 'committed': 0, 'rolled_back': 0, 'other': 0}
+              for name in sorted(v for v in manifests if v.endswith('.json')):
+                  remote = dav_read(folder + '/' + name)
+                  record = json.loads(remote['content'])
+                  state = record.get('state')
+                  totals[state if state in totals else 'other'] += 1
+                  if state != 'pending': continue
+                  witnessed = CanonicalWriteCommit.objects.filter(pk=record['batch_id']).exists()
+                  print('pending_journal', 'db_committed=' + str(witnessed), 'operations=' + str(len(record['operations'])))
+                  for op in list(reversed(record['operations']))[:8]:
+                      path, kind = op['path'], op.get('kind')
+                      assert path == root or path.startswith(root + '/')
+                      if kind == 'acl':
+                          current = read_acl(path)['rules']
+                          info = dict(before_matches=current == op['before']['rules'], recorded_write=bool(op.get('written')), written_matches=bool(op.get('written') and current == op['written']['rules']), intended_matches=current == op.get('rules'))
+                      else:
+                          current, before = dav_read(path), op.get('before')
+                          info = dict(before_exists=bool(before), current_exists=bool(current), before_matches=current == before, recorded_write=bool(op.get('written_etag')), etag_matches=bool(current and current['etag'] == op.get('written_etag')), intended_matches=bool(current and current['content'] == op.get('content')))
+                      print('operation', kind, 'project_root=' + str(path == root), 'restored=' + str(bool(op.get('restored'))), 'not_written=' + str(bool(op.get('not_written'))), json.dumps(info, sort_keys=True))
+              print('journal_totals', json.dumps(totals, sort_keys=True))
+          except cloud.CloudError as exc:
+              import re
+              code = re.match(r'(?:canonical_[a-z_]+|Cloud storage returned HTTP [0-9]+)', str(exc))
+              print('checked_stage_error=' + (code.group(0) if code else type(exc).__name__))
+              raise SystemExit(1) from None
+          PY
           REMOTE
