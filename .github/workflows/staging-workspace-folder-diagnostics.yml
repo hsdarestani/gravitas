@@ -49,6 +49,7 @@ jobs:
           test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$service-nextcloud")" = "/var/lib/$service/nextcloud"
           systemctl show "$worker.timer" -p LoadState -p ActiveState -p SubState -p LastTriggerUSec -p NextElapseUSecMonotonic
           systemctl show "$worker.service" -p WorkingDirectory -p User -p EnvironmentFiles -p ExecStart -p ActiveState -p Result -p TimeoutStartUSec
+          journalctl -u "$worker.service" --since "7 days ago" --no-pager -o short-iso -g 'start operation timed out|Failed with result .timeout' | awk '{print $1, "worker_timeout"}' || true
           journalctl -u "$worker.service" --since "2 days ago" --no-pager -o short-iso -n 900 | python3 -c '
           import collections, re, sys
           patterns = r"Studio Team Folder setup deferred: studio_project=[0-9]+ reason=[A-Za-z_][A-Za-z_0-9]*|studio_team_folder=(?:ready|idle|deferred|disabled)|start operation timed out|Failed with result [^ .]+|status=[0-9]+/[A-Z]+|canonical_[a-z_]*(?:required|changed|failed|missing)|(?:OperationalError|ProgrammingError|IntegrityError|CloudError):"
@@ -58,7 +59,7 @@ jobs:
           '
           docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
           SELECT current_database();
-          SELECT p.id AS project_id, s.id AS studio_id, p.archived, COALESCE(c.enabled,false) AS canonical, s.nextcloud_provision_at AS queued_for,
+          SELECT p.id AS project_id, s.id AS studio_id, p.archived, COALESCE(c.enabled,false) AS canonical, c.activated_at, s.nextcloud_provision_at AS queued_for,
            (SELECT count(*) FROM core_operatingtask t WHERE t.project_id=p.id) AS tasks
           FROM core_researchproject p LEFT JOIN core_workspacestudioproject s ON s.project_id=p.id
           LEFT JOIN core_canonicalproject c ON c.project_id=p.id ORDER BY p.id;
@@ -72,7 +73,7 @@ jobs:
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
           systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p 'Environment=PGOPTIONS=-c\x20default_transaction_read_only=on' "$runtime/bin/python" - <<'PY'
-          import json, os
+          import hashlib, json, os
           from pathlib import PurePosixPath
           from xml.etree import ElementTree
           os.environ['PGOPTIONS'] = '-c default_transaction_read_only=on -c statement_timeout=5000'
@@ -80,7 +81,7 @@ jobs:
           django.setup()
           from django.conf import settings
           from core import cloud
-          from core.canonical_acl import read_acl
+          from core.canonical_acl import desired_rules, read_acl
           from core.canonical_models import CanonicalWriteCommit
           from core.canonical_projects import dav_read
           from core.models import ResearchProject
@@ -102,13 +103,14 @@ jobs:
                   totals[state if state in totals else 'other'] += 1
                   if state != 'pending': continue
                   witnessed = CanonicalWriteCommit.objects.filter(pk=record['batch_id']).exists()
-                  print('pending_journal', 'db_committed=' + str(witnessed), 'operations=' + str(len(record['operations'])))
-                  for op in list(reversed(record['operations']))[:8]:
+                  print('pending_journal', 'db_committed=' + str(witnessed), 'operations=' + str(len(record['operations'])), 'sha256=' + hashlib.sha256(remote['content'].encode()).hexdigest())
+                  for op in reversed(record['operations']):
                       path, kind = op['path'], op.get('kind')
                       assert path == root or path.startswith(root + '/')
                       if kind == 'acl':
                           current = read_acl(path)['rules']
-                          info = dict(before_matches=current == op['before']['rules'], recorded_write=bool(op.get('written')), written_matches=bool(op.get('written') and current == op['written']['rules']), intended_matches=current == op.get('rules'))
+                          private = desired_rules(cloud.project_group_id(project), {}, 'private', cloud.canonical_native_groups(project).values())
+                          info = dict(service_only_before=op['before']['rules']==private, before_matches=current == op['before']['rules'], recorded_write=bool(op.get('written')), written_matches=bool(op.get('written') and current == op['written']['rules']), intended_matches=current == op.get('rules'))
                       else:
                           current, before = dav_read(path), op.get('before')
                           info = dict(before_exists=bool(before), current_exists=bool(current), before_matches=current == before, recorded_write=bool(op.get('written_etag')), etag_matches=bool(current and current['etag'] == op.get('written_etag')), intended_matches=bool(current and current['content'] == op.get('content')))
