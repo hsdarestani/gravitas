@@ -1,0 +1,142 @@
+name: Recover reviewed staging project 12 canonical journal
+on:
+  push:
+    branches: [ops/staging-workspace-folder-recovery]
+    paths: [.github/workflows/staging-workspace-folder-recovery.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Recover the hash-pinned interrupted staging adoption
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          expected=cf146bddd3413a739783975d06b43ee3da4c9707
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          worker="$service-team-folders"
+          live="/opt/$service/releases/$expected/source/backend"
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
+          test "$(systemctl show "$worker.service" -p WorkingDirectory --value)" = "$live"
+          test "$(systemctl show "$worker.service" -p TimeoutStartUSec --value)" = 20min
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          systemctl is-active --quiet "$worker.timer"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test ! -e "$config/qa-release" && test ! -L "$config/qa-release"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p NoNewPrivileges=yes -p ProtectSystem=strict -p ProtectHome=yes -p TimeoutStartSec=10min "$runtime/bin/python" - <<'PY'
+          import hashlib
+          import json
+          import uuid
+          from pathlib import PurePosixPath
+          from xml.etree import ElementTree
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.db import connection, transaction
+          from django.utils import timezone
+          from core import cloud
+          from core.canonical_acl import desired_rules, read_acl
+          from core.canonical_journal import recover_journal
+          from core.canonical_models import CanonicalProject, CanonicalWriteCommit
+          from core.canonical_projects import ROOT, dav_read, dav_write
+          from core.models import WorkspaceStudioProject
+          
+          original_sha = '3805bb64a69cfc49829a33c60ff4d3ac4ee52f54b52a603309e9ed03d9477522'
+          assert connection.settings_dict['NAME'] == 'gravitas_workspace_staging'
+          assert settings.STAGING_HOST == 'staging.graviquest.com' and settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+          with transaction.atomic():
+              studio = WorkspaceStudioProject.objects.select_for_update(of=('self',)).select_related('project').get(project_id=12)
+              project = studio.project
+              root = cloud.project_mountpoint(project)
+              assert root == 'GRV-000012' and not project.archived
+              assert studio.nextcloud_provision_at and not CanonicalProject.objects.filter(project=project, enabled=True).exists()
+              folder = root + '/06_Archive/CanonicalTransactions'
+              backup_folder = root + '/06_Archive/CanonicalMigration'
+              private_rules = desired_rules(cloud.project_group_id(project), {}, 'private', cloud.canonical_native_groups(project).values())
+              assert read_acl(backup_folder)['rules'] == private_rules
+              result = cloud._request('PROPFIND', cloud._admin_dav_url(folder), auth=cloud._admin_auth(), expected={207}, headers={'Depth': '1'})
+              names = {PurePosixPath(n.findtext('{DAV:}href') or '').name for n in ElementTree.fromstring(result.content).findall('{DAV:}response')}
+              candidates = []
+              for name in sorted(name for name in names if name.endswith('.json')):
+                  remote = dav_read(folder + '/' + name)
+                  if remote and hashlib.sha256(remote['content'].encode()).hexdigest() == original_sha:
+                      candidates.append((name, remote))
+              assert len(candidates) == 1, 'Selected journal changed or is absent'
+              name, remote = candidates[0]
+              journal_path = folder + '/' + name
+              manifest = json.loads(remote['content'])
+              batch_id = str(uuid.UUID(manifest['batch_id']))
+              assert name == batch_id + '.json' and manifest['schema'] == 1 and manifest['state'] == 'pending' and manifest['project_id'] == 12
+              assert not CanonicalWriteCommit.objects.filter(pk=batch_id).exists()
+              assert len(manifest['operations']) == 35
+              missing = []
+              for op in manifest['operations']:
+                  target = op['path']
+                  assert not op.get('not_written') and not op.get('restored')
+                  assert '..' not in target.split('/')
+                  if op['kind'] == 'acl':
+                      assert target == root or target.startswith(root + '/' + ROOT + '/')
+                      live = read_acl(target)
+                      assert live['rules'] == op['rules']
+                      if not op.get('written'):
+                          assert op['before']['rules'] == private_rules and target != root
+                          missing.append((op, live))
+                      else:
+                          assert live['rules'] == op['written']['rules']
+                  elif op['kind'] == 'put':
+                      assert target == root + '/project.md' or target.startswith(root + '/' + ROOT + '/')
+                      live = dav_read(target)
+                      assert op['before'] is None and live and live['etag'] == op['written_etag'] and live['content'] == op['content']
+                  else:
+                      raise RuntimeError('Unexpected recovery operation')
+              assert len(missing) == 1 and missing[0][0] is manifest['operations'][-1]
+              checkpoint = backup_folder + '/staging-recovery-' + original_sha + '.json'
+              old_checkpoint = dav_read(checkpoint)
+              if old_checkpoint:
+                  assert old_checkpoint['content'] == remote['content']
+              else:
+                  assert dav_write(checkpoint, remote['content'])
+              operation, verified = missing[0]
+              assert read_acl(operation['path']) == verified
+              operation['written'] = verified
+              manifest['operational_review'] = {'source': 'approved_staging_project_12_recovery', 'original_sha256': original_sha, 'checked_native_operations': 35}
+              assert dav_write(journal_path, json.dumps(manifest, ensure_ascii=False), remote['etag'])
+              assert recover_journal(journal_path) == 'rolled_back'
+              studio.nextcloud_provision_at = timezone.now()
+              studio.save(update_fields=['nextcloud_provision_at'])
+          print('staging_project=12 prior_journal=rolled_back provisioning=requeued')
+          PY
+          REMOTE
