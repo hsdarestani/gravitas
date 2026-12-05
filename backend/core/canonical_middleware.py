@@ -300,6 +300,12 @@ class CanonicalProjectMiddleware:
         # Studio view still enforces the project and task permissions.
         if re.fullmatch(r'/api/workspace-v2/tasks/\d+/(?:details|comments|checklist(?:/\d+)?)/', request.path):
             return None
+        # A new Studio task has no existing native revision to refresh. Its
+        # view commits the complete task and a durable export job together,
+        # including its initial ACL. Never crawl the whole project or flush
+        # every existing file's ACL before acknowledging a create.
+        if request.method == 'POST' and request.path == '/api/workspace-v2/tasks/':
+            return None
         # Workflow history lives in Django. The workflow transactions queue
         # canonical task snapshots for each created or completed subtask.
         if re.fullmatch(r'/api/(?:operating/tasks|platform/projects/\d+/tasks)/\d+/workflow/', request.path):

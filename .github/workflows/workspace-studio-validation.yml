@@ -6,6 +6,7 @@ on:
       - 'assets/workspace-v2/**'
       - 'backend/**'
       - 'tests/workspace-studio-schedule.test.mjs'
+      - 'tests/workspace-studio-task-create.test.mjs'
       - 'scripts/preview-server.mjs'
       - '.github/workflows/workspace-studio-validation.yml'
   workflow_dispatch:
@@ -53,4 +54,4 @@ jobs:
             node --input-type=module --check < "$module"
           done
           node --check scripts/preview-server.mjs
-          node --test tests/workspace-studio-schedule.test.mjs
+          node --test tests/workspace-studio-schedule.test.mjs tests/workspace-studio-task-create.test.mjs

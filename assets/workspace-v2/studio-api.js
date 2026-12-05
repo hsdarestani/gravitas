@@ -33,16 +33,22 @@ const messages = {
   workflow_changed: 'The workflow changed elsewhere. Reopen it and try again.',
   dependency_cycle: 'This dependency would create a cycle.',
   title_and_done_definition_required: 'Enter a task name and Definition of Done.',
+  task_requires_title_owner_priority_and_done_definition: 'Check the task name, owner, priority and Definition of Done.',
+  invalid_checklist: 'Check the checklist items, then try again.',
+  invalid_duration: 'Enter a valid task duration.',
+  invalid_task_access: 'Check the selected task access and team members.',
+  invalid_creation_request_id: 'This task submission could not be identified. Reopen the form and try again.',
+  creation_request_payload_mismatch: 'The original task was already saved. Check the project before creating another task.',
   task_requires_due_date: 'This task needs a planned finish date in the canonical plan.',
 };
 
 let csrfToken;
 
-export async function request(path, method = 'GET', body) {
+export async function request(path, method = 'GET', body, {timeoutMs} = {}) {
   const headers = new Headers({Accept: 'application/json'});
   if (method !== 'GET') {
     if (!csrfToken) {
-      csrfToken = (await request('/api/workspace-v2/csrf/')).csrf_token;
+      csrfToken = (await request('/api/workspace-v2/csrf/', 'GET', undefined, {timeoutMs})).csrf_token;
     }
     headers.set('X-CSRFToken', csrfToken);
     if (!(body instanceof FormData)) {
@@ -50,7 +56,13 @@ export async function request(path, method = 'GET', body) {
       body = JSON.stringify(body);
     }
   }
-  const response = await fetch(path, {method, headers, body, credentials:'same-origin', cache:'no-store'});
+  let response;
+  try {
+    response = await fetch(path, {method, headers, body, credentials:'same-origin', cache:'no-store',
+      ...(timeoutMs ? {signal:AbortSignal.timeout(timeoutMs)} : {})});
+  } catch (error) {
+    throw Object.assign(new Error('The connection was interrupted or timed out. Check your connection and try again.'), {code:'request_unconfirmed', cause:error});
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok || payload.ok === false) {
     const code = payload.error || (response.status === 403 ? 'permission_denied' : 'request_failed');
@@ -60,11 +72,26 @@ export async function request(path, method = 'GET', body) {
   return payload;
 }
 
+async function createTask(payload) {
+  try {
+    const result = await request(studio + 'tasks/', 'POST', payload, {timeoutMs:20000});
+    if (result.ok !== true || !Number.isSafeInteger(result.id) || result.id < 1) {
+      throw Object.assign(new Error('Invalid task creation confirmation.'), {code:'request_unconfirmed'});
+    }
+    return result;
+  } catch (error) {
+    if (error.code === 'request_unconfirmed' || error.status >= 500) {
+      throw Object.assign(new Error('Task creation could not be confirmed. Your form is preserved. Retry Create task with the same details to check or complete the original submission without duplicates.'), {code:'request_unconfirmed', cause:error});
+    }
+    throw error;
+  }
+}
+
 export const workspaceApi = {
-  load: () => request(studio + 'state/'),
+  load: timeoutMs => request(studio + 'state/', 'GET', undefined, {timeoutMs}),
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
-  create: payload => request(studio + 'tasks/', 'POST', payload),
+  create: createTask,
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
