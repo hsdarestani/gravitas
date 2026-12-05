@@ -3,7 +3,7 @@ from django.db.models.signals import post_save, pre_delete, pre_save, post_delet
 from .canonical_projects import SPECS, active, export_object, project_for, suppress, _suppressed, _pending
 from .canonical_models import CanonicalFile
 from .models import ResearchProject
-from .studio_storage import require_team_folder_ready
+from .studio_storage import pending_task_write, require_team_folder_ready
 from django.apps import apps
 from django.conf import settings
 
@@ -14,7 +14,9 @@ def writing(sender, instance, raw=False, **kwargs):
     if _pending.get() is not None and not settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS:
         return
     project = project_for(instance)
-    require_team_folder_ready(project)
+    if not (sender.__name__ == 'OperatingTask' and _pending.get() is not None
+            and pending_task_write.get() == (instance.project_id, instance.pk)):
+        require_team_folder_ready(project)
     if _pending.get() is None and active(project):
         from .canonical_journal import _batch, RecoveryRequired
         if _batch.get() is None:

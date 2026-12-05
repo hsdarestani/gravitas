@@ -16,7 +16,7 @@ from .canonical_projects import CanonicalConflict, refresh_project, refresh_task
 from .canonical_models import CanonicalProject
 from .platform_access import can_view
 from .canonical_journal import write_batch, commit_witness
-from .studio_storage import StudioStoragePending
+from .studio_storage import StudioStoragePending, pending_task_write, team_folder_pending
 
 
 
@@ -140,7 +140,7 @@ def _research_project_panel_snapshot_read(request):
 
 
 @transaction.atomic
-def deferred_task_patch(request, view_func, view_args, view_kwargs):
+def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=False):
     """Commit a task edit or first project attachment with a durable sync witness.
 
     Lock before choosing the boundary: concurrent project moves must not turn a
@@ -167,7 +167,7 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs):
         workspace_id = OperatingTask.objects.filter(pk=task_id).values_list('workspace_id', flat=True).first()
         if workspace_id:
             Workspace.objects.select_for_update().get(pk=workspace_id)
-    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id').first()
+    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id', 'owner_id').first()
     if task is None:
         return None
     try:
@@ -175,6 +175,10 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs):
     except (ValueError, UnicodeDecodeError):
         return None
     if not isinstance(incoming, dict):
+        return None
+    if studio and ('visibility' in incoming or 'allowed_members' in incoming
+                   or incoming.get('owner_id', task.owner_id) != task.owner_id):
+        # Access changes still require synchronous, verified native ACLs.
         return None
     destination = incoming.get('project_id', task.project_id)
     if isinstance(destination, bool):
@@ -193,13 +197,18 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs):
     if not first_attachment and destination != task.project_id:
         return None
     sync_project_id = destination
-    if not sync_project_id or not CanonicalProject.objects.filter(
-            project_id=sync_project_id, enabled=True).exists():
+    if not sync_project_id:
+        return None
+    # Read the queue first. Adoption enables canonical storage and clears the
+    # queue in one transaction, so either observation covers that transition.
+    provisioning = studio and not first_attachment and team_folder_pending(sync_project_id)
+    if not provisioning and not CanonicalProject.objects.filter(project_id=sync_project_id, enabled=True).exists():
         return None
     started = time.monotonic()
     with transaction.atomic():
         pending = []
         token = _pending.set(pending)
+        task_token = pending_task_write.set((sync_project_id, task_id) if provisioning else None)
         try:
             response = view_func(request, *view_args, **view_kwargs)
             if response.status_code >= 400:
@@ -254,6 +263,7 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs):
                 )
             return response
         finally:
+            pending_task_write.reset(task_token)
             _pending.reset(token)
 
 
@@ -285,6 +295,10 @@ class CanonicalProjectMiddleware:
         else:
             project_scope = set()
         if not relevant:
+            return None
+        # Studio details, task notes and checklists use Django records. The
+        # Studio view still enforces the project and task permissions.
+        if re.fullmatch(r'/api/workspace-v2/tasks/\d+/(?:details|comments|checklist(?:/\d+)?)/', request.path):
             return None
         # Workflow history lives in Django. The workflow transactions queue
         # canonical task snapshots for each created or completed subtask.
@@ -351,10 +365,11 @@ class CanonicalProjectMiddleware:
         # Both Core and project-scoped editors use the same isolated task
         # field-edit operation and retain their own view-level ACL checks; changing a task's
         # between existing projects still uses the strict canonical boundary.
-        if (request.method == 'PATCH' and
-                re.fullmatch(r'/api/(?:operating/task-board/\d+|platform/projects/\d+/tasks/\d+)/', request.path)):
+        studio_patch = bool(re.fullmatch(r'/api/workspace-v2/tasks/\d+/', request.path))
+        if request.method == 'PATCH' and (studio_patch or re.fullmatch(
+                r'/api/(?:operating/task-board/\d+|platform/projects/\d+/tasks/\d+)/', request.path)):
             try:
-                response = deferred_task_patch(request, view_func, view_args, view_kwargs)
+                response = deferred_task_patch(request, view_func, view_args, view_kwargs, studio=studio_patch)
             except StudioStoragePending as exc:
                 return self.process_exception(request, exc)
             if response is not None:

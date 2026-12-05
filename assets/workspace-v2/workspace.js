@@ -3748,8 +3748,15 @@ function saveTask(form,fields) {
     checklist:fields.getAll('checklist').map(text=>text.trim()).filter(Boolean),
   };
   if (fields.has('visibility')) {
-    changes.visibility=fields.get('visibility');
-    changes.allowed_members=changes.visibility==='private'?fields.getAll('allowedMembers').map(Number):[];
+    const visibility=fields.get('visibility');
+    const allowed=visibility==='private'?fields.getAll('allowedMembers').map(Number):[];
+    const current=item?.visibility==='private'?'private':'workspace';
+    const currentAllowed=current==='private'?(item.allowedMembers||[]).map(Number):[];
+    if (!item || visibility!==current || allowed.length!==currentAllowed.length ||
+        allowed.some(id=>!currentAllowed.includes(id))) {
+      changes.visibility=visibility;
+      changes.allowed_members=allowed;
+    }
   }
   const request=()=>item ? workspaceApi.patch(item,changes) : workspaceApi.create({...changes,
     project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status],

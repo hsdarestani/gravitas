@@ -612,6 +612,7 @@ def studio_task_details(request, workspace, task_id):
 
 
 @studio_access
+@transaction.atomic
 def studio_task_content(request, workspace, task_id, kind, item_id=None):
     from .platform_access import downloads_allowed
     from .task_board_api import task_attachment_download, task_attachments, task_checklist, task_checklist_item, task_comments
