@@ -1,0 +1,72 @@
+name: Inspect Workspace staging Team Folder queue
+on:
+  push:
+    branches: [ops/staging-workspace-folder-diagnostics]
+    paths: [.github/workflows/staging-workspace-folder-diagnostics.yml]
+permissions: {}
+jobs:
+  prepare:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+      SSH_USER: ${{ secrets.DEPLOY_USER }}
+      SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+      SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - name: Read staging worker, queue and Nextcloud status
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$SSH_KEY" ]]
+          port="${SSH_PORT:-22}"
+          login="${SSH_USER:-deploy}"
+          [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -le 65535 ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          host_entry="$SSH_HOST"
+          if [[ "$port" != 22 ]]; then host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          opts=(-F /dev/null -i "$credentials/key" -p "$port" -o UserKnownHostsFile="$credentials/known_hosts" -o StrictHostKeyChecking=yes -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10)
+          if ! ssh "${opts[@]}" "$login@$SSH_HOST" true 2>/dev/null; then login=root; fi
+          remote_command='sudo -n bash -s'
+          if [[ "$login" == root ]]; then remote_command='bash -s'; fi
+          ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
+          expected=12f89a0b3c2a74bfa628edb4ad83650f20d6799f
+          service=gravitas-workspace-staging
+          config="/etc/$service"
+          worker="$service-team-folders"
+          live="/opt/$service/releases/$expected/source/backend"
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$service-nextcloud")" = "/var/lib/$service/nextcloud"
+          systemctl show "$worker.timer" -p LoadState -p ActiveState -p SubState -p LastTriggerUSec -p NextElapseUSecMonotonic
+          systemctl show "$worker.service" -p WorkingDirectory -p User -p EnvironmentFiles -p ExecStart -p ActiveState -p Result -p TimeoutStartUSec
+          journalctl -u "$worker.service" --since "2 days ago" --no-pager -o short-iso -n 900 | python3 -c '
+          import collections, re, sys
+          patterns = r"Studio Team Folder setup deferred: studio_project=[0-9]+ reason=[A-Za-z_][A-Za-z_0-9]*|studio_team_folder=(?:ready|idle|deferred|disabled)|start operation timed out|Failed with result [^ .]+|status=[0-9]+/[A-Z]+|canonical_[a-z_]*(?:required|changed|failed|missing)|(?:OperationalError|ProgrammingError|IntegrityError|CloudError):"
+          rows = [(line.split()[0], match.group(0)) for line in sys.stdin if (match := re.search(patterns, line))]
+          print("worker_event_counts", dict(collections.Counter(event for _, event in rows)))
+          for row in rows[-55:]: print(*row)
+          '
+          docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
+          SELECT current_database();
+          SELECT p.id AS project_id, s.id AS studio_id, p.archived, COALESCE(c.enabled,false) AS canonical, s.nextcloud_provision_at AS queued_for,
+           (SELECT count(*) FROM core_operatingtask t WHERE t.project_id=p.id) AS tasks
+          FROM core_researchproject p LEFT JOIN core_workspacestudioproject s ON s.project_id=p.id
+          LEFT JOIN core_canonicalproject c ON c.project_id=p.id ORDER BY p.id;
+          SELECT state, count(*) FROM core_canonicaltasksyncoutbox GROUP BY state;
+          SQL
+          docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d workspace_staging_nextcloud <<'SQL'
+          SELECT appid, configkey, CASE WHEN configkey='service_user' THEN CASE WHEN configvalue<>'' THEN 'configured' ELSE 'empty' END ELSE configvalue END AS status
+          FROM oc_appconfig WHERE appid IN ('gravitascanonical','groupfolders') AND configkey IN ('installed_version','enabled','service_user') ORDER BY 1,2;
+          SELECT name FROM oc_group_folders WHERE name ~ '^GRV-[0-9]+$' ORDER BY name;
+          SQL
+          REMOTE
