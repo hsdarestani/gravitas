@@ -521,7 +521,7 @@ def task_board(request):
         OperatingTask.objects.filter(workspace=workspace).exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
         .select_related(
             'owner', 'initiative__process', 'initiative__key_result__objective',
-            'milestone', 'work_package', 'cycle', 'project', 'meeting', 'dependency',
+            'milestone', 'work_package', 'cycle', 'workspace', 'project__workspace', 'meeting', 'dependency',
         )
         .order_by('status', 'board_order', 'priority', 'due_date', 'id')
     )
