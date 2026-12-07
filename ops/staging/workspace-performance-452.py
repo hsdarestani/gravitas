@@ -4,6 +4,7 @@ import math
 import os
 import statistics
 import time
+import uuid
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -84,7 +85,7 @@ def main():
                 'priority': 'p2', 'status': 'ready', 'duration_days': index % 4 + 1,
                 'checklist': ['Verify fixture', 'Review log'][:index % 3],
                 'definition_of_done': ['Fixture persists', 'Native copy exists'][index % 2],
-                'client_create_id': f'qa452-{run}-{index}',
+                'client_create_id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{ORIGIN}/qa452/{run}/{index}')),
             }
             data = call(TASKS, method='POST', data=payload, expected=201, metric='task_create')
             task_id = data['id']
