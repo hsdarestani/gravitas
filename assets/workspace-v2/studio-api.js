@@ -100,6 +100,7 @@ export const workspaceApi = {
     {action,revision:flow?.revision,...fields}),
   projectAccess: id => request(studio + 'projects/' + Number(id) + '/'),
   changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}),
+  shareProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_bulk',...fields}),
   projectNote: (flow,body,parent) => request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
     body,parent_id:parent?Number(parent):null,
   }),

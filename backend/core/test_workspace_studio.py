@@ -169,6 +169,60 @@ class WorkspaceStudioTests(TestCase):
         self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
             action='studio_project_access_changed').exists())
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_share_with_current_team_is_explicit_atomic_and_project_scoped(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import effective_role
+        admin = get_user_model().objects.create_user('studio-bulk-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='admin')
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, created_by=self.admin,
+                            default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        unrelated = ResearchProject.objects.create(
+            workspace=self.project.workspace, owner=self.admin, title='Unrelated private Research')
+        policy_for(unrelated, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        people = {row['id']: row for row in self.client.get(url).json()['people']}
+        entries = [{'user_id': user.pk, 'expected': people[user.pk]['expected']}
+                   for user in (admin, self.member)]
+        def share(mode, selected):
+            return self.client.patch(url, {
+                'action': 'access_bulk', 'mode': mode, 'entries': selected,
+            }, content_type='application/json')
+        # An admin-only request cannot silently elevate a normal Core member.
+        self.assertEqual(share('admins', entries).status_code, 409)
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=admin).exists())
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+        # A stale second recipient rolls back the entire reviewed batch.
+        stale = [dict(row) for row in entries]
+        stale[1]['expected'] = {'membership': 'owner', 'grant': None, 'grant_updated_at': None}
+        self.assertEqual(share('team', stale).status_code, 409)
+        self.assertIsNone(effective_role(admin, self.project))
+        self.assertIsNone(effective_role(self.member, self.project))
+        policy.visibility = ObjectPolicy.Visibility.PRIVATE
+        policy.save()
+        self.assertEqual(share('team', entries).status_code, 409)
+        policy.visibility = ObjectPolicy.Visibility.WORKSPACE
+        policy.save()
+        response = share('team', entries)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(set(response.json()['changed_user_ids']), {admin.pk, self.member.pk})
+        self.assertEqual(effective_role(admin, self.project), 'manage')
+        self.assertEqual(effective_role(self.member, self.project), 'view')
+        self.assertIsNone(effective_role(admin, unrelated))
+        self.assertIsNone(effective_role(self.member, unrelated))
+        self.assertEqual(share('team', entries).status_code, 409)
+        later = get_user_model().objects.create_user('studio-later-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=later, role='admin')
+        self.assertIsNone(effective_role(later, self.project))
+        self.client.force_login(admin)
+        self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        self.assertNotIn(unrelated.pk, [row['id'] for row in self.state()['projects']])
+
     def test_project_access_read_does_not_create_or_change_policy(self):
         self.assertIsNone(policy_for(self.project))
         response = self.client.get(STUDIO + f'projects/{self.project.pk}/')

@@ -5847,15 +5847,34 @@ async function projectAccessDialog(id) {
     const rows = result.people.map(person => `<li><strong>${esc(person.name)}</strong>
       <span class="dim"> · Core ${esc(person.core_role)} · ${esc(person.is_owner?'Project owner':labels[person.effective_role]||'No project access')}${person.project_role&&!person.is_owner?' · Membership: '+esc(person.project_role):''}</span>
       ${person.editable?button('project-access-edit','Change access','edit','ghost',JSON.stringify({id,person})):''}</li>`).join('');
+    const admins = result.people.filter(person => person.editable && ['owner','admin'].includes(person.core_role) && person.effective_role!=='manage');
+    const teammates = result.people.filter(person => person.editable && !['owner','admin'].includes(person.core_role) && !person.effective_role);
+    const candidates = [...admins,...teammates];
+    const bulkButton = (mode,people,label) => people.length && people.length<=100
+      ? button('project-access-bulk',label+' ('+people.length+')','admin','ghost',JSON.stringify({id,mode,people})) : '';
     showDialog('Project access',`<p><strong>${esc(flow.title)}</strong></p><p class="dim">${esc(visibility)}</p>
       <p>Core administration and project membership are separate. A Core administrator may need an explicit project grant.</p>
       <ul class="checks">${rows||'<li>No active Core members.</li>'}</ul>
       <p class="dim">For eligible internal projects, use Change access to grant, change or remove an individual's project membership. The owner and protected grants cannot be changed here.</p>
+      <div class="form-actions">${bulkButton('admins',admins,'Grant Core admins access')}${bulkButton('team',candidates,'Share with current team')}</div>
+      <p class="dim">Team sharing grants current eligible administrators project manager access and other selected teammates viewer access. Existing higher permissions are preserved. Future team members are not automatically granted access.</p>
       <div class="form-actions"><a class="btn" href="/workspace/research/projects/${Number(id)}/overview" target="_blank" rel="noopener noreferrer">Open existing project access controls</a></div>`,'admin');
   } catch (error) {
     if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
     showDialog('Project access',`<p role="alert">${esc(error.message)}</p>`,'admin');
   }
+}
+
+function bulkProjectAccess({id,mode,people}) {
+  if (!project(id)?.canManageAccess || !['team','admins'].includes(mode) || !people.length || people.length>100) return;
+  const entries = people.map(person => ({user_id:person.id,expected:person.expected}));
+  const rows = people.map(person => `<li>${esc(person.name)} · ${['owner','admin'].includes(person.core_role)?'Project manager':'Viewer'}</li>`).join('');
+  formDialog(mode==='admins'?'Grant Core admins access':'Share with current team','project-access-bulk-form',
+    `<p><strong>${esc(project(id).title)}</strong></p>
+    <p>Review exactly who will gain or receive increased access to this project and its inherited content.</p>
+    <ul class="checks">${rows}</ul><p class="dim">No other projects or existing higher permissions will be changed. Future team members are not included.</p>
+    <input type="hidden" name="context" value="${esc(JSON.stringify({id,mode,entries}))}">`,
+    'Confirm '+people.length+' access changes');
 }
 
 function editProjectAccess({id, person}) {
@@ -6066,6 +6085,11 @@ const studioForms = new Map(Object.entries({
       delete form.dataset.saving;
     }
   },
+  'project-access-bulk-form': (form,fields)=>{
+    const {id,mode,entries}=JSON.parse(fields.get('context'));
+    runWrite(()=>workspaceApi.shareProjectAccess(id,{mode,entries}),
+      ()=>{if (dialog.contains(form)) projectAccessDialog(id);},form);
+  },
   'project-access-form': (form,fields)=>{
     const {id,user_id,expected}=JSON.parse(fields.get('context'));
     runWrite(()=>workspaceApi.changeProjectAccess(id,{user_id,expected,role:fields.get('role')}),
@@ -6188,6 +6212,7 @@ Object.assign(handlers,{
   'retry-task-details':()=>loadTaskDetails(task(ui.task)),
   'project-access':id=>projectAccessDialog(id),
   'project-access-edit':value=>editProjectAccess(JSON.parse(value)),
+  'project-access-bulk':value=>bulkProjectAccess(JSON.parse(value)),
   'project-files':id=>projectFilesDialog(id),
   'project-file-history':value=>projectFileHistory(JSON.parse(value)),
   'project-files-folder':value=>{

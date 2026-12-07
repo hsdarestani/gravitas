@@ -180,6 +180,58 @@ def _studio_change_project_access(request, workspace, project, data):
     return JsonResponse({'ok': True, 'id': project.pk, 'user_id': target.pk, 'role': role})
 
 
+def _studio_bulk_project_access(request, workspace, project, data):
+    """Explicit, atomic grants to a reviewed snapshot of current Core users.
+
+    This is deliberately not a permanent entitlement derived from Core roles:
+    new members do not gain access to previously shared native folders. Existing
+    higher roles, private projects and protected grants are never overwritten.
+    """
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    if not _studio_access_editable(project, workspace, policy_for(project)):
+        return error('studio_project_access_restricted', 409)
+    mode, entries = data.get('mode'), data.get('entries')
+    if mode not in ('team', 'admins') or not isinstance(entries, list) or not 1 <= len(entries) <= 100:
+        return error('invalid_project_access', 400)
+    if any(not isinstance(row, dict) or type(row.get('user_id')) is not int
+           or not isinstance(row.get('expected'), dict) for row in entries):
+        return error('invalid_project_access', 400)
+    user_ids = [row['user_id'] for row in entries]
+    if len(set(user_ids)) != len(user_ids):
+        return error('invalid_project_access', 400)
+    # Lock in stable order. Do not silently include new teammates who were
+    # not present in the explicit preview or promote an ordinary member as admin.
+    team = {row.user_id: row for row in WorkspaceMembership.objects.select_for_update(
+        of=('self',),
+    ).filter(workspace=workspace, user_id__in=user_ids, user__is_active=True)
+      .select_related('user').order_by('user_id')}
+    if set(team) != set(user_ids):
+        return error('project_access_changed', 409)
+    changed = []
+    for entry in sorted(entries, key=lambda row: row['user_id']):
+        member = team[entry['user_id']]
+        current_core_role = core_role(member.user, workspace)
+        if current_core_role is None:
+            return error('project_access_changed', 409)
+        is_admin = current_core_role in ('owner', 'admin')
+        if mode == 'admins' and not is_admin:
+            return error('project_access_changed', 409)
+        role = 'manager' if is_admin else 'viewer'
+        current = effective_role(member.user, project)
+        if current == 'manage' or (role == 'viewer' and current is not None):
+            return error('project_access_changed', 409)
+        response = _studio_change_project_access(request, workspace, project, {
+            'user_id': member.user_id, 'role': role, 'expected': entry['expected'],
+        })
+        if response.status_code != 200:
+            return response
+        changed.append(member.user_id)
+    return JsonResponse({'ok': True, 'id': project.pk, 'changed_user_ids': changed})
+
+
 def _studio_project_access(request, workspace, project_id):
     """Report the actual project ACL, not the user's general Core role.
 
@@ -257,6 +309,8 @@ def studio_project(request, workspace, project_id=None):
     ).filter(pk=project_id).first()
     if action == 'access':
         return _studio_change_project_access(request, workspace, project, data)
+    if action == 'access_bulk':
+        return _studio_bulk_project_access(request, workspace, project, data)
     own_decision = action == 'resolve_decision' and project and can_view(user, project)
     if not own_decision and not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
