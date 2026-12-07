@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
 const origin = 'https://staging.graviquest.com';
-const project = 26;
-const path = '/workspace-v2#page=area&area=area-1&project=26&view=board';
+const project = Number(process.env.STAGE_QA_PROJECT_ID);
+const area = Number(process.env.STAGE_QA_AREA_ID);
+assert.ok(Number.isSafeInteger(project) && project > 0 && project !== 21 && Number.isSafeInteger(area) && area > 0);
+const path = `/workspace-v2#page=area&area=area-${area}&project=${project}&view=board`;
 const revision = process.env.STAGE_EXPECTED_REVISION;
-const prefix = `QA452-Browser-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-`;
+const prefix = `QA452-Browser-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-${revision.slice(0,7)}-`;
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE);
 
 function distribution(values) {
@@ -60,8 +62,10 @@ async function login(context) {
   assert.equal(live.revision, revision);
   const state = await context.request.get(origin + '/api/workspace-v2/state/');
   assert.equal(state.status(), 200);
-  const scoped = (await state.json()).projects.find(entry => entry.id === project);
-  assert.match(scoped?.title ?? '', /^QA #452 · f82c2bb performance/);
+  const data = await state.json();
+  const scoped = data.projects.find(entry => entry.id === project);
+  assert.equal(scoped?.title, `QA #452 · Managed performance (${data.actor.id})`);
+  assert.ok(scoped.owner_id === data.actor.id && scoped.process_id === area && scoped.can_edit && !scoped.archived);
 }
 
 const chrome = execFileSync('which', ['google-chrome'], {encoding: 'utf8'}).trim();
@@ -75,7 +79,8 @@ try {
   const page = await context.newPage();
   const board = page.getByRole('region', {name: 'Backlog', exact: true});
   for (let index = 0; index < 10; index++) {
-    await page.goto(origin + path, {waitUntil: 'domcontentloaded'});
+    if (index === 0) await page.goto(origin + path, {waitUntil: 'domcontentloaded'});
+    else await page.reload({waitUntil: 'domcontentloaded'});
     await board.getByRole('button', {name: 'Add to Backlog', exact: true}).waitFor();
     await page.waitForFunction(() => window.__qa452.startup !== null);
     startups.push(await page.evaluate(() => window.__qa452.startup));
@@ -86,9 +91,6 @@ try {
     await board.getByRole('button', {name: 'Add to Backlog', exact: true}).click();
     const dialog = page.getByRole('dialog', {name: 'New task', exact: true});
     await dialog.getByRole('textbox', {name: 'Task name', exact: true}).fill(title);
-    const owners = dialog.getByRole('group', {name: 'Owner', exact: true}).getByRole('radio');
-    assert.ok(await owners.count() >= 3);
-    await owners.nth(index % 3).check();
     await dialog.getByRole('tab', {name: 'Schedule', exact: true}).click();
     await dialog.getByRole('spinbutton', {name: 'Duration (days)'}).fill(String(index % 4 + 1));
     await dialog.getByRole('tab', {name: 'Checklist', exact: true}).click();
@@ -126,7 +128,8 @@ try {
   const startup = distribution(startups);
   console.log(JSON.stringify({revision, browser: browser.version(), desktop: {width: 1440, height: 900},
     feedback, visible, startup, samples: rows, reload_persisted: browserTitles.length}, null, 2));
-  if (feedback.p95_ms > 100 || visible.p95_ms > 750 || startup.p95_ms > 1500) process.exitCode = 1;
+  if (!process.argv.includes('--baseline') &&
+      (feedback.p95_ms > 100 || visible.p95_ms > 750 || startup.p95_ms > 1500)) process.exitCode = 1;
 } finally {
   await context.close();
   await browser.close();

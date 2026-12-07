@@ -66,7 +66,7 @@ jobs:
     needs: validate
     if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 16
+    timeout-minutes: 22
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/
@@ -74,6 +74,37 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Prepare the workflow owner's isolated QA fixture
+        if: ${{ needs.validate.outputs.performance == 'workspace-452' }}
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
+        run: python3 ops/staging/workspace-performance-452.py --prepare-fixture
+      - name: Prepare the browser measurement client
+        id: workspace_browser_client
+        if: ${{ needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
+        run: |
+          set -euo pipefail
+          command -v google-chrome
+          npm install --prefix "$RUNNER_TEMP/workspace-452-browser" --no-audit --no-fund playwright-core@1.55.0
+          printf 'PLAYWRIGHT_MODULE=%s/workspace-452-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Measure baseline browser timings before deployment
+        if: ${{ needs.validate.outputs.operation == 'deploy' && steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' }}
+        continue-on-error: true
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
+        run: node ops/staging/workspace-performance-browser-452.mjs --baseline
+      - name: Measure baseline API timings before deployment
+        if: ${{ needs.validate.outputs.operation == 'deploy' && needs.validate.outputs.performance == 'workspace-452' }}
+        continue-on-error: true
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
+        run: python3 ops/staging/workspace-performance-452.py --baseline
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -108,14 +139,6 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
-      - name: Prepare the browser measurement client
-        id: workspace_browser_client
-        if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
-        run: |
-          set -euo pipefail
-          command -v google-chrome
-          npm install --prefix "$RUNNER_TEMP/workspace-452-browser" --no-audit --no-fund playwright-core@1.55.0
-          printf 'PLAYWRIGHT_MODULE=%s/workspace-452-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Measure browser feedback and confirmed task visibility
         if: ${{ steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
         env:
