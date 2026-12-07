@@ -25,7 +25,8 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
-import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask } from './studio-data.js';
+import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask } from './studio-data.js';
+import { studioWrites } from './studio-writes.js';
 import { asDate, dayAt, dayIndex, planLayout, timeZone, timing, today } from './timing.js';
 import {findMeeting, meetingsInWindow, seriesOccurrence, weeklyDay} from './meeting-series.js';
 import { containsFrame, containsPoint, frameBox, frameHierarchy, frameKey, groupKey, resizeBox, shapeArrow, shapeId, shapeKind } from './workflow-frames.js';
@@ -40,11 +41,18 @@ const dialog = document.querySelector('#dialog');
 const taskDialog = document.querySelector('#task-dialog');
 const data = {};
 let stateLoaded = false;
-let writePending = false;
 let restoringRoute = false;
 const availableDetails = new Map();
 const pendingDetails = new Map();
 const detailsErrors = new Map();
+const writes = studioWrites(
+  async () => workspaceData(await workspaceApi.load(20000)),
+  next => {
+    availableDetails.clear();
+    detailsErrors.clear();
+    setStudioState(next);
+  },
+);
 
 let projectSchedules;
 const newNetworkState=()=>({type:'',area:'',owner:'',query:'',archived:false,inspect:false,focus:'',zoom:100});
@@ -505,7 +513,7 @@ function saveKpi(form,fields,flow) {
   const measuredAt=result?(entry?.result===result&&entry.measuredAt||new Date().toISOString()):'';
   const updated={id:entry?.id||newId(),label,target,result,direction,measuredAt};
   const kpis=entry?flow.kpis.map(item=>item===entry?updated:item):[...flow.kpis,updated];
-  return runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form);
+  return runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form,{scope:'project:'+flow.id});
 }
 
 function reportDialog() {
@@ -2846,7 +2854,8 @@ function editTaskDialog(item,startingStatus = 'backlog') {
   </div>`;
   if (item && !availableDetails.has(item.id)) return announce('Wait for task details to load.');
   editorDialog(item?'Edit task':'New task','task-form',item?.icon||'circle',
-    `${item?`<input type="hidden" name="id" value="${item.id}">`:`<input type="hidden" name="startingStatus" value="${startingStatus}">`}
+    `${item?`<input type="hidden" name="id" value="${item.id}">
+      <input type="hidden" name="expectedUpdatedAt" value="${esc(item.updatedAt)}">`:`<input type="hidden" name="startingStatus" value="${startingStatus}">`}
     ${taskEditorSection('details',`${!item&&taskPresets(currentProject()?.area).length?`<div class="preset-apply">${presetPicker(currentProject())}${button('apply-preset','Apply','plus','ghost')}</div>`:''}
       ${textField('title','Task name',item?.title)}
       ${areaField('description','Description',item?.description)}
@@ -3238,7 +3247,7 @@ function changeStatus(item,target) {
   const error=taskMoveError(item,target);
   if (error) return announce(error,'danger');
   if (target!=='idea'&&needsSchedule(item)) return scheduleTaskDialog(item.id,target);
-  runWrite(()=>workspaceApi.patch(item,{status:canonicalStatus[target]}));
+  runWrite(()=>workspaceApi.patch(item,{status:canonicalStatus[target]}),null,null,{scope:'task:'+item.id});
 }
 function passDialog(item,loop) {
   formDialog(loop.from===loop.to?'Record review pass':'Send back for review changes','pass-form',
@@ -3681,7 +3690,7 @@ function saveTaskSchedule(form,fields) {
   const issue=durationIssue(duration);
   if (issue) return formError(form,issue);
   return runWrite(()=>workspaceApi.patch(item,{duration_days:Number(duration),
-    ...(target?{status:canonicalStatus[target]}:{})}),()=>dialog.close(),form);
+    ...(target?{status:canonicalStatus[target]}:{})}),()=>dialog.close(),form,{scope:'task:'+item.id});
 }
 function workflowScheduleDialog(id) {
   const flow=project(id);
@@ -3758,15 +3767,33 @@ function saveTask(form,fields) {
       changes.allowed_members=allowed;
     }
   }
-  const request=()=>item ? workspaceApi.patch(item,changes) : workspaceApi.create({...changes,
-    project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status],
-    client_create_id:form.dataset.createId ||= newId(),
-  });
+  if (item && item.updatedAt === fields.get('expectedUpdatedAt')) {
+    if (changes.owner_id === Number(item.owners[0])) delete changes.owner_id;
+    const currentContributors = new Set(item.collaboratorIds.map(Number));
+    if (currentContributors.size === changes.contributor_ids.length &&
+        changes.contributor_ids.every(member => currentContributors.has(member))) delete changes.contributor_ids;
+  }
+  const createId=item ? null : (form.dataset.createId ||= newId());
+  const request=()=>item
+    ? workspaceApi.patch({id:item.id, updatedAt:fields.get('expectedUpdatedAt')}, changes)
+    : workspaceApi.create({...changes,
+        project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status],
+        client_create_id:createId,
+      });
   return runWrite(request,result=>{
+    if (!dialog.open || !dialog.contains(form)) return;
     dialog.close();
     ui.task=String(result.id);
     ui.detail='details';
-  },form,!item);
+  },form,{
+    scope:item ? 'task:'+item.id : 'create:'+createId,
+    apply:item ? result=>{
+      if (!updateConfirmedTask(data,result)) return false;
+      availableDetails.delete(item.id);
+      detailsErrors.delete(item.id);
+      return true;
+    } : result=>insertConfirmedTask(data,result),
+  });
 }
 function saveWorkflow(form,fields) {
   const areaId=fields.get('area');
@@ -4284,7 +4311,7 @@ const handlers = {
   'calendar-project':id=>openProject(id,null,'updates'),
   'profile-remove-photo':()=>runWrite(()=>workspaceApi.profile(null,{photo:null})),
   logout: async (_,trigger)=>{
-    if (writePending || trigger.disabled) return;
+    if (writes.busy() || trigger.disabled) return;
     trigger.disabled=true;
     try {
       await workspaceApi.logout();
@@ -4489,7 +4516,7 @@ const handlers = {
     const entry=flow.kpis.find(item=>item.id===id);
     if (!entry) return formError(form,'This KPI is no longer available. Reopen Project KPIs.');
     const kpis=flow.kpis.filter(item=>item!==entry);
-    runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form);
+    runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form,{scope:'project:'+flow.id});
   },
   'write-report':reportDialog,
   'complete-project':finishProject,
@@ -4932,7 +4959,7 @@ document.addEventListener('change',event=>{
     const entry=item[field.dataset.check][Number(field.dataset.index)];
     if (!entry) return;
     if (!entry.id) return;
-    return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked));
+    return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked),null,null,{scope:'task:'+item.id});
   }
   if (field.form?.id==='meeting-form') {
     if (['date','time','repeat'].includes(field.name)) updateRepeatFields(field.form);
@@ -5709,11 +5736,12 @@ async function loadTaskDetails(item) {
   return promise;
 }
 
-async function runWrite(request, complete, form, fastCreate=false) {
+async function runWrite(request, complete, form, {scope=null, apply}={}) {
   const formAlert=form?.querySelector('.form-error');
-  if (writePending) {
-    if (form?.hasAttribute('aria-busy')) return;
-    const message='Another change is saving. Wait a moment and try again.';
+  if (form?.hasAttribute('aria-busy')) return;
+  const finish=writes.begin(scope);
+  if (!finish) {
+    const message='A related change is saving. Wait a moment and try again.';
     if (formAlert) formError(form,message);
     else announce(message,'danger');
     return;
@@ -5729,23 +5757,21 @@ async function runWrite(request, complete, form, fastCreate=false) {
   }
   if (remove) remove.disabled=true;
   if (formAlert) formAlert.hidden=true;
-  writePending = true;
   form?.setAttribute('aria-busy','true');
+  if (!form && scope!==null) announce('Saving…');
   let committed = false;
   let shown = false;
   try {
     const result=await request();
     committed = true;
-    if (fastCreate && insertConfirmedTask(data,result)) {
+    finish();
+    if (apply?.(result)) {
       shown = true;
       complete?.(result);
       render();
       announce('Task saved. Refreshing workspace…','success');
     }
-    const next=workspaceData(await workspaceApi.load(taskForm ? 20000 : undefined));
-    availableDetails.clear();
-    detailsErrors.clear();
-    setStudioState(next);
+    await writes.refresh();
     if (!shown) complete?.(result);
     render();
     announce('Saved.','success');
@@ -5758,13 +5784,13 @@ async function runWrite(request, complete, form, fastCreate=false) {
     else announce(message,'danger');
     if (!form && !committed) render();
   } finally {
+    finish();
     if (submit) {
       submit.disabled=false;
       submit.textContent=submitLabel;
     }
     if (remove) remove.disabled=false;
     form?.removeAttribute('aria-busy');
-    writePending = false;
   }
 }
 
@@ -6038,7 +6064,8 @@ const studioForms = new Map(Object.entries({
       action:'install',workflow:{template:fields.get('template')},
     }),()=>{dialog.close();ui.task=item.id;ui.detail='workflow';},form);
   },
-  'quick-check-form': (form,fields,item)=>runWrite(()=>workspaceApi.addCheck(item.id,fields.get('label').trim()),null,form),
+  'quick-check-form': (form,fields,item)=>runWrite(()=>workspaceApi.addCheck(item.id,fields.get('label').trim()),
+    null,form,{scope:'task:'+item.id}),
   'note-form': (form,fields,item)=>{
     const body=fields.get('body').trim();
     if (!body) return announce('Write a note before posting.','danger');
@@ -6050,7 +6077,7 @@ const studioForms = new Map(Object.entries({
   'task-block-form': (form,fields,item)=>{
     const reason=fields.get('reason').trim();
     if (!reason) return formError(form,'Explain what is blocking this task.');
-    runWrite(()=>workspaceApi.patch(item,{status:'blocked',blocked_reason:reason}),()=>dialog.close(),form);
+    runWrite(()=>workspaceApi.patch(item,{status:'blocked',blocked_reason:reason}),()=>dialog.close(),form,{scope:'task:'+item.id});
   },
   'meeting-form': saveMeeting,
   'meeting-series-form': saveRepeatWindow,
@@ -6101,12 +6128,15 @@ const studioForms = new Map(Object.entries({
     const preset=taskPresets(flow.area).find(entry=>entry.id===fields.get('preset'));
     const definition=(preset?.dod||[]).join('\n') || fields.get('definition')?.trim();
     if (!title || durationIssue(duration) || !definition) return formError(form,'Set the task name, duration, and Definition of Done.');
+    const createId=form.dataset.createId ||= newId();
     runWrite(()=>workspaceApi.create({
       title, owner_id:Number(flow.owner||ui.actor), status:'ready', duration_days:Number(duration),
       project_id:flow.id==='unassigned'?null:Number(flow.id), priority:'p2',
       definition_of_done:definition, checklist:preset?.checklist||[],
-      client_create_id:form.dataset.createId ||= newId(),
-    }),result=>{resetBuilder();ui.builderSelection.add(String(result.id));},form,true);
+      client_create_id:createId,
+    }),result=>{resetBuilder();ui.builderSelection.add(String(result.id));},form,{
+      scope:'create:'+createId, apply:result=>insertConfirmedTask(data,result),
+    });
   },
 }));
 

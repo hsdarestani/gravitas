@@ -60,6 +60,17 @@ export function insertConfirmedTask(data, result) {
   return true;
 }
 
+export function updateConfirmedTask(data, result) {
+  const row = result?.task;
+  const item = data.tasks.find(task => task.id === id(result?.id));
+  if (!item || !row || row.id !== result.id || projectId(row.project_id) !== item.project ||
+      !Array.isArray(row.predecessor_ids) || row.predecessor_ids.length ||
+      row.parent_id || item.parentId || item.predecessorIds.length) return false;
+  const {x, y, notes, checklist, attachments, history, ...summary} = taskSummaryData(row, data.actor);
+  Object.assign(item, summary);
+  return true;
+}
+
 export function workspaceData(payload) {
   const areas = payload.areas.map(area => ({
     id:areaId(area.id), title:area.name, lead:id(area.owner_id), icon:symbols[area.key] || 'layout',

@@ -225,6 +225,21 @@ class WorkspaceStudioTests(TestCase):
         token = csrf.get(STUDIO+'csrf/').json()['csrf_token']
         self.assertEqual(csrf.post(STUDIO+'tasks/', payload, content_type='application/json', HTTP_X_CSRFTOKEN=token).status_code, 200)
 
+    def test_confirmed_task_edit_projection_and_stale_revision(self):
+        created = self.post('tasks/', {
+            'title': 'Task to edit', 'definition_of_done': 'Reviewed', 'status': 'ready',
+            'project_id': self.project.pk, 'client_create_id': str(uuid.uuid4()),
+        }).json()
+        task = OperatingTask.objects.get(pk=created['id'])
+        response = self.patch(task, {'title': 'Edited title', 'duration_days': 4, 'checklist': ['Verify']})
+        self.assertEqual(response.status_code, 200, response.content)
+        summary = response.json()['task']
+        self.assertEqual(summary, next(row for row in self.state()['tasks'] if row['id'] == task.pk))
+        self.assertEqual(summary['duration_days'], 4)
+        self.assertEqual(summary['checklist_count'], 1)
+        self.assertNotIn('source_metadata', summary)
+        self.assertEqual(self.patch(task, {'title': 'Stale title'}).status_code, 409)
+
     @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
     def test_sequential_task_creation_during_and_after_team_folder_adoption(self):
         from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
