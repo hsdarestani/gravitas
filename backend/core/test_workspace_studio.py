@@ -132,6 +132,43 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.client.get(url).status_code, 404)
         self.assertNotIn(self.project.pk, [row['id'] for row in self.state()['projects']])
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_project_access_waits_for_native_storage_and_rolls_back_on_acl_failure(self):
+        from .canonical_models import CanonicalProject
+        from .cloud import CloudError
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import content_type_for
+
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy_for(self.project, create=True, created_by=self.admin,
+                   default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def change(role, expected):
+            return self.client.patch(url, {
+                'action': 'access', 'user_id': self.member.pk,
+                'role': role, 'expected': expected,
+            }, content_type='application/json')
+        empty = {'membership': None, 'grant': None, 'grant_updated_at': None}
+        response = change('editor', empty)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['error'], 'studio_project_storage_pending')
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        with patch('core.canonical_middleware.refresh_project'), \
+             patch('core.canonical_signals.flush_pending', side_effect=CloudError('native ACL unavailable')) as flush:
+            response = change('editor', empty)
+            self.assertEqual(response.status_code, 503, response.content)
+            flush.assert_called_once()
+            self.assertIn(('permissions', self.project.pk), flush.call_args.args[0])
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+        self.assertFalse(AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                                    object_id=self.project.pk, user=self.member).exists())
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+
     def test_project_access_read_does_not_create_or_change_policy(self):
         self.assertIsNone(policy_for(self.project))
         response = self.client.get(STUDIO + f'projects/{self.project.pk}/')
