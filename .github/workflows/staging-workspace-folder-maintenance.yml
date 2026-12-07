@@ -38,7 +38,7 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=cf146bddd3413a739783975d06b43ee3da4c9707
+          expected=f82c2bb011df57692cae57db2c25fdee2cf5e922
           service=gravitas-workspace-staging
           config="/etc/$service"
           marker="$config/qa-release"
@@ -51,7 +51,7 @@ jobs:
           test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
           systemctl is-active --quiet "$service" || fail staging_service_inactive
           systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 47862538381 ops/staging-release-control \
+          "$release" inspect "$expected" "$expected" 47903354728 ops/staging-release-control \
             || fail installed_release_inspect_failed
 
           exec 9>"/run/lock/$service.lock"
