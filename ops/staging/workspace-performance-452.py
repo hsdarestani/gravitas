@@ -3,8 +3,10 @@ import json
 import math
 import os
 import statistics
+import sys
 import time
 import uuid
+from datetime import date
 from http.cookiejar import CookieJar
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -12,7 +14,6 @@ from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 from smoke import NoRedirect, ORIGIN
 
-PROJECT = 26
 TASKS = '/api/workspace-v2/tasks/'
 STATE = '/api/workspace-v2/state/'
 cookies = CookieJar()
@@ -39,7 +40,8 @@ def call(path, *, method='GET', data=None, expected=200, metric=None):
     with response:
         raw = response.read()
         elapsed = (time.perf_counter() - start) * 1000
-        if response.code != expected:
+        expected_codes = expected if isinstance(expected, tuple) else (expected,)
+        if response.code not in expected_codes:
             raise RuntimeError(f'{method} {path} returned {response.code}, expected {expected}')
         if metric is not None:
             timings.setdefault(metric, []).append({
@@ -65,7 +67,32 @@ def print_timings():
     return results
 
 
+def fixture(state, prepare=False):
+    owner = state['actor']['id']
+    area_name = f'QA #452 · Managed staging ({owner})'
+    title = f'QA #452 · Managed performance ({owner})'
+    area = next((entry for entry in state['areas'] if entry['name'] == area_name), None)
+    if area is None and prepare:
+        created = call('/api/workspace-v2/areas/', method='POST', expected=201, data={
+            'action': 'area', 'title': area_name, 'owner_id': owner,
+        })
+        area = {'id': created['id'], 'owner_id': owner}
+    assert area and area['owner_id'] == owner, 'The staging owner must own the synthetic work area'
+    project = next((entry for entry in state['projects'] if entry['title'] == title), None)
+    if project is None and prepare:
+        created = call('/api/workspace-v2/projects/', method='POST', expected=201, data={
+            'action': 'create', 'title': title, 'owner_id': owner, 'process_id': area['id'],
+            'start_date': date.today().isoformat(), 'description': 'Synthetic staging acceptance for Task #452.',
+        })
+        project = next(entry for entry in call(STATE)['projects'] if entry['id'] == created['id'])
+    assert (project and project['owner_id'] == owner and project['process_id'] == area['id']
+            and project['id'] != 21 and project['can_edit'] and not project['archived']), 'Invalid #452 QA project'
+    return project['id'], area['id']
+
+
 def main():
+    prepare = '--prepare-fixture' in sys.argv
+    baseline = '--baseline' in sys.argv
     call('/api/auth/csrf/')
     assert call('/api/auth/login/', method='POST', data={
         'email': os.environ['STAGE_OWNER_EMAIL'], 'password': os.environ['STAGE_OWNER_PASSWORD'],
@@ -75,17 +102,22 @@ def main():
         release = call('/api/staging/release/')
         expected_sha = os.environ.get('STAGE_EXPECTED_REVISION') or os.environ['EXPECTED_SHA']
         assert release['environment'] == 'staging' and release['revision'] == expected_sha
-        state = call(STATE, metric='workspace_state')
-        project = next(project for project in state['projects'] if project['id'] == PROJECT)
-        assert project['title'].startswith('QA #452 · f82c2bb performance')
-        run = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
+        state = call(STATE, metric=None if prepare else 'workspace_state')
+        project, area = fixture(state, prepare)
+        if prepare:
+            with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
+                env.write(f'STAGE_QA_PROJECT_ID={project}\nSTAGE_QA_AREA_ID={area}\n')
+            print(json.dumps({'qa_project': project, 'qa_area': area}), flush=True)
+            return
+        assert project == int(os.environ['STAGE_QA_PROJECT_ID'])
+        run = '-'.join((os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], expected_sha[:7]))
         marker = f'QA452-API-{run}-'
         assert not any(row['title'].startswith(marker) for row in state['tasks'])
         ids = set()
         for index in range(10):
             payload = {
-                'title': marker + str(index + 1), 'project_id': PROJECT,
-                'owner_id': [state['actor']['id'], project['owner_id']][index % 2],
+                'title': marker + str(index + 1), 'project_id': project,
+                'owner_id': state['actor']['id'],
                 'priority': 'p2', 'status': 'ready', 'duration_days': index % 4 + 1,
                 'checklist': ['Verify fixture', 'Review log'][:index % 3],
                 'definition_of_done': ['Fixture persists', 'Native copy exists'][index % 2],
@@ -112,21 +144,26 @@ def main():
                 assert stale['error'] == 'task_changed_elsewhere'
 
         after = [row for row in call(STATE, metric='workspace_state')['tasks']
-                 if row['project_id'] == PROJECT and row['title'].startswith(marker)]
+                 if row['project_id'] == project and row['title'].startswith(marker)]
         assert len(after) == 10 and {row['id'] for row in after} == ids
         assert all(row['description'] == 'Persisted synthetic edit' for row in after)
-        print(json.dumps({'revision': release['revision'], 'project': PROJECT,
+        print(json.dumps({'revision': release['revision'], 'project': project,
                           'persisted_ids': sorted(ids), 'replays': 10, 'duplicates': 0}), flush=True)
         results = print_timings()
+        if baseline:
+            return
 
-        root = f'/api/platform/projects/{PROJECT}/structure/?path='
+        root = f'/api/platform/projects/{project}/structure/?path='
         folder = '02_Working/Research/tasks'
         expected = {f'OperatingTask-{task_id}' for task_id in ids}
         deadline = time.monotonic() + 240
         seen = set()
         pending = {}
         while time.monotonic() < deadline:
-            listing = call(root + quote(folder, safe=''))
+            listing = call(root + quote(folder, safe=''), expected=(200, 409))
+            if listing.get('error') == 'studio_project_storage_pending':
+                time.sleep(12)
+                continue
             seen = {row['name'] for row in listing['items']} & expected
             if seen == expected:
                 pending = {}
