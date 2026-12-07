@@ -80,7 +80,7 @@ export function workspaceData(payload) {
   const projects = payload.projects.map(row => initializeProjectRecords({
     id:id(row.id), area:row.idea_id?ideaArea.id:areas.some(area => area.id === areaId(row.process_id)) ? areaId(row.process_id) : 'core',
     title:row.title, description:row.description, owner:id(row.owner_id),
-    state:row.outcome || (row.archived ? 'done' : 'active'), canEdit:row.can_edit,
+    state:row.outcome || (row.archived ? 'done' : 'active'), canEdit:row.can_edit, canManageAccess:row.can_manage_access === true,
     kpis:row.kpis||[], draftReport:row.draft_report, completions:row.completions||[],
     revision:row.revision||0, workReport:row.work_report,
     edges:row.canvas.handoffs||[], groups:row.canvas.groups, frames:row.canvas.frames, layoutArrows:row.canvas.arrows,

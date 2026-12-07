@@ -336,6 +336,7 @@ function areaPage() {
     (ui.linkReturns.at(-1)?.target===flow.id?button('return-linked-node','Back to '+(project(ui.linkReturns.at(-1).source)?.title||'source workflow'),'left','ghost'):'')+
     navigation + (idea&&isActiveProject(flow)?ideaActions(idea):'') +
     (!idea&&isActiveProject(flow)&&flow.id!=='unassigned'?iconButton('project-files','Project files in Nextcloud','file',flow.id):'') +
+    (!idea&&flow.canManageAccess&&flow.id!=='unassigned'?button('project-access','Manage access','admin','ghost',flow.id):'') +
     (!idea&&isActiveProject(flow)&&isAdmin()?iconButton('project-settings','Project settings','admin',flow.id):'') +
     (canEdit(flow.id)&&(hasCanvasItems||ui.view!=='flow')?button('editor',hasCanvasItems?'Edit workflow':'Build workflow','edit','primary'):'')+
     (canCreateTask(flow.id)?button('new-task','New task','plus',''):'');
@@ -5830,6 +5831,32 @@ function nextcloudFileLink(nativeFolder,fileId) {
   return '/api/platform/nextcloud/sso/?next='+encodeURIComponent(file.href);
 }
 
+let projectAccessRequest = 0;
+async function projectAccessDialog(id) {
+  const flow = project(id);
+  if (!flow?.canManageAccess) return;
+  const sequence = ++projectAccessRequest;
+  showDialog('Project access','<p class="dim" data-project-access-status>Checking project permissions…</p>','admin');
+  try {
+    const result = await workspaceApi.projectAccess(id);
+    if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
+    if (String(result.id) !== String(id)) throw new Error('Project access response does not match this project.');
+    const labels = {manage:'Manager',edit:'Editor',comment:'Commenter',view:'Viewer'};
+    const visibility = {workspace:'Project members (individual access)',project:'Project members',specific:'Specific grants',private:'Private',link:'Link policy',public:'Public'}[result.visibility] || 'Default project policy';
+    const rows = result.people.map(person => `<li><strong>${esc(person.name)}</strong>
+      <span class="dim"> · Core ${esc(person.core_role)} · ${esc(person.is_owner?'Project owner':labels[person.effective_role]||'No project access')}${person.project_role&&!person.is_owner?' · Membership: '+esc(person.project_role):''}</span></li>`).join('');
+    showDialog('Project access',`<p><strong>${esc(flow.title)}</strong></p><p class="dim">${esc(visibility)}</p>
+      <p>Core administration and project membership are separate. A Core administrator may need an explicit project grant.</p>
+      <ul class="checks">${rows||'<li>No active Core members.</li>'}</ul>
+      <p class="dim">This list shows effective application access for active Core team members. Native Nextcloud permissions are managed separately by the existing project sharing service.</p>
+      <div class="form-actions"><a class="btn" href="/workspace/research/projects/${Number(id)}/overview" target="_blank" rel="noopener noreferrer">Open existing project access controls</a></div>
+      <p class="dim">In the Research project, choose Access. Review the intended recipient and role before granting or revoking access.</p>`,'admin');
+  } catch (error) {
+    if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
+    showDialog('Project access',`<p role="alert">${esc(error.message)}</p>`,'admin');
+  }
+}
+
 async function projectFilesDialog(id,path='',attempt=0) {
   const flow=project(id);
   if (!flow) return;
@@ -6142,6 +6169,7 @@ const studioForms = new Map(Object.entries({
 
 Object.assign(handlers,{
   'retry-task-details':()=>loadTaskDetails(task(ui.task)),
+  'project-access':id=>projectAccessDialog(id),
   'project-files':id=>projectFilesDialog(id),
   'project-file-history':value=>projectFileHistory(JSON.parse(value)),
   'project-files-folder':value=>{

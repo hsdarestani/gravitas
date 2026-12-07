@@ -18,7 +18,7 @@ from .models import (
     WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
 )
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
-from .platform_access import access_batch, can_edit, can_view, policy_for
+from .platform_access import access_batch, can_edit, can_manage, can_view, effective_role, policy_for
 from .platform_api import _audit, ensure_project_folder_structure
 from .platform_models import ObjectPolicy, ResearchProjectProfile, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
@@ -61,10 +61,51 @@ def _project_json(project, studio):
     }
 
 
-@require_http_methods(['POST', 'PATCH'])
+def _studio_project_access(request, workspace, project_id):
+    """Report the actual project ACL, not the user's general Core role.
+
+    This is a read-only projection of committed permissions. An unauthorized
+    caller gets no project existence, member names, or grant information.
+    """
+    project = _projects_for_workspace(workspace).filter(pk=project_id).first()
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    memberships = dict(ProjectMembership.objects.filter(project=project).values_list('user_id', 'role'))
+    team = WorkspaceMembership.objects.filter(
+        workspace=workspace, user__is_active=True,
+    ).select_related('user').order_by('user__first_name', 'user_id')
+    people = []
+    for row in team:
+        with access_batch(row.user, [project]):
+            role = effective_role(row.user, project) if core_role(row.user, workspace) is not None else None
+        people.append({
+            'id': row.user_id,
+            'name': row.user.get_full_name() or row.user.get_username(),
+            'core_role': row.role,
+            'project_role': memberships.get(row.user_id),
+            'effective_role': role,
+            'is_owner': row.user_id == project.owner_id,
+        })
+    # Never label the historical WORKSPACE policy "Team": the canonical
+    # Research project rule deliberately requires individual membership.
+    visibility = policy.visibility if policy else None
+    return JsonResponse({
+        'ok': True, 'id': project.pk, 'visibility': visibility,
+        'owner_id': project.owner_id, 'people': people,
+    })
+
+
+@require_http_methods(['GET', 'POST', 'PATCH'])
 @studio_access
 @transaction.atomic
 def studio_project(request, workspace, project_id=None):
+    if request.method == 'GET':
+        if project_id is None:
+            return error('project_not_found', 404)
+        return _studio_project_access(request, workspace, project_id)
     data = _body(request) or {}
     action = data.get('action')
     user = request.user

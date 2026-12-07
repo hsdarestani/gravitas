@@ -95,6 +95,7 @@ export const workspaceApi = {
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
+  projectAccess: id => request(studio + 'projects/' + Number(id) + '/'),
   projectNote: (flow,body,parent) => request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
     body,parent_id:parent?Number(parent):null,
   }),

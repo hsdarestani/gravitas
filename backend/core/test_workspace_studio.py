@@ -52,6 +52,40 @@ class WorkspaceStudioTests(TestCase):
             **payload, 'expected_updated_at': task.updated_at.isoformat(),
         }, content_type='application/json')
 
+    def test_project_access_inventory_distinguishes_core_admin_and_project_permissions(self):
+        from .models import ProjectMembership
+        from .platform_access import grant_role
+        admin = get_user_model().objects.create_user('studio-other-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='admin')
+        policy_for(self.project, create=True, created_by=self.admin,
+                   default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        result = self.client.get(url)
+        self.assertEqual(result.status_code, 200, result.content)
+        people = {row['id']: row for row in result.json()['people']}
+        self.assertEqual(people[self.admin.pk]['effective_role'], 'manage')
+        self.assertEqual(people[admin.pk]['core_role'], 'admin')
+        self.assertIsNone(people[admin.pk]['effective_role'])
+        self.assertNotIn(self.external.pk, people)
+        self.assertTrue(next(row for row in self.state()['projects'] if row['id'] == self.project.pk)['can_manage_access'])
+        self.client.force_login(admin)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        ProjectMembership.objects.create(project=self.project, user=admin, role='viewer')
+        self.assertEqual(self.client.get(url).status_code, 403)
+        row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+        self.assertFalse(row['can_manage_access'])
+        grant_role(self.project, admin, 'manage', granted_by=self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.external)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_project_access_read_does_not_create_or_change_policy(self):
+        self.assertIsNone(policy_for(self.project))
+        response = self.client.get(STUDIO + f'projects/{self.project.pk}/')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIsNone(policy_for(self.project))
+
     def test_workspace_state_does_not_fetch_task_workspaces_one_at_a_time(self):
         self.task('Initial task', project=self.project)
         self.state()
