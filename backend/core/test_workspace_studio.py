@@ -231,6 +231,47 @@ class WorkspaceStudioTests(TestCase):
         self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
         self.assertNotIn(unrelated.pk, [row['id'] for row in self.state()['projects']])
 
+    def test_internal_studio_project_role_caps_direct_task_and_note_permissions(self):
+        from .models import KnowledgeResource, ProjectMembership, WorkspaceStudioProject
+        from .platform_models import ResearchProjectProfile
+        from .platform_access import access_batch, can_edit, can_view, grant_role, INHERIT_VISIBILITY
+
+        core_admin = get_user_model().objects.create_user('studio-scope-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=core_admin, role='admin')
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        task = self.task('Restricted project task', project=self.project)
+        note = KnowledgeResource.objects.create(
+            workspace=self.project.workspace, project=self.project, owner=self.admin,
+            kind='note', title='Restricted project note',
+        )
+        policy_for(task, create=True, default_visibility=INHERIT_VISIBILITY)
+        policy_for(note, create=True, default_visibility=INHERIT_VISIBILITY)
+        grant_role(task, core_admin, 'edit', granted_by=self.admin)
+        self.assertFalse(can_view(core_admin, task))
+        self.assertFalse(can_view(core_admin, note))
+        self.client.force_login(core_admin)
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
+        ProjectMembership.objects.create(project=self.project, user=core_admin, role='viewer')
+        with access_batch(core_admin, [task, note]):
+            self.assertTrue(can_view(core_admin, task))
+            self.assertTrue(can_view(core_admin, note))
+            self.assertFalse(can_edit(core_admin, task))
+            self.assertFalse(can_edit(core_admin, note))
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 200)
+        self.assertEqual(self.client.patch(BOARD + f'{task.pk}/', {'title': 'Forbidden edit'},
+            content_type='application/json').status_code, 403)
+        ProjectMembership.objects.filter(project=self.project, user=core_admin).update(role='editor')
+        self.assertTrue(can_edit(core_admin, task))
+        private_task = self.task('Owner-only task', project=self.project)
+        policy_for(private_task, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        self.assertFalse(can_view(core_admin, private_task))
+        ProjectMembership.objects.filter(project=self.project, user=core_admin).delete()
+        self.assertFalse(can_view(core_admin, task))
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
+        self.assertNotIn(task.pk, [row['id'] for row in self.state()['tasks']])
+
     def test_project_access_read_does_not_create_or_change_policy(self):
         self.assertIsNone(policy_for(self.project))
         response = self.client.get(STUDIO + f'projects/{self.project.pk}/')

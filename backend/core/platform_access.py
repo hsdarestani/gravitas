@@ -11,6 +11,8 @@ from .models import (
     ResearchProject,
     Workspace,
     WorkspaceMembership,
+    WorkspaceStudioProject,
+    WorkspaceStudioIdea,
 )
 from .operating_models import Initiative, OperatingTask
 from .platform_models import (
@@ -18,6 +20,7 @@ from .platform_models import (
     ContentWorkItem,
     MindMap,
     ObjectPolicy,
+    ResearchProjectProfile,
     ProjectDeliverable,
     ResearchRequest,
 )
@@ -68,6 +71,8 @@ def access_batch(user, objects):
             'members': {pk: None for pk in workspaces}, 'projects': {pk: None for pk in projects}}
     data['members'].update(WorkspaceMembership.objects.filter(user=user, workspace_id__in=workspaces).values_list('workspace_id', 'role'))
     data['projects'].update(ProjectMembership.objects.filter(user=user, project_id__in=projects).values_list('project_id', 'role'))
+    data['studio_boundaries'] = set(_internal_studio_projects().filter(project_id__in=projects).values_list('project_id', flat=True))
+    data['studio_boundary_checked'] = projects
     token = _access_batch.set(data)
     try:
         yield
@@ -199,10 +204,33 @@ def _owner_role(user, obj):
     return None
 
 
+def _internal_studio_projects():
+    """Only Studio internal projects, never general Research or idea drafts."""
+    return WorkspaceStudioProject.objects.filter(
+        project__platform_profile__category=ResearchProjectProfile.Category.INTERNAL,
+        project__platform_profile__confidentiality=ResearchProjectProfile.Confidentiality.INTERNAL,
+        project__platform_profile__visibility=ResearchProjectProfile.Visibility.PRIVATE,
+        project__platform_profile__secure_data_room=False,
+    ).exclude(project_id__in=WorkspaceStudioIdea.objects.exclude(project_id=None).values('project_id'))
+
+
+def _studio_project_boundary(project):
+    if project is None:
+        return False
+    batch = _access_batch.get()
+    if batch and project.pk in batch['studio_boundary_checked']:
+        return project.pk in batch['studio_boundaries']
+    return _internal_studio_projects().filter(project_id=project.pk).exists()
+
+
 def _administrative_role(user, obj):
     project = _project(obj)
     if project is not None and project.owner_id == getattr(user, 'pk', None):
         return 'manage'
+    # For Studio project content the canonical project, not the physical
+    # Core task workspace, defines the administrative recovery boundary.
+    if project is not None and _studio_project_boundary(project):
+        return _workspace_admin_role(user, project.workspace)
     return _workspace_admin_role(user, _workspace(obj))
 
 
@@ -332,7 +360,19 @@ def effective_role(user, obj, _seen=None):
 
     if not roles:
         return None
-    return max(roles, key=lambda value: ROLE_RANK.get(value, 0))
+    role = max(roles, key=lambda value: ROLE_RANK.get(value, 0))
+    if project is not None and not isinstance(obj, ResearchProject) and _studio_project_boundary(project):
+        # A project Viewer cannot become an Editor through task ownership,
+        # a Core workspace role, or a stale child grant. A missing/revoked
+        # project relationship also denies direct object-ID access. Evaluate
+        # the root independently because inherited-role traversal may have
+        # already visited it in this call.
+        project_role = effective_role(user, project)
+        if not project_role:
+            return None
+        if ROLE_RANK[role] > ROLE_RANK[project_role]:
+            return project_role
+    return role
 
 
 def access_flags(user, obj):
