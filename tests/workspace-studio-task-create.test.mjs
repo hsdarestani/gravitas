@@ -43,7 +43,8 @@ test('validation and changed retry content give actionable errors without silent
 });
 
 
-import { insertConfirmedTask } from '../assets/workspace-v2/studio-data.js';
+import { insertConfirmedTask, updateConfirmedTask } from '../assets/workspace-v2/studio-data.js';
+import { studioWrites } from '../assets/workspace-v2/studio-writes.js';
 
 test('confirmed task appears locally without waiting for a full state reload', () => {
   const state={actor:'7',tasks:[],projects:[{id:'12',frames:[],groups:[],edges:[],layoutArrows:[]}]};
@@ -61,4 +62,41 @@ test('confirmed task appears locally without waiting for a full state reload', (
   assert.equal(state.tasks[0].viewerId,'7');
   assert.equal(insertConfirmedTask(state,{ok:true,id:42,task:row}),false);
   assert.equal(state.tasks.length,1);
+});
+
+test('confirmed edits retain local placement and reject records outside the current task', () => {
+  const task = {id:'42',project:'12',title:'Original',x:200,y:300,predecessorIds:[],checklist:['Retained']};
+  const state = {actor:'7',tasks:[task]};
+  const row = {id:42,project_id:12,title:'Revised',owner_id:7,status:'ready',priority:'p2',
+    updated_at:'new-revision',predecessor_ids:[]};
+  assert.equal(updateConfirmedTask(state,{id:42,task:{...row,project_id:99}}),false);
+  assert.equal(updateConfirmedTask(state,{id:42,task:row}),true);
+  assert.deepEqual([task.title,task.updatedAt,task.x,task.y,task.checklist],
+    ['Revised','new-revision',200,300,['Retained']]);
+});
+
+test('unrelated task writes overlap and stale full-state responses cannot overwrite a newer write', async () => {
+  const reads = [];
+  const applied = [];
+  const writes = studioWrites(() => new Promise(resolve => reads.push(resolve)), state => applied.push(state));
+  const finishA = writes.begin('task:42');
+  assert.equal(writes.begin('task:42'),null);
+  const finishB = writes.begin('task:43');
+  assert.ok(finishB);
+  assert.equal(writes.begin(null),null);
+  finishA();
+  finishB();
+
+  const refresh = writes.refresh();
+  assert.equal(reads.length,1);
+  const finishLater = writes.begin('task:42');
+  finishA();
+  assert.equal(writes.begin('task:42'),null);
+  assert.equal(writes.refresh(),refresh);
+  reads[0]('stale');
+  finishLater();
+  await Promise.resolve();
+  reads[1]('current');
+  await refresh;
+  assert.deepEqual(applied,['current']);
 });

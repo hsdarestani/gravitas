@@ -85,7 +85,7 @@ def _projects_for_workspace(workspace):
 
 
 def _studio_task_summary(user, row, board_task, board_can_edit, members):
-    """The same allowlisted task projection for initial state and confirmed creates."""
+    """The same allowlisted task projection for initial state and confirmed writes."""
     task = {key: board_task[key] for key in (
         'id', 'title', 'description', 'priority', 'status', 'due_date',
         'definition_of_done', 'blocked_reason', 'project_id', 'checklist_count',
@@ -509,8 +509,11 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
     if response.status_code >= 400:
         transaction.set_rollback(True)
         return response
-    task_id = json.loads(response.content)['task']['id']
-    task = OperatingTask.objects.get(workspace=workspace, pk=task_id)
+    board_task = json.loads(response.content)['task']
+    task_id = board_task['id']
+    task = OperatingTask.objects.select_related('workspace', 'project__workspace').get(
+        workspace=workspace, pk=task_id,
+    )
     changes = {}
     if duration is not None:
         changes['studio_duration_days'] = duration
@@ -521,6 +524,8 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
         }
     if changes:
         OperatingTask.objects.filter(pk=task_id).update(**changes)
+        if duration is not None:
+            task.studio_duration_days = duration
         if create:
             task.source_metadata = changes['source_metadata']
     added_contributors = set()
@@ -549,21 +554,22 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
             queue_task_sync(task)
             pending = True
     result = {'ok': True, 'id': task_id, **({'canonical_sync': 'pending'} if pending else {})}
-    # Return the canonical, permission-filtered projection for a new standalone
-    # task so the browser need not wait for the full workspace GET to show it.
-    # Replays and unusual linked tasks use the normal authoritative refresh.
-    if create:
-        task.refresh_from_db()
-        if (not task.parent_id and not task.dependency_id and not task.workflow_position
-                and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()
-                and _task_project_read(user, task) and can_view(user, task)):
-            from .task_board_api import _task_json
-            members = set(WorkspaceMembership.objects.filter(
-                workspace=workspace, user__is_active=True).values_list('user_id', flat=True))
-            members.add(user.pk)
-            task.checklist_count = task.checklist_items.count()
-            result['task'] = _studio_task_summary(
-                user, task, _task_json(task), operating_api._editable(request, workspace), members)
+    # A standalone edit has the same projection as a create. Linked records,
+    # workflow steps and changes to access use the full authorized state read.
+    if ((create or (visibility is None and 'status' not in payload and 'meeting_id' not in payload))
+            and not task.parent_id and not task.dependency_id and not task.workflow_position
+            and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()):
+        with access_batch(user, [task]):
+            if _task_project_read(user, task) and can_view(user, task):
+                if create:
+                    # The platform create response differs from the board projection.
+                    from .task_board_api import _task_json
+                    board_task = _task_json(task)
+                members = set(WorkspaceMembership.objects.filter(
+                    workspace=workspace, user__is_active=True).values_list('user_id', flat=True))
+                members.add(user.pk)
+                board_task['checklist_count'] = task.checklist_items.count()
+                result['task'] = _studio_task_summary(user, task, board_task, True, members)
     response = JsonResponse(result, status=201 if create else 200)
     if pending:
         response['X-Canonical-Sync'] = 'pending'
