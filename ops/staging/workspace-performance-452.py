@@ -51,6 +51,7 @@ def call(path, *, method='GET', data=None, expected=200, metric=None):
 
 
 def print_timings():
+    results = {}
     for name, rows in timings.items():
         durations = sorted(row['ms'] for row in rows)
         summary = {
@@ -59,7 +60,9 @@ def print_timings():
             'p99_ms': durations[math.ceil(0.99 * len(durations)) - 1],
             'samples': rows,
         }
+        results[name] = summary
         print(json.dumps({name: summary}), flush=True)
+    return results
 
 
 def main():
@@ -70,7 +73,8 @@ def main():
     })['ok']
     try:
         release = call('/api/staging/release/')
-        assert release['environment'] == 'staging' and release['revision'] == os.environ['EXPECTED_SHA']
+        expected_sha = os.environ.get('STAGE_EXPECTED_REVISION') or os.environ['EXPECTED_SHA']
+        assert release['environment'] == 'staging' and release['revision'] == expected_sha
         state = call(STATE, metric='workspace_state')
         project = next(project for project in state['projects'] if project['id'] == PROJECT)
         assert project['title'].startswith('QA #452 · f82c2bb performance')
@@ -113,25 +117,33 @@ def main():
         assert all(row['description'] == 'Persisted synthetic edit' for row in after)
         print(json.dumps({'revision': release['revision'], 'project': PROJECT,
                           'persisted_ids': sorted(ids), 'replays': 10, 'duplicates': 0}), flush=True)
-        print_timings()
+        results = print_timings()
 
         root = f'/api/platform/projects/{PROJECT}/structure/?path='
         folder = '02_Working/Research/tasks'
         expected = {f'OperatingTask-{task_id}' for task_id in ids}
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + 240
+        seen = set()
+        pending = {}
         while time.monotonic() < deadline:
             listing = call(root + quote(folder, safe=''))
             seen = {row['name'] for row in listing['items']} & expected
             if seen == expected:
-                break
+                pending = {}
+                for task_id in sorted(ids):
+                    row = call(f'/api/operating/task-board/{task_id}/')['task']
+                    assert row['description'] == 'Persisted synthetic edit'
+                    if row['canonical_sync'] is not None:
+                        pending[task_id] = row['canonical_sync']
+                if not pending:
+                    break
             time.sleep(12)
-        for task_id in sorted(ids):
-            row = call(f'/api/operating/task-board/{task_id}/')['task']
-            assert row['description'] == 'Persisted synthetic edit'
-            if row['canonical_sync'] is not None:
-                print(json.dumps({'task_pending': task_id, 'outbox_state': row['canonical_sync']}))
         print(json.dumps({'native_folders': len(seen), 'expected': len(expected)}), flush=True)
-        assert seen == expected, 'Worker did not export all synthetic tasks within 180 seconds'
+        print(json.dumps({'pending_canonical_sync': pending}), flush=True)
+        assert seen == expected and not pending, 'The native export did not finish in the observation window'
+        for metric in ('task_create', 'task_edit'):
+            assert results[metric]['p95_ms'] <= 500, f'{metric} exceeds 500 ms p95'
+            assert results[metric]['p99_ms'] <= 1000, f'{metric} exceeds 1 second p99'
     finally:
         call('/api/auth/logout/', method='POST', data={})
 

@@ -17,6 +17,7 @@ jobs:
       operation: ${{ steps.check.outputs.operation }}
       revision: ${{ steps.check.outputs.revision }}
       expected: ${{ steps.check.outputs.expected }}
+      performance: ${{ steps.check.outputs.performance }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -29,6 +30,9 @@ jobs:
           request=ops/staging/request.json
           action=$(jq -er .operation "$request")
           case "$action" in idle) exit 0 ;; inspect|deploy|rollback) ;; *) exit 2 ;; esac
+          performance=$(jq -er '.performance // ""' "$request")
+          case "$performance" in ""|workspace-452) ;; *) exit 2 ;; esac
+          if [ -n "$performance" ]; then test "$action" != rollback; fi
           revision=$(jq -er .revision "$request")
           current=$(jq -er .expected_current_sha "$request")
           ci=$(jq -er .ci_run "$request")
@@ -56,6 +60,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
+          printf 'performance=%s\n' "$performance" >> "$GITHUB_OUTPUT"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -97,8 +102,31 @@ jobs:
             "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log
           grep -Fxq "staging_live_revision=$REVISION" staging.log
       - name: Verify HTTPS, stage data services, and the owner session
+        id: workspace_smoke
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
+      - name: Prepare the browser measurement client
+        id: workspace_browser_client
+        if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
+        run: |
+          set -euo pipefail
+          command -v google-chrome
+          npm install --prefix "$RUNNER_TEMP/workspace-452-browser" --no-audit --no-fund playwright-core@1.55.0
+          printf 'PLAYWRIGHT_MODULE=%s/workspace-452-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Measure browser feedback and confirmed task visibility
+        if: ${{ steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: node ops/staging/workspace-performance-browser-452.mjs
+      - name: Independently measure API mutations and verify native synchronization
+        if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/workspace-performance-452.py
