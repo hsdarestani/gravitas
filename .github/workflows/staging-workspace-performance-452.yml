@@ -1,0 +1,28 @@
+name: 'Workspace V2 staging API performance #452'
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-workspace-performance-452.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  benchmark:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Time and verify synthetic task writes on the deployed SHA
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          EXPECTED_SHA: f82c2bb011df57692cae57db2c25fdee2cf5e922
+        run: python3 ops/staging/workspace-performance-452.py
