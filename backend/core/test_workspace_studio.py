@@ -186,7 +186,8 @@ class WorkspaceStudioTests(TestCase):
         policy_for(unrelated, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
         url = STUDIO + f'projects/{self.project.pk}/'
         people = {row['id']: row for row in self.client.get(url).json()['people']}
-        entries = [{'user_id': user.pk, 'expected': people[user.pk]['expected']}
+        entries = [{'user_id': user.pk, 'expected': people[user.pk]['expected'],
+                    'role': 'manager' if user == admin else 'viewer'}
                    for user in (admin, self.member)]
         def share(mode, selected):
             return self.client.patch(url, {
@@ -199,10 +200,17 @@ class WorkspaceStudioTests(TestCase):
             action='studio_project_access_changed').exists())
         # A stale second recipient rolls back the entire reviewed batch.
         stale = [dict(row) for row in entries]
-        stale[1]['expected'] = {'membership': 'owner', 'grant': None, 'grant_updated_at': None}
+        stale[0]['expected'] = {'membership': 'owner', 'grant': None, 'grant_updated_at': None}
         self.assertEqual(share('team', stale).status_code, 409)
         self.assertIsNone(effective_role(admin, self.project))
         self.assertIsNone(effective_role(self.member, self.project))
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+        # A change in Core role since review must not silently elevate a viewer.
+        WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='admin')
+        self.assertEqual(share('team', entries).status_code, 409)
+        self.assertIsNone(effective_role(self.member, self.project))
+        WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='member')
         policy.visibility = ObjectPolicy.Visibility.PRIVATE
         policy.save()
         self.assertEqual(share('team', entries).status_code, 409)

@@ -197,6 +197,7 @@ def _studio_bulk_project_access(request, workspace, project, data):
     if mode not in ('team', 'admins') or not isinstance(entries, list) or not 1 <= len(entries) <= 100:
         return error('invalid_project_access', 400)
     if any(not isinstance(row, dict) or type(row.get('user_id')) is not int
+           or row.get('role') not in ('manager', 'viewer')
            or not isinstance(row.get('expected'), dict) for row in entries):
         return error('invalid_project_access', 400)
     user_ids = [row['user_id'] for row in entries]
@@ -220,6 +221,8 @@ def _studio_bulk_project_access(request, workspace, project, data):
         if mode == 'admins' and not is_admin:
             return error('project_access_changed', 409)
         role = 'manager' if is_admin else 'viewer'
+        if entry['role'] != role:
+            return error('project_access_changed', 409)
         current = effective_role(member.user, project)
         if current == 'manage' or (role == 'viewer' and current is not None):
             return error('project_access_changed', 409)

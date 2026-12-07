@@ -5867,7 +5867,8 @@ async function projectAccessDialog(id) {
 
 function bulkProjectAccess({id,mode,people}) {
   if (!project(id)?.canManageAccess || !['team','admins'].includes(mode) || !people.length || people.length>100) return;
-  const entries = people.map(person => ({user_id:person.id,expected:person.expected}));
+  const entries = people.map(person => ({user_id:person.id,expected:person.expected,
+    role:['owner','admin'].includes(person.core_role)?'manager':'viewer'}));
   const rows = people.map(person => `<li>${esc(person.name)} · ${['owner','admin'].includes(person.core_role)?'Project manager':'Viewer'}</li>`).join('');
   formDialog(mode==='admins'?'Grant Core admins access':'Share with current team','project-access-bulk-form',
     `<p><strong>${esc(project(id).title)}</strong></p>
