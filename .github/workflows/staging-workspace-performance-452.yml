@@ -2,9 +2,7 @@ name: 'Workspace V2 staging API performance #452'
 on:
   push:
     branches: [ops/staging-release-control]
-    paths:
-      - .github/workflows/staging-workspace-performance-452.yml
-      - ops/staging/workspace-performance-452.py
+    paths: [.github/workflows/staging-workspace-performance-452.yml]
 permissions:
   contents: read
 concurrency:
