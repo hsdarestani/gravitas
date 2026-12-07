@@ -5843,7 +5843,7 @@ async function projectAccessDialog(id) {
     if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
     if (String(result.id) !== String(id)) throw new Error('Project access response does not match this project.');
     const labels = {manage:'Manager',edit:'Editor',comment:'Commenter',view:'Viewer'};
-    const visibility = {workspace:'Project members (individual access)',project:'Project members',specific:'Specific grants',private:'Private',link:'Link policy',public:'Public'}[result.visibility] || 'Default project policy';
+    const visibility = {workspace:'Project members (individual access)',project:'Project members',specific:'Specific people',private:'Private',link:'Link policy',public:'Public'}[result.visibility] || 'Default project policy';
     const rows = result.people.map(person => `<li><strong>${esc(person.name)}</strong>
       <span class="dim"> · Core ${esc(person.core_role)} · ${esc(person.is_owner?'Project owner':labels[person.effective_role]||'No project access')}${person.project_role&&!person.is_owner?' · Membership: '+esc(person.project_role):''}</span>
       ${person.editable?button('project-access-edit','Change access','edit','ghost',JSON.stringify({id,person})):''}</li>`).join('');
@@ -5853,6 +5853,7 @@ async function projectAccessDialog(id) {
     const bulkButton = (mode,people,label) => people.length && people.length<=100
       ? button('project-access-bulk',label+' ('+people.length+')','admin','ghost',JSON.stringify({id,mode,people})) : '';
     showDialog('Project access',`<p><strong>${esc(flow.title)}</strong></p><p class="dim">${esc(visibility)}</p>
+      ${result.can_change_visibility?button('project-visibility','Change visibility','admin','ghost',JSON.stringify({id,visibility:result.visibility})):''}
       <p>Core administration and project membership are separate. A Core administrator may need an explicit project grant.</p>
       <ul class="checks">${rows||'<li>No active Core members.</li>'}</ul>
       <p class="dim">For eligible internal projects, use Change access to grant, change or remove an individual's project membership. The owner and protected grants cannot be changed here.</p>
@@ -5863,6 +5864,17 @@ async function projectAccessDialog(id) {
     if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
     showDialog('Project access',`<p role="alert">${esc(error.message)}</p>`,'admin');
   }
+}
+
+function editProjectVisibility({id,visibility}) {
+  if (!project(id)?.canManageAccess) return;
+  const roles = [['specific','Specific people'],['private','Private']];
+  const selected = visibility==='private'?'private':'specific';
+  formDialog('Change project visibility','project-visibility-form',
+    `<p><strong>${esc(project(id).title)}</strong></p>
+    <p>Specific people preserves eligible existing project members. Private requires removing other members, grants and shared links first. Existing administrative recovery access remains protected.</p>
+    <input type="hidden" name="context" value="${esc(JSON.stringify({id,expected_visibility:visibility}))}">
+    ${selectField('visibility','Visibility',roles.map(([value,label])=>option(value,label,selected)).join(''))}`, 'Save visibility');
 }
 
 function bulkProjectAccess({id,mode,people}) {
@@ -6086,6 +6098,11 @@ const studioForms = new Map(Object.entries({
       delete form.dataset.saving;
     }
   },
+  'project-visibility-form': (form,fields)=>{
+    const {id,expected_visibility}=JSON.parse(fields.get('context'));
+    runWrite(()=>workspaceApi.projectVisibility(id,{expected_visibility,visibility:fields.get('visibility')}),
+      ()=>{if (dialog.contains(form)) projectAccessDialog(id);},form);
+  },
   'project-access-bulk-form': (form,fields)=>{
     const {id,mode,entries}=JSON.parse(fields.get('context'));
     runWrite(()=>workspaceApi.shareProjectAccess(id,{mode,entries}),
@@ -6214,6 +6231,7 @@ Object.assign(handlers,{
   'project-access':id=>projectAccessDialog(id),
   'project-access-edit':value=>editProjectAccess(JSON.parse(value)),
   'project-access-bulk':value=>bulkProjectAccess(JSON.parse(value)),
+  'project-visibility':value=>editProjectVisibility(JSON.parse(value)),
   'project-files':id=>projectFilesDialog(id),
   'project-file-history':value=>projectFileHistory(JSON.parse(value)),
   'project-files-folder':value=>{

@@ -23,7 +23,7 @@ from .models import (
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
 from .platform_access import access_batch, can_edit, can_manage, can_view, content_type_for, effective_role, grant_role, policy_for
 from .platform_api import _audit, ensure_project_folder_structure
-from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, WorkspaceProfile
+from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, ShareLink, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .studio_storage import queue_team_folder
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access
@@ -68,7 +68,7 @@ _STUDIO_PROJECT_ROLES = {'viewer': 'view', 'editor': 'edit', 'manager': 'manage'
 _STUDIO_MEMBERSHIP_ROLES = {'viewer': 'viewer', 'editor': 'editor', 'manager': 'owner'}
 
 
-def _studio_access_editable(project, workspace, policy):
+def _studio_access_editable(project, workspace, policy, *, allow_private=False):
     """Only explicit internal Studio membership edits; never broaden Research."""
     profile = getattr(project, 'platform_profile', None)
     studio = getattr(project, 'studio_project', None)
@@ -80,10 +80,10 @@ def _studio_access_editable(project, workspace, policy):
         and profile.confidentiality == ResearchProjectProfile.Confidentiality.INTERNAL
         and not profile.secure_data_room
         and profile.visibility == ResearchProjectProfile.Visibility.PRIVATE
-        and policy is not None and policy.visibility in {
+        and policy is not None and (policy.visibility in {
             ObjectPolicy.Visibility.WORKSPACE, ObjectPolicy.Visibility.PROJECT,
             ObjectPolicy.Visibility.SPECIFIC,
-        }
+        } or (allow_private and policy.visibility == ObjectPolicy.Visibility.PRIVATE))
         and not WorkspaceStudioIdea.objects.filter(project=project).exists()
     )
 
@@ -235,6 +235,76 @@ def _studio_bulk_project_access(request, workspace, project, data):
     return JsonResponse({'ok': True, 'id': project.pk, 'changed_user_ids': changed})
 
 
+def _studio_project_visibility(request, workspace, project, data):
+    """Owner-confirmed policy change, never a hidden mass revoke or grant."""
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if project.owner_id != request.user.pk:
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    if not _studio_access_editable(project, workspace, policy, allow_private=True):
+        return error('studio_project_access_restricted', 409)
+    mode = data.get('visibility')
+    if mode not in ('specific', 'private'):
+        return error('invalid_project_access', 400)
+    if data.get('expected_visibility') != policy.visibility:
+        return error('project_access_changed', 409)
+    if mode == policy.visibility:
+        return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+    if not active(project) and (settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+                                or settings.NEXTCLOUD_ADMIN_USER
+                                or settings.NEXTCLOUD_ADMIN_PASSWORD):
+        return error('studio_project_storage_pending', 409)
+    # Root policy changes do not silently revoke old links or unusual grants.
+    # Require explicit cleanup before making a project private, and never
+    # reactivate hidden private memberships by switching back to Specific.
+    ct = content_type_for(project)
+    members = list(ProjectMembership.objects.select_for_update().filter(
+        project=project,
+    ).exclude(user_id=project.owner_id).select_related('user').order_by('user_id'))
+    grants = {row.user_id: row for row in AccessGrant.objects.select_for_update().filter(
+        content_type=ct, object_id=project.pk,
+    ).exclude(user_id=project.owner_id)}
+    if mode == 'private' or policy.visibility == ObjectPolicy.Visibility.PRIVATE:
+        # Legacy share tokens can exist on child content, so also prohibit
+        # privacy changes while the project's public-link feature is enabled.
+        if members or grants or project.platform_profile.allow_public_links:
+            return error('project_access_cleanup_required', 409)
+        # Shared project and child tokens must be cleaned up first. Resolve
+        # their object relationship using the same project mapping as ACLs.
+        from .platform_access import _project
+        for link in ShareLink.objects.filter(active=True).select_related('content_type'):
+            obj = link.content_object
+            target_project = _project(obj) if obj is not None else None
+            if target_project is not None and target_project.pk == project.pk:
+                return error('project_access_cleanup_required', 409)
+    elif mode == 'specific':
+        # Specific uses explicit AccessGrant, unlike legacy membership-only
+        # policies. Preserve the existing role exactly; never promote an
+        # ambiguous, suspended, external or expiring grant.
+        if set(grants) - {member.user_id for member in members}:
+            return error('project_access_cleanup_required', 409)
+        for member in members:
+            if not WorkspaceMembership.objects.filter(
+                workspace=workspace, user=member.user, user__is_active=True,
+            ).exists() or core_role(member.user, workspace) is None:
+                return error('project_access_cleanup_required', 409)
+            grant = grants.get(member.user_id)
+            if not _studio_target_editable(project, request.user, member.user, member, grant):
+                return error('project_access_cleanup_required', 409)
+            if not grant:
+                role = _STUDIO_PROJECT_ROLES['manager' if member.role == 'owner' else member.role]
+                if effective_role(member.user, project) != role:
+                    return error('project_access_cleanup_required', 409)
+                grant_role(project, member.user, role, granted_by=request.user)
+    old = policy.visibility
+    policy.visibility = mode
+    policy.save(update_fields=['visibility', 'updated_at'])
+    _audit(project, request.user, 'studio_project_visibility_changed', project,
+           previous_visibility=old, visibility=mode)
+    return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+
+
 def _studio_project_access(request, workspace, project_id):
     """Report the actual project ACL, not the user's general Core role.
 
@@ -279,6 +349,9 @@ def _studio_project_access(request, workspace, project_id):
     return JsonResponse({
         'ok': True, 'id': project.pk, 'visibility': visibility,
         'owner_id': project.owner_id, 'people': people,
+        'can_change_visibility': request.user.pk == project.owner_id and _studio_access_editable(
+            project, workspace, policy, allow_private=True,
+        ),
     })
 
 
@@ -314,6 +387,8 @@ def studio_project(request, workspace, project_id=None):
         return _studio_change_project_access(request, workspace, project, data)
     if action == 'access_bulk':
         return _studio_bulk_project_access(request, workspace, project, data)
+    if action == 'access_policy':
+        return _studio_project_visibility(request, workspace, project, data)
     own_decision = action == 'resolve_decision' and project and can_view(user, project)
     if not own_decision and not _project_scope(user, workspace, project):
         return error('project_not_found', 404)

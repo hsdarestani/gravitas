@@ -12,6 +12,7 @@ const messages = {
   project_changed_elsewhere: 'This project changed since you opened it. Reload the workspace and try again.',
   project_access_changed: 'These permissions changed elsewhere. Reopen Manage access before saving.',
   invalid_project_access: 'Select an eligible internal team member and a valid role.',
+  project_access_cleanup_required: 'Review and remove other project members, grants or active share links first. Protected or external access must be reviewed in the existing project controls.',
   studio_project_access_restricted: 'This permission is protected or must be managed through the native project access controls.',
   invalid_project_kpis: 'The project KPIs could not be saved. Check the KPI fields and existing metrics.',
   task_changed_elsewhere: 'Another edit changed this task. Reload the task and try again.',
@@ -101,6 +102,7 @@ export const workspaceApi = {
   projectAccess: id => request(studio + 'projects/' + Number(id) + '/'),
   changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}),
   shareProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_bulk',...fields}),
+  projectVisibility: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_policy',...fields}),
   projectNote: (flow,body,parent) => request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
     body,parent_id:parent?Number(parent):null,
   }),

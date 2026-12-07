@@ -272,6 +272,45 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
         self.assertNotIn(task.pk, [row['id'] for row in self.state()['tasks']])
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_internal_project_visibility_preserves_members_and_requires_private_cleanup(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ShareLink
+        from .platform_access import can_view, effective_role, content_type_for
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        ProjectMembership.objects.create(project=self.project, user=self.member, role='editor')
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def visibility(mode, expected):
+            return self.client.patch(url, {'action':'access_policy', 'visibility':mode,
+                'expected_visibility':expected}, content_type='application/json')
+        self.assertEqual(visibility('private', 'workspace').status_code, 409)
+        self.client.force_login(self.member)
+        self.assertEqual(visibility('specific', 'workspace').status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(visibility('specific', 'private').status_code, 409)
+        response = visibility('specific', 'workspace')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(effective_role(self.member, self.project), 'edit')
+        self.assertEqual(policy_for(self.project).visibility, 'specific')
+        self.assertEqual(visibility('private', 'specific').status_code, 409)
+        ProjectMembership.objects.filter(project=self.project, user=self.member).delete()
+        AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                   object_id=self.project.pk, user=self.member).delete()
+        link = ShareLink.objects.create(content_type=content_type_for(self.project),
+                                       object_id=self.project.pk, created_by=self.admin)
+        self.assertEqual(visibility('private', 'specific').status_code, 409)
+        link.active = False
+        link.save(update_fields=['active'])
+        response = visibility('private', 'specific')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(policy_for(self.project).visibility, 'private')
+        self.assertFalse(can_view(self.member, self.project))
+        self.assertEqual(visibility('specific', 'private').status_code, 200)
+        self.assertFalse(can_view(self.member, self.project))
+
     def test_project_access_read_does_not_create_or_change_policy(self):
         self.assertIsNone(policy_for(self.project))
         response = self.client.get(STUDIO + f'projects/{self.project.pk}/')
