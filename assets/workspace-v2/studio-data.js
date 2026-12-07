@@ -23,6 +23,43 @@ const projectId = value => value ? String(value) : 'unassigned';
 const colors = ['#8fcfe7','#91d9b8','#bfaae8','#f2bc83','#e9a5b9','#9cb5ea','#d8cb86'];
 const symbols = {content:'play', research:'target', commercial:'briefcase', technology:'layout', operations:'flow'};
 
+export function taskSummaryData(row, actor) {
+  return {
+    id:id(row.id), project:projectId(row.project_id), title:row.title, description:row.description,
+    owners:[id(row.owner_id)], collaboratorIds:(row.contributor_ids||[]).map(id), visibility:row.private?'private':'workspace',
+    allowedMembers:(row.allowed_members||[]).map(id), canEditAccess:row.can_edit_access, viewerId:id(actor),
+    status:statuses[row.status], canonicalStatus:row.status, archived:row.status === 'archived',
+    canEdit:row.can_edit, canComment:row.can_comment, icon:row.workflow_state ? 'flow' : 'circle',
+    durationDays:row.duration_days ?? (row.planned_schedule ? Math.round((Date.parse(row.planned_schedule.end_date) -
+      Date.parse(row.planned_schedule.start_date))/86400000)+1 : null), importance:importanceByPriority[row.priority] ?? 5,
+    dueDate:row.planned_schedule?.end_date || row.due_date || '', startDate:row.planned_schedule?.start_date || '', handoffDate:'',
+    startedAt:row.started_at, completedAt:row.completed_at, updatedAt:row.updated_at,
+    parentId:id(row.parent_id), meetingId:id(row.meeting_id),
+    workflowState:row.workflow_state, workflowPosition:row.workflow_position,
+    blockedByDependency:row.blocked_by_dependency, blockedReason:row.blocked_reason,
+    predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], attachments:[], history:[],
+    dod:row.definition_of_done ? row.definition_of_done.split('\n').filter(Boolean).map(label=>({label,done:row.status==='done'})) : [],
+    x:140, y:140,
+  };
+}
+
+// Only accept a server-confirmed, currently visible standalone record. Full
+// state reconciliation still runs after this fast path.
+export function insertConfirmedTask(data, result) {
+  const row = result?.task;
+  if (!row || row.id !== result.id || !Number.isSafeInteger(row.id) ||
+      !Array.isArray(row.predecessor_ids) || row.predecessor_ids.length ||
+      row.parent_id || data.tasks.some(item => item.id === id(row.id))) return false;
+  const item = taskSummaryData(row, data.actor);
+  const flow = data.projects.find(project => project.id === item.project);
+  if (!flow) return false;
+  const items = [...data.tasks.filter(task => task.project === flow.id), item];
+  const {tasks:layout} = tidyWorkflow(flow, items);
+  Object.assign(item, flow.positions?.[item.id] || layout.get(item.id));
+  data.tasks.push(item);
+  return true;
+}
+
 export function workspaceData(payload) {
   const areas = payload.areas.map(area => ({
     id:areaId(area.id), title:area.name, lead:id(area.owner_id), icon:symbols[area.key] || 'layout',
@@ -52,23 +89,7 @@ export function workspaceData(payload) {
     }));
   }
   const projectsById = new Map(projects.map(project => [project.id, project]));
-  const tasks = payload.tasks.map(row => ({
-    id:id(row.id), project:projectId(row.project_id), title:row.title, description:row.description,
-    owners:[id(row.owner_id)], collaboratorIds:(row.contributor_ids||[]).map(id), visibility:row.private?'private':'workspace',
-    allowedMembers:(row.allowed_members||[]).map(id), canEditAccess:row.can_edit_access, viewerId:id(payload.actor.id),
-    status:statuses[row.status], canonicalStatus:row.status, archived:row.status === 'archived',
-    canEdit:row.can_edit, canComment:row.can_comment, icon:row.workflow_state ? 'flow' : 'circle',
-    durationDays:row.duration_days ?? (row.planned_schedule ? Math.round((Date.parse(row.planned_schedule.end_date) -
-      Date.parse(row.planned_schedule.start_date))/86400000)+1 : null), importance:importanceByPriority[row.priority] ?? 5,
-    dueDate:row.planned_schedule?.end_date || row.due_date || '', startDate:row.planned_schedule?.start_date || '', handoffDate:'',
-    startedAt:row.started_at, completedAt:row.completed_at, updatedAt:row.updated_at,
-    parentId:id(row.parent_id), meetingId:id(row.meeting_id),
-    workflowState:row.workflow_state, workflowPosition:row.workflow_position,
-    blockedByDependency:row.blocked_by_dependency, blockedReason:row.blocked_reason,
-    predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], attachments:[], history:[],
-    dod:row.definition_of_done ? row.definition_of_done.split('\n').filter(Boolean).map(label=>({label,done:row.status==='done'})) : [],
-    x:140, y:140,
-  }));
+  const tasks = payload.tasks.map(row => taskSummaryData(row, payload.actor.id));
   const tasksById = new Map(tasks.map(item => [item.id, item]));
   for (const item of tasks) {
     const project = projectsById.get(item.project);

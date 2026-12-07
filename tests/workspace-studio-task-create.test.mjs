@@ -41,3 +41,24 @@ test('validation and changed retry content give actionable errors without silent
   await assert.rejects(workspaceApi.create(payload), error => error.status===409 && /original task was already saved/.test(error.message));
   assert.equal(count,2);
 });
+
+
+import { insertConfirmedTask } from '../assets/workspace-v2/studio-data.js';
+
+test('confirmed task appears locally without waiting for a full state reload', () => {
+  const state={actor:'7',tasks:[],projects:[{id:'12',frames:[],groups:[],edges:[],layoutArrows:[]}]};
+  const row={id:42,project_id:12,title:'Saved task',owner_id:7,status:'ready',priority:'p2',
+    definition_of_done:'Checked',private:false,can_edit:true,can_comment:true,predecessor_ids:[]};
+  assert.equal(insertConfirmedTask(state,{id:42}),false);
+  assert.equal(insertConfirmedTask(state,{id:41,task:row}),false);
+  assert.equal(insertConfirmedTask(state,{id:42,task:{...row,project_id:99}}),false);
+  assert.equal(insertConfirmedTask(state,{id:42,task:{...row,predecessor_ids:[10]}}),false);
+  assert.equal(state.tasks.length,0);
+  assert.equal(insertConfirmedTask(state,{ok:true,id:42,task:row}),true);
+  assert.equal(state.tasks[0].id,'42');
+  assert.equal(state.tasks[0].title,'Saved task');
+  assert.equal(state.tasks[0].status,'backlog');
+  assert.equal(state.tasks[0].viewerId,'7');
+  assert.equal(insertConfirmedTask(state,{ok:true,id:42,task:row}),false);
+  assert.equal(state.tasks.length,1);
+});

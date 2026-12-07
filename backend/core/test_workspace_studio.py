@@ -210,6 +210,10 @@ class WorkspaceStudioTests(TestCase):
         }
         first = self.post('tasks/', payload)
         self.assertEqual(first.status_code, 201, first.content)
+        summary = first.json()['task']
+        canonical = next(row for row in self.state()['tasks'] if row['id'] == first.json()['id'])
+        self.assertEqual(summary, canonical)
+        self.assertNotIn('source_metadata', summary)
         replay = self.post('tasks/', payload)
         self.assertEqual(replay.json()['id'], first.json()['id'])
         self.assertTrue(replay.json()['replayed'])
@@ -251,6 +255,12 @@ class WorkspaceStudioTests(TestCase):
                 self.assertEqual(response.status_code, 201, response.content)
                 self.assertEqual(response['X-Canonical-Sync'], 'pending')
                 task = OperatingTask.objects.get(pk=response.json()['id'])
+                summary = response.json()['task']
+                self.assertEqual(summary['id'], task.pk)
+                self.assertEqual(summary['title'], task.title)
+                self.assertEqual(summary['duration_days'], index + 1)
+                self.assertEqual(summary['checklist_count'], len(payload['checklist']))
+                self.assertNotIn('source_metadata', summary)
                 self.assertEqual(task.project_id, self.project.pk)
                 self.assertEqual(task.owner_id, payload['owner_id'])
                 self.assertEqual(task.description, payload['description'])

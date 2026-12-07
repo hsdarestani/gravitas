@@ -84,6 +84,32 @@ def _projects_for_workspace(workspace):
     ).select_related('workspace', 'platform_profile', 'owner', 'studio_layout', 'studio_project')
 
 
+def _studio_task_summary(user, row, board_task, board_can_edit, members):
+    """The same allowlisted task projection for initial state and confirmed creates."""
+    task = {key: board_task[key] for key in (
+        'id', 'title', 'description', 'priority', 'status', 'due_date',
+        'definition_of_done', 'blocked_reason', 'project_id', 'checklist_count',
+        'created_at', 'updated_at', 'started_at', 'completed_at',
+        'workflow_state', 'workflow_position', 'board_order', 'milestone_id',
+    )}
+    task['owner_id'] = row.owner_id
+    task['contributor_ids'] = [person.pk for person in row.studio_contributors.all() if person.pk in members]
+    task['meeting_id'] = row.meeting_id
+    task['milestone_id'] = row.milestone_id
+    task['duration_days'] = row.studio_duration_days
+    task['can_edit'] = bool(board_can_edit and can_edit(user, row))
+    task['can_comment'] = can_comment(user, row)
+    policy = policy_for(row)
+    visibility = policy.visibility if policy else INHERIT_VISIBILITY
+    task['private'] = visibility in (ObjectPolicy.Visibility.PRIVATE, ObjectPolicy.Visibility.SPECIFIC)
+    task['can_edit_access'] = (not row.workflow_position and can_manage(user, row)
+                               and (visibility == INHERIT_VISIBILITY or 'studio_task_access' in row.source_metadata))
+    task['allowed_members'] = row.source_metadata.get('studio_task_access', {}).get('members', []) if task['can_edit_access'] else []
+    task['predecessor_ids'] = []
+    task['blocked_by_dependency'] = False
+    return task
+
+
 @require_GET
 @studio_access
 def studio_state(request, workspace):
@@ -127,28 +153,7 @@ def studio_state(request, workspace):
         for row in rows:
             if row.pk not in visible_ids or not can_view(user, row):
                 continue
-            task = by_id[row.pk]
-            task = {key: task[key] for key in (
-                'id', 'title', 'description', 'priority', 'status', 'due_date',
-                'definition_of_done', 'blocked_reason', 'project_id', 'checklist_count',
-                'created_at', 'updated_at', 'started_at', 'completed_at',
-                'workflow_state', 'workflow_position', 'board_order', 'milestone_id',
-            )}
-            task['owner_id'] = row.owner_id
-            task['contributor_ids'] = [person.pk for person in row.studio_contributors.all() if person.pk in members]
-            task['meeting_id'] = row.meeting_id
-            task['milestone_id'] = row.milestone_id
-            task['duration_days'] = row.studio_duration_days
-            task['can_edit'] = board['can_edit'] and can_edit(user, row)
-            task['can_comment'] = can_comment(user, row)
-            policy = policy_for(row)
-            visibility = policy.visibility if policy else INHERIT_VISIBILITY
-            task['private'] = visibility in (ObjectPolicy.Visibility.PRIVATE, ObjectPolicy.Visibility.SPECIFIC)
-            task['can_edit_access'] = (not row.workflow_position and can_manage(user, row)
-                                       and (visibility == INHERIT_VISIBILITY or 'studio_task_access' in row.source_metadata))
-            task['allowed_members'] = row.source_metadata.get('studio_task_access', {}).get('members', []) if task['can_edit_access'] else []
-            task['predecessor_ids'] = []
-            task['blocked_by_dependency'] = False
+            task = _studio_task_summary(user, row, by_id[row.pk], board['can_edit'], members)
             if row.parent_id in visible_ids:
                 task['parent_id'] = row.parent_id
             if process_id := by_id[row.pk]['trace']['process']['id']:
@@ -543,8 +548,23 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
                 project_id=task.project_id, enabled=True).exists():
             queue_task_sync(task)
             pending = True
-    response = JsonResponse({'ok': True, 'id': task_id, **({'canonical_sync': 'pending'} if pending else {})},
-                            status=201 if create else 200)
+    result = {'ok': True, 'id': task_id, **({'canonical_sync': 'pending'} if pending else {})}
+    # Return the canonical, permission-filtered projection for a new standalone
+    # task so the browser need not wait for the full workspace GET to show it.
+    # Replays and unusual linked tasks use the normal authoritative refresh.
+    if create:
+        task.refresh_from_db()
+        if (not task.parent_id and not task.dependency_id and not task.workflow_position
+                and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()
+                and _task_project_read(user, task) and can_view(user, task)):
+            from .task_board_api import _task_json
+            members = set(WorkspaceMembership.objects.filter(
+                workspace=workspace, user__is_active=True).values_list('user_id', flat=True))
+            members.add(user.pk)
+            task.checklist_count = task.checklist_items.count()
+            result['task'] = _studio_task_summary(
+                user, task, _task_json(task), operating_api._editable(request, workspace), members)
+    response = JsonResponse(result, status=201 if create else 200)
     if pending:
         response['X-Canonical-Sync'] = 'pending'
     return response
