@@ -80,6 +80,58 @@ class WorkspaceStudioTests(TestCase):
         self.client.force_login(self.external)
         self.assertEqual(self.client.get(url).status_code, 403)
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_internal_project_access_grant_edit_revoke_and_protected_boundaries(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import content_type_for
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, created_by=self.admin,
+                            default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def snapshot(user):
+            people = self.client.get(url).json()['people']
+            return next(row['expected'] for row in people if row['id'] == user.pk)
+        def change(user, role, expected):
+            return self.client.patch(url, {
+                'action': 'access', 'user_id': user.pk, 'role': role, 'expected': expected,
+            }, content_type='application/json')
+        initial = snapshot(self.member)
+        self.assertEqual(change(self.admin, 'none', snapshot(self.admin)).status_code, 409)
+        self.assertEqual(change(self.external, 'editor', initial).status_code, 400)
+        policy.visibility = ObjectPolicy.Visibility.PRIVATE
+        policy.save()
+        self.assertEqual(change(self.member, 'viewer', initial).status_code, 409)
+        policy.visibility = ObjectPolicy.Visibility.WORKSPACE
+        policy.save()
+        result = change(self.member, 'viewer', initial)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(change(self.member, 'editor', initial).status_code, 409)
+        self.client.force_login(self.member)
+        row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+        self.assertFalse(row['can_edit'])
+        self.assertEqual(change(self.member, 'manager', initial).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'editor', snapshot(self.member)).status_code, 200)
+        self.client.force_login(self.member)
+        self.assertTrue(next(row for row in self.state()['projects'] if row['id'] == self.project.pk)['can_edit'])
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'manager', snapshot(self.member)).status_code, 200)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'none', snapshot(self.member)).status_code, 200)
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+        self.assertFalse(AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                                    object_id=self.project.pk, user=self.member).exists())
+        self.assertEqual(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').count(), 4)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+
     def test_project_access_read_does_not_create_or_change_policy(self):
         self.assertIsNone(policy_for(self.project))
         response = self.client.get(STUDIO + f'projects/{self.project.pk}/')

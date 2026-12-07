@@ -2275,6 +2275,7 @@ function adminProjects() {
           ${button('open-project-summary',flow.state!=='active'?'Closing report':reportReady(flow)?'Review report':'KPIs & report','journal','ghost',flow.id)}
           ${iconButton('admin-open-updates','Milestones and updates for '+flow.title,'timeline',flow.id)}
           ${iconButton('admin-project-tasks','Tasks for '+flow.title,'checklist',flow.id)}
+          ${flow.canManageAccess&&flow.area!==ideaArea.id?iconButton('project-access','Manage access for '+flow.title,'admin',flow.id):''}
           ${isActiveProject(flow)&&flow.area!==ideaArea.id?iconButton('project-settings','Project settings for '+flow.title,'edit',flow.id):''}
         </div></article>`;
     }).join('')||'<p class="detail-empty">No projects match these filters.</p>'}
@@ -5844,17 +5845,28 @@ async function projectAccessDialog(id) {
     const labels = {manage:'Manager',edit:'Editor',comment:'Commenter',view:'Viewer'};
     const visibility = {workspace:'Project members (individual access)',project:'Project members',specific:'Specific grants',private:'Private',link:'Link policy',public:'Public'}[result.visibility] || 'Default project policy';
     const rows = result.people.map(person => `<li><strong>${esc(person.name)}</strong>
-      <span class="dim"> · Core ${esc(person.core_role)} · ${esc(person.is_owner?'Project owner':labels[person.effective_role]||'No project access')}${person.project_role&&!person.is_owner?' · Membership: '+esc(person.project_role):''}</span></li>`).join('');
+      <span class="dim"> · Core ${esc(person.core_role)} · ${esc(person.is_owner?'Project owner':labels[person.effective_role]||'No project access')}${person.project_role&&!person.is_owner?' · Membership: '+esc(person.project_role):''}</span>
+      ${person.editable?button('project-access-edit','Change access','edit','ghost',JSON.stringify({id,person})):''}</li>`).join('');
     showDialog('Project access',`<p><strong>${esc(flow.title)}</strong></p><p class="dim">${esc(visibility)}</p>
       <p>Core administration and project membership are separate. A Core administrator may need an explicit project grant.</p>
       <ul class="checks">${rows||'<li>No active Core members.</li>'}</ul>
-      <p class="dim">This list shows effective application access for active Core team members. Native Nextcloud permissions are managed separately by the existing project sharing service.</p>
-      <div class="form-actions"><a class="btn" href="/workspace/research/projects/${Number(id)}/overview" target="_blank" rel="noopener noreferrer">Open existing project access controls</a></div>
-      <p class="dim">In the Research project, choose Access. Review the intended recipient and role before granting or revoking access.</p>`,'admin');
+      <p class="dim">For eligible internal projects, use Change access to grant, change or remove an individual's project membership. The owner and protected grants cannot be changed here.</p>
+      <div class="form-actions"><a class="btn" href="/workspace/research/projects/${Number(id)}/overview" target="_blank" rel="noopener noreferrer">Open existing project access controls</a></div>`,'admin');
   } catch (error) {
     if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
     showDialog('Project access',`<p role="alert">${esc(error.message)}</p>`,'admin');
   }
+}
+
+function editProjectAccess({id, person}) {
+  if (!project(id)?.canManageAccess || !person.editable) return;
+  const roles = [['none','No project access'],['viewer','Viewer'],['editor','Editor'],['manager','Project manager']];
+  const selected = {view:'viewer',edit:'editor',manage:'manager'}[person.effective_role] || 'none';
+  formDialog('Change project access','project-access-form',
+    `<p><strong>${esc(person.name)}</strong> · ${esc(project(id).title)}</p>
+    <p class="dim">This changes access to this project and its inherited content. It does not change the person's Core role or grant access to other projects. Project manager can manage access but does not transfer ownership.</p>
+    <input type="hidden" name="context" value="${esc(JSON.stringify({id,user_id:person.id,expected:person.expected}))}">
+    ${selectField('role','Project access',roles.map(([value,label])=>option(value,label,selected)).join(''))}`, 'Save access');
 }
 
 async function projectFilesDialog(id,path='',attempt=0) {
@@ -6054,6 +6066,11 @@ const studioForms = new Map(Object.entries({
       delete form.dataset.saving;
     }
   },
+  'project-access-form': (form,fields)=>{
+    const {id,user_id,expected}=JSON.parse(fields.get('context'));
+    runWrite(()=>workspaceApi.changeProjectAccess(id,{user_id,expected,role:fields.get('role')}),
+      ()=>{if (dialog.contains(form)) projectAccessDialog(id);},form);
+  },
   'workflow-form': saveWorkflow,
   'project-note-form': (_form,fields,_item,flow)=>saveProjectNote(fields,flow),
   'milestone-form': (form,fields,_item,flow)=>saveMilestone(form,fields,flow),
@@ -6170,6 +6187,7 @@ const studioForms = new Map(Object.entries({
 Object.assign(handlers,{
   'retry-task-details':()=>loadTaskDetails(task(ui.task)),
   'project-access':id=>projectAccessDialog(id),
+  'project-access-edit':value=>editProjectAccess(JSON.parse(value)),
   'project-files':id=>projectFilesDialog(id),
   'project-file-history':value=>projectFileHistory(JSON.parse(value)),
   'project-files-folder':value=>{

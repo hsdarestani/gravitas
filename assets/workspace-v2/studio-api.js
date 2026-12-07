@@ -10,6 +10,9 @@ const messages = {
   project_edit_required: 'You need permission to edit this project.',
   project_not_found: 'This project is unavailable or you no longer have edit access.',
   project_changed_elsewhere: 'This project changed since you opened it. Reload the workspace and try again.',
+  project_access_changed: 'These permissions changed elsewhere. Reopen Manage access before saving.',
+  invalid_project_access: 'Select an eligible internal team member and a valid role.',
+  studio_project_access_restricted: 'This permission is protected or must be managed through the native project access controls.',
   invalid_project_kpis: 'The project KPIs could not be saved. Check the KPI fields and existing metrics.',
   task_changed_elsewhere: 'Another edit changed this task. Reload the task and try again.',
   task_prerequisites_incomplete: 'Finish the prerequisite tasks first.',
@@ -96,6 +99,7 @@ export const workspaceApi = {
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
   projectAccess: id => request(studio + 'projects/' + Number(id) + '/'),
+  changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}),
   projectNote: (flow,body,parent) => request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
     body,parent_id:parent?Number(parent):null,
   }),
