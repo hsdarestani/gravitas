@@ -25,7 +25,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
-import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData } from './studio-data.js';
+import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask } from './studio-data.js';
 import { asDate, dayAt, dayIndex, planLayout, timeZone, timing, today } from './timing.js';
 import {findMeeting, meetingsInWindow, seriesOccurrence, weeklyDay} from './meeting-series.js';
 import { containsFrame, containsPoint, frameBox, frameHierarchy, frameKey, groupKey, resizeBox, shapeArrow, shapeId, shapeKind } from './workflow-frames.js';
@@ -3766,7 +3766,7 @@ function saveTask(form,fields) {
     dialog.close();
     ui.task=String(result.id);
     ui.detail='details';
-  },form);
+  },form,!item);
 }
 function saveWorkflow(form,fields) {
   const areaId=fields.get('area');
@@ -5709,7 +5709,7 @@ async function loadTaskDetails(item) {
   return promise;
 }
 
-async function runWrite(request, complete, form) {
+async function runWrite(request, complete, form, fastCreate=false) {
   const formAlert=form?.querySelector('.form-error');
   if (writePending) {
     if (form?.hasAttribute('aria-busy')) return;
@@ -5732,14 +5732,21 @@ async function runWrite(request, complete, form) {
   writePending = true;
   form?.setAttribute('aria-busy','true');
   let committed = false;
+  let shown = false;
   try {
     const result=await request();
     committed = true;
+    if (fastCreate && insertConfirmedTask(data,result)) {
+      shown = true;
+      complete?.(result);
+      render();
+      announce('Task saved. Refreshing workspace…','success');
+    }
     const next=workspaceData(await workspaceApi.load(taskForm ? 20000 : undefined));
     availableDetails.clear();
     detailsErrors.clear();
     setStudioState(next);
-    complete?.(result);
+    if (!shown) complete?.(result);
     render();
     announce('Saved.','success');
   } catch (error) {
@@ -6099,7 +6106,7 @@ const studioForms = new Map(Object.entries({
       project_id:flow.id==='unassigned'?null:Number(flow.id), priority:'p2',
       definition_of_done:definition, checklist:preset?.checklist||[],
       client_create_id:form.dataset.createId ||= newId(),
-    }),result=>{resetBuilder();ui.builderSelection.add(String(result.id));},form);
+    }),result=>{resetBuilder();ui.builderSelection.add(String(result.id));},form,true);
   },
 }));
 
