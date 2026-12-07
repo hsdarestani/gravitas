@@ -4,7 +4,9 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import Client, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from .models import ResearchProject, WorkspaceMembership, WorkspaceStudioMeetingDetails
@@ -49,6 +51,21 @@ class WorkspaceStudioTests(TestCase):
         return self.client.patch(STUDIO + f'tasks/{task.pk}/', {
             **payload, 'expected_updated_at': task.updated_at.isoformat(),
         }, content_type='application/json')
+
+    def test_workspace_state_does_not_fetch_task_workspaces_one_at_a_time(self):
+        self.task('Initial task', project=self.project)
+        self.state()
+        with CaptureQueriesContext(connection) as initial:
+            self.assertEqual(len(self.state()['tasks']), 1)
+
+        OperatingTask.objects.bulk_create([
+            OperatingTask(workspace=self.workspace, project=self.project, owner=self.admin,
+                          status=WorkStatus.READY, title=f'Fixture {index}', definition_of_done='Reviewed')
+            for index in range(20)
+        ])
+        with CaptureQueriesContext(connection) as expanded:
+            self.assertEqual(len(self.state()['tasks']), 21)
+        self.assertLessEqual(len(expanded), len(initial) + 2)
 
     def test_shell_gate_and_core_authorization(self):
         self.assertContains(self.client.get('/workspace-v2'), '/assets/workspace-v2/workspace.js')

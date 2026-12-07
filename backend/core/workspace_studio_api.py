@@ -511,7 +511,9 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
         return response
     board_task = json.loads(response.content)['task']
     task_id = board_task['id']
-    task = OperatingTask.objects.get(workspace=workspace, pk=task_id)
+    task = OperatingTask.objects.select_related('workspace', 'project__workspace').get(
+        workspace=workspace, pk=task_id,
+    )
     changes = {}
     if duration is not None:
         changes['studio_duration_days'] = duration
@@ -556,19 +558,18 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
     # workflow steps and changes to access use the full authorized state read.
     if ((create or (visibility is None and 'status' not in payload and 'meeting_id' not in payload))
             and not task.parent_id and not task.dependency_id and not task.workflow_position
-            and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()
-            and _task_project_read(user, task) and can_view(user, task)):
-        if create:
-            # V1 creates serialize through the platform API, whose shape
-            # differs from the board's GET and PATCH projections.
-            from .task_board_api import _task_json
-            board_task = _task_json(task)
-        members = set(WorkspaceMembership.objects.filter(
-            workspace=workspace, user__is_active=True).values_list('user_id', flat=True))
-        members.add(user.pk)
-        board_task['checklist_count'] = task.checklist_items.count()
-        result['task'] = _studio_task_summary(
-            user, task, board_task, operating_api._editable(request, workspace), members)
+            and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()):
+        with access_batch(user, [task]):
+            if _task_project_read(user, task) and can_view(user, task):
+                if create:
+                    # The platform create response differs from the board projection.
+                    from .task_board_api import _task_json
+                    board_task = _task_json(task)
+                members = set(WorkspaceMembership.objects.filter(
+                    workspace=workspace, user__is_active=True).values_list('user_id', flat=True))
+                members.add(user.pk)
+                board_task['checklist_count'] = task.checklist_items.count()
+                result['task'] = _studio_task_summary(user, task, board_task, True, members)
     response = JsonResponse(result, status=201 if create else 200)
     if pending:
         response['X-Canonical-Sync'] = 'pending'
