@@ -1,4 +1,4 @@
-name: Open approved Workspace staging maintenance window
+name: Audit deployed Workspace staging project access
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Inspect staging and restore the approved QA release marker
+      - name: Verify staging deployment and project roles read-only
         shell: bash
         run: |
           set -euo pipefail
@@ -38,41 +38,75 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=09129ace683f5e6d45bc9a70703063f8a2e4c3d9
+          expected=f6e99bf028bb66751c62fc86b09574ddb5f988cc
           service=gravitas-workspace-staging
           config="/etc/$service"
-          marker="$config/qa-release"
+          unit="/etc/systemd/system/$service.service"
           live="/opt/$service/releases/$expected/source/backend"
           release=/usr/local/lib/gravitas-staging/release.sh
+          "$release" inspect "$expected" "$expected" 47915017219 ops/staging-release-control
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          test ! -e "$config/qa-release" && test ! -L "$config/qa-release"
+          echo qa_release_marker=consumed
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          systemd-run --quiet --pipe --wait --collect --unit "$service-access-audit-453" \
+            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
+            -p MemoryMax=256M -p CPUQuota=50% "$runtime/bin/python" - <<'PY'
+          import json
+          import os
+          import django
+          assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
+          django.setup()
+          from django.db import connection, transaction
+          from core.canonical_models import CanonicalProject
+          from core.models import KnowledgeResource, ProjectMembership, ResearchProject, WorkspaceMembership
+          from core.operating_models import OperatingTask
+          from core.platform_access import _studio_project_boundary, access_batch, direct_grant, effective_role, policy_for
+          from core.platform_models import WorkspaceProfile
+          from core.platform_runtime_v3 import _canonical_workspace, core_role
 
-          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
-          test "$(id -u)" -eq 0 || fail operator_not_root
-          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
-          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
-          systemctl is-active --quiet "$service" || fail staging_service_inactive
-          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 47915017219 ops/staging-release-control \
-            || fail installed_release_inspect_failed
-
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9 || fail staging_release_lock_busy
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
-            || fail unexpected_staging_working_directory
-          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
-
-          if [[ -e "$marker" || -L "$marker" ]]; then
-            test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
-            test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-            test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
-            printf 'qa_release_marker_before=present_and_valid\n'
-          else
-            printf 'qa_release_marker_before=missing\n'
-            pending=$(mktemp "$config/.qa-release-workspace.XXXXXX")
-            trap 'rm -f -- "$pending"' EXIT
-            printf '%s\n' "$expected" > "$pending"
-            mv -T -- "$pending" "$marker"
-          fi
-          test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-          test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
-          printf 'qa_release_window=%s\n' "$expected"
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute('SET TRANSACTION READ ONLY')
+              core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+              project = ResearchProject.objects.select_related('workspace', 'studio_project__process').get(
+                  title__iexact='QA — Nextcloud provisioning hotfix', archived=False,
+              )
+              assert project.studio_project.process.name.startswith('Staging QA area')
+              people = list(WorkspaceMembership.objects.filter(workspace=core, user__is_active=True).select_related('user'))
+              tasks = list(OperatingTask.objects.filter(project=project, workspace=core))
+              resources = list(KnowledgeResource.objects.filter(project=project))
+              roles = {}
+              for label in ('Fixture owner', 'Fixture member'):
+                  if label == 'Fixture owner':
+                      user = project.owner
+                  else:
+                      user = next(entry.user for entry in people
+                                  if entry.user.get_username() == 'workspace-staging-qa-member@example.test')
+                  assert user.pk in {entry.user_id for entry in people}, 'Fixture user is outside Core'
+                  membership = ProjectMembership.objects.filter(project=project, user=user).values_list('role', flat=True).first()
+                  with access_batch(user, [project, *tasks, *resources]):
+                      task_roles = [effective_role(user, task) for task in tasks]
+                      resource_roles = [effective_role(user, resource) for resource in resources]
+                      roles[label] = {
+                          'core_role': core_role(user, core), 'physical_project_membership': membership,
+                          'explicit_project_grant': direct_grant(user, project),
+                          'project_role': effective_role(user, project),
+                          'visible_tasks': sum(role is not None for role in task_roles),
+                          'editable_tasks': sum(role in ('edit', 'manage') for role in task_roles),
+                          'visible_resources': sum(role is not None for role in resource_roles),
+                      }
+              policy = policy_for(project)
+              print(json.dumps({
+                  'project_id': project.pk, 'work_area': project.studio_project.process.name,
+                  'studio_boundary': _studio_project_boundary(project), 'project_visibility': policy.visibility if policy else None,
+                  'project_workspace_purpose': project.workspace.platform_profile.purpose,
+                  'canonical_storage_enabled': CanonicalProject.objects.filter(project=project, enabled=True).exists(),
+                  'task_count': len(tasks), 'resource_count': len(resources), 'roles': roles,
+              }), flush=True)
+          PY
           REMOTE
