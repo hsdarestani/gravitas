@@ -24,6 +24,9 @@ const messages = {
   invalid_project_access: 'Select an eligible internal team member and a valid role.',
   project_access_cleanup_required: 'Review and remove other project members, grants or active share links first. Protected or external access must be reviewed in the existing project controls.',
   studio_project_access_restricted: 'This permission is protected or must be managed through the native project access controls.',
+  invalid_note: 'Check the note text and reply target before posting.',
+  note_not_found: 'This note or its reply target is no longer available.',
+  note_retry_conflict: 'This submission was already used. Check the existing notes before posting again.',
   invalid_project_kpis: 'The project KPIs could not be saved. Check the KPI fields and existing metrics.',
   task_changed_elsewhere: 'Another edit changed this task. Reload the task and try again.',
   task_prerequisites_incomplete: 'Finish the prerequisite tasks first.',
@@ -116,9 +119,15 @@ export const workspaceApi = {
   changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}, {timeoutMs:45000}),
   shareProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_bulk',...fields}, {timeoutMs:45000}),
   projectVisibility: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_policy',...fields}, {timeoutMs:45000}),
-  projectNote: (flow,body,parent) => request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
-    body,parent_id:parent?Number(parent):null,
-  }),
+  projectNote: async (flow,body,parent,clientId) => {
+    const result=await request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
+      body,parent_id:parent?Number(parent):null,client_id:clientId,
+    });
+    if (result.ok!==true || !Number.isSafeInteger(result.id) || result.note?.id!==String(result.id)) {
+      throw Object.assign(new Error('The note save could not be confirmed. Retry with the same text.'), {code:'request_unconfirmed'});
+    }
+    return result;
+  },
   milestone: (flow,entry,fields) => request(studio+`projects/${Number(flow.id)}/milestones/`+(entry?`${Number(entry.id)}/`:''),
     entry?'PATCH':'POST',{...fields,expected_updated_at:entry?.updatedAt}),
   projectFiles: (id,path) => request(`/api/platform/projects/${Number(id)}/structure/?path=${encodeURIComponent(path)}`),

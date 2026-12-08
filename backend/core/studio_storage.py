@@ -41,15 +41,26 @@ def require_team_folder_ready(project):
 
 
 @transaction.atomic
-def _provision(due):
+def _claim_provision(due):
     studio = WorkspaceStudioProject.objects.select_for_update(skip_locked=True, of=('self',)).select_related(
         'project__owner',
     ).filter(nextcloud_provision_at__lte=due).order_by('nextcloud_provision_at', 'pk').first()
+    if studio:
+        # The staging service has a twenty-minute hard timeout. A terminated
+        # process leaves a future due time so the next worker can recover it.
+        studio.nextcloud_provision_at = due + timedelta(minutes=25)
+        studio.save(update_fields=['nextcloud_provision_at'])
+    return studio
+
+
+def _provision(due):
+    studio = _claim_provision(due)
     if not studio:
         return 'idle'
+    claim = WorkspaceStudioProject.objects.filter(pk=studio.pk, nextcloud_provision_at=studio.nextcloud_provision_at)
     try:
-        # Keep the claim locked while rolling back a failed adoption. Another
-        # worker can claim a different due project without replaying this one.
+        # Adoption owns its canonical transaction and journal. The Studio row
+        # is free for reporting and KPI updates while native I/O runs.
         with transaction.atomic():
             if not active(studio.project):
                 adopt_project(studio.project, studio.project.owner)
@@ -59,14 +70,12 @@ def _provision(due):
             code = str(exc).partition(':')[0]
             if re.fullmatch(r'canonical_[a-z_]{1,70}', code):
                 reason += ':' + code
-        studio.nextcloud_provision_at = timezone.now() + timedelta(
+        claim.update(nextcloud_provision_at=timezone.now() + timedelta(
             minutes=10 if isinstance(exc, RecoveryRequired) else 2,
-        )
-        studio.save(update_fields=['nextcloud_provision_at'])
+        ))
         logger.warning('Studio Team Folder setup deferred: project=%s reason=%s', studio.project_id, reason)
         return 'deferred'
-    studio.nextcloud_provision_at = None
-    studio.save(update_fields=['nextcloud_provision_at'])
+    claim.update(nextcloud_provision_at=None)
     return 'ready'
 
 

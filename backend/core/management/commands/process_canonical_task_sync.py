@@ -3,6 +3,7 @@ from django.db import DatabaseError
 
 from core.pulsar_observation_models import PulsarObservation
 from core.pulsar_runtime.observation import enabled, prune_observations
+from core.canonical_studio_exports import process_studio_exports
 from core.canonical_task_outbox import process_task_sync_outbox
 from core.workspace_studio_google_calendar import sync_due_calendars
 
@@ -18,6 +19,11 @@ class Command(BaseCommand):
         self.stdout.write(
             "canonical_task_synced={synced} deferred={deferred} "
             "conflicts={conflict} skipped={skipped}".format(**result)
+        )
+        studio = process_studio_exports(limit=options['limit'])
+        self.stdout.write(
+            "canonical_studio_synced={synced} deferred={deferred} "
+            "conflicts={conflict} skipped={skipped}".format(**studio)
         )
         sync_due_calendars()
         if enabled():

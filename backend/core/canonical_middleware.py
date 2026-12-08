@@ -275,6 +275,12 @@ class CanonicalProjectMiddleware:
         relevant = any(token in request.path for token in ('projects/', 'resources/', 'mindmaps/', 'work-reports', 'notes/', 'pages/', 'tasks/', 'task-board/', 'assistant/', 'pulsar/', 'platform/share/', 'platform/folders/'))
         if request.path.startswith('/api/workspace-v2/ideas/') and request.method == 'PATCH':
             from .models import WorkspaceStudioIdea
+            try:
+                payload = json.loads(request.body or '{}')
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            if isinstance(payload, dict) and payload.get('action') == 'note':
+                return None
             idea_id = view_kwargs.get('idea_id')
             project_id = WorkspaceStudioIdea.objects.filter(pk=idea_id).values_list('project_id', flat=True).first()
             # Scope native journaling without passing an extra argument to the view.
@@ -297,6 +303,10 @@ class CanonicalProjectMiddleware:
         # Studio canvas is a DB-only projection. Review passes queue changes
         # to task projections and never write native files in the request.
         if re.fullmatch(r'/api/workspace-v2/projects/\d+/(?:canvas|review)/', request.path):
+            return None
+        # New notes and their audit records are committed with durable
+        # export jobs. Milestones themselves have no canonical file.
+        if re.fullmatch(r'/api/workspace-v2/projects/\d+/(?:notes|milestones(?:/\d+)?)/', request.path):
             return None
         # Workflow history lives in Django. The workflow transactions queue
         # canonical task snapshots for each created or completed subtask.
@@ -376,15 +386,18 @@ class CanonicalProjectMiddleware:
                 return self.process_exception(request, exc)
             if response is not None:
                 return response
-        studio_access_write = False
+        studio_root_write = False
         if request.method == 'PATCH' and re.fullmatch(r'/api/workspace-v2/projects/\d+/', request.path):
             try:
                 payload = json.loads(request.body or '{}')
             except (ValueError, UnicodeDecodeError):
                 payload = None
-            studio_access_write = isinstance(payload, dict) and payload.get('action') in {
-                'access', 'access_bulk', 'access_policy',
-            }
+            action = payload.get('action') if isinstance(payload, dict) else None
+            if action in ('kpis', 'report', 'post_update', 'resolve_decision', 'move_area'):
+                return None
+            studio_root_write = action in (
+                'access', 'access_bulk', 'access_policy', 'edit', 'done', 'failed', 'reopen',
+            )
         project_ids = project_scope | project_scope_for(request, view_kwargs)
         if not project_ids and request.method in ('GET', 'HEAD', 'OPTIONS'):
             # A global list is a database snapshot, not an implicit full
@@ -402,10 +415,10 @@ class CanonicalProjectMiddleware:
                 )
                 for state in states:
                     if can_view(request.user, state.project):
-                        if studio_access_write:
+                        if studio_root_write:
                             # Recover any unfinished journal and refresh the root;
-                            # do not crawl unrelated files for permission changes.
-                            # Full ACL reconciliation still precedes confirmation.
+                            # do not crawl unrelated files for root metadata changes.
+                            # Native writes and ACL reconciliation still precede confirmation.
                             refresh_task_scope(state.project, request.user)
                         elif ('/operating/task-board/' in request.path or
                                 re.fullmatch(r'/api/platform/projects/\d+/tasks/\d+/', request.path) or
