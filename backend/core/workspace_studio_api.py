@@ -873,7 +873,7 @@ def studio_meeting(request, workspace, meeting_id=None):
     payload = _body(request)
     if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
                                           'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned',
-                                          'participant_ids','append_task_reference'}:
+                                          'participant_ids','append_task_reference','refs_original','followups_original'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
     append = 'append_task_reference' in payload
@@ -991,6 +991,25 @@ def studio_meeting(request, workspace, meeting_id=None):
             return error('invalid_meeting_reference',400)
     if any(not item.startswith('task:') for item in followups):
         return error('invalid_meeting_followup',400)
+    reference_updates = {}
+    for key, field, selected in (('refs', 'references', refs), ('followups', 'followups', followups)):
+        current = getattr(details, field) if details else []
+        original_key = f'{key}_original'
+        if create or original_key not in payload:
+            updated = [*(ref for ref in current if not visible(ref)), *selected]
+        else:
+            original = payload[original_key]
+            if (not isinstance(original, list) or len(original) > 120
+                    or any(not isinstance(ref, str) or len(ref) > 100 for ref in original)):
+                return error('invalid_meeting_reference', 400)
+            # Apply only changes made in this editor. A task may have been
+            # linked after the form opened, and hidden links must stay intact.
+            removed = set(original) - set(selected)
+            added = [ref for ref in selected if ref not in original]
+            updated = [*(ref for ref in current if ref not in removed or not visible(ref)), *added]
+        reference_updates[field] = list(dict.fromkeys(updated))
+        if len(reference_updates[field]) > max(120, len(current)):
+            return error('invalid_meeting_reference', 400)
     repeats = payload.get('repeat') == 'weekly'
     try:
         until = parse_date(payload['repeat_end']) if payload.get('repeat_end') else None
@@ -1012,8 +1031,8 @@ def studio_meeting(request, workspace, meeting_id=None):
         details = WorkspaceStudioMeetingDetails(meeting_id=result['meeting']['id'])
     details.participant_ids = participant_ids
     details.agenda = agenda
-    details.references=list(dict.fromkeys([*(ref for ref in details.references if not visible(ref)),*refs]))
-    details.followups=list(dict.fromkeys([*(ref for ref in details.followups if not visible(ref)),*followups]))
+    details.references = reference_updates['references']
+    details.followups = reference_updates['followups']
     if repeats and create:
         details.series=WorkspaceStudioMeetingSeries.objects.create(
             first_id=details.meeting_id,start=date,end=until,

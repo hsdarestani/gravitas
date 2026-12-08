@@ -5560,6 +5560,9 @@ function editMeetingDialog(id) {
       ${referenceChoices('followups',refs.tasks,item?.followups)}</details>`, 'Save meeting');
   dialog.classList.add('workspace-picker-dialog');
   const form=dialog.querySelector('#meeting-form');
+  const initialSelection = new FormData(form);
+  form.dataset.originalRefs = JSON.stringify(initialSelection.getAll('refs'));
+  form.dataset.originalFollowups = JSON.stringify(initialSelection.getAll('followups'));
   updateRepeatFields(form);
   updateMeetingOwnerParticipant(form);
 }
@@ -5595,7 +5598,9 @@ function saveMeeting(form,fields) {
   return runWrite(()=>workspaceApi.meeting(item?.id,{
     title,date,time,end,owner_id:Number(owner.id),participant_ids:participants.filter(id=>id!==owner.id).map(Number),
     agenda,agenda_original:JSON.parse(fields.get('agendaOriginal')),notes:fields.get('note').trim(),
-    refs:fields.getAll('refs'),followups:fields.getAll('followups'),repeat:weekly?'weekly':'',repeat_end:repeatEnd,
+    refs:fields.getAll('refs'),followups:fields.getAll('followups'),
+    refs_original:JSON.parse(form.dataset.originalRefs),followups_original:JSON.parse(form.dataset.originalFollowups),
+    repeat:weekly?'weekly':'',repeat_end:repeatEnd,
   }),result=>{dialog.close();openMeeting(result.studio_id||String(result.meeting.id));},form);
 }
 function updateRepeatFields(form) {
