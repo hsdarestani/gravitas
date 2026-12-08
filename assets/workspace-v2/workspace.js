@@ -502,6 +502,17 @@ function kpiDialog(id) {
     <label class="field">Current result<input type="text" name="result" maxlength="160" value="${esc(entry?.result)}"></label>
     ${entry?button('remove-kpi','Remove KPI','trash','ghost',entry.id):''}</div>`,'Save KPI');
 }
+function saveProjectRecord(flow,action,fields,key,form) {
+  return runWrite(()=>workspaceApi.project(flow,action,fields),()=>{if (dialog.contains(form)) dialog.close();},form,{
+    scope:'project:'+flow.id,
+    reconcile:false,
+    apply:result=>{
+      const current=project(flow.id);
+      if (current) Object.assign(current,{revision:result.revision,[key]:result[action]});
+      return true;
+    },
+  });
+}
 function saveKpi(form,fields,flow) {
   if (!canManagePlan(flow)) return formError(form,'KPIs can only be changed on a project you can edit that is still active.');
   const id=fields.get('id');
@@ -514,7 +525,7 @@ function saveKpi(form,fields,flow) {
   const measuredAt=result?(entry?.result===result&&entry.measuredAt||new Date().toISOString()):'';
   const updated={id:entry?.id||newId(),label,target,result,direction,measuredAt};
   const kpis=entry?flow.kpis.map(item=>item===entry?updated:item):[...flow.kpis,updated];
-  return runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form,{scope:'project:'+flow.id});
+  return saveProjectRecord(flow,'kpis',{kpis},'kpis',form);
 }
 
 function reportDialog() {
@@ -527,7 +538,7 @@ function saveReport(form,fields,flow) {
   if (flow?.owner!==ui.actor || flow.state!=='active') return;
   const body=fields.get('body').trim();
   if (!body) return formError(form,'Write the closing report.');
-  return runWrite(()=>workspaceApi.project(flow,'report',{body}),()=>dialog.close(),form);
+  return saveProjectRecord(flow,'report',{body},'draftReport',form);
 }
 function finishProject() {
   const flow=currentProject();
@@ -1791,6 +1802,7 @@ function taskDetails(item,pending,ownRounds,editable) {
 function markMentions(text) {
   return esc(text).replace(/(^|[\s(])(@[a-z0-9-]+)/gi,(all,before,handle) => data.team.some(member=>member.handle===handle.slice(1).toLowerCase()) ? before + `<span class="mention">${handle}</span>` : all);
 }
+const noteSubmissions = new Map();
 const noteDraftKey = (scope,parent='') => ui.actor+'/'+scope+'/'+(parent||'');
 function noteComposer(scope,parent,members) {
   const projectNote=scope.startsWith('project/');
@@ -1798,6 +1810,7 @@ function noteComposer(scope,parent,members) {
   return `<form class="note-form ${parent?'reply-composer':''}" id="${projectNote?'project-note-form':'note-form'}">
     <input type="hidden" name="parentId" value="${esc(parent?.id)}">
     <label class="field">${esc(label)}<textarea name="body" data-note-scope="${esc(scope)}" id="${projectNote?'project-note-text':'note-text'}" placeholder="${parent?'Write your reply':'Write a note or @mention someone'}" required maxlength="1500">${esc(noteDrafts.get(noteDraftKey(scope,parent?.id)))}</textarea></label>
+    <p class="form-error" role="alert" hidden></p>
     <div class="note-compose-actions">
       <select data-mention-picker aria-label="Insert a mention"><option value="">Mention a teammate</option>${members.map(member=>`<option value="${esc(member.handle)}">${esc(member.name)} (@${esc(member.handle)})</option>`).join('')}</select>
       ${parent?button(projectNote?'cancel-project-reply':'cancel-reply','Cancel','', 'ghost'):''}
@@ -1829,13 +1842,31 @@ function projectNotes(flow) {
     ${noteThread(entries,{scope:'project/'+flow.id,replyId:ui.projectReply,focusId:ui.focusProjectNote,
       canPost:isActiveProject(flow),members:data.team})}</section>`;
 }
-function saveProjectNote(fields,flow) {
+function saveProjectNote(form,fields,flow) {
   if (!flow||ui.page!=='area'||ui.view!=='project-notes'||!isActiveProject(flow)) return;
   const body=fields.get('body').trim(),parentId=fields.get('parentId');
-  if (!body||body.length>1500) return announce('Write a note up to 1,500 characters.');
-  return runWrite(()=>workspaceApi.projectNote(flow,body,parentId),result=>{
-    noteDrafts.delete(noteDraftKey('project/'+flow.id,parentId));
-    ui.projectReply=null;ui.focusProjectNote=String(result.id);
+  if (!body||body.length>1500) return formError(form,'Write a note up to 1,500 characters.');
+  const key=noteDraftKey('project/'+flow.id,parentId);
+  let submission=noteSubmissions.get(key);
+  if (!submission||submission.body!==body) {
+    submission={body,id:newId()};
+    noteSubmissions.set(key,submission);
+  }
+  return runWrite(()=>workspaceApi.projectNote(flow,body,parentId,submission.id),result=>{
+    noteSubmissions.delete(key);
+    if ((noteDrafts.get(key)||'').trim()===body) noteDrafts.delete(key);
+    if (ui.project===flow.id) {
+      ui.projectReply=null;
+      ui.focusProjectNote=String(result.id);
+    }
+  },form,{
+    scope:'project-note:'+flow.id,
+    reconcile:false,
+    apply:result=>{
+      const notes=project(flow.id)?.notes;
+      if (notes&&!notes.some(note=>note.id===result.note.id)) notes.push(result.note);
+      return true;
+    },
   });
 }
 function focusProjectNote() {
@@ -3866,7 +3897,8 @@ function saveWorkflow(form,fields) {
     process_id:areaId.startsWith('area-')?Number(areaId.slice(5)):null,
     start_date:scheduleStart,kpis,template:template?.id,duration:Number(templateDuration)||1,
   };
-  return runWrite(()=>workspaceApi.project(draft,draft?'edit':'create',changes),result=>{
+  const action=!draft?'create':(title===draft.title&&changes.description===(draft.description||'')?'move_area':'edit');
+  return runWrite(()=>workspaceApi.project(draft,action,changes),result=>{
     dialog.close();
     openProject(String(result.id),null,'',!draft&&!template);
   },form);
@@ -4547,7 +4579,7 @@ const handlers = {
     const entry=flow.kpis.find(item=>item.id===id);
     if (!entry) return formError(form,'This KPI is no longer available. Reopen Project KPIs.');
     const kpis=flow.kpis.filter(item=>item!==entry);
-    runWrite(()=>workspaceApi.project(flow,'kpis',{kpis}),()=>dialog.close(),form,{scope:'project:'+flow.id});
+    saveProjectRecord(flow,'kpis',{kpis},'kpis',form);
   },
   'write-report':reportDialog,
   'complete-project':finishProject,
@@ -6195,7 +6227,7 @@ const studioForms = new Map(Object.entries({
     saveProjectAccess(form,id,()=>workspaceApi.changeProjectAccess(id,{user_id,expected,role:fields.get('role')}));
   },
   'workflow-form': saveWorkflow,
-  'project-note-form': (_form,fields,_item,flow)=>saveProjectNote(fields,flow),
+  'project-note-form': (form,fields,_item,flow)=>saveProjectNote(form,fields,flow),
   'milestone-form': (form,fields,_item,flow)=>saveMilestone(form,fields,flow),
   'project-update-form': (form,fields,_item,flow)=>saveProjectUpdate(form,fields,flow),
   'decision-form': (form,fields,_item,flow)=>resolveDecision(form,fields,flow),

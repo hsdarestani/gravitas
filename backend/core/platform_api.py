@@ -389,7 +389,7 @@ def _resource_json(item):
 def _audit(project, user, action, obj=None, **detail):
     if not project:
         return
-    ProjectAuditEvent.objects.create(
+    return ProjectAuditEvent.objects.create(
         project=project,
         actor=user if user and getattr(user, 'is_authenticated', False) else None,
         action=action,

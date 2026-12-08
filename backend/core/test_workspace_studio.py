@@ -234,6 +234,74 @@ class WorkspaceStudioTests(TestCase):
         self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
         self.assertNotIn(unrelated.pk, [row['id'] for row in self.state()['projects']])
 
+    def test_project_note_and_audit_commit_during_dav_failure_and_export_later(self):
+        from .canonical_models import CanonicalProject, CanonicalStudioExport
+        from .canonical_studio_exports import process_studio_exports
+        from .cloud import CloudError
+        from .models import KnowledgeResource
+
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        route = f'projects/{self.project.pk}/notes/'
+        payload = {'body': 'Synthetic durable note', 'client_id': str(uuid.uuid4())}
+        with patch('core.canonical_middleware.refresh_project', side_effect=CloudError('DAV unavailable')) as refresh:
+            saved = self.post(route, payload)
+            self.assertEqual(saved.status_code, 201, saved.content)
+            body = saved.json()
+            self.assertEqual(body['note']['body'], payload['body'])
+            self.assertEqual(body['canonical_sync'], 'pending')
+            replay = self.post(route, payload)
+            self.assertEqual(replay.status_code, 200)
+            self.assertEqual(replay.json()['id'], body['id'])
+            self.assertEqual(self.post(route, {**payload, 'body': 'Different body'}).status_code, 409)
+            refresh.assert_not_called()
+        self.assertEqual(KnowledgeResource.objects.filter(project=self.project, kind='note').count(), 1)
+        self.assertEqual(set(CanonicalStudioExport.objects.values_list('object_type', flat=True)),
+                         {'KnowledgeResource', 'ProjectAuditEvent'})
+        with patch('core.canonical_studio_exports.recover_project', side_effect=CloudError('offline')):
+            self.assertEqual(process_studio_exports(limit=2)['deferred'], 2)
+        self.assertEqual(CanonicalStudioExport.objects.filter(attempts=1, state='pending').count(), 2)
+        CanonicalStudioExport.objects.update(next_attempt_at=timezone.now())
+        with patch('core.canonical_studio_exports.recover_project'), \
+                patch('core.canonical_studio_exports.export_object') as export:
+            self.assertEqual(process_studio_exports(limit=2)['synced'], 2)
+            self.assertTrue(all(call.kwargs.get('reject_external_changes') for call in export.call_args_list))
+        self.assertFalse(CanonicalStudioExport.objects.exists())
+
+    def test_project_kpis_reports_updates_and_milestones_defer_audit_exports(self):
+        from .canonical_models import CanonicalProject, CanonicalStudioExport
+        from .operating_models import OperatingProcess
+
+        area = OperatingProcess.objects.create(workspace=self.workspace, key='qa-move', name='QA move area')
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        route = f'projects/{self.project.pk}/'
+        changes = [
+            {'action': 'move_area', 'owner_id': self.admin.pk, 'process_id': area.pk},
+            {'action': 'kpis', 'kpis': [{'id': 'qa-metric', 'label': 'QA', 'target': '100%'}]},
+            {'action': 'report', 'body': 'Synthetic closing report'},
+            {'action': 'post_update', 'body': 'Synthetic update'},
+        ]
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('DAV crawl')) as refresh:
+            for revision, change in enumerate(changes):
+                result = self.patch_studio(route, {**change, 'revision': revision})
+                self.assertEqual(result.status_code, 200, result.content)
+                self.assertEqual(result.json()['canonical_sync'], 'pending')
+            milestone = self.post(route + 'milestones/', {
+                'title': 'Synthetic milestone', 'owner_id': self.admin.pk, 'due_date': '2026-12-30',
+            })
+            self.assertEqual(milestone.status_code, 201, milestone.content)
+            self.assertEqual(milestone.json()['canonical_sync'], 'pending')
+            refresh.assert_not_called()
+        self.assertEqual(self.project.studio_project.process_id, area.pk)
+        self.assertEqual(CanonicalStudioExport.objects.filter(object_type='ProjectAuditEvent').count(), 5)
+
+    def test_plain_notebook_save_does_not_read_operating_tasks(self):
+        with CaptureQueriesContext(connection) as queries:
+            response = self.patch_studio('notebook/', {
+                'date': '2026-12-08', 'revision': 0, 'blocks': [{'id': 'plain', 'type': 'note', 'text': 'Synthetic'}],
+            })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertFalse(any('core_operatingtask' in query['sql'].lower() for query in queries.captured_queries))
+
     def test_internal_studio_project_role_caps_direct_task_and_note_permissions(self):
         from .models import KnowledgeResource, ProjectMembership, WorkspaceStudioProject
         from .platform_models import ResearchProjectProfile
@@ -1228,10 +1296,10 @@ class WorkspaceStudioTests(TestCase):
             pending = self.client.get(folder)
             self.assertEqual((pending.status_code, pending.json()['error']), (409, 'studio_project_storage_pending'))
             pending_write = self.patch_studio(f'projects/{project_id}/', {
-                'action': 'report', 'revision': 0, 'body': 'Do not export a stale snapshot',
+                'action': 'report', 'revision': 0, 'body': 'Saved while the folder is pending',
             })
-            self.assertEqual((pending_write.status_code, pending_write.json()['error']),
-                             (409, 'studio_project_storage_pending'))
+            self.assertEqual(pending_write.status_code, 200, pending_write.content)
+            self.assertEqual(pending_write.json()['canonical_sync'], 'pending')
 
             adopt.side_effect = CloudError('temporary')
             self.assertEqual(provision_next_team_folder(), 'deferred')

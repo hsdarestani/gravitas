@@ -121,3 +121,20 @@ test('Work Area saves accept only the matching committed record and preserve err
   applyConfirmedWorkArea(state,area);
   assert.deepEqual(state,[{id:'area-42',title:'Updated',lead:'',icon:'layout',updatedAt:area.updated_at},{id:'core'}]);
 });
+
+test('project note retries send the same client ID and require a committed note', async () => {
+  const {workspaceApi} = await import(moduleUrl+'#project-notes');
+  const writes = [];
+  globalThis.fetch = async (path,options) => {
+    if (path.endsWith('/csrf/')) return json({csrf_token:'test'});
+    assert.equal(path,'/api/workspace-v2/projects/42/notes/');
+    writes.push(JSON.parse(options.body));
+    if (writes.length===1) return json({ok:true,id:31});
+    return json({ok:true,id:31,note:{id:'31',body:'QA reply'},canonical_sync:'pending'});
+  };
+  const flow = {id:'42'};
+  await assert.rejects(workspaceApi.projectNote(flow,'QA reply','4','test-retry-id'), {code:'request_unconfirmed'});
+  const committed = await workspaceApi.projectNote(flow,'QA reply','4','test-retry-id');
+  assert.equal(committed.canonical_sync,'pending');
+  assert.deepEqual(writes, Array(2).fill({body:'QA reply',parent_id:4,client_id:'test-retry-id'}));
+});
