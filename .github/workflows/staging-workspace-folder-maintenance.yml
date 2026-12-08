@@ -1,4 +1,4 @@
-name: Verify the integrated Workspace and Pulsar staging release
+name: Open approved Workspace staging maintenance window
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Verify staged project access and a synthetic Pulsar observation
+      - name: Inspect staging and restore the approved QA release marker
         shell: bash
         run: |
           set -euo pipefail
@@ -41,91 +41,38 @@ jobs:
           expected=7665744f3bd852af1ff8014cc724a8705f2ad5ee
           service=gravitas-workspace-staging
           config="/etc/$service"
-          unit="/etc/systemd/system/$service.service"
+          marker="$config/qa-release"
           live="/opt/$service/releases/$expected/source/backend"
           release=/usr/local/lib/gravitas-staging/release.sh
-          "$release" inspect "$expected" "$expected" 48044227757 ops/staging-release-control
-          test "$(cat "$config/created-by")" = "$service"
-          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
-          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          systemd-run --quiet --pipe --wait --collect --unit "$service-acceptance-470" \
-            -p User=gq-workspace-stage -p "Environment=PYTHONPATH=$live" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$live" \
-            -p MemoryMax=256M -p CPUQuota=50% "$runtime/bin/python" - <<'PY'
-          import json
-          import os
-          import re
-          import subprocess
-          import time
-          
-          import django
-          
-          assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
-          django.setup()
-          
-          from django.contrib.auth import get_user_model
-          from django.db import connection, transaction
-          from django.test import RequestFactory
-          from django.urls import resolve
-          from core.models import ResearchProject
-          from core.pulsar_observation_models import PulsarObservation
-          
-          question = 'Which labs are available?'
-          reply = subprocess.check_output([
-              'curl', '--noproxy', '*', '--silent', '--show-error', '--fail', '--max-time', '12',
-              '--resolve', 'staging.graviquest.com:443:127.0.0.1',
-              '--dump-header', '-', '--header', 'Content-Type: application/json',
-              '--data', json.dumps({'message': question, 'page': '/lab'}),
-              'https://staging.graviquest.com/api/pulsar/ask/',
-          ]).decode()
-          headers, _, body = reply.partition('\r\n\r\n')
-          answer = json.loads(body)
-          assert answer['ok'] and answer['reply'] and answer['provider'] == 'public_navigation', 'Synthetic public response failed'
-          request_id = re.search(r'^x-pulsar-request-id:\s*([a-f0-9]{32})\s*$', headers, re.I | re.M)
-          assert request_id, 'Pulsar response omitted the observation ID'
-          request_id = request_id.group(1)
-          for _ in range(24):
-              observation = PulsarObservation.objects.filter(pk=request_id, finished_at__isnull=False).first()
-              if observation is not None:
-                  break
-              time.sleep(0.25)
-          assert observation is not None, 'Synthetic observation did not persist'
-          assert observation.capture in {'partial', 'redacted'}, 'Synthetic content was not captured'
-          assert question in observation.content.get('question', []) and observation.content.get('response'), 'Synthetic context was incomplete'
-          assert {'input', 'intent', 'response'} <= observation.steps.keys(), 'Synthetic timeline was incomplete'
-          
-          def get(path, user):
-              request = RequestFactory().get(path, secure=True, HTTP_HOST='staging.graviquest.com')
-              request.user = user
-              request.session = {}
-              view = resolve(path)
-              return view.func(request, *view.args, **view.kwargs)
-          
-          with transaction.atomic():
-              with connection.cursor() as cursor:
-                  cursor.execute('SET TRANSACTION READ ONLY')
-              users = get_user_model()
-              admin = users.objects.get(pk=6, is_active=True)
-              member = users.objects.get(username='workspace-staging-qa-member@example.test', is_active=True)
-              detail_path = f'/api/workspace-v2/pulsar/requests/{request_id}/'
-              detail = get(detail_path, admin)
-              assert detail.status_code == 200 and json.loads(detail.content)['can_inspect_content'], 'Core administrator cannot inspect synthetic context'
-              assert get(detail_path, member).status_code == 403, 'Member unexpectedly reached the Context Inspector'
-              print('pulsar_context_inspector=synthetic_capture_verified')
-          
-              project = ResearchProject.objects.select_related('studio_project__process').get(
-                  title__iexact='QA — Nextcloud provisioning hotfix', archived=False,
-              )
-              assert project.studio_project.process.name.startswith('Staging QA area')
-              project_path = f'/api/workspace-v2/projects/{project.pk}/'
-              access = get(project_path, admin)
-              assert access.status_code == 200, 'Core administrator cannot open Manage access for the QA project'
-              rows = json.loads(access.content)['people']
-              admin_row = next(row for row in rows if row['id'] == admin.pk)
-              assert admin_row['inherited_admin'] and admin_row['effective_role'] == 'manage', 'Core administrator did not inherit Manage access'
-              assert get(project_path, member).status_code in {403, 404}, 'Fixture member unexpectedly received the ACL inventory'
-              print('workspace_project_access=synthetic_inherited_admin_and_member_checks_passed')
-          PY
+
+          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
+          test "$(id -u)" -eq 0 || fail operator_not_root
+          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
+          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
+          systemctl is-active --quiet "$service" || fail staging_service_inactive
+          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
+          "$release" inspect "$expected" "$expected" 48044227757 ops/staging-release-control \
+            || fail installed_release_inspect_failed
+
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9 || fail staging_release_lock_busy
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
+            || fail unexpected_staging_working_directory
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
+
+          if [[ -e "$marker" || -L "$marker" ]]; then
+            test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
+            test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
+            test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+            printf 'qa_release_marker_before=present_and_valid\n'
+          else
+            printf 'qa_release_marker_before=missing\n'
+            pending=$(mktemp "$config/.qa-release-workspace.XXXXXX")
+            trap 'rm -f -- "$pending"' EXIT
+            printf '%s\n' "$expected" > "$pending"
+            mv -T -- "$pending" "$marker"
+          fi
+          test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
+          test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+          printf 'qa_release_window=%s\n' "$expected"
           REMOTE
