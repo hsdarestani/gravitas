@@ -5020,7 +5020,7 @@ document.addEventListener('change',event=>{
     if (!entry.id) return;
     return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked),null,null,{scope:'task:'+item.id});
   }
-  if (field.form?.id==='meeting-form') {
+  if (field.form?.getAttribute('id')==='meeting-form') {
     if (['date','time','repeat'].includes(field.name)) updateRepeatFields(field.form);
     if (field.name==='owner') updateMeetingOwnerParticipant(field.form);
   }
