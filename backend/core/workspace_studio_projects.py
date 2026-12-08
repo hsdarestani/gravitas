@@ -1400,9 +1400,9 @@ def studio_meeting_record(workspace, key):
     series = WorkspaceStudioMeetingSeries.objects.select_for_update().filter(pk=match[1],first__workspace=workspace).first()
     if not series:
         return None
-    entry = WorkspaceStudioMeetingDetails.objects.filter(series=series,slot=slot).select_related('meeting').first()
+    entry = WorkspaceStudioMeetingDetails.objects.filter(series=series,slot=slot).first()
     if entry:
-        return entry.meeting
+        return OperatingMeeting.objects.select_for_update().get(workspace=workspace, pk=entry.meeting_id)
     if slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end):
         return None
     defaults = series.defaults

@@ -871,9 +871,13 @@ def studio_meeting(request, workspace, meeting_id=None):
         return error('permission_denied', 403)
     payload = _body(request)
     if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
-                                          'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned','participant_ids'}:
+                                          'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned',
+                                          'participant_ids','append_task_reference'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
+    append = 'append_task_reference' in payload
+    if append and (create or set(payload) != {'append_task_reference'}):
+        return error('invalid_meeting', 400)
     meeting = None
     details = None
     if not create:
@@ -913,6 +917,31 @@ def studio_meeting(request, workspace, meeting_id=None):
         if meeting.owner_id != request.user.pk and not admin:
             transaction.set_rollback(True)
             return error('permission_denied', 403)
+        if append:
+            if meeting.status in (WorkStatus.ARCHIVED, WorkStatus.DONE):
+                transaction.set_rollback(True)
+                return error('meeting_closed', 409)
+            reference = payload['append_task_reference']
+            if not isinstance(reference, dict) or set(reference) != {'section', 'task_id'}:
+                transaction.set_rollback(True)
+                return error('invalid_meeting_reference', 400)
+            section, task_id = reference['section'], reference['task_id']
+            if section not in ('refs', 'followups') or type(task_id) is not int or not 0 < task_id < 2**63:
+                transaction.set_rollback(True)
+                return error('invalid_meeting_reference', 400)
+            ref = f'task:{task_id}'
+            if not meeting_visible_reference(workspace, request.user, ref):
+                transaction.set_rollback(True)
+                return error('invalid_meeting_reference', 400)
+            field = 'references' if section == 'refs' else 'followups'
+            references = getattr(details, field)
+            if ref not in references:
+                if len(references) >= 120:
+                    transaction.set_rollback(True)
+                    return error('invalid_meeting_reference', 400)
+                references.append(ref)
+                details.save(update_fields=[field])
+            return JsonResponse({'ok': True})
         if set(payload) == {'status'} and payload['status'] in (WorkStatus.ACTIVE, WorkStatus.DONE):
             request._body = json.dumps(payload).encode()
             return operating_api.meeting_detail(request, meeting.pk)

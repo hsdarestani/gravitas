@@ -1450,6 +1450,33 @@ class WorkspaceStudioTests(TestCase):
         rejected = self.patch_studio(route, {**payload,'agenda':[{'text':'Fake', 'author_id':self.member.pk}]})
         self.assertEqual(rejected.status_code, 400, rejected.content)
 
+    def test_linking_meeting_task_preserves_current_agenda_report_and_references(self):
+        created = self.post('meetings/', {
+            'title': 'Planning', 'date': '2026-12-03', 'time': '09:00',
+            'owner_id': self.admin.pk, 'participant_ids': [self.member.pk],
+            'notes': 'Current report', 'agenda': ['Current agenda'],
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        meeting_id = created.json()['meeting']['id']
+        route = f'meetings/{meeting_id}/'
+        first = self.task('Earlier discussion')
+        second = self.task('Follow-up')
+        discussion = {'append_task_reference': {'section': 'refs', 'task_id': first.pk}}
+        followup = {'append_task_reference': {'section': 'followups', 'task_id': second.pk}}
+        self.assertEqual(self.patch_studio(route, discussion).status_code, 200)
+        self.client.force_login(self.member)
+        self.assertEqual(self.patch_studio(route, {'agenda_action': 'add', 'agenda_text': 'New agenda item'}).status_code, 200)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 200)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 200)
+        meeting = next(row for row in self.state()['meetings'] if row['real_id'] == meeting_id)
+        self.assertEqual([item['text'] for item in meeting['agenda']], ['Current agenda', 'New agenda item'])
+        self.assertEqual(meeting['notes'], 'Current report')
+        self.assertEqual(meeting['participant_ids'], [self.member.pk])
+        self.assertEqual(meeting['refs'], [f'task:{first.pk}'])
+        self.assertEqual(meeting['followups'], [f'task:{second.pk}'])
+
     def test_meeting_participants_persist_validate_and_inherit(self):
         payload = {'title':'Participant planning','date':'2026-12-03','time':'09:00',
                    'owner_id':self.admin.pk,'participant_ids':[self.member.pk, self.member.pk, self.admin.pk],

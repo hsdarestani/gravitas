@@ -6303,10 +6303,8 @@ const studioForms = new Map(Object.entries({
   'task-meeting-form': (form,fields)=>{
     const item=task(fields.get('task')),meeting=meetingRecord(fields.get('meeting')),key=fields.get('section')==='refs'?'refs':'followups';
     if (!item || !meeting || !meetingOwnerCanEdit(meeting)) return formError(form,'Choose a meeting you can edit.');
-    const references=[...new Set([...(meeting[key]||[]),'task:'+item.id])];
     runWrite(()=>workspaceApi.meeting(meeting.id,{
-      title:meeting.title,date:meeting.date,time:meeting.time,end:meeting.end,owner_id:Number(meeting.owner),
-      notes:meeting.note,agenda:meeting.agenda.map(entry=>entry.text),refs:meeting.refs,followups:meeting.followups,[key]:references,
+      append_task_reference:{section:key,task_id:Number(item.id)},
     }),()=>dialog.close(),form);
   },
   'canvas-task-form': (form,fields,_item,flow)=>{
