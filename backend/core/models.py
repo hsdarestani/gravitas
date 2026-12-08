@@ -1248,3 +1248,6 @@ class PrelaunchFeedback(models.Model):
 
     def __str__(self):
         return self.name or 'Anonymous response'
+
+# Registered here with the other Core models for migration discovery.
+from .pulsar_observation_models import PulsarObservation  # noqa: E402,F401

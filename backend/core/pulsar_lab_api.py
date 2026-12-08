@@ -15,6 +15,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_http_methods
 
+from .pulsar_runtime.observation import current, observing, record_lab_receipt
 from .lab_api import _body, _public
 from .models import InteractiveLab
 from .pulsar import PulsarError, configured, run_text
@@ -170,10 +171,10 @@ def lab_controller(request, slug):
                              'capabilities': adapter.manifest})
     try:
         data = _body(request, 15000)
-        observing = 'observation_token' in data
-        if not _rate_limit(request, observing):
+        is_receipt = 'observation_token' in data
+        if not _rate_limit(request, is_receipt):
             return JsonResponse({'ok': False, 'error': 'rate_limited'}, status=429)
-        if observing:
+        if is_receipt:
             plan = signing.loads(data['observation_token'], salt=_PLAN, max_age=_PLAN_AGE)
             if not _same_scope(plan['scope'], expected):
                 raise ValueError('session_scope_mismatch')
@@ -181,7 +182,11 @@ def lab_controller(request, slug):
         scope = signing.loads(data.get('session_token', ''), salt=_SCOPE, max_age=_SCOPE_AGE)
         if not _same_scope(scope, expected) or not valid_id(scope.get('session_id')):
             raise ValueError('session_scope_mismatch')
-        return _ask(adapter, scope, data)
+        with observing('lab_controller', actor=request.user, public_surface=True) as trace:
+            response = _ask(adapter, scope, data)
+            if trace:
+                response['X-Pulsar-Request-ID'] = trace.row['request_id']
+            return response
     except (ValueError, signing.BadSignature, TypeError):
         return JsonResponse({'ok': False, 'error': 'invalid_session_state_or_receipt'}, status=400)
 
@@ -199,25 +204,50 @@ def _ask(adapter, scope, data):
                (history[-6:] if isinstance(history, list) else [])
                if isinstance(row, dict) and row.get('role') in ('user', 'pulsar')
                and isinstance(row.get('text'), str)]
+    trace = current.get()
+    if trace:
+        trace.private('question', question)
+        trace.step('input', locale=locale, lab=scope['lab_id'], revision=scope['version'])
+        if trace.capture:
+            trace.private('selected_history', json.dumps(history, ensure_ascii=False))
     allowed, fallback = adapter.interpret(question, state, adapter.manifest)
+    if trace:
+        trace.step('intent', action_allowed=allowed, scripted_plan_available=bool(fallback))
+        trace.step('selection', lab=scope['lab_id'], publication_revision=scope['version'],
+                   state_revision=state['revision'], history_retained=len(history))
     commands, reply, provider, run_id = [], '', 'script', None
     if configured(surface='lab_controller'):
         try:
             commands, reply, provider, run_id = _model(adapter, question, state, history, locale, allowed)
-        except (PulsarError, ValueError):
+        except (PulsarError, ValueError) as exc:
+            if trace:
+                trace.row['fallback'] = True
+                trace.step('tools', status='model_plan_failed', error=trace.failure(exc))
             logger.warning('pulsar_lab_plan_failed lab=%s revision=%s', scope['lab_id'], state['revision'])
     if not commands and not reply and fallback:
         name, arguments = fallback
         commands = [{'command': name, 'arguments': arguments}]
+    if trace:
+        trace.row['fallback'] = trace.row.get('fallback', False) or (provider == 'script' and bool(commands))
+        trace.row.setdefault('provider', provider)
+        trace.step('tools', status='plan_validated' if commands else 'no_commands',
+                   commands=[step['command'] for step in commands])
     if not commands:
         if not reply and not allowed and re.search(
             r'\b(?:region|lobe|brainstem|cerebellum|compare)\b|ناحیه|لوب|مخچه|vergleiche|lappen', question, re.I,
         ):
             reply = _observed_answer(adapter, state, locale, [], question)
+        if trace:
+            trace.private('response', reply or messages['unavailable'])
+            trace.step('response', status='answered' if reply else 'unavailable')
         return JsonResponse({'ok': True, 'status': 'answered', 'provider': provider, 'run_id': run_id,
                              'reply': reply or messages['unavailable']})
+    if trace:
+        trace.step('response', status='awaiting_simulator_receipt')
+        trace.row['outcome'] = 'waiting'
     plan = {'scope': scope, 'steps': commands, 'index': 0, 'nonce': uuid4().hex, 'locale': locale,
-            'provider': provider, 'run_id': run_id}
+            'provider': provider, 'run_id': run_id,
+            **({'observation_id': trace.row['request_id']} if trace else {})}
     return _next_command(adapter, plan, state)
 
 
@@ -233,16 +263,22 @@ def _observe(adapter, plan, receipt):
         'observed': state['revision'] if state else None,
     }))
     messages = _MESSAGES[plan['locale']]
+    request_id = plan.get('observation_id')
     if status != 'succeeded':
+        record_lab_receipt(request_id, status=status, command=envelope['command'], state_revision=None,
+                           response=messages['partial' if plan['index'] else 'uncertain'])
         return JsonResponse({'ok': True, 'status': status, 'provider': plan['provider'],
                              'reply': messages['partial' if plan['index'] else 'uncertain']})
     next_step = plan['index'] + 1
     if next_step < len(plan['steps']):
+        record_lab_receipt(request_id, status='step_succeeded', command=envelope['command'], state_revision=state['revision'])
         return _next_command(adapter, {**plan, 'index': next_step}, state)
     read_only = all(adapter.manifest['commands'][step['command']]['effect'] == 'read' for step in plan['steps'])
     summary = _observed_answer(adapter, state, plan['locale'], plan['steps'])
+    reply = ' '.join(filter(None, [messages['observed' if read_only else 'succeeded'], summary]))
+    record_lab_receipt(request_id, status='succeeded', command=envelope['command'], state_revision=state['revision'], response=reply)
     return JsonResponse({
         'ok': True, 'status': 'succeeded', 'provider': plan['provider'], 'run_id': plan['run_id'],
-        'reply': ' '.join(filter(None, [messages['observed' if read_only else 'succeeded'], summary])),
+        'reply': reply,
         'receipt': {'command_id': envelope['command_id'], 'state_revision': state['revision']},
     })

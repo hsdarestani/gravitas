@@ -176,7 +176,7 @@ def lexical_terms(value):
     return frozenset(re.findall(r'[^\W_]{3,}', value.casefold()))
 
 
-def retrieve(rows, *, question, history, page, topic, section, level, language, limit=5):
+def retrieve(rows, *, question, history, page, topic, section, level, language, limit=5, with_scores=False):
     section = 'video' if section.startswith('video-') else section
     query = terms(question)
     local_question = bool(re.search(r'\bthis (?:page|home|topic|section|video|essay|timeline|'
@@ -236,6 +236,8 @@ def retrieve(rows, *, question, history, page, topic, section, level, language, 
         if rank <= 0 or row.checksum in seen:
             continue
         result.append(asdict(row))
+        if with_scores:
+            result[-1]['score'] = rank
         seen.add(row.checksum)
         if len(result) >= limit:
             break

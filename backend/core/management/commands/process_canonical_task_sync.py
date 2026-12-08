@@ -1,4 +1,8 @@
 from django.core.management.base import BaseCommand
+from django.db import DatabaseError
+
+from core.pulsar_observation_models import PulsarObservation
+from core.pulsar_runtime.observation import enabled, prune_observations
 from core.canonical_task_outbox import process_task_sync_outbox
 from core.workspace_studio_google_calendar import sync_due_calendars
 
@@ -16,3 +20,8 @@ class Command(BaseCommand):
             "conflicts={conflict} skipped={skipped}".format(**result)
         )
         sync_due_calendars()
+        if enabled():
+            try:
+                prune_observations(PulsarObservation)
+            except DatabaseError:
+                self.stderr.write('Pulsar observation retention cleanup could not run.')

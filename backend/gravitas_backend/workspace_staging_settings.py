@@ -142,3 +142,8 @@ GQ_STAGING_PULSAR_CF_MODEL_GENERAL = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_
 GQ_STAGING_PULSAR_CF_MODEL_DEEP = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_DEEP', '@cf/google/gemma-4-26b-a4b-it').strip()
 GQ_STAGING_PULSAR_CF_ALLOW_THIRD_PARTY = os.environ.get('GQ_STAGING_PULSAR_CF_ALLOW_THIRD_PARTY') == '1'
 PULSAR_MODEL_FALLBACK = ''
+
+GQ_PULSAR_OBSERVATIONS = True
+# Store content only when the staging operator explicitly enables it.
+GQ_PULSAR_CAPTURE_CONTENT = os.environ.get('GQ_PULSAR_CAPTURE_CONTENT') == '1'
+GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')

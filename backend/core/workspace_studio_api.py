@@ -30,6 +30,7 @@ from .task_board_api import (
 from .task_consolidation import canonical_id
 from .task_dependencies import validate_dependency_graph
 from .task_notifications import enqueue_studio_task_notice, task_in_app_notifications
+from .pulsar_runtime.observation import enabled as pulsar_observations_enabled
 from .studio_canvas import incomplete_project_handoff, validate_canvas, validate_links, visible_canvas
 
 
@@ -244,6 +245,7 @@ def studio_state(request, workspace):
     return JsonResponse({
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
+        'pulsar_control': role in ('owner', 'admin') and pulsar_observations_enabled(),
         'actor': members[user.pk], 'members': list(members.values()), 'can_create_task': board['can_edit'],
         'projects': projects, 'tasks': tasks,
         'templates': [{'id':key,'name':entry['label'],'steps':entry['steps']}
