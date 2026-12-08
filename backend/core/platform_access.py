@@ -73,6 +73,9 @@ def access_batch(user, objects):
     data['projects'].update(ProjectMembership.objects.filter(user=user, project_id__in=projects).values_list('project_id', 'role'))
     data['studio_boundaries'] = set(_internal_studio_projects().filter(project_id__in=projects).values_list('project_id', flat=True))
     data['studio_boundary_checked'] = projects
+    organizations = {obj.workspace.organization_id for obj in values
+                     if isinstance(obj, ResearchProject) and obj.pk in data['studio_boundaries']}
+    data['studio_admin_orgs'] = _active_core_admin_organizations(user, organizations)
     token = _access_batch.set(data)
     try:
         yield
@@ -223,6 +226,35 @@ def _studio_project_boundary(project):
     return _internal_studio_projects().filter(project_id=project.pk).exists()
 
 
+def _active_core_admin_organizations(user, organizations):
+    """Derive application administration from current, active Core membership."""
+    if not organizations or not getattr(user, 'is_authenticated', False) or not user.is_active:
+        return set()
+    from .layer_access import module_access
+    from .layer_models import ModuleGrant
+    candidates = set(WorkspaceMembership.objects.filter(
+        user=user, role__in=('owner', 'admin'),
+        workspace__organization_id__in=organizations,
+        workspace__platform_profile__purpose='core',
+    ).values_list('workspace__organization_id', flat=True))
+    if not candidates or not module_access(user, ModuleGrant.Module.CORE) or not module_access(user, ModuleGrant.Module.RESEARCH):
+        return set()
+    return candidates
+
+
+def studio_core_admin(user, project):
+    """Inherited Core administrator role on internal Studio projects."""
+    if not _studio_project_boundary(project):
+        return False
+    org = project.workspace.organization_id
+    if org is None:
+        return False
+    batch = _access_batch.get()
+    if batch and batch['user'] == getattr(user, 'pk', None) and project.pk in batch['studio_boundary_checked']:
+        return org in batch['studio_admin_orgs']
+    return org in _active_core_admin_organizations(user, {org})
+
+
 def _administrative_role(user, obj):
     project = _project(obj)
     if project is not None and project.owner_id == getattr(user, 'pk', None):
@@ -230,6 +262,8 @@ def _administrative_role(user, obj):
     # For Studio project content the canonical project, not the physical
     # Core task workspace, defines the administrative recovery boundary.
     if project is not None and _studio_project_boundary(project):
+        if studio_core_admin(user, project):
+            return 'manage'
         return _workspace_admin_role(user, project.workspace)
     return _workspace_admin_role(user, _workspace(obj))
 

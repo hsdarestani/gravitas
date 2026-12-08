@@ -157,7 +157,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
 
         CanonicalProject.objects.create(project=self.project, enabled=True)
-        with patch('core.canonical_middleware.refresh_project'), \
+        with patch('core.canonical_middleware.refresh_task_scope'), \
              patch('core.canonical_signals.flush_pending', side_effect=CloudError('native ACL unavailable')) as flush:
             response = change('editor', empty)
             self.assertEqual(response.status_code, 503, response.content)
@@ -175,8 +175,8 @@ class WorkspaceStudioTests(TestCase):
         from .models import ProjectMembership, WorkspaceStudioProject
         from .platform_models import ResearchProjectProfile, ProjectAuditEvent
         from .platform_access import effective_role
-        admin = get_user_model().objects.create_user('studio-bulk-admin@example.test')
-        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='admin')
+        admin = get_user_model().objects.create_user('studio-bulk-member@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='member')
         WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy = policy_for(self.project, create=True, created_by=self.admin,
@@ -187,7 +187,7 @@ class WorkspaceStudioTests(TestCase):
         url = STUDIO + f'projects/{self.project.pk}/'
         people = {row['id']: row for row in self.client.get(url).json()['people']}
         entries = [{'user_id': user.pk, 'expected': people[user.pk]['expected'],
-                    'role': 'manager' if user == admin else 'viewer'}
+                    'role': 'viewer'}
                    for user in (admin, self.member)]
         def share(mode, selected):
             return self.client.patch(url, {
@@ -209,7 +209,8 @@ class WorkspaceStudioTests(TestCase):
         # A change in Core role since review must not silently elevate a viewer.
         WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='admin')
         self.assertEqual(share('team', entries).status_code, 409)
-        self.assertIsNone(effective_role(self.member, self.project))
+        self.assertEqual(effective_role(self.member, self.project), 'manage')
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project,user=self.member).exists())
         WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='member')
         policy.visibility = ObjectPolicy.Visibility.PRIVATE
         policy.save()
@@ -219,15 +220,17 @@ class WorkspaceStudioTests(TestCase):
         response = share('team', entries)
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(set(response.json()['changed_user_ids']), {admin.pk, self.member.pk})
-        self.assertEqual(effective_role(admin, self.project), 'manage')
+        self.assertEqual(effective_role(admin, self.project), 'view')
         self.assertEqual(effective_role(self.member, self.project), 'view')
         self.assertIsNone(effective_role(admin, unrelated))
         self.assertIsNone(effective_role(self.member, unrelated))
         self.assertEqual(share('team', entries).status_code, 409)
         later = get_user_model().objects.create_user('studio-later-admin@example.test')
         WorkspaceMembership.objects.create(workspace=self.workspace, user=later, role='admin')
-        self.assertIsNone(effective_role(later, self.project))
-        self.client.force_login(admin)
+        self.assertEqual(effective_role(later, self.project), 'manage')
+        self.assertIsNone(effective_role(later, unrelated))
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project,user=later).exists())
+        self.client.force_login(later)
         self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
         self.assertNotIn(unrelated.pk, [row['id'] for row in self.state()['projects']])
 
@@ -237,7 +240,7 @@ class WorkspaceStudioTests(TestCase):
         from .platform_access import access_batch, can_edit, can_view, grant_role, INHERIT_VISIBILITY
 
         core_admin = get_user_model().objects.create_user('studio-scope-admin@example.test')
-        WorkspaceMembership.objects.create(workspace=self.workspace, user=core_admin, role='admin')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=core_admin, role='member')
         WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
@@ -271,6 +274,14 @@ class WorkspaceStudioTests(TestCase):
         self.assertFalse(can_view(core_admin, task))
         self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
         self.assertNotIn(task.pk, [row['id'] for row in self.state()['tasks']])
+        WorkspaceMembership.objects.filter(workspace=self.workspace,user=core_admin).update(role='admin')
+        self.assertTrue(can_edit(core_admin, task))
+        self.assertTrue(can_edit(core_admin, private_task))
+        self.assertTrue(can_edit(core_admin, note))
+        self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        self.assertEqual(self.client.get(STUDIO + f'projects/{self.project.pk}/').status_code, 200)
+        WorkspaceMembership.objects.filter(workspace=self.workspace,user=core_admin).update(role='member')
+        self.assertFalse(can_view(core_admin, task))
 
     @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
                        NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')

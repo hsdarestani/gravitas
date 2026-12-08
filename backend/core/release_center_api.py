@@ -10,7 +10,8 @@ from django.views.decorators.http import require_http_methods
 
 from .operating_models import OperatingTask
 from .platform_access import can_view
-from .platform_runtime_v3 import core_access
+from .platform_runtime_v3 import _canonical_workspace, core_access, core_role
+from .platform_models import WorkspaceProfile
 from .release_evidence import health, staging_metadata, verified_ci
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision, VisualRehearsalPage
 from .visual_registry import FIELDS, LINKS, PAGES, fields_for, preview, validate_edits, values_for
@@ -43,7 +44,11 @@ def grants(request):
         return {}, reply('authentication_required', 401)
     if not core_access(user):
         return {}, reply('release_center_forbidden', 403)
-    allowed = {name: user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
+    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+    core_admin = bool(user.is_active and core is not None and core_role(user, core) in ('owner', 'admin'))
+    # Release Center changes are versioned staging proposals and rehearsal only.
+    # Independent reviewer checks and protected production deployment remain.
+    allowed = {name: core_admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
     return (allowed, None) if any(allowed.values()) else (allowed, reply('release_center_forbidden', 403))
 
 
