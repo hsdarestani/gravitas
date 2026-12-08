@@ -1,7 +1,7 @@
-name: Prepare STRATO staging QA window for PR 436
+name: Prepare staging QA window and Pulsar capture
 on:
   push:
-    branches: [ops/staging-qa-window-436]
+    branches: [ops/staging-pulsar-control-operator]
     paths: [.github/workflows/staging-qa-window-436.yml]
 permissions: {}
 jobs:
@@ -39,7 +39,7 @@ jobs:
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
           umask 077
-          expected=f4ccb12388e022414ffafb3e70a63e3296b158a8
+          expected=f6e99bf028bb66751c62fc86b09574ddb5f988cc
           service=gravitas-workspace-staging
           config="/etc/$service"
           file="$config/qa-release"
@@ -65,5 +65,18 @@ jobs:
           fi
           test "$(stat -c '%u:%a' "$file")" = '0:600'
           test "$(cat "$file")" = "$expected"
+          env_file="$config/application.env"
+          test -f "$env_file" && test ! -L "$env_file"
+          test "$(stat -c '%u' "$env_file")" -eq 0
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$env_file"
+          next_env=$(mktemp "$config/.pulsar-env.XXXXXX")
+          trap 'rm -f -- "$next_env"' EXIT
+          cp -p -- "$env_file" "$next_env"
+          sed -i '/^[[:space:]]*GQ_PULSAR_CAPTURE_CONTENT[[:space:]]*=/d' "$next_env"
+          printf '\nGQ_PULSAR_CAPTURE_CONTENT=1\n' >> "$next_env"
+          chown --reference="$env_file" "$next_env"
+          chmod --reference="$env_file" "$next_env"
+          mv -T -- "$next_env" "$env_file"
+          printf '%s\n' 'staging_redacted_capture_configured=1'
           printf 'qa_release_window=verified for %s\n' "$expected"
           REMOTE
