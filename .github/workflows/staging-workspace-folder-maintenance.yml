@@ -1,4 +1,4 @@
-name: Open approved Workspace staging maintenance window
+name: Restore synthetic Workspace access and open approved QA window
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -8,7 +8,7 @@ jobs:
   prepare:
     if: github.repository == 'hsdarestani/gravitas'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 14
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
@@ -38,7 +38,7 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=6b96776b3098056be4196041a949fc144259f47c
+          expected=c786a7659f35b014c7cd792b935c3f7d2ba80a79
           service=gravitas-workspace-staging
           config="/etc/$service"
           marker="$config/qa-release"
@@ -51,7 +51,7 @@ jobs:
           test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
           systemctl is-active --quiet "$service" || fail staging_service_inactive
           systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 48121788621 ops/staging-release-control \
+          "$release" inspect "$expected" "$expected" 48124520056 ops/staging-release-control \
             || fail installed_release_inspect_failed
 
           exec 9>"/run/lock/$service.lock"
@@ -59,6 +59,62 @@ jobs:
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
             || fail unexpected_staging_working_directory
           test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
+
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=10min "$runtime/bin/python" - <<'PY'
+          import json
+          import os
+          from time import perf_counter
+
+          assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
+          import django
+          django.setup()
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from django.test import RequestFactory
+          from django.urls import resolve
+          from core.canonical_middleware import CanonicalProjectMiddleware
+          from core.models import ResearchProject
+          from core.platform_models import ProjectAuditEvent
+
+          assert settings.DATABASES['default']['NAME'] == 'gravitas_workspace_staging'
+          project = ResearchProject.objects.get(pk=29, title='QA 473 · Synthetic Notes benchmark', owner_id=6, archived=False)
+          assert project.studio_project.process_id == 13
+          assert project.studio_project.process.name == 'QA 471 · Candidate save 20'
+          member = get_user_model().objects.get(username='workspace-staging-qa-member@example.test', is_active=True)
+          path = f'/api/workspace-v2/projects/{project.pk}/'
+          factory = RequestFactory()
+          url = resolve(path)
+
+          def read_access():
+              request = factory.get(path, secure=True, HTTP_HOST='staging.graviquest.com')
+              request.user = project.owner
+              response = url.func(request, **url.kwargs)
+              assert response.status_code == 200
+              return next(row for row in json.loads(response.content)['people'] if row['id'] == member.pk)
+
+          row = read_access()
+          if row['effective_role'] is not None:
+              assert row['editable'] and row['effective_role'] == 'view'
+              assert (row['expected']['membership'], row['expected']['grant']) == ('viewer', 'view')
+              last = ProjectAuditEvent.objects.filter(project=project, actor=project.owner,
+                  action='studio_project_access_changed', detail__user_id=member.pk).order_by('-pk').first()
+              assert last and last.detail['role'] == 'viewer'
+              assert all(value is None for value in last.detail['previous'].values())
+              request = factory.patch(path, {'action':'access', 'user_id':member.pk, 'role':'none',
+                                             'expected':row['expected']}, content_type='application/json',
+                                      secure=True, HTTP_HOST='staging.graviquest.com')
+              request.user = project.owner
+              start = perf_counter()
+              response = CanonicalProjectMiddleware(None).process_view(request, url.func, (), url.kwargs)
+              observed = read_access()
+              assert observed['effective_role'] is None, (response.status_code, json.loads(response.content).get('error'))
+              print('synthetic_acl_restoration_ms=' + str(round((perf_counter() - start) * 1000)))
+          restored = read_access()
+          assert restored['effective_role'] is None and all(value is None for value in restored['expected'].values())
+          print('synthetic_project_acl=original_no_access_verified')
+          PY
 
           if [[ -e "$marker" || -L "$marker" ]]; then
             test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
