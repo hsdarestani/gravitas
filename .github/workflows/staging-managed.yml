@@ -31,7 +31,7 @@ jobs:
           action=$(jq -er .operation "$request")
           case "$action" in idle) exit 0 ;; inspect|deploy|rollback) ;; *) exit 2 ;; esac
           performance=$(jq -er '.performance // ""' "$request")
-          case "$performance" in ""|workspace-452|workspace-area-471|workspace-startup) ;; *) exit 2 ;; esac
+          case "$performance" in ""|workspace-452|workspace-area-471|workspace-startup|workspace-saves) ;; *) exit 2 ;; esac
           if [ -n "$performance" ]; then test "$action" != rollback; fi
           revision=$(jq -er .revision "$request")
           current=$(jq -er .expected_current_sha "$request")
@@ -98,7 +98,7 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
         run: node ops/staging/workspace-performance-browser-452.mjs --baseline
       - name: Measure baseline API timings before deployment
-        if: ${{ needs.validate.outputs.operation == 'deploy' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-area-471' || needs.validate.outputs.performance == 'workspace-startup') }}
+        if: ${{ needs.validate.outputs.operation == 'deploy' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-area-471' || needs.validate.outputs.performance == 'workspace-startup' || needs.validate.outputs.performance == 'workspace-saves') }}
         continue-on-error: true
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
@@ -148,7 +148,7 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: node ops/staging/workspace-performance-browser-452.mjs
       - name: Independently measure API mutations and verify native synchronization
-        if: ${{ steps.workspace_smoke.outcome == 'success' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-area-471' || needs.validate.outputs.performance == 'workspace-startup') && !cancelled() }}
+        if: ${{ steps.workspace_smoke.outcome == 'success' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-area-471' || needs.validate.outputs.performance == 'workspace-startup' || needs.validate.outputs.performance == 'workspace-saves') && !cancelled() }}
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
