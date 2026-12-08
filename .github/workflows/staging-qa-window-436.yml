@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Authorize one release from the verified staging baseline
+      - name: Release the verified staging QA slot and enable capture
         shell: bash
         run: |
           set -euo pipefail
