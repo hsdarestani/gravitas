@@ -916,6 +916,118 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.client.post('/api/auth/logout/', {}, content_type='application/json').status_code, 200)
         self.assertEqual(self.client.get(STUDIO + 'state/').status_code, 401)
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_twenty_work_area_saves_during_nextcloud_outage_and_stale_retry(self):
+        from .cloud import CloudError
+        from .models import WorkspaceStudioProject
+        from .operating_models import OperatingProcess
+
+        WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        created = self.post('areas/', {'action': 'area', 'title': 'Synthetic area', 'owner_id': None})
+        self.assertEqual(created.status_code, 201, created.content)
+        area_id = created.json()['id']
+        route = f'areas/{area_id}/'
+        previous = next(row for row in self.state()['areas'] if row['id'] == area_id)
+        with patch('core.cloud._request', side_effect=CloudError('Nextcloud offline')) as dav:
+            for index in range(20):
+                payload = {'action': 'area', 'title': f'Synthetic area {index}', 'owner_id': self.member.pk,
+                           'expected_updated_at': previous['updated_at']}
+                response = self.patch_studio(route, payload)
+                self.assertEqual(response.status_code, 200, response.content)
+                previous = response.json()['area']
+                self.assertEqual(previous['name'], payload['title'])
+                self.assertEqual(previous['owner_id'], self.member.pk)
+            self.assertEqual(self.patch_studio(route, payload).json()['area'], previous)
+            stale = self.patch_studio(route, {**payload, 'title': 'Conflicting edit'})
+            self.assertEqual(stale.json()['error'], 'work_area_changed_elsewhere')
+            duplicate = self.post('areas/', {**payload, 'title': payload['title'].upper()})
+            self.assertEqual(duplicate.json()['error'], 'area_name_exists')
+            self.client.logout()
+            self.client.force_login(self.admin)
+            after = next(row for row in self.state()['areas'] if row['id'] == area_id)
+            self.assertEqual({key: after[key] for key in previous}, previous)
+            dav.assert_not_called()
+        self.assertEqual(OperatingProcess.objects.filter(workspace=self.workspace, name__startswith='Synthetic area').count(), 1)
+        self.client.force_login(self.member)
+        self.assertEqual(self.patch_studio(route, {**payload, 'owner_id': None}).status_code, 403)
+
+    def test_workflow_export_empty_single_linear_and_large_disconnected(self):
+        data = {'action': 'export_markdown', 'project_id': self.project.pk, 'name': 'Portable export'}
+        empty = self.post('templates/', data)
+        self.assertEqual(empty.status_code, 400)
+        self.assertEqual(empty.json()['error'], 'workflow_export_empty')
+        first = self.task('Single', project=self.project)
+        single = self.post('templates/', data)
+        self.assertEqual(single.status_code, 200, single.content)
+        self.assertEqual(len(single.json()['document']['workflow']['tasks']), 1)
+        second = self.task('Next', project=self.project)
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        linear = self.post('templates/', data).json()['document']['workflow']
+        self.assertEqual(len(linear['edges']), 1)
+        OperatingTask.objects.bulk_create([
+            OperatingTask(workspace=self.workspace, project=self.project, title=f'Disconnected {index}',
+                          owner=self.admin, status=WorkStatus.READY, definition_of_done='Checked')
+            for index in range(118)
+        ])
+        result = self.post('templates/', data)
+        self.assertEqual(result.status_code, 200, result.content)
+        document = result.json()['document']
+        self.assertEqual(len(document['workflow']['tasks']), 120)
+        self.assertEqual(document['workflow']['edges'], linear['edges'])
+        self.assertEqual(self.post('templates/', {'action': 'import_markdown', 'document': document}).status_code, 201)
+        self.task('Above limit', project=self.project)
+        self.assertEqual(self.post('templates/', data).json()['error'], 'invalid_workflow_template_size')
+
+    def test_canvas_and_review_avoid_native_io_and_queue_review_task(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .cloud import CloudError
+
+        task = self.task('Review work', project=self.project, studio_duration_days=1)
+        task.status = WorkStatus.ACTIVE
+        task.save(update_fields=['status'])
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        layout = {'positions': {}, 'frames': [], 'groups': [], 'arrows': [], 'start_date': '',
+                  'loops': [{'id': 'qa-pass', 'from': str(task.pk), 'to': str(task.pk),
+                             'target': 1, 'count': 0, 'optional': False}]}
+        with patch('core.cloud._request', side_effect=CloudError('Nextcloud timeout')) as dav:
+            canvas = self.patch_studio(f'projects/{self.project.pk}/canvas/', {'revision': 0, 'canvas': layout})
+            self.assertEqual(canvas.status_code, 200, canvas.content)
+            route = f'projects/{self.project.pk}/review/'
+            reviewed = self.post(route, {'revision': 1, 'id': 'qa-pass', 'findings': 'Verified'})
+            self.assertEqual(reviewed.status_code, 200, reviewed.content)
+            self.assertEqual(reviewed.json()['canonical_sync'], 'pending')
+            self.assertEqual(self.post(route, {'revision': 1, 'id': 'qa-pass', 'findings': 'Retry'}).status_code, 409)
+            dav.assert_not_called()
+        self.assertEqual(CanonicalTaskSyncOutbox.objects.filter(project=self.project, task_id=task.pk).count(), 1)
+        self.assertEqual(task.board_comments.count(), 1)
+
+    def test_worker_retry_does_not_replace_a_newer_queue_generation(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .canonical_task_outbox import process_task_sync_outbox, queue_task_sync
+        from .cloud import CloudError
+
+        task = self.task('Durable task', project=self.project)
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        queue_task_sync(task)
+        with patch('core.canonical_task_outbox.export_object', side_effect=CloudError('DAV unavailable')):
+            self.assertEqual(process_task_sync_outbox()['deferred'], 1)
+        job = CanonicalTaskSyncOutbox.objects.get(task_id=task.pk)
+        self.assertEqual(job.attempts, 1)
+        self.assertGreater(job.next_attempt_at, timezone.now())
+        queue_task_sync(task)
+
+        def newer_save(_task, **kwargs):
+            queue_task_sync(task)
+
+        with patch('core.canonical_task_outbox.export_object', side_effect=newer_save):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        job.refresh_from_db()
+        self.assertEqual(job.generation, 3)
+        self.assertEqual(job.attempts, 0)
+        with patch('core.canonical_task_outbox.export_object'):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(task_id=task.pk).exists())
+
     def test_work_area_presets_and_team_members_use_canonical_records(self):
         created = self.post('areas/', {'action':'area','title':'Studio QA','owner_id':self.member.pk})
         self.assertEqual(created.status_code, 201, created.content)

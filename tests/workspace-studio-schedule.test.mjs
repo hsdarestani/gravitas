@@ -43,7 +43,7 @@ test('an outer review loop reserves the nested loop again for each pass', () => 
   assert.equal(schedule.finish,'2026-12-12');
 });
 
-import { workflowMarkdown, parseWorkflowMarkdown } from '../assets/workspace-v2/workflow-markdown.js';
+import { workflowMarkdown, parseWorkflowMarkdown, maxBytes } from '../assets/workspace-v2/workflow-markdown.js';
 
 test('portable Markdown preserves Unicode and the complete JSON structure', () => {
   const document={schema:'graviquest.workflow/v1',name:'Workflow فارسی',description:'QA',
@@ -55,5 +55,16 @@ test('portable Markdown preserves Unicode and the complete JSON structure', () =
   assert.throws(()=>parseWorkflowMarkdown(source+source),/one fenced/);
   assert.throws(()=>parseWorkflowMarkdown('not Markdown'),/one fenced/);
   assert.throws(()=>parseWorkflowMarkdown(source.replace('v1','v2')),/Unsupported/);
-  assert.throws(()=>parseWorkflowMarkdown('x'.repeat(512001)),/too large/);
+  assert.throws(()=>parseWorkflowMarkdown('x'.repeat(maxBytes+1)),/too large/);
+});
+
+test('workflow Markdown rejects empty task lists and compacts a large valid document', () => {
+  const document={schema:'graviquest.workflow/v1',name:'Large workflow',description:'',
+    workflow:{tasks:[],edges:[],groups:[],frames:[],loops:[],layoutArrows:[]}};
+  assert.throws(()=>parseWorkflowMarkdown(workflowMarkdown(document)), /at least one task/);
+  document.workflow.tasks=Array.from({length:120},(_, index)=>({
+    id:'node-'+index,title:'Test task',description:'X'.repeat(4100),icon:'circle',
+    durationDays:2,dod:[],checklist:[],importance:5,idea:false,x:0,y:0,
+  }));
+  assert.deepEqual(parseWorkflowMarkdown(workflowMarkdown(document)),document);
 });

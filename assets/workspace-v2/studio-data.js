@@ -71,10 +71,22 @@ export function updateConfirmedTask(data, result) {
   return true;
 }
 
+function workAreaData(row) {
+  return {
+    id:areaId(row.id), title:row.name, lead:id(row.owner_id), icon:symbols[row.key] || 'layout',
+    updatedAt:row.updated_at,
+  };
+}
+
+export function applyConfirmedWorkArea(areas, row) {
+  const saved = workAreaData(row);
+  const existing = areas.find(area => area.id === saved.id);
+  if (existing) Object.assign(existing, saved);
+  else areas.splice(areas.findIndex(area => area.id === 'core'), 0, saved);
+}
+
 export function workspaceData(payload) {
-  const areas = payload.areas.map(area => ({
-    id:areaId(area.id), title:area.name, lead:id(area.owner_id), icon:symbols[area.key] || 'layout',
-  }));
+  const areas = payload.areas.map(workAreaData);
   areas.push({id:'core', title:payload.workspace.name, lead:'', icon:'briefcase'});
 
   const projects = payload.projects.map(row => initializeProjectRecords({

@@ -43,7 +43,7 @@ test('validation and changed retry content give actionable errors without silent
 });
 
 
-import { insertConfirmedTask, updateConfirmedTask } from '../assets/workspace-v2/studio-data.js';
+import { insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea } from '../assets/workspace-v2/studio-data.js';
 import { studioWrites } from '../assets/workspace-v2/studio-writes.js';
 
 test('confirmed task appears locally without waiting for a full state reload', () => {
@@ -99,4 +99,25 @@ test('unrelated task writes overlap and stale full-state responses cannot overwr
   reads[1]('current');
   await refresh;
   assert.deepEqual(applied,['current']);
+});
+
+test('Work Area saves accept only the matching committed record and preserve errors', async () => {
+  const {workspaceApi} = await import(moduleUrl+'#areas');
+  const area={id:42,key:'studio-testing',name:'Updated',owner_id:null,updated_at:'2026-12-08T10:00:00+00:00'};
+  const replies=[json({ok:true,id:99,area:{...area,id:99}}),
+    json({ok:false,error:'work_area_changed_elsewhere'},409), json({ok:true,id:42,area})];
+  globalThis.fetch=async (path,options)=>{
+    if (path.endsWith('/csrf/')) return json({csrf_token:'test'});
+    assert.equal(path,'/api/workspace-v2/areas/42/');
+    assert.equal(options.method,'PATCH');
+    assert.ok(options.signal);
+    return replies.shift();
+  };
+  const fields={action:'area',title:'Updated',owner_id:null,expected_updated_at:'original-revision'};
+  await assert.rejects(workspaceApi.area('area-42',fields), {code:'request_unconfirmed'});
+  await assert.rejects(workspaceApi.area('area-42',fields), /Someone edited this work area/);
+  const state=[{id:'core'}];
+  applyConfirmedWorkArea(state,(await workspaceApi.area('area-42',fields)).area);
+  applyConfirmedWorkArea(state,area);
+  assert.deepEqual(state,[{id:'area-42',title:'Updated',lead:'',icon:'layout',updatedAt:area.updated_at},{id:'core'}]);
 });

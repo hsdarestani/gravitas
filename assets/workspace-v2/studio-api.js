@@ -2,6 +2,16 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  area_not_found: 'This work area is no longer available. Reload the workspace to see the current list.',
+  area_name_exists: 'A work area with that name already exists.',
+  invalid_work_area: 'Check the work area name and select an active workspace member as its lead.',
+  work_area_changed_elsewhere: 'Someone edited this work area. Reopen it to review their changes before saving.',
+  workflow_export_empty: 'Add at least one task to the workflow before exporting.',
+  workflow_export_restricted_tasks: 'This workflow contains restricted tasks and cannot be exported.',
+  workflow_export_external_links: 'This workflow links to another project or its tasks and cannot be exported.',
+  invalid_workflow_template_size: 'A workflow template must contain between 1 and 120 tasks.',
+  invalid_workflow_document: 'Check the workflow format, task details and dependencies before trying again.',
+  canonical_storage_unavailable: 'Nextcloud could not confirm this change. Try again when storage is available.',
   authentication_required: 'Sign in to GraviQuest to open this workspace.',
   core_workspace_required: 'Your account needs GraviQuest Core workspace access.',
   studio_preview_unavailable: 'Workspace Studio preview is unavailable.',
@@ -48,7 +58,7 @@ const messages = {
 
 let csrfToken;
 
-export async function request(path, method = 'GET', body, {timeoutMs} = {}) {
+export async function request(path, method = 'GET', body, {timeoutMs = 20000} = {}) {
   const headers = new Headers({Accept: 'application/json'});
   if (method !== 'GET') {
     if (!csrfToken) {
@@ -67,11 +77,14 @@ export async function request(path, method = 'GET', body, {timeoutMs} = {}) {
   } catch (error) {
     throw Object.assign(new Error('The connection was interrupted or timed out. Check your connection and try again.'), {code:'request_unconfirmed', cause:error});
   }
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || payload.ok === false) {
-    const code = payload.error || (response.status === 403 ? 'permission_denied' : 'request_failed');
-    if (response.status === 403 && !payload.error) csrfToken = undefined;
-    throw Object.assign(new Error(messages[code] || `Workspace request failed (${code}).`), {code, status:response.status});
+  const payload = await response.json().catch(() => null);
+  if (!response.ok || payload?.ok === false) {
+    const code = payload?.error || (response.status === 403 ? 'permission_denied' : 'request_failed');
+    if (response.status === 403 && !payload?.error) csrfToken = undefined;
+    throw Object.assign(new Error(messages[code] || 'Workspace could not complete this request. Check your changes and try again.'), {code, status:response.status});
+  }
+  if (!payload || typeof payload !== 'object') {
+    throw Object.assign(new Error('Workspace could not confirm the response. Check whether the change appeared before retrying.'), {code:'request_unconfirmed'});
   }
   return payload;
 }
@@ -119,7 +132,16 @@ export const workspaceApi = {
   idea: (id,action,fields={}) => request(studio+'ideas/'+(id?Number(id)+'/':''),id?'PATCH':'POST',{action,...fields}),
   result: (id,action,fields) => request(studio+`results/${Number(id)}/`,'PATCH',{action,...fields}),
   okrOwner: (kind,id,owner_id) => request(studio+`okr-owner/${kind}/${Number(id)}/`,'PATCH',{owner_id}),
-  area: (id,fields) => request(studio+'areas/'+(id?Number(id.slice(5))+'/':''),id?'PATCH':'POST',fields),
+  area: async (id, fields) => {
+    const result = await request(studio+'areas/'+(id?Number(id.slice(5))+'/':''),id?'PATCH':'POST',fields);
+    if (fields.action === 'area' && (result.ok !== true || !Number.isSafeInteger(result.area?.id)
+        || result.id !== result.area.id || (id && id !== 'area-'+result.id)
+        || result.area.name !== fields.title || result.area.owner_id !== fields.owner_id
+        || typeof result.area.updated_at !== 'string')) {
+      throw Object.assign(new Error('The work area save could not be confirmed. Reload and check your changes.'), {code:'request_unconfirmed'});
+    }
+    return result;
+  },
   addMember: (fields) => request(studio+'members/','POST',fields),
   teamAccounts: () => request('/api/platform/team/'),
   updateTeamAccount: (id,fields) => request(`/api/platform/team/${Number(id)}/`,'PATCH',fields),

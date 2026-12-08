@@ -4,8 +4,8 @@ from threading import Barrier
 from unittest import skipUnless
 from django.contrib.auth import get_user_model
 from django.db import connection, close_old_connections
-from django.test import Client, TransactionTestCase
-from core.operating_models import OperatingTask
+from django.test import Client, TransactionTestCase, override_settings
+from core.operating_models import OperatingProcess, OperatingTask
 from core.platform_runtime_v3 import ensure_platform_workspaces
 
 
@@ -14,7 +14,8 @@ class TaskWriteConcurrencyTests(TransactionTestCase):
     def setUp(self):
         self.user = get_user_model().objects.create_superuser('concurrency', 'concurrency@example.test', 'pw')
         spaces = ensure_platform_workspaces(self.user)
-        self.task = OperatingTask.objects.create(workspace=spaces['core'], owner=self.user,
+        self.workspace = spaces['core']
+        self.task = OperatingTask.objects.create(workspace=self.workspace, owner=self.user,
             title='Concurrent fixture', description='Original', definition_of_done='Confirmed')
 
     def test_checklist_writes_do_not_accidentally_acquire_task_row_locks_outside_atomic(self):
@@ -56,3 +57,29 @@ class TaskWriteConcurrencyTests(TransactionTestCase):
                     self.assertEqual(getattr(self.task, field), value)
             else:
                 self.assertEqual(data['error'], 'task_changed_elsewhere')
+
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_concurrent_work_area_edits_preserve_the_first_committed_revision(self):
+        area = OperatingProcess.objects.create(workspace=self.workspace, key='qa-area', name='Initial')
+        barrier = Barrier(2)
+
+        def save(title):
+            close_old_connections()
+            try:
+                client = Client()
+                client.force_login(get_user_model().objects.get(pk=self.user.pk))
+                barrier.wait(timeout=10)
+                response = client.patch(f'/api/workspace-v2/areas/{area.pk}/', {
+                    'action': 'area', 'title': title, 'owner_id': None,
+                    'expected_updated_at': area.updated_at.isoformat(),
+                }, content_type='application/json')
+                return response.status_code, response.json()
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = sorted(pool.map(save, ['First editor', 'Second editor']))
+        self.assertEqual([status for status, _ in outcomes], [200, 409])
+        self.assertEqual(outcomes[1][1]['error'], 'work_area_changed_elsewhere')
+        area.refresh_from_db()
+        self.assertEqual(area.name, outcomes[0][1]['area']['name'])

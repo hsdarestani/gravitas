@@ -124,8 +124,9 @@ def install_workflow(task, plan):
     """Call inside the transaction that creates the parent task."""
     from .canonical_projects import active, suppress
     from .canonical_task_outbox import queue_task_sync
+    from .studio_storage import team_folder_pending
 
-    canonical = bool(task.project_id and active(task.project))
+    canonical = team_folder_pending(task.project_id) or bool(task.project_id and active(task.project))
     task.workflow_state = WorkflowState.PENDING
     OperatingTask.objects.filter(pk=task.pk).update(workflow_state=task.workflow_state)
     OperatingTaskWorkflow.objects.create(
@@ -265,23 +266,20 @@ def update_part(workflow, payload, user, *, can_edit, can_comment):
 
 
 def complete_task(task, *, final=False):
-    from .canonical_projects import _pending, active
+    from .canonical_projects import active, suppress
     from .canonical_task_outbox import queue_task_sync
+    from .studio_storage import team_folder_pending
 
-    canonical = bool(task.project_id and active(task.project))
-    token = _pending.set([]) if canonical else None
-    try:
-        task.status = WorkStatus.DONE
-        fields = ['status', 'updated_at']
-        if final:
-            task.workflow_state = WorkflowState.APPROVED
-            fields.append('workflow_state')
+    canonical = team_folder_pending(task.project_id) or bool(task.project_id and active(task.project))
+    task.status = WorkStatus.DONE
+    fields = ['status', 'updated_at']
+    if final:
+        task.workflow_state = WorkflowState.APPROVED
+        fields.append('workflow_state')
+    with suppress():
         task.save(update_fields=fields, workflow_approval=final)
-        if canonical:
-            queue_task_sync(task)
-    finally:
-        if token is not None:
-            _pending.reset(token)
+    if canonical:
+        queue_task_sync(task)
 
 
 def finalize(task, workflow, user):

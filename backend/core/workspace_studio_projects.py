@@ -938,6 +938,8 @@ def studio_idea(request, workspace, idea_id=None):
 @studio_access
 @transaction.atomic
 def studio_review(request, workspace, project_id):
+    from .canonical_task_outbox import queue_task_sync
+    from .studio_storage import team_folder_pending
     from .workspace_studio_api import _predecessors
     from .studio_canvas import incomplete_project_handoff
     from .task_board_api import _log
@@ -986,18 +988,23 @@ def studio_review(request, workspace, project_id):
         or not by_id[key].studio_duration_days or by_id[key].status == WorkStatus.ARCHIVED for key in sequence
     ):
         return error('review_path_unavailable', 409)
+    sync_pending = team_folder_pending(project.pk) or active(project)
     for key in sequence:
         item = by_id[key]
         item.status = WorkStatus.ACTIVE if key == loop['to'] else WorkStatus.READY
         item.completed_at = None
-        item.save(update_fields=['status','completed_at','updated_at'])
+        with suppress():
+            item.save(update_fields=['status','completed_at','updated_at'])
+        if sync_pending:
+            queue_task_sync(item)
         item.checklist_items.update(is_completed=False, completed_at=None)
         _log(request,item,'studio_review_returned',{'review_task_id':review.pk})
     loop['count'] += 1
     layout.revision += 1
     layout.save(update_fields=['canvas','revision'])
     review.board_comments.create(author=user, body=f"Pass {loop['count']}/{loop['target']}\n{data['findings'].strip()}")
-    return JsonResponse({'ok': True, 'task_id': int(loop['to'])})
+    return JsonResponse({'ok': True, 'task_id': int(loop['to']),
+                         **({'canonical_sync': 'pending'} if sync_pending else {})})
 
 
 @require_http_methods(['PATCH'])
@@ -1092,13 +1099,13 @@ def studio_template(request, workspace):
     data = _body(request) or {}
     user = request.user
     from django.core.exceptions import ValidationError
-    from .workflow_portable import SCHEMA, MAX_BYTES, validate_portable_workflow, portable_ids
+    from .workflow_portable import SCHEMA, document_fits, validate_portable_workflow, portable_ids
 
     action = data.get('action')
     if action == 'import_markdown':
         document = data.get('document')
         if (not isinstance(document, dict) or set(document) != {'schema', 'name', 'description', 'workflow'}
-                or document['schema'] != SCHEMA or len(request.body) > MAX_BYTES
+                or document['schema'] != SCHEMA or not document_fits(document)
                 or not _text(document['name'], 120, True) or not _text(document['description'], 1600)):
             return error('invalid_workflow_document', 400)
         try:
@@ -1137,12 +1144,16 @@ def studio_template(request, workspace):
     if not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
     candidates = list(OperatingTask.objects.filter(workspace=workspace,project=project).exclude(
-        status=WorkStatus.ARCHIVED).select_related('project','workspace').order_by('board_order','pk'))
+        status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
+            'checklist_items',
+        ).order_by('board_order','pk'))
     with access_batch(user, candidates):
         rows = [task for task in candidates if can_view(user, task)
                 and getattr(policy_for(task), 'visibility', None) not in ('private', 'specific')]
     if action == 'export_markdown' and len(rows) != len(candidates):
         return error('workflow_export_restricted_tasks', 409)
+    if not rows and action == 'export_markdown':
+        return error('workflow_export_empty', 400)
     if not 1 <= len(rows) <= 120:
         return error('invalid_workflow_template_size', 400)
     ids = {str(task.pk) for task in rows}
@@ -1156,7 +1167,7 @@ def studio_template(request, workspace):
     snapshot = {
         'tasks': [{'id':str(task.pk),'title':task.title,'description':task.description,'icon':'circle',
                    'durationDays':task.studio_duration_days,'dod':[task.definition_of_done],
-                   'checklist':list(task.checklist_items.values_list('title',flat=True)),
+                   'checklist':[item.title for item in task.checklist_items.all()],
                    'importance':5,'idea':task.status==WorkStatus.DRAFT,
                    **positions.get(str(task.pk),{'x':100,'y':100})} for task in rows],
         'edges': [[str(source),str(target)] for target,sources in predecessors.items()
@@ -1181,7 +1192,7 @@ def studio_template(request, workspace):
         except ValidationError:
             return error('invalid_workflow_document', 400)
         document['workflow'] = portable_ids(snapshot)
-        if len(json.dumps(document, ensure_ascii=False).encode('utf-8')) > MAX_BYTES:
+        if not document_fits(document):
             return error('invalid_workflow_document', 400)
         return JsonResponse({'ok': True, 'document': document})
     description = data.get('description', '').strip()

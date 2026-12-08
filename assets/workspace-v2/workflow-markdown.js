@@ -1,8 +1,12 @@
 // Markdown envelope: the fenced JSON is the single editable source of truth.
 export const schema = 'graviquest.workflow/v1';
-export const maxBytes = 512000;
+export const maxBytes = 512256;
+export const emptyWorkflowMessage = 'Add at least one task to the workflow before exporting.';
 export function workflowMarkdown(document) {
-  return '# GraviQuest workflow\n\nEdit the JSON block, then import as a new workflow template.\n\n```json\n'+JSON.stringify(document,null,2)+'\n```\n';
+  const envelope = json => '# GraviQuest workflow\n\nEdit the JSON block, then import as a new workflow template.\n\n```json\n'+json+'\n```\n';
+  const formatted=envelope(JSON.stringify(document,null,2));
+  if (new TextEncoder().encode(formatted).length<=maxBytes) return formatted;
+  return envelope(JSON.stringify(document));
 }
 export function parseWorkflowMarkdown(source) {
   if (typeof source !== 'string' || new TextEncoder().encode(source).length > maxBytes)
@@ -16,6 +20,8 @@ export function parseWorkflowMarkdown(source) {
   catch { throw new Error('Invalid workflow JSON.'); }
   if (!document || document.schema!==schema || !document.workflow || typeof document.name!=='string')
     throw new Error('Unsupported workflow format.');
+  if (!Array.isArray(document.workflow.tasks)) throw new Error('The workflow must include a task list.');
+  if (!document.workflow.tasks.length) throw new Error(emptyWorkflowMessage);
   return document;
 }
 export function downloadWorkflow(source) {
