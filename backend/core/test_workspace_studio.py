@@ -246,6 +246,7 @@ class WorkspaceStudioTests(TestCase):
         with patch('core.canonical_middleware.refresh_project', side_effect=CloudError('DAV unavailable')) as refresh:
             saved = self.post(route, payload)
             self.assertEqual(saved.status_code, 201, saved.content)
+            self.assertRegex(saved['Server-Timing'], r'^studio_note;dur=\d+\.\d$')
             body = saved.json()
             self.assertEqual(body['note']['body'], payload['body'])
             self.assertEqual(body['canonical_sync'], 'pending')
@@ -1022,6 +1023,7 @@ class WorkspaceStudioTests(TestCase):
                            'expected_updated_at': previous['updated_at']}
                 response = self.patch_studio(route, payload)
                 self.assertEqual(response.status_code, 200, response.content)
+                self.assertRegex(response['Server-Timing'], r'^studio_area;dur=\d+\.\d$')
                 previous = response.json()['area']
                 self.assertEqual(previous['name'], payload['title'])
                 self.assertEqual(previous['owner_id'], self.member.pk)

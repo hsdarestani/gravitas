@@ -1868,6 +1868,13 @@ function saveProjectNote(form,fields,flow) {
       if (notes&&!notes.some(note=>note.id===result.note.id)) notes.push(result.note);
       return true;
     },
+    renderConfirmation:()=>{
+      if (ui.project!==flow.id || ui.page!=='area' || ui.view!=='project-notes') return;
+      const panel=app.querySelector('.project-notes');
+      const current=currentProject();
+      if (!panel||!current) return render();
+      panel.outerHTML=projectNotes(current);
+    },
   });
 }
 function focusProjectNote() {
@@ -5806,7 +5813,7 @@ async function loadTaskDetails(item) {
   return promise;
 }
 
-async function runWrite(request, complete, form, {scope=null, apply, reconcile=true}={}) {
+async function runWrite(request, complete, form, {scope=null, apply, reconcile=true, renderConfirmation=render}={}) {
   const formAlert=form?.querySelector('.form-error');
   if (form?.hasAttribute('aria-busy')) return;
   const finish=writes.begin(scope);
@@ -5841,7 +5848,7 @@ async function runWrite(request, complete, form, {scope=null, apply, reconcile=t
     if (apply?.(result)) {
       shown = true;
       complete?.(result);
-      render();
+      renderConfirmation();
       announce(success(result),'success');
     }
     if (!reconcile) return;
@@ -6208,7 +6215,10 @@ const studioForms = new Map(Object.entries({
     form.dataset.saving='true';
     try {
       await workspaceApi.projectUpload(id,path,file);
-      if (form.isConnected) projectFilesDialog(id,path);
+      if (form.isConnected) {
+        announce('Uploaded to Nextcloud.','success');
+        projectFilesDialog(id,path);
+      }
     } catch (error) {
       if (form.isConnected) formError(form,error.message);
     } finally {

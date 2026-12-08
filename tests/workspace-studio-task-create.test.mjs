@@ -202,3 +202,23 @@ test('notebook confirmation invalidates an older Workspace read already in fligh
   await refresh;
   assert.deepEqual(applied,['notebook after confirmed save']);
 });
+
+test('native upload confirms the exact path and folder 404 explains caller access', async () => {
+  const {workspaceApi} = await import(moduleUrl+'#native-receipt');
+  const {File} = await import('node:buffer');
+  const paths = [];
+  const file = new File(['fixture'], 'sample.txt', {type:'text/plain'});
+  globalThis.fetch = async (path, options) => {
+    if (path.endsWith('/csrf/')) return json({csrf_token:'test'});
+    paths.push(path);
+    if (options.method==='GET') return json({ok:false,error:'native_folder_unavailable'},404);
+    assert.equal(options.body.get('action'),'upload');
+    assert.equal(options.body.get('path'),'02_Working/sample.txt');
+    return json({ok:true,path:paths.length===1?'unexpected.txt':'02_Working/sample.txt'});
+  };
+  await assert.rejects(workspaceApi.projectUpload(27,'02_Working',file), error => error.code==='request_unconfirmed');
+  assert.deepEqual(await workspaceApi.projectUpload(27,'02_Working',file),{ok:true,path:'02_Working/sample.txt'});
+  await assert.rejects(workspaceApi.projectFiles(27,'02_Working'), error => error.status===404 && /for your account/.test(error.message));
+  assert.deepEqual(paths,['/api/platform/projects/27/structure/?receipt=1',
+    '/api/platform/projects/27/structure/?receipt=1','/api/platform/projects/27/structure/?path=02_Working']);
+});

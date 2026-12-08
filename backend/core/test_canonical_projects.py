@@ -152,6 +152,39 @@ class CanonicalProjectTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         refresh.assert_not_called()
 
+    def test_native_folder_404_keeps_the_caller_boundary(self):
+        url = f'/api/platform/projects/{self.project.pk}/structure/'
+        with (
+            patch('core.canonical_api.nextcloud_bridge.ensure_user', return_value=Mock(username='caller')),
+            patch('core.canonical_api.cloud._auth', return_value=('caller', 'test-only')),
+            patch('core.canonical_api.cloud._request', return_value=Mock(status_code=404)) as dav,
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json(), {'ok': False, 'error': 'native_folder_unavailable'})
+            dav.assert_called_once()
+            self.assertEqual(dav.call_args.args[0], 'PROPFIND')
+            self.assertEqual(dav.call_args.kwargs['auth'], ('caller', 'test-only'))
+
+    def test_native_upload_can_confirm_without_a_second_dav_operation_to_list_the_folder(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        url = f'/api/platform/projects/{self.project.pk}/structure/?receipt=1'
+        payload = {'action': 'upload', 'path': '02_Working/sample.txt',
+                   'file': SimpleUploadedFile('sample.txt', b'fixture')}
+        with (
+            patch('core.canonical_api.nextcloud_bridge.ensure_user', return_value=Mock(username='caller')),
+            patch('core.canonical_api.cloud._auth', return_value=('caller', 'test-only')),
+            patch('core.canonical_api.cloud.make_folder'),
+            patch('core.canonical_api.cloud._request', return_value=Mock(status_code=201)) as dav,
+            patch('core.canonical_api.listing', side_effect=AssertionError('unexpected folder listing')),
+        ):
+            response = self.client.post(url, payload)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json(), {'ok': True, 'path': payload['path']})
+            dav.assert_called_once()
+            self.assertEqual(dav.call_args.args[0], 'PUT')
+            self.assertEqual(dav.call_args.kwargs['headers']['If-None-Match'], '*')
+
     def test_adopted_project_tool_selection_does_not_sync_nextcloud(self):
         """Only profile metadata changes; adopted native documents are untouched."""
         from .platform_models import ResearchProjectProfile
