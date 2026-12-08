@@ -1497,6 +1497,38 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(meeting['refs'], [f'task:{first.pk}'])
         self.assertEqual(meeting['followups'], [f'task:{second.pk}'])
 
+    def test_meeting_editor_preserves_links_appended_after_opening(self):
+        previous = self.task('Remove from discussion')
+        concurrent = self.task('Added in another session')
+        selected = self.task('Added in this editor')
+        previous_ref = f'task:{previous.pk}'
+        concurrent_ref = f'task:{concurrent.pk}'
+        selected_ref = f'task:{selected.pk}'
+        fields = {
+            'title': 'Planning', 'date': '2026-12-03', 'time': '09:00',
+            'owner_id': self.admin.pk, 'refs': [previous_ref],
+        }
+        created = self.post('meetings/', fields)
+        self.assertEqual(created.status_code, 201, created.content)
+        meeting_id = created.json()['meeting']['id']
+        route = f'meetings/{meeting_id}/'
+        for section in ('refs', 'followups'):
+            linked = self.patch_studio(route, {
+                'append_task_reference': {'section': section, 'task_id': concurrent.pk},
+            })
+            self.assertEqual(linked.status_code, 200, linked.content)
+
+        edited = self.patch_studio(route, {
+            **fields, 'notes': 'Revised report',
+            'refs_original': [previous_ref], 'refs': [selected_ref],
+            'followups_original': [], 'followups': [],
+        })
+        self.assertEqual(edited.status_code, 200, edited.content)
+        meeting = next(row for row in self.state()['meetings'] if row['real_id'] == meeting_id)
+        self.assertEqual(meeting['notes'], 'Revised report')
+        self.assertEqual(meeting['refs'], [concurrent_ref, selected_ref])
+        self.assertEqual(meeting['followups'], [concurrent_ref])
+
     def test_meeting_participants_persist_validate_and_inherit(self):
         payload = {'title':'Participant planning','date':'2026-12-03','time':'09:00',
                    'owner_id':self.admin.pk,'participant_ids':[self.member.pk, self.member.pk, self.admin.pk],
