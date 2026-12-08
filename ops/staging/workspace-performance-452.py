@@ -60,6 +60,7 @@ def print_timings():
             'n': len(durations), 'p50_ms': statistics.median(durations),
             'p95_ms': durations[math.ceil(0.95 * len(durations)) - 1],
             'p99_ms': durations[math.ceil(0.99 * len(durations)) - 1],
+            'max_ms': durations[-1],
             'samples': rows,
         }
         results[name] = summary
@@ -133,6 +134,40 @@ def measure_work_area(run):
         assert restored['name'] == name and restored['owner_id'] is None, 'QA fixture restoration unconfirmed'
 
 
+
+def measure_project_notes(run):
+    initial = call(STATE)
+    project_id, area_id = fixture(initial)
+    fixture_project = next(row for row in initial['projects'] if row['id'] == project_id)
+    prefix = f'QA483-Notes-{run}-'
+    assert fixture_project['process_id'] == area_id
+    assert not any(note['body'].startswith(prefix) for note in fixture_project['notes'])
+    endpoint = f'/api/workspace-v2/projects/{project_id}/notes/'
+    expected_notes = {}
+    parent = None
+    for index in range(20):
+        data = {
+            'body': f'{prefix}{index + 1}',
+            'client_id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{ORIGIN}/qa483/{run}/{index}')),
+            'parent_id': parent if index else None,
+        }
+        result = call(endpoint, method='POST', expected=201, metric='project_note_save', data=data)
+        note = result['note']
+        assert note['id'] == str(result['id']) and note['body'] == data['body']
+        assert note['parentId'] == (str(parent) if parent else None)
+        assert note['id'] not in expected_notes
+        expected_notes[note['id']] = (note['body'], note['parentId'])
+        if index == 0:
+            parent = result['id']
+            assert call(endpoint, method='POST', data=data, metric='project_note_same_key_retry')['note'] == note
+            conflict = call(endpoint, method='POST', expected=409, data={**data, 'body': f'{prefix}conflict'})
+            assert conflict['error'] == 'note_retry_conflict'
+    saved = next(row for row in call(STATE)['projects'] if row['id'] == project_id)['notes']
+    matching = [note for note in saved if note['body'].startswith(prefix)]
+    assert len(matching) == len(expected_notes), 'Project Notes read-back lost or duplicated fixture notes'
+    assert {note['id']: (note['body'], note['parentId']) for note in matching} == expected_notes
+    print(json.dumps({'project_notes_fixture': project_id, 'persisted': len(matching)}), flush=True)
+
 def main():
     prepare = '--prepare-fixture' in sys.argv
     baseline = '--baseline' in sys.argv
@@ -151,8 +186,10 @@ def main():
                 assert call(STATE, metric='workspace_state')['ok']
             print_timings()
             return
-        if os.environ.get('STAGE_BENCHMARK') == 'workspace-area-471':
+        if os.environ.get('STAGE_BENCHMARK') in ('workspace-area-471', 'workspace-saves'):
             measure_work_area(run)
+            if os.environ.get('STAGE_BENCHMARK') == 'workspace-saves':
+                measure_project_notes(run)
             print_timings()
             return
         state = call(STATE, metric=None if prepare else 'workspace_state')
