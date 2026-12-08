@@ -77,7 +77,11 @@ jobs:
           test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
           if git -C "$source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END {exit !invalid}'; then exit 1; fi
           cmp "$live/requirements.txt" "$source/backend/requirements.txt"
+          chmod a+rx "$base/$candidate"
           chmod -R a+rX "$source"
+          runuser -u gq-workspace-stage -- test -x "$live"
+          runuser -u gq-workspace-stage -- test -x "$source/backend"
+          printf '%s\n' 'staging_live_and_candidate_paths_verified'
           python=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1/bin/python|p' "$unit")
           [[ "$python" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv/bin/python$ ]]
           stage_run() {
@@ -90,7 +94,9 @@ jobs:
             curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok"'
           }
           check_health
+          echo checking_live_schema
           stage_run "$expected" -m django migrate --check
+          echo checking_candidate_stage_target
           stage_run "$candidate" /usr/local/lib/gravitas-staging/check_target.py
           stage_run "$candidate" -m django shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; from django.db.migrations.operations.models import CreateModel; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert len(p)==1; m,reverse=p[0]; assert not reverse and m.app_label=="core" and m.name=="0134_canonical_studio_exports" and len(m.operations)==1 and isinstance(m.operations[0],CreateModel) and m.operations[0].name=="CanonicalStudioExport"; print("Only the new canonical Studio export table is pending.")'
           
