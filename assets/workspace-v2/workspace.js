@@ -27,6 +27,7 @@ import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
 import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea } from './studio-data.js';
 import { studioWrites } from './studio-writes.js';
+import { notebookSaves } from './notebook-saves.js';
 import { asDate, dayAt, dayIndex, planLayout, timeZone, timing, today } from './timing.js';
 import {findMeeting, meetingsInWindow, seriesOccurrence, weeklyDay} from './meeting-series.js';
 import { containsFrame, containsPoint, frameBox, frameHierarchy, frameKey, groupKey, resizeBox, shapeArrow, shapeId, shapeKind } from './workflow-frames.js';
@@ -2061,41 +2062,32 @@ function editLog(actor=ui.actor,date=ui.dailyDate) {
 function logBlock(id) {
   return currentLog()?.blocks.find(block=>block.id===id);
 }
-const notebookPending=new Map();
+const notebookKey=(flow,day,actor=ui.actor)=>flow?'project:'+flow.id:actor+'/'+day;
+function notebookSaveStatus(draft,report) {
+  if (draft?.error) return draft.error.code==='notebook_changed_elsewhere'
+    ? 'Unsaved. Another editor changed this notebook. Copy your draft before reloading.'
+    : 'Unsaved. '+draft.error.message;
+  return draft?'Saving…':report?.updatedAt?'Saved':'';
+}
+const notebookWrites=notebookSaves(fields=>workspaceApi.notebook(fields),(key,draft)=>{
+  if (!draft) writes.invalidate();
+  if (notebookWrites.drafts.size) window.addEventListener('beforeunload',warnAboutNotebookDrafts);
+  else window.removeEventListener('beforeunload',warnAboutNotebookDrafts);
+  if (!canEditNotebook()||key!==notebookKey(projectNotebook(),ui.dailyDate)) return;
+  const status=document.getElementById('daily-save-status');
+  const retry=document.getElementById('daily-save-retry');
+  if (status) status.textContent=notebookSaveStatus(draft,currentLog());
+  if (retry) retry.hidden=!draft?.error||draft.error.code==='notebook_changed_elsewhere';
+});
+function warnAboutNotebookDrafts(event) {
+  if (!notebookWrites.drafts.size) return;
+  event.preventDefault();
+  event.returnValue='';
+}
 function saveLog(report=currentLog(),flow=projectNotebook(),day=ui.dailyDate) {
   report.blocks=uniqueDailyBlocks(report.blocks);
   const descriptor=flow?{project_id:Number(flow.id)}:{date:day};
-  const key=flow?'project:'+flow.id:day;
-  const prior=notebookPending.get(key);
-  if (prior?.timer) clearTimeout(prior.timer);
-  const pending=prior||{};
-  pending.report=report;
-  pending.timer=setTimeout(()=>{
-    pending.timer=null;
-    const latest=(pending.inflight||Promise.resolve()).then(async()=>{
-      const blocks=report.blocks.map(({id,type,text,task,items,filename,caption,event})=>({id,type,text,task,items,filename,caption,event}));
-      const result=await workspaceApi.notebook({...descriptor,revision:report.revision||0,blocks});
-      report.revision=result.revision;
-      report.updatedAt=new Date().toISOString();
-      if (!pending.timer&&pending.inflight===latest&&currentLog()===report) {
-        const status=document.querySelector('#daily-save-status');
-        if (status) status.textContent='Saved';
-      }
-    }).catch(error=>{
-      const status=document.querySelector('#daily-save-status');
-      if (currentLog()===report&&status) status.textContent='Unsaved';
-      announce(error.message,'danger');
-    }).finally(()=>{
-      if (pending.inflight===latest) {
-        pending.inflight=null;
-        if (!pending.timer) notebookPending.delete(key);
-      }
-    });
-    pending.inflight=latest;
-  },350);
-  notebookPending.set(key,pending);
-  const status=document.querySelector('#daily-save-status');
-  if (currentLog()===report&&status) status.textContent='Saving…';
+  notebookWrites.queue(notebookKey(flow,day),report,descriptor);
   return true;
 }
 
@@ -2172,6 +2164,7 @@ function notebook(flow=null) {
   const editable=canEditNotebook();
   const source=flow?'project-notebook':'daily';
   const report=currentLog();
+  const draft=notebookWrites.drafts.get(notebookKey(flow,ui.dailyDate));
   const visibleLog=new Set(visibleActivity().map(entry=>entry.id));
   const blocks=(report?.blocks||[]).map((block,index)=>({block,index})).filter(({block})=>
     (!block.task||Boolean(task(block.task)))&&(!block.event||visibleLog.has(block.event)));
@@ -2182,7 +2175,9 @@ function notebook(flow=null) {
       <section class="panel daily-doc" aria-label="${flow?'Project work report':'Daily work document'}">
         <div class="daily-doc-heading"><div class="daily-document-meta">${avatar(author,'large')}
           <div><h2>${esc(flow?'Project report':asDate(ui.dailyDate,true))}</h2><small>${esc(author?.name||'Unassigned')}${flow&&report?.updatedAt?' · '+shortTime(report.updatedAt):''}</small></div></div>
-          <div class="daily-export"><span class="daily-save" id="daily-save-status" role="status">${report?.updatedAt?'Saved':''}</span>${blocks.length?reportControls(source):''}</div>
+          <div class="daily-export"><span class="daily-save" id="daily-save-status" role="status">${esc(notebookSaveStatus(draft,report))}</span>
+            ${editable?`<button type="button" class="btn ghost" id="daily-save-retry" data-action="daily-save-retry" ${!draft?.error||draft.error.code==='notebook_changed_elsewhere'?'hidden':''}>Retry save</button>`:''}
+            ${blocks.length?reportControls(source):''}</div>
         </div>
         ${editable?`<div class="daily-toolbar" aria-label="Add to report">
           ${button('daily-block','Heading','file','ghost','heading')}${button('daily-block','Text','file','ghost','text')}${button('daily-block','Note','message','ghost','note')}
@@ -4434,6 +4429,7 @@ const handlers = {
   'edit-meeting':editMeetingDialog,
   'meeting-series-window':repeatWindowDialog,
   'meeting-to-daily':meetingToDaily,
+  'daily-save-retry':()=>{if (canEditNotebook()) notebookWrites.retry(notebookKey(projectNotebook(),ui.dailyDate));},
   'mobile-nav':()=>{ui.mobileOpen=!ui.mobileOpen;render();},
   theme:()=>{
     const theme=document.documentElement.dataset.theme==='light'?'dark':'light';
@@ -5767,12 +5763,12 @@ function restoreStudioRoute() {
 
 function setStudioState(payload) {
   if (!stateLoaded) Object.assign(ui.showroom,payload.showroomView);
-  for (const [key,pending] of notebookPending) {
+  for (const [key,pending] of notebookWrites.drafts) {
     if (key.startsWith('project:')) {
       const flow=payload.projects.find(project=>project.id===key.slice(8));
       if (flow) flow.workReport=pending.report;
-    } else {
-      (payload.dailyLogs[payload.actor] ||= {})[key]=pending.report;
+    } else if (key.startsWith(payload.actor+'/')) {
+      (payload.dailyLogs[payload.actor] ||= {})[key.split('/')[1]]=pending.report;
     }
   }
   for (const item of payload.tasks) {
