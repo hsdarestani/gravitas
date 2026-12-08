@@ -9,6 +9,7 @@ from functools import wraps
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -25,7 +26,8 @@ from .platform_access import INHERIT_VISIBILITY, access_batch, access_flags, can
 from .platform_models import AccessGrant, ObjectPolicy, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .task_board_api import (
-    _log, _readonly_task_workspace, _task_for, _validated_create_key, task_board, task_board_detail,
+    _board_read_tasks, _log, _readonly_task_workspace, _task_for, _task_json, _validated_create_key, task_board,
+    task_board_detail,
 )
 from .task_consolidation import canonical_id
 from .task_dependencies import validate_dependency_graph
@@ -115,11 +117,10 @@ def _studio_task_summary(user, row, board_task, board_can_edit, members):
 @studio_access
 def studio_state(request, workspace):
     user = request.user
-    # V1's board query supplies its canonical consolidation and task ACL results.
-    board_response = task_board(request)
-    if board_response.status_code != 200:
-        return board_response
-    board = json.loads(board_response.content)
+    # Reuse the board's canonical consolidation and task ACLs. Studio builds
+    # its own navigation and does not need V1's choice lists or JSON response.
+    rows = _board_read_tasks(user, workspace)
+    board_can_edit = operating_api._editable(request, workspace)
     role = core_role(user, workspace)
     members = {
         row.user_id: _person(row.user, row.role)
@@ -144,24 +145,22 @@ def studio_state(request, workspace):
                 projects.append({
                     'id': project.pk, 'title': project.title, 'description': project.description,
                     'owner_id': project.owner_id, 'archived': project.archived,
-                    'can_edit': board['can_edit'] and flags['can_edit'],
+                    'can_edit': board_can_edit and flags['can_edit'],
                     'can_manage_access': flags['can_manage'],
                 })
     project_ids = {project['id'] for project in projects}
-    task_ids = [task['id'] for task in board['tasks']]
-    rows = list(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids).select_related('workspace', 'project__workspace').prefetch_related('studio_contributors'))
     visible_ids = {row.pk for row in rows if row.project_id is None or row.project_id in project_ids}
+    prefetch_related_objects(rows, 'studio_contributors')
     tasks = []
-    by_id = {task['id']: task for task in board['tasks']}
     by_project = defaultdict(set)
     with access_batch(user, rows):
         for row in rows:
             if row.pk not in visible_ids or not can_view(user, row):
                 continue
-            task = _studio_task_summary(user, row, by_id[row.pk], board['can_edit'], members)
+            task = _studio_task_summary(user, row, _task_json(row), board_can_edit, members)
             if row.parent_id in visible_ids:
                 task['parent_id'] = row.parent_id
-            if process_id := by_id[row.pk]['trace']['process']['id']:
+            if row.initiative_id and (process_id := row.initiative.process_id):
                 by_project[row.project_id].add(process_id)
             tasks.append(task)
     tasks.sort(key=lambda task: (task['board_order'], task['id']))
@@ -227,7 +226,9 @@ def studio_state(request, workspace):
     from .layer_models import ActivityEvent
     meetings, series = meeting_records(workspace, project_ids, visible_ids, {idea.pk for idea in ideas_by_project.values()})
     milestones = (OperatingMilestone.objects.filter(workspace=workspace, project_id__in=project_ids)
-                  .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project').prefetch_related('studio_linked_tasks'))
+                  .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project__workspace').prefetch_related('studio_linked_tasks'))
+    with access_batch(user, milestones):
+        visible_milestones = [row for row in milestones if can_view(user, row)]
     milestone_tasks = defaultdict(set)
     for task in tasks:
         milestone_tasks[(task['project_id'], task['milestone_id'])].add(task['id'])
@@ -250,7 +251,7 @@ def studio_state(request, workspace):
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
         'pulsar_control': role in ('owner', 'admin') and pulsar_observations_enabled(),
-        'actor': members[user.pk], 'members': list(members.values()), 'can_create_task': board['can_edit'],
+        'actor': members[user.pk], 'members': list(members.values()), 'can_create_task': board_can_edit,
         'projects': projects, 'tasks': tasks,
         'templates': [{'id':key,'name':entry['label'],'steps':entry['steps']}
                       for key, entry in TEMPLATES.items() if entry['steps']],
@@ -282,7 +283,7 @@ def studio_state(request, workspace):
              'task_ids': sorted(milestone_tasks[(row.project_id, row.pk)] | {
                  task.pk for task in row.studio_linked_tasks.all() if task.pk in visible_ids and task.project_id == row.project_id
              })}
-            for row in milestones if can_view(user, row)
+            for row in visible_milestones
         ],
         'objectives': [
             {'id': obj.pk, 'title': obj.title, 'description': obj.description, 'owner_id': obj.owner_id,
