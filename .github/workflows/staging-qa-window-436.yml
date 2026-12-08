@@ -1,4 +1,4 @@
-name: Grant the named staging Core admin Pulsar inspection permission
+name: Open QA release window for the integrated Pulsar and Workspace candidate
 on:
   push:
     branches: [ops/staging-pulsar-control-operator]
@@ -8,14 +8,14 @@ jobs:
   prepare:
     if: github.repository == 'hsdarestani/gravitas'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 6
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Verify the staging account and grant one inspection permission
+      - name: Inspect staging and restore the approved QA release marker
         shell: bash
         run: |
           set -euo pipefail
@@ -38,24 +38,41 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          candidate=5c4e11590bde247dee34ed45c6aaabec5c5c756e
+          expected=5c4e11590bde247dee34ed45c6aaabec5c5c756e
           service=gravitas-workspace-staging
-          config=/etc/$service
-          backend=/opt/$service/releases/$candidate/source/backend
-          unit=/etc/systemd/system/$service.service
-          test "$(id -u)" = 0
-          test "$(cat "$config/created-by")" = "$service"
-          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$backend"
-          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
-          grep -Fxq 'GQ_PULSAR_CAPTURE_CONTENT=1' "$config/application.env"
-          exec 9>/run/lock/gravitas-workspace-staging.lock
-          flock -n 9
-          python=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1/bin/python|p' "$unit")
-          [[ "$python" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv/bin/python$ ]]
-          run_stage() {
-            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "Environment=PYTHONPATH=$backend" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$backend" "$python" "$@"
-          }
-          run_stage /usr/local/lib/gravitas-staging/check_target.py
-          run_stage -m django shell -c 'from django.contrib.auth import get_user_model; from django.contrib.auth.models import Permission; from core.platform_models import WorkspaceProfile; from core.platform_runtime_v3 import _canonical_workspace, core_role; U=get_user_model(); actor=U.objects.get(pk=6,is_active=True); core=_canonical_workspace(WorkspaceProfile.Purpose.CORE); assert core is not None and core_role(actor,core) in ("admin","owner"); perm=Permission.objects.get(content_type__app_label="core",content_type__model="pulsarobservation",codename="inspect_pulsar_content"); actor.user_permissions.add(perm); assert U.objects.get(pk=actor.pk).has_perm("core.inspect_pulsar_content"); print("staging_core_owner_pulsar_inspection_verified=1")'
+          config="/etc/$service"
+          marker="$config/qa-release"
+          live="/opt/$service/releases/$expected/source/backend"
+          release=/usr/local/lib/gravitas-staging/release.sh
+
+          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
+          test "$(id -u)" -eq 0 || fail operator_not_root
+          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
+          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
+          systemctl is-active --quiet "$service" || fail staging_service_inactive
+          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
+          "$release" inspect "$expected" "$expected" 48040090384 ops/staging-release-control \
+            || fail installed_release_inspect_failed
+
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9 || fail staging_release_lock_busy
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
+            || fail unexpected_staging_working_directory
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
+
+          if [[ -e "$marker" || -L "$marker" ]]; then
+            test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
+            test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
+            test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+            printf 'qa_release_marker_before=present_and_valid\n'
+          else
+            printf 'qa_release_marker_before=missing\n'
+            pending=$(mktemp "$config/.qa-release-workspace.XXXXXX")
+            trap 'rm -f -- "$pending"' EXIT
+            printf '%s\n' "$expected" > "$pending"
+            mv -T -- "$pending" "$marker"
+          fi
+          test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
+          test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+          printf 'qa_release_window=%s\n' "$expected"
           REMOTE
