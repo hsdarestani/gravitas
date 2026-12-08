@@ -50,6 +50,24 @@ class ReleaseCenterTest(TestCase):
             change = self.step(change, self.reviewer, action)
         return change
 
+    def test_core_admin_gets_visual_editor_without_separate_django_permissions(self):
+        from .models import WorkspaceMembership
+        from .platform_runtime_v3 import ensure_platform_workspaces
+        spaces = ensure_platform_workspaces(self.author)
+        user = self.member
+        membership = WorkspaceMembership.objects.create(workspace=spaces['core'],user=user,role='member')
+        self.assertEqual(self.members.get(BASE).status_code,403)
+        membership.role = 'admin'
+        membership.save(update_fields=['role'])
+        result = self.members.get(BASE)
+        self.assertEqual(result.status_code,200,result.content)
+        self.assertEqual(result.json()['capabilities'],{'author':True,'review':True,'rehearse':True})
+        self.assertFalse(result.json()['production_enabled'])
+        self.assertEqual(self.members.get('/api/release-center/visual/home/preview/').status_code,200)
+        membership.role = 'member'
+        membership.save(update_fields=['role'])
+        self.assertEqual(self.members.get(BASE).status_code,403)
+
     def test_every_registry_entry_matches_exactly_one_source_element(self):
         for page in PAGES:
             self.assertEqual(set(values_for(page)), set(fields_for(page)))
