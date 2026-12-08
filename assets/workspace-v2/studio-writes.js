@@ -42,6 +42,7 @@ export function studioWrites(load, apply) {
   return {
     begin,
     busy: () => active.size > 0,
+    invalidate: () => { generation++; },
     refresh: () => (refresh ||= reconcile().finally(() => { refresh = undefined; })),
   };
 }

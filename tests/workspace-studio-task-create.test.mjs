@@ -138,3 +138,67 @@ test('project note retries send the same client ID and require a committed note'
   assert.equal(committed.canonical_sync,'pending');
   assert.deepEqual(writes, Array(2).fill({body:'QA reply',parent_id:4,client_id:'test-retry-id'}));
 });
+
+import { notebookSaves } from '../assets/workspace-v2/notebook-saves.js';
+
+test('notebook drafts survive a failed save and retry with the committed revision', async () => {
+  const calls = [];
+  let failed, saved;
+  const failedOnce = new Promise(resolve=>{failed=resolve;});
+  const savedAfterRetry = new Promise(resolve=>{saved=resolve;});
+  const writes = notebookSaves(async payload=>{
+    calls.push(structuredClone(payload));
+    if (calls.length===1) throw Error('Network failed');
+    return {revision:8};
+  },(_key,draft)=>{
+    if (draft?.error) failed();
+    if (!draft) saved();
+  },0);
+  const draft={revision:7,blocks:[{id:'one',type:'text',text:'Keep my draft'}]};
+  writes.queue('actor/day',draft,{date:'2026-12-08'});
+  await failedOnce;
+  assert.equal(writes.drafts.get('actor/day').report.blocks[0].text,'Keep my draft');
+  assert.equal(draft.revision,7);
+  writes.retry('actor/day');
+  await savedAfterRetry;
+  assert.deepEqual(calls[0],calls[1]);
+  assert.equal(draft.revision,8);
+  assert.equal(writes.drafts.size,0);
+});
+
+test('edits made during a notebook save use the returned revision and latest text', async () => {
+  const calls=[];
+  let started, completeFirst, saved;
+  const firstStarted=new Promise(resolve=>{started=resolve;});
+  const firstReply=new Promise(resolve=>{completeFirst=resolve;});
+  const complete=new Promise(resolve=>{saved=resolve;});
+  const writes=notebookSaves(async payload=>{
+    calls.push(structuredClone(payload));
+    if (calls.length===1) {
+      started();
+      return firstReply;
+    }
+    return {revision:2};
+  },(_key,draft)=>{if (!draft) saved();},0);
+  const report={revision:0,blocks:[{id:'one',type:'note',text:'First'}]};
+  const descriptor={project_id:49};
+  writes.queue('project:49',report,descriptor);
+  await firstStarted;
+  report.blocks[0].text='Second';
+  writes.queue('project:49',report,descriptor);
+  completeFirst({revision:1});
+  await complete;
+  assert.deepEqual(calls.map(call=>[call.revision,call.blocks[0].text]),[[0,'First'],[1,'Second']]);
+});
+
+test('notebook confirmation invalidates an older Workspace read already in flight', async () => {
+  const reads=[], applied=[];
+  const gate=studioWrites(()=>new Promise(resolve=>reads.push(resolve)),value=>applied.push(value));
+  const refresh=gate.refresh();
+  gate.invalidate();
+  reads[0]('notebook before confirmed save');
+  await Promise.resolve();
+  reads[1]('notebook after confirmed save');
+  await refresh;
+  assert.deepEqual(applied,['notebook after confirmed save']);
+});
