@@ -1,4 +1,4 @@
-name: Inspect Workspace staging task export benchmark
+name: Profile Workspace staging startup and task export queue
 on:
   push:
     branches: [ops/staging-workspace-folder-diagnostics]
@@ -77,4 +77,49 @@ jobs:
           FROM core_canonicalstudioexport
           WHERE project_id IN (27,29) GROUP BY project_id, object_type, state, last_error;
           SQL
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% "$runtime/bin/python" - <<'PY'
+          from collections import Counter
+          import os
+          from time import perf_counter
+
+          os.environ['PGOPTIONS'] = '-c default_transaction_read_only=on -c statement_timeout=5000'
+          import django
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.db import connection
+          from django.test import RequestFactory
+          from django.urls import resolve
+          from core.models import ResearchProject
+
+          owner = ResearchProject.objects.get(pk=27).owner
+          assert owner.is_active
+          path = '/api/workspace-v2/state/'
+          target = resolve(path)
+          for _ in range(3):
+              request = RequestFactory().get(path, secure=True, HTTP_HOST='staging.graviquest.com')
+              request.user = owner
+              request.session = {}
+              stats = Counter()
+              calls = Counter()
+              def measure(execute, sql, params, many, context):
+                  import re
+                  start = perf_counter()
+                  try:
+                      return execute(sql, params, many, context)
+                  finally:
+                      table = re.search(r'\bFROM "([a-z0-9_]+)"', sql)
+                      label = table.group(1) if table else 'other'
+                      stats[label] += (perf_counter() - start) * 1000
+                      calls[label] += 1
+              start = perf_counter()
+              with connection.execute_wrapper(measure):
+                  response = target.func(request, *target.args, **target.kwargs)
+              assert response.status_code == 200
+              print('startup_profile', 'ms', round((perf_counter() - start) * 1000, 1),
+                    'sql_ms', round(sum(stats.values()), 1), 'queries', calls.total(),
+                    'largest_sql_groups', [(table, round(ms, 1), calls[table]) for table, ms in stats.most_common(12)],
+                    'largest_query_counts', calls.most_common(10))
+          PY
           REMOTE
