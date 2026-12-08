@@ -145,6 +145,11 @@ def main():
         release = call('/api/staging/release/')
         expected_sha = os.environ.get('STAGE_EXPECTED_REVISION') or os.environ['EXPECTED_SHA']
         assert release['environment'] == 'staging' and release['revision'] == expected_sha
+        run = '-'.join((os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], expected_sha[:7]))
+        if os.environ.get('STAGE_BENCHMARK') == 'workspace-area-471':
+            measure_work_area(run)
+            print_timings()
+            return
         state = call(STATE, metric=None if prepare else 'workspace_state')
         project, area = fixture(state, prepare)
         if prepare:
@@ -153,7 +158,6 @@ def main():
             print(json.dumps({'qa_project': project, 'qa_area': area}), flush=True)
             return
         assert project == int(os.environ['STAGE_QA_PROJECT_ID'])
-        run = '-'.join((os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], expected_sha[:7]))
         marker = f'QA452-API-{run}-'
         assert not any(row['title'].startswith(marker) for row in state['tasks'])
         ids = set()
@@ -192,8 +196,6 @@ def main():
         assert all(row['description'] == 'Persisted synthetic edit' for row in after)
         print(json.dumps({'revision': release['revision'], 'project': project,
                           'persisted_ids': sorted(ids), 'replays': 10, 'duplicates': 0}), flush=True)
-        if os.environ.get('STAGE_EXPECTED_REVISION'):
-            measure_work_area(run)
         results = print_timings()
         if baseline:
             return
