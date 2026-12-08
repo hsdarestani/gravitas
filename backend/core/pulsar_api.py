@@ -16,6 +16,7 @@ from .topic_essay_api import TOPIC_01_PAGE
 from .topic_essay_sources import SLOTS
 from .pulsar import PulsarError, configured, run_text
 from .pulsar_runtime.errors import PulsarProviderError
+from .pulsar_runtime.observation import current, observe_view, safe_code
 from .pulsar_public_guide import PUBLIC_SYSTEM, destinations, present_answer, recent_history, progression_answer, public_thread_context
 from .pulsar_public_knowledge import published_labs, records, retrieve, topic_href, topic_inventory
 from .pulsar_public_pages import public_pages
@@ -44,7 +45,8 @@ def _unavailable(error, started):
         'code': 'pulsar_unavailable', 'provider': 'unavailable',
         'http_status': None, 'provider_codes': [], 'retry_after': None,
     }
-    request_id = uuid4().hex
+    trace = current.get()
+    request_id = trace.row['request_id'] if trace else uuid4().hex
     logger.warning('pulsar_public_failure %s', json.dumps({
         **info, 'request_id': request_id, 'elapsed_ms': int((time.monotonic() - started) * 1000),
     }))
@@ -111,6 +113,7 @@ def _synced_page_context(snapshot, message, anchor):
 
 @csrf_exempt
 @require_POST
+@observe_view('public')
 def public_pulsar_ask(request):
     started = time.monotonic()
     if len(request.body) > 24000:
@@ -125,7 +128,14 @@ def public_pulsar_ask(request):
     if not message:
         return JsonResponse({'ok': False, 'error': 'message_required'}, status=400)
 
+    trace = current.get()
+    if trace:
+        trace.private('question', data.get('message'))
+        trace.step('input', started=started, question_chars=len(message),
+                   section=safe_code(data.get('section'), None), language=safe_code(data.get('locale'), None))
     key = public_page(data.get('page')) if data.get('page') else ''
+    if trace and key in ('/education', '/education-de'):
+        trace.row['surface'] = 'education'
     pages = public_pages()
     topics = topic_inventory()
     labs = published_labs()
@@ -144,6 +154,9 @@ def public_pulsar_ask(request):
                + [row for row in static_catalog if row['status'] == 'planned'])
     history = recent_history(data.get('history'))
     if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
+        if trace:
+            trace.row['error_code'] = 'public_context_missing'
+            trace.step('assembly', status='missing_knowledge', page=key)
         return JsonResponse({'ok': True,
             'reply': 'I do not have verified content for this page, so I cannot summarize it. You can ask about a specific concept or choose a published Topic.',
             'links': [], 'provider': 'public_context_missing', 'version': 'public-guide-v2'})
@@ -154,7 +167,10 @@ def public_pulsar_ask(request):
     if lab_links:
         allowed['/lab'] = 'Browse Labs'
     anchor = clean_text(data.get('section'), 90)
+    intent_started = time.monotonic() if trace else None
     route = public_intent(message, anchor, history)
+    if trace:
+        trace.step('intent', started=intent_started, intent=route, page=key, section=safe_code(anchor, ''))
     q = message.casefold().strip(' .?!')
     lab_availability = re.fullmatch(
         r'(?:where (?:is|are|can i (?:find|open)) (?:the )?labs?|'
@@ -217,8 +233,15 @@ def public_pulsar_ask(request):
     recent = history[-2:] if brief else history[-4:]
     evidence = retrieve(records(pages, topics, labs), question=message, history=recent,
                         page=key, topic=scoped_topic, section=anchor, level=level, language=language,
-                        limit=2 if brief else 5 if route == 'deep' else 4)
+                        limit=2 if brief else 5 if route == 'deep' else 4, with_scores=bool(trace))
     retrieval_ms = round((time.monotonic() - retrieval_started) * 1000, 2)
+    if trace:
+        trace.row['retrieval_ms'] = retrieval_ms
+        trace.step('retrieval', started=retrieval_started, page=key, section=safe_code(anchor, ''),
+                   locale=safe_code(language, None), topic=safe_code(scoped_topic, ''), level=level,
+                   evidence=[{k: row[k] for k in ('source_id', 'revision', 'section', 'score', 'checksum', 'language')}
+                             for row in evidence], status='recorded' if evidence else 'no_matches')
+    assembly_started = time.monotonic() if trace else None
     same_page = any(row['url'].split('#')[0] == key or (
         scoped_topic and row['topic'] == scoped_topic
     ) for row in evidence)
@@ -266,6 +289,17 @@ def public_pulsar_ask(request):
     if offered:
         context['Available destinations'] = offered
     prompt = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
+    if trace:
+        included = {row['source_id'] for row in context.get('Retrieved published evidence', [])}
+        trace.step('selection', included=sorted(included), excluded=[
+            {'source_id': row['source_id'], 'reason': 'duplicate_of_synchronized_page_context'}
+            for row in evidence if row['source_id'] not in included],
+            history_retained=len(recent), history_removed=len(history) - len(recent),
+            synchronized_page_context=bool(synced_context))
+        trace.step('assembly', started=assembly_started, context_chars=len(prompt), fields=list(context),
+                   page=key, section=safe_code(anchor, ''), language=safe_code(language, None))
+        if trace.capture:
+            trace.private('selected_history', json.dumps(recent, ensure_ascii=False))
     if configured(surface='public'):
         try:
             result = run_text(system=PUBLIC_SYSTEM, user=prompt,
@@ -280,7 +314,11 @@ def public_pulsar_ask(request):
                 'run_id': result.run_id, 'route': route, 'retrieval_ms': retrieval_ms,
                 'evidence': [(row['source_id'], row['revision']) for row in evidence],
             }))
+            validation_started = time.monotonic() if trace else None
             reply, links = present_answer(result.text, offered, key)
+            if trace:
+                trace.step('tools', started=validation_started, status='validated' if reply else 'empty_response',
+                           validated_links=len(links), rule='published_link_allowlist')
             if not reply:
                 raise PulsarError('public_answer_empty')
             # The legacy simulator pages have no active Lab session or catalog entry.

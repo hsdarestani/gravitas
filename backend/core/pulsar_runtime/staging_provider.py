@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .errors import PulsarProviderError
+from .observation import dispatch
 from .providers import ManagedGeminiProvider, ModelGateway, _response
 
 
@@ -132,6 +133,7 @@ class StagingCloudflareGateway:
         except (OSError, ValueError, TypeError):
             raise PulsarProviderError('staging_cloudflare_signing_key_unavailable', provider=self.name) from None
         try:
+            dispatch(self.name, model, system, user, min(2400, max(1, int(max_tokens))), temperature=temperature)
             response = requests.post(
                 settings.GQ_STAGING_PULSAR_CF_WORKER_URL,
                 headers={'Content-Type': 'application/json',

@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from django.utils import timezone
 
+from .observation import observe_agent
 from .continuity import get_thread, normalize_thread_key
 from .errors import PulsarApprovalRequired, PulsarError, PulsarPermissionError
 from .harness import PulsarHarness
@@ -534,6 +535,7 @@ class PulsarAgent:
             data=data,
         )
 
+    @observe_agent
     def run(
         self,
         actor,

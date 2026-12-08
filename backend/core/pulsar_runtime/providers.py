@@ -6,6 +6,7 @@ from urllib.parse import quote
 import requests
 from django.conf import settings
 
+from .observation import current, dispatch
 from .errors import PulsarError, PulsarProviderError
 from .types import ProviderResponse
 
@@ -208,6 +209,7 @@ class ManagedCloudflareProvider:
             # returned structure and defaults to human review on any failure.
             request_body['response_format'] = response_format
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 f'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}',
                 headers={
@@ -273,6 +275,7 @@ class ManagedOpenAIProvider:
             raise PulsarError('openai_not_configured')
         started = time.monotonic()
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 base_url + '/chat/completions',
                 headers={
@@ -332,6 +335,7 @@ class ManagedAnthropicProvider:
             raise PulsarError('anthropic_not_configured')
         started = time.monotonic()
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 base_url + '/v1/messages',
                 headers={
@@ -413,6 +417,7 @@ class ManagedGeminiProvider:
         if public_url_context:
             envelope['tools'] = [{'urlContext': {}}]
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 f'{base_url}/v1beta/models/{encoded_model}:generateContent',
                 headers={'Content-Type': 'application/json', 'x-goog-api-key': key},
@@ -522,9 +527,13 @@ class ModelGateway:
         if not providers:
             raise PulsarError('pulsar_no_model_provider_configured')
 
+        trace = current.get()
         errors = []
         last_error = None
         for provider in providers:
+            attempt = time.monotonic() if trace else None
+            if trace and errors:
+                trace.row['fallback'] = True
             provider_kwargs = dict(kwargs)
             if response_format is not None and isinstance(provider, ManagedCloudflareProvider):
                 provider_kwargs['response_format'] = response_format
@@ -534,8 +543,17 @@ class ModelGateway:
                 last_error = exc
                 provider_name = _provider_name(provider)
                 errors.append(f'{provider_name}:{exc}')
+                if trace:
+                    trace.failure(exc)
+                    trace.row.setdefault('provider', provider_name)
+                    trace.step('inference', started=attempt, status='failed', provider=provider_name,
+                               error=trace.row['error_code'], http_status=getattr(exc, 'http_status', None),
+                               provider_codes=getattr(exc, 'provider_codes', ()))
                 fallback = _provider_fallback_model(provider_name)
                 if fallback:
+                    if trace:
+                        trace.row['fallback'] = True
+                    fallback_started = time.monotonic() if trace else None
                     try:
                         retry_kwargs = dict(provider_kwargs)
                         retry_kwargs['model_override'] = fallback
@@ -543,6 +561,11 @@ class ModelGateway:
                     except PulsarError as fallback_exc:
                         last_error = fallback_exc
                         errors.append(f'{provider_name}:fallback:{fallback_exc}')
+                        if trace:
+                            trace.failure(fallback_exc)
+                            trace.step('inference', started=fallback_started, status='fallback_failed',
+                                       provider=provider_name, model=fallback, error=trace.row['error_code'],
+                                       http_status=getattr(fallback_exc, 'http_status', None))
                 if provider_override:
                     break
                 logger.warning(

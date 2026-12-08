@@ -26,6 +26,7 @@ from core.project_cockpit_v2 import project_cockpit
 from core.pulsar_api import public_pulsar_ask
 from core.pulsar_profile_api import pulsar_memory_profile
 from core.pulsar_runtime_api import pulsar_runtime_status
+from core import pulsar_control_api
 from core.pulsar_memory_api import pulsar_memories, pulsar_memory_disable, pulsar_thread_state
 from core.pulsar_agent_api import pulsar_agent_run
 from core.pulsar_schedule_api import pulsar_reminders, pulsar_reminder_detail
@@ -101,6 +102,18 @@ urlpatterns = [
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
+    path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
+    path('api/workspace-v2/pulsar/requests/', pulsar_control_api.requests),
+    path('api/workspace-v2/pulsar/requests/<str:request_id>/', pulsar_control_api.request_detail),
+    path('api/workspace-v2/pulsar/requests/<str:request_id>/content/', pulsar_control_api.request_content),
+    path('api/workspace-v2/pulsar/knowledge/', pulsar_control_api.knowledge),
+    path('api/workspace-v2/pulsar/knowledge/<int:entry_id>/content/', pulsar_control_api.knowledge_content),
+    path('api/workspace-v2/pulsar/providers/', pulsar_control_api.providers),
+    path('api/workspace-v2/pulsar/memory/', pulsar_control_api.memory),
+    path('api/workspace-v2/pulsar/memory/<int:entry_id>/content/', pulsar_control_api.memory_content),
+    path('api/workspace-v2/pulsar/threads/<int:thread_id>/', pulsar_control_api.thread),
+    path('api/workspace-v2/pulsar/evaluation/', pulsar_control_api.evaluation),
+    path('api/workspace-v2/pulsar/evaluation/run/', pulsar_control_api.run_evaluation),
     path('api/workspace-v2/projects/', studio_project),
     path('api/workspace-v2/projects/<int:project_id>/', studio_project),
     path('api/workspace-v2/notebook/', studio_notebook),

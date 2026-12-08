@@ -167,7 +167,7 @@ export function workspaceData(payload) {
     (dailyLogs[actor] ||= {})[entry.date] = entry;
   }
   return {
-    actor:id(payload.actor.id), workspace:payload.workspace, googleCalendar:payload.google_calendar||{},
+    actor:id(payload.actor.id), workspace:payload.workspace, pulsarControl:payload.pulsar_control===true, googleCalendar:payload.google_calendar||{},
     team:payload.members.map((person,index)=>({...person,id:id(person.id),color:person.color||colors[index % colors.length],
       role:['owner', 'admin'].includes(person.role) ? 'Admin' : 'Member'})),
     areas, projects, tasks, meetings, notifications, objectives, okrs:{owners, results},

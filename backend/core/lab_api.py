@@ -21,6 +21,7 @@ from .layer_access import record_activity
 from .layer_models import ActivityEvent
 from .models import ContentItem, InteractiveLab, LabRevision
 from .platform_runtime_v3 import core_role, ensure_platform_workspaces
+from .pulsar_runtime.observation import current, observe_view
 from .pulsar import PulsarError, configured, run_text
 from .lab_language import answer_locale, needs_persian_edit, normalize_persian_prose, protect_evidence, restore_evidence
 
@@ -464,6 +465,7 @@ def admin_lab_revisions(request, lab_id):
 
 @csrf_exempt
 @require_POST
+@observe_view('lab_coach')
 def public_lab_coach(request, slug):
     """Server-grounded, short instructional feedback. Never executes Lab JS or trusts claimed results."""
     from types import SimpleNamespace
@@ -588,6 +590,12 @@ def public_lab_coach(request, slug):
         'The visitor requested more detail. Expand previous_answer_to_expand when present; do not call this a new conversation. Explain the reasoning in up to 200 words, without repetition. '
         if detailed else 'Answer in two short sentences, at most 55 words. Lead with the answer. '
     )
+    trace = current.get()
+    if trace:
+        trace.private('question', question)
+        trace.step('input', lab=slug, locale=reply_locale)
+        trace.step('selection', citation_ids=[row['id'] for row in allowed_citations],
+                   atlas_comparison=bool(focused_atlas))
     try:
         result = run_text(
             system=reply_length + (ATLAS_TUTOR + ('به فارسی روان بنویس و تفاوت تعداد با احتمال و جهت‌های متفاوت بین اجراها را توضیح بده. ' if reply_locale.startswith('fa') else '') if focused_atlas else (
@@ -699,7 +707,10 @@ def public_lab_coach(request, slug):
         return JsonResponse({'ok': True, 'reply': reply, 'citations': cited, 'access': access,
                              'provider': result.provider, 'run_id': result.run_id,
                              'observation': {'world': science_state.get('world'), 'day': science_state.get('day')} if slug == 'science-universe' else None})
-    except PulsarError:
+    except PulsarError as exc:
+        if trace:
+            trace.row['fallback'] = True
+            trace.failure(exc)
         if question: usage_event('pulsar_failed', {'error': 'unavailable'})
         if reservation:
             finish_coaching(reservation, False)

@@ -1,3 +1,5 @@
+from time import monotonic
+
 from .continuity import begin_run, build_continuity_prefix, complete_run, fail_run
 from .decisions import DecisionRouter
 from .profiles import assert_skill_allowed, snapshot
@@ -6,6 +8,7 @@ from .skills import SkillRegistry
 from .staging_provider import models_for_surface
 from .tools import ToolRegistry
 from .trace import emit
+from .observation import current, observe_harness
 from .types import HarnessResult, InvocationContext
 
 
@@ -25,6 +28,7 @@ class PulsarHarness:
     def configured(self, surface=None):
         return models_for_surface(self.models, surface).configured()
 
+    @observe_harness
     def run_text(
         self,
         *,
@@ -50,6 +54,10 @@ class PulsarHarness:
             locale=locale,
             metadata=metadata,
         )
+        trace = current.get()
+        assembly_started = monotonic() if trace else None
+        if trace:
+            trace.row['run_id'] = invocation.run_id
         skill_def = self.skills.resolve(name=skill, surface=invocation.surface)
         if skill_def.requires_auth:
             assert_skill_allowed(actor, skill_def.name)
@@ -84,6 +92,14 @@ class PulsarHarness:
                 metadata=run_metadata,
             )
             continuity_prefix = build_continuity_prefix(history, memories)
+            if trace:
+                trace.private('selected_history', history)
+                trace.private('memory_and_continuity_prefix', continuity_prefix)
+                trace.step('selection', history_included=bool(history), memory_entries=len(memories),
+                           source='authenticated_continuity')
+        if trace:
+            trace.step('assembly', started=assembly_started, operation=operation,
+                       skill=skill_def.name, continuity_included=bool(continuity_prefix))
 
         allowed_tools = self.tools.allowed_names(
             skill_name=skill_def.name,
@@ -98,11 +114,15 @@ class PulsarHarness:
             allowed_tools=list(allowed_tools),
         )
 
+        routing_started = monotonic() if trace else None
         selection = self.decisions.select_model(
             skill=skill_def,
             operation=operation,
             surface=invocation.surface,
         )
+        if trace:
+            trace.step('routing', started=routing_started, tier=selection.tier, decision_source=selection.decision_source,
+                       reason=selection.reason, run_id=invocation.run_id)
         emit(
             'decision.model_tier',
             invocation,
@@ -169,6 +189,17 @@ class PulsarHarness:
             )
             raise
 
+        if trace:
+            trace.row.update(provider=response.provider, model=response.model,
+                             provider_ms=(trace.row.get('provider_ms') or 0) + response.latency_ms)
+            for key, value in (('input_tokens', response.input_tokens), ('output_tokens', response.output_tokens),
+                               ('estimated_cost', response.estimated_cost_usd)):
+                if value is not None and value > 0:
+                    trace.row[key] = (trace.row.get(key) or 0) + value
+            trace.step('inference', status='completed', provider=response.provider, model=response.model,
+                       run_id=invocation.run_id, duration_ms=response.latency_ms,
+                       input_tokens=response.input_tokens or None, output_tokens=response.output_tokens or None)
+            trace.private('provider_response', response.text)
         complete_run(
             run,
             output_text=response.text,

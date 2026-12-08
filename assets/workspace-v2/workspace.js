@@ -2310,10 +2310,10 @@ function admin() {
       ${tab('admin','tasks','Tasks','checklist',view)}${tab('admin','planning','Planning','target',view)}
       ${tab('admin','meetings','Meetings','people',view)}${tab('admin','reports','Reports','journal',view)}
       ${tab('admin','people','People','user',view)}${tab('admin','areas','Work areas','layout',view)}
-      ${tab('admin','activity','Activity log','clock',view)}</div>`+
+      ${tab('admin','activity','Activity log','clock',view)}${data.pulsarControl?tab('admin','pulsar','Pulsar','pulsar',view):''}</div>`+
     (view==='overview'?adminUI.overview():view==='projects'?adminProjects():view==='tasks'?adminTasks():
       view==='planning'?adminUI.planning():view==='meetings'?adminUI.meetingIndex():view==='reports'?adminUI.reportIndex():
-      view==='activity'?adminUI.activityLog():`<section class="panel">
+      view==='activity'?adminUI.activityLog():view==='pulsar'&&data.pulsarControl?'<pulsar-control></pulsar-control>':`<section class="panel">
       ${view==='people'?data.team.map(member=>`<div class="person-line">${avatar(member,'large')}<div><strong>${esc(member.name)}</strong><small>@${esc(member.handle)} · ${esc(roleTitle(member))}${member.roleTitle?' · '+esc(member.role)+' access':''}</small></div>
           ${button('admin-member-tasks',`${activeTasks().filter(item=>item.owners.includes(member.id)&&isOpen(item)).length} open`,'checklist','ghost',member.id)}
           ${iconButton('edit-person',`Edit ${member.name}`,'edit',member.id)}</div>`).join('') :
@@ -2359,6 +2359,10 @@ function render() {
   unmountGravityGrid?.();
   app.innerHTML = sidebar() + header() + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
   app.querySelector('.sidebar nav').scrollTop=navScroll;
+  if (app.querySelector('pulsar-control')) import('./pulsar-control.js').catch(() => {
+    const control = app.querySelector('pulsar-control');
+    if (control) control.textContent = 'Pulsar Control Center could not load. Refresh to try again.';
+  });
   const grids=[...app.querySelectorAll('.project-gravity,.canvas-sky')].map(grid=>mountGravityGrid(grid,{sky:grid.classList.contains('canvas-sky')}));
   unmountGravityGrid=()=>grids.forEach(unmount=>unmount());
   if (ui.page==='daily'||projectNotebook()) {hydrateDailyImages();resizeLogFields();}
@@ -5668,6 +5672,11 @@ function updateStudioRoute() {
   const route = new URLSearchParams();
   if (ui.page !== 'mine') route.set('page',ui.page);
   if (ui.page === 'mine' && ui.myView !== 'focus') route.set('view',ui.myView);
+  if (ui.page === 'admin' && ui.admin === 'pulsar' && data.pulsarControl) {
+    route.set('view','pulsar');
+    const previous = new URLSearchParams(location.hash.slice(1));
+    if (previous.get('view')==='pulsar' && previous.has('section')) route.set('section',previous.get('section'));
+  }
   if (ui.page === 'area') {
     if (ui.area) route.set('area',ui.area);
     if (ui.project) route.set('project',ui.project);
@@ -5686,6 +5695,7 @@ function restoreStudioRoute() {
   const group = area(flow?.area||route.get('area'));
   restoringRoute = true;
   ui.page = page==='area'&&group ? 'area' : page==='admin'&&isAdmin() ? page : Object.hasOwn(pageSymbols,page) ? page : 'mine';
+  ui.admin = page==='admin'&&route.get('view')==='pulsar'&&data.pulsarControl ? 'pulsar' : 'overview';
   ui.myView = ['focus','tasks','calendar','showroom'].includes(route.get('view')) ? route.get('view') : 'focus';
   ui.project = flow?.id || null;
   ui.area = group?.id || null;
