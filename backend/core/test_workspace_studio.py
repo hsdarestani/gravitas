@@ -411,6 +411,26 @@ class WorkspaceStudioTests(TestCase):
             self.assertEqual(len(self.state()['tasks']), 21)
         self.assertLessEqual(len(expanded), len(initial) + 2)
 
+    def test_workspace_state_batches_milestone_visibility(self):
+        from .operating_models import OperatingMilestone
+
+        payload = {'title': 'Initial milestone', 'due_date': '2026-12-11', 'owner_id': self.admin.pk}
+        created = self.post(f'projects/{self.project.pk}/milestones/', payload)
+        self.assertEqual(created.status_code, 201, created.content)
+        milestone = OperatingMilestone.objects.get(pk=created.json()['id'])
+        self.state()
+        with CaptureQueriesContext(connection) as initial:
+            self.assertEqual(len(self.state()['milestones']), 1)
+
+        OperatingMilestone.objects.bulk_create([
+            OperatingMilestone(workspace=self.workspace, project=self.project, initiative=milestone.initiative,
+                               owner=self.admin, title=f'Fixture milestone {index}', due_date=milestone.due_date)
+            for index in range(10)
+        ])
+        with CaptureQueriesContext(connection) as expanded:
+            self.assertEqual(len(self.state()['milestones']), 11)
+        self.assertLessEqual(len(expanded), len(initial) + 2)
+
     def test_shell_gate_and_core_authorization(self):
         self.assertContains(self.client.get('/workspace-v2'), '/assets/workspace-v2/workspace.js')
         with self.settings(WORKSPACE_STUDIO_ENABLED=False):
