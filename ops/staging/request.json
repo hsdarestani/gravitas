@@ -1,7 +1,7 @@
 {
   "operation": "deploy",
-  "revision": "c786a7659f35b014c7cd792b935c3f7d2ba80a79",
-  "expected_current_sha": "6b96776b3098056be4196041a949fc144259f47c",
-  "ci_run": 48123060820,
-  "performance": "workspace-area-471"
+  "revision": "5fde2af52ae887fcda2c0e1cc7d0750aeb7e3e6a",
+  "expected_current_sha": "c786a7659f35b014c7cd792b935c3f7d2ba80a79",
+  "ci_run": 48124599264,
+  "performance": "workspace-startup"
 }
