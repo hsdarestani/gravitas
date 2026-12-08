@@ -1,4 +1,4 @@
-name: Restore synthetic Workspace access and open approved QA window
+name: Inspect Workspace Nextcloud receipts on staging
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Inspect staging and restore the approved QA release marker
+      - name: Inspect native delivery for the synthetic benchmark tasks
         shell: bash
         run: |
           set -euo pipefail
@@ -38,10 +38,9 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=c786a7659f35b014c7cd792b935c3f7d2ba80a79
+          expected=5fde2af52ae887fcda2c0e1cc7d0750aeb7e3e6a
           service=gravitas-workspace-staging
           config="/etc/$service"
-          marker="$config/qa-release"
           live="/opt/$service/releases/$expected/source/backend"
           release=/usr/local/lib/gravitas-staging/release.sh
 
@@ -51,7 +50,7 @@ jobs:
           test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
           systemctl is-active --quiet "$service" || fail staging_service_inactive
           systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 48124520056 ops/staging-release-control \
+          "$release" inspect "$expected" "$expected" 48177180839 ops/staging-release-control \
             || fail installed_release_inspect_failed
 
           exec 9>"/run/lock/$service.lock"
@@ -65,70 +64,89 @@ jobs:
           systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=10min "$runtime/bin/python" - <<'PY'
           import json
           import os
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
           from time import perf_counter
+          from urllib.parse import urlsplit
 
           assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
           import django
+
           django.setup()
           from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from django.test import RequestFactory
-          from django.urls import resolve
-          from core.canonical_middleware import CanonicalProjectMiddleware
-          from core.models import ResearchProject
-          from core.platform_models import ProjectAuditEvent
+          from django.db.models import Count
+          from core import cloud
+          from core.canonical_models import CanonicalFile, CanonicalProject, CanonicalStudioExport, CanonicalTaskSyncOutbox
+          from core.models import NextcloudIdentity, ResearchProject
+          from core.operating_models import OperatingTask
+          from core.platform_access import can_view
+          from core.studio_storage import team_folder_pending
 
           assert settings.DATABASES['default']['NAME'] == 'gravitas_workspace_staging'
-          project = ResearchProject.objects.get(pk=29, title='QA 473 · Synthetic Notes benchmark', owner_id=6, archived=False)
-          assert project.studio_project.process_id == 13
-          assert project.studio_project.process.name == 'QA 471 · Candidate save 20'
-          member = get_user_model().objects.get(username='workspace-staging-qa-member@example.test', is_active=True)
-          path = f'/api/workspace-v2/projects/{project.pk}/'
-          factory = RequestFactory()
-          url = resolve(path)
+          assert urlsplit(settings.NEXTCLOUD_INTERNAL_URL).hostname in {
+              'nextcloud-staging', '127.0.0.1', 'cloud-staging.graviquest.com',
+          }
+          project = ResearchProject.objects.select_related('owner').get(pk=27, archived=False)
+          assert project.title == f'QA #452 · Managed performance ({project.owner_id})'
+          assert project.studio_project.process.name == f'QA #452 · Managed staging ({project.owner_id})'
+          task_ids = range(169, 179)
+          tasks = list(OperatingTask.objects.filter(project=project, pk__in=task_ids).order_by('pk'))
+          assert [t.pk for t in tasks] == list(task_ids)
+          assert all(t.title.startswith('QA452-API-48121788621-') for t in tasks)
+          files = list(CanonicalFile.objects.filter(project=project, object_type='OperatingTask',
+                                                   object_id__in=task_ids, deleted=False).order_by('object_id'))
+          owner_identity = NextcloudIdentity.objects.filter(user=project.owner).first()
+          mount = cloud.project_mountpoint(project)
 
-          def read_access():
-              request = factory.get(path, secure=True, HTTP_HOST='staging.graviquest.com')
-              request.user = project.owner
-              response = url.func(request, **url.kwargs)
-              assert response.status_code == 200
-              return next(row for row in json.loads(response.content)['people'] if row['id'] == member.pk)
 
-          row = read_access()
-          if row['effective_role'] is not None:
-              assert row['editable'] and row['effective_role'] == 'view'
-              assert (row['expected']['membership'], row['expected']['grant']) == ('viewer', 'view')
-              last = ProjectAuditEvent.objects.filter(project=project, actor=project.owner,
-                  action='studio_project_access_changed', detail__user_id=member.pk).order_by('-pk').first()
-              assert last and last.detail['role'] == 'viewer'
-              assert all(value is None for value in last.detail['previous'].values())
-              request = factory.patch(path, {'action':'access', 'user_id':member.pk, 'role':'none',
-                                             'expected':row['expected']}, content_type='application/json',
-                                      secure=True, HTTP_HOST='staging.graviquest.com')
-              request.user = project.owner
+          def propfind(url, credentials):
               start = perf_counter()
-              response = CanonicalProjectMiddleware(None).process_view(request, url.func, (), url.kwargs)
-              observed = read_access()
-              assert observed['effective_role'] is None, (response.status_code, json.loads(response.content).get('error'))
-              print('synthetic_acl_restoration_ms=' + str(round((perf_counter() - start) * 1000)))
-          restored = read_access()
-          assert restored['effective_role'] is None and all(value is None for value in restored['expected'].values())
-          print('synthetic_project_acl=original_no_access_verified')
+              try:
+                  result = cloud._request('PROPFIND', url, auth=credentials, expected={207, 401, 403, 404},
+                                          headers={'Depth': '0'})
+                  return {'status': result.status_code, 'ms': round((perf_counter() - start) * 1000)}
+              except cloud.CloudError as exc:
+                  return {'error': type(exc).__name__, 'ms': round((perf_counter() - start) * 1000)}
+
+
+          def receipt(row):
+              if not row.etag or not row.file_id:
+                  return 'index_receipt_missing'
+              try:
+                  response = cloud._request('GET', cloud._admin_dav_url(f'{mount}/{row.path}'),
+                                            auth=cloud._admin_auth(), expected={200, 403, 404},
+                                            headers={'Accept-Encoding': 'identity'})
+                  if response.status_code != 200:
+                      return f'http_{response.status_code}'
+                  data = response.json()
+                  if data.get('id') != row.object_id or data.get('project_id') != project.pk:
+                      return 'receipt_identity_mismatch'
+                  if data.get('fields', {}).get('description') != 'Persisted synthetic edit':
+                      return 'latest_edit_missing'
+                  if (response.headers.get('ETag') or response.headers.get('OC-ETag')) != row.etag:
+                      return 'etag_mismatch'
+                  return 'matched_latest_edit_and_etag'
+              except (cloud.CloudError, ValueError):
+                  return 'receipt_unavailable'
+
+
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              receipts = Counter(pool.map(receipt, files))
+          print('staging_native_diagnostic=' + json.dumps({
+              'canonical_enabled': CanonicalProject.objects.filter(project=project, enabled=True).exists(),
+              'provision_pending': team_folder_pending(project.pk),
+              'db_tasks': len(tasks), 'canonical_indexed_tasks': len(files), 'receipt_counts': receipts,
+              'task_queue': dict(Counter(CanonicalTaskSyncOutbox.objects.filter(project=project, task_id__in=task_ids)
+                                        .values_list('state', flat=True))),
+              'staging_task_queue': dict(CanonicalTaskSyncOutbox.objects.values_list('state').annotate(total=Count('pk'))),
+              'staging_studio_queue': dict(CanonicalStudioExport.objects.values_list('state').annotate(total=Count('pk'))),
+              'platform_owner_can_view': can_view(project.owner, project),
+              'owner_mount': (propfind(cloud._dav_url(owner_identity, mount), cloud._auth(owner_identity))
+                              if owner_identity else {'status': 'identity_not_provisioned'}),
+              'service_mount': propfind(cloud._admin_dav_url(mount), cloud._admin_auth()),
+          }, sort_keys=True))
           PY
 
-          if [[ -e "$marker" || -L "$marker" ]]; then
-            test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
-            test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-            test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
-            printf 'qa_release_marker_before=present_and_valid\n'
-          else
-            printf 'qa_release_marker_before=missing\n'
-            pending=$(mktemp "$config/.qa-release-workspace.XXXXXX")
-            trap 'rm -f -- "$pending"' EXIT
-            printf '%s\n' "$expected" > "$pending"
-            mv -T -- "$pending" "$marker"
-          fi
-          test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-          test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
-          printf 'qa_release_window=%s\n' "$expected"
+          systemctl show "$service-team-folders.service" -p Result -p ExecMainStatus -p LastTriggerUSec
+
           REMOTE
