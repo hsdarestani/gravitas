@@ -90,6 +90,49 @@ def fixture(state, prepare=False):
     return project['id'], area['id']
 
 
+def measure_work_area(run):
+    area_id = 13
+    name = 'QA 471 · Candidate save 20'
+    prefix = f'QA 471 API {run} '
+    path = f'/api/workspace-v2/areas/{area_id}/'
+
+    def read_area():
+        state = call(STATE)
+        assert any(row['id'] == 29 and row['process_id'] == area_id
+                   and row['title'] == 'QA 473 · Synthetic Notes benchmark'
+                   for row in state['projects']), 'The Work Area QA fixture moved'
+        return next(row for row in state['areas'] if row['id'] == area_id)
+
+    def save(title, expected, metric=None):
+        return call(path, method='PATCH', metric=metric, data={
+            'action': 'area', 'title': title, 'owner_id': None,
+            'expected_updated_at': expected,
+        })['area']
+
+    area = read_area()
+    assert area['name'] == name and area['owner_id'] is None, 'The Work Area QA fixture changed'
+    try:
+        for index in range(20):
+            title = prefix + str(index + 1)
+            latest = save(title, area['updated_at'], 'work_area_save')
+            assert (latest['id'], latest['name'], latest['owner_id']) == (area_id, title, None)
+            if index == 0:
+                assert save(title, area['updated_at'], 'work_area_same_value_retry') == latest
+                stale = call(path, method='PATCH', expected=409, metric='work_area_stale_rejection',
+                             data={'action': 'area', 'title': prefix + 'stale',
+                                   'owner_id': None, 'expected_updated_at': area['updated_at']})
+                assert stale['error'] == 'work_area_changed_elsewhere'
+            area = latest
+        committed = read_area()
+        assert (committed['name'], committed['updated_at']) == (area['name'], area['updated_at'])
+    finally:
+        current = read_area()
+        if current['name'].startswith(prefix) and current['owner_id'] is None:
+            save(name, current['updated_at'])
+        restored = read_area()
+        assert restored['name'] == name and restored['owner_id'] is None, 'QA fixture restoration unconfirmed'
+
+
 def main():
     prepare = '--prepare-fixture' in sys.argv
     baseline = '--baseline' in sys.argv
@@ -149,6 +192,8 @@ def main():
         assert all(row['description'] == 'Persisted synthetic edit' for row in after)
         print(json.dumps({'revision': release['revision'], 'project': project,
                           'persisted_ids': sorted(ids), 'replays': 10, 'duplicates': 0}), flush=True)
+        if os.environ.get('STAGE_EXPECTED_REVISION'):
+            measure_work_area(run)
         results = print_timings()
         if baseline:
             return
