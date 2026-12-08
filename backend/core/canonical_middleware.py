@@ -384,6 +384,15 @@ class CanonicalProjectMiddleware:
                 return self.process_exception(request, exc)
             if response is not None:
                 return response
+        studio_access_write = False
+        if request.method == 'PATCH' and re.fullmatch(r'/api/workspace-v2/projects/\d+/', request.path):
+            try:
+                payload = json.loads(request.body or '{}')
+            except (ValueError, UnicodeDecodeError):
+                payload = None
+            studio_access_write = isinstance(payload, dict) and payload.get('action') in {
+                'access', 'access_bulk', 'access_policy',
+            }
         project_ids = project_scope | project_scope_for(request, view_kwargs)
         if not project_ids and request.method in ('GET', 'HEAD', 'OPTIONS'):
             # A global list is a database snapshot, not an implicit full
@@ -401,7 +410,12 @@ class CanonicalProjectMiddleware:
                 )
                 for state in states:
                     if can_view(request.user, state.project):
-                        if ('/operating/task-board/' in request.path or
+                        if studio_access_write:
+                            # Recover any unfinished journal and refresh the root;
+                            # do not crawl unrelated files for permission changes.
+                            # Full ACL reconciliation still precedes confirmation.
+                            refresh_task_scope(state.project, request.user)
+                        elif ('/operating/task-board/' in request.path or
                                 re.fullmatch(r'/api/platform/projects/\d+/tasks/\d+/', request.path) or
                                 re.fullmatch(
                                     r'/api/operating/tasks/\d+/(?:comments|checklist|attachments|history)/'

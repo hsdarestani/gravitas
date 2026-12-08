@@ -21,7 +21,7 @@ from .models import (
     WorkspaceStudioCanvas, WorkspaceStudioIdea, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
 )
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
-from .platform_access import access_batch, can_edit, can_manage, can_view, content_type_for, effective_role, grant_role, policy_for
+from .platform_access import access_batch, can_edit, can_manage, can_view, content_type_for, effective_role, grant_role, policy_for, studio_core_admin
 from .platform_api import _audit, ensure_project_folder_structure
 from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, ShareLink, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
@@ -97,7 +97,7 @@ def _access_snapshot(membership, grant):
 
 
 def _studio_target_editable(project, actor, target, membership, grant):
-    if target.pk in (project.owner_id, actor.pk):
+    if target.pk in (project.owner_id, actor.pk) or studio_core_admin(target, project):
         return False
     if not module_access(target, ModuleGrant.Module.RESEARCH):
         return False
@@ -330,6 +330,7 @@ def _studio_project_access(request, workspace, project_id):
         enabled = core_role(row.user, workspace) is not None
         with access_batch(row.user, [project]):
             role = effective_role(row.user, project) if enabled else None
+            inherited_admin = enabled and studio_core_admin(row.user, project)
         membership, grant = memberships.get(row.user_id), grants.get(row.user_id)
         people.append({
             'id': row.user_id,
@@ -338,7 +339,8 @@ def _studio_project_access(request, workspace, project_id):
             'project_role': membership.role if membership else None,
             'effective_role': role,
             'is_owner': row.user_id == project.owner_id,
-            'editable': bool(editable and enabled and _studio_target_editable(
+            'inherited_admin': inherited_admin,
+            'editable': bool(editable and enabled and not inherited_admin and _studio_target_editable(
                 project, request.user, row.user, membership, grant,
             )),
             'expected': _access_snapshot(membership, grant),
