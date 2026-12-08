@@ -146,6 +146,11 @@ def main():
         expected_sha = os.environ.get('STAGE_EXPECTED_REVISION') or os.environ['EXPECTED_SHA']
         assert release['environment'] == 'staging' and release['revision'] == expected_sha
         run = '-'.join((os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], expected_sha[:7]))
+        if os.environ.get('STAGE_BENCHMARK') == 'workspace-startup':
+            for _ in range(10):
+                assert call(STATE, metric='workspace_state')['ok']
+            print_timings()
+            return
         if os.environ.get('STAGE_BENCHMARK') == 'workspace-area-471':
             measure_work_area(run)
             print_timings()
