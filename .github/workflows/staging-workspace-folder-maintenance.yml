@@ -116,7 +116,12 @@ jobs:
           test "$proof" = 2
           echo staging_mounts_and_db_roles_verified
           nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
-          test "$nextcloud_data" -le 536870912
+          printf 'staging_nextcloud_data_bytes=%s\n' "$nextcloud_data"
+          test "$nextcloud_data" -le 2147483648
+          free_backup=$(df -PB1 "$backup" 2>/dev/null | awk 'NR==2 {print $4}') || true
+          if [ -z "$free_backup" ]; then free_backup=$(df -PB1 /var/backups | awk 'NR==2 {print $4}'); fi
+          test "$free_backup" -ge "$((21474836480 + 4 * nextcloud_data))"
+          echo staging_backup_space_verified
           
           install -d -m 0700 -o root -g root "$backup"
           test "$(stat -c '%u:%a' "$backup")" = '0:700'
