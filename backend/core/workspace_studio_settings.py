@@ -10,7 +10,7 @@ from .operating_models import KeyResult, OperatingProcess, StrategicObjective
 from .platform_models import WorkspaceProfile
 from .platform_runtime_v3 import core_role
 from .team_api import core_team
-from .workspace_studio_api import _body, error, studio_access
+from .workspace_studio_api import _body, error, studio_access, studio_save_timing
 from .workspace_studio_projects import _text
 
 
@@ -27,10 +27,14 @@ def studio_review_interval(request, workspace):
 
 
 @require_http_methods(['POST', 'PATCH'])
+@studio_save_timing('studio_area')
 @studio_access
 def studio_area(request, workspace, process_id=None):
     user = request.user
-    admin = core_role(user, workspace) in ('owner', 'admin')
+    # Studio access already verified Core enrollment and the module grant.
+    admin = user.is_superuser or WorkspaceMembership.objects.filter(
+        workspace=workspace, user=user, role__in=('owner', 'admin'),
+    ).exists()
     data = _body(request) or {}
     action = data.get('action')
     if action == 'area':

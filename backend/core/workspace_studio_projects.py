@@ -27,7 +27,7 @@ from .platform_api import _audit, ensure_project_folder_structure
 from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, ShareLink, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .studio_storage import queue_team_folder
-from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access
+from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_save_timing
 
 
 @lru_cache(maxsize=1)
@@ -754,22 +754,23 @@ def studio_notebook(request, workspace):
 
 
 @require_http_methods(['POST'])
+@studio_save_timing('studio_note')
 @studio_access
-@transaction.atomic
 def studio_project_note(request, workspace, project_id):
     from uuid import UUID
 
     from .canonical_models import CanonicalStudioExport
     from .models import KnowledgeResource
-    from .platform_access import INHERIT_VISIBILITY, can_comment
+    from .platform_access import INHERIT_VISIBILITY, ROLE_RANK
 
     user = request.user
     project = _projects_for_workspace(workspace).select_for_update(
         of=('self',), no_key=True,
     ).filter(pk=project_id, archived=False).first()
-    if not project or not can_view(user, project):
+    role = effective_role(user, project) if project else None
+    if role is None:
         return error('project_not_found', 404)
-    if not can_comment(user, project):
+    if ROLE_RANK.get(role, 0) < ROLE_RANK['comment']:
         return error('permission_denied', 403)
     data = _body(request) or {}
     body, parent_id, client_id = data.get('body'), data.get('parent_id'), data.get('client_id')

@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from contextlib import nullcontext
 from functools import wraps
+from time import perf_counter
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -61,6 +62,18 @@ def studio_access(view):
         return response
     return wrapped
 
+
+
+def studio_save_timing(metric):
+    def decorate(view):
+        @wraps(view)
+        def timed(request, *args, **kwargs):
+            started = perf_counter()
+            response = view(request, *args, **kwargs)
+            response['Server-Timing'] = f'{metric};dur={(perf_counter() - started) * 1000:.1f}'
+            return response
+        return timed
+    return decorate
 
 @require_GET
 @ensure_csrf_cookie

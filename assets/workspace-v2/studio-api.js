@@ -37,6 +37,7 @@ const messages = {
   workflow_assigned_reviewer_required: 'This action is reserved for the assigned reviewer.',
   workflow_invalid_reviewers: 'Assign only teammates who can edit this task.',
   cloud_unavailable: 'Nextcloud storage is temporarily unavailable.',
+  native_folder_unavailable: 'This folder is unavailable in Nextcloud for your account. Check the folder or ask a project manager to review access.',
   studio_project_storage_pending: 'Nextcloud project files are being prepared. Try again shortly.',
   existing_account_required: 'Enter the email of an active GraviQuest account.',
   account_exists: 'This account already exists. Use Add existing account.',
@@ -136,7 +137,12 @@ export const workspaceApi = {
     body.set('action','upload');
     body.set('path',[path,file.name].filter(Boolean).join('/'));
     body.set('file',file);
-    return request(`/api/platform/projects/${Number(id)}/structure/?path=${encodeURIComponent(path)}`,'POST',body);
+    return request(`/api/platform/projects/${Number(id)}/structure/?receipt=1`,'POST',body).then(result=>{
+      if (result.ok!==true || result.path!==body.get('path')) {
+        throw Object.assign(new Error('The upload could not be confirmed. Check the folder before retrying.'), {code:'request_unconfirmed'});
+      }
+      return result;
+    });
   },
   idea: (id,action,fields={}) => request(studio+'ideas/'+(id?Number(id)+'/':''),id?'PATCH':'POST',{action,...fields}),
   result: (id,action,fields) => request(studio+`results/${Number(id)}/`,'PATCH',{action,...fields}),
