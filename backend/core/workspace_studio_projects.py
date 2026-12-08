@@ -12,15 +12,18 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from .canonical_projects import suppress
+from . import nextcloud_bridge
+from .canonical_projects import active, suppress
+from .layer_access import module_access
+from .layer_models import ModuleGrant
 from .models import (
     ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
-    WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
+    WorkspaceStudioCanvas, WorkspaceStudioIdea, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
 )
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
-from .platform_access import access_batch, can_edit, can_view, policy_for
+from .platform_access import access_batch, can_edit, can_manage, can_view, content_type_for, effective_role, grant_role, policy_for, studio_core_admin
 from .platform_api import _audit, ensure_project_folder_structure
-from .platform_models import ObjectPolicy, ResearchProjectProfile, WorkspaceProfile
+from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, ShareLink, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .studio_storage import queue_team_folder
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access
@@ -61,10 +64,307 @@ def _project_json(project, studio):
     }
 
 
-@require_http_methods(['POST', 'PATCH'])
+_STUDIO_PROJECT_ROLES = {'viewer': 'view', 'editor': 'edit', 'manager': 'manage'}
+_STUDIO_MEMBERSHIP_ROLES = {'viewer': 'viewer', 'editor': 'editor', 'manager': 'owner'}
+
+
+def _studio_access_editable(project, workspace, policy, *, allow_private=False):
+    """Only explicit internal Studio membership edits; never broaden Research."""
+    profile = getattr(project, 'platform_profile', None)
+    studio = getattr(project, 'studio_project', None)
+    return bool(
+        not project.archived and studio is not None and profile is not None
+        and project.workspace.organization_id == workspace.organization_id
+        and (studio.process_id is None or studio.process.workspace_id == workspace.pk)
+        and profile.category == ResearchProjectProfile.Category.INTERNAL
+        and profile.confidentiality == ResearchProjectProfile.Confidentiality.INTERNAL
+        and not profile.secure_data_room
+        and profile.visibility == ResearchProjectProfile.Visibility.PRIVATE
+        and policy is not None and (policy.visibility in {
+            ObjectPolicy.Visibility.WORKSPACE, ObjectPolicy.Visibility.PROJECT,
+            ObjectPolicy.Visibility.SPECIFIC,
+        } or (allow_private and policy.visibility == ObjectPolicy.Visibility.PRIVATE))
+        and not WorkspaceStudioIdea.objects.filter(project=project).exists()
+    )
+
+
+def _access_snapshot(membership, grant):
+    return {
+        'membership': membership.role if membership else None,
+        'grant': grant.role if grant else None,
+        'grant_updated_at': grant.updated_at.isoformat() if grant else None,
+    }
+
+
+def _studio_target_editable(project, actor, target, membership, grant):
+    if target.pk in (project.owner_id, actor.pk) or studio_core_admin(target, project):
+        return False
+    if not module_access(target, ModuleGrant.Module.RESEARCH):
+        return False
+    # Recovery administrators and expiring or unusual grants are not ordinary
+    # per-project memberships. Do not silently downgrade their separate rights.
+    if WorkspaceMembership.objects.filter(
+        workspace_id=project.workspace_id, user=target, role__in=('owner', 'admin'),
+    ).exists():
+        return False
+    if grant and (
+        grant.expires_at is not None or not membership
+        or _STUDIO_PROJECT_ROLES.get(
+            'manager' if membership.role == 'owner' else membership.role
+        ) != grant.role
+    ):
+        return False
+    return True
+
+
+def _studio_change_project_access(request, workspace, project, data):
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    if not _studio_access_editable(project, workspace, policy):
+        return error('studio_project_access_restricted', 409)
+    role = data.get('role')
+    if role not in ('none', *tuple(_STUDIO_PROJECT_ROLES)) or type(data.get('user_id')) is not int:
+        return error('invalid_project_access', 400)
+    team = WorkspaceMembership.objects.select_for_update(of=('self',)).filter(
+        workspace=workspace, user_id=data['user_id'], user__is_active=True,
+    ).select_related('user').first()
+    if not team or core_role(team.user, workspace) is None:
+        return error('invalid_project_access', 400)
+    target = team.user
+    membership = ProjectMembership.objects.select_for_update().filter(
+        project=project, user=target,
+    ).first()
+    grant = AccessGrant.objects.select_for_update().filter(
+        content_type=content_type_for(project), object_id=project.pk, user=target,
+    ).first()
+    if not _studio_target_editable(project, request.user, target, membership, grant):
+        return error('studio_project_access_restricted', 409)
+    previous = _access_snapshot(membership, grant)
+    if data.get('expected') != previous:
+        return error('project_access_changed', 409)
+
+    canonical = active(project)
+    # Native membership mutations require the adopted project's journal and
+    # verified explicit-user root ACL. Never edit a pending or legacy native
+    # folder through this shortcut. Local-only development remains testable.
+    if not canonical and (settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+                          or settings.NEXTCLOUD_ADMIN_USER
+                          or settings.NEXTCLOUD_ADMIN_PASSWORD):
+        return error('studio_project_storage_pending', 409)
+
+    if role == 'none':
+        if grant:
+            grant.delete()
+        if membership:
+            membership.delete()
+        if effective_role(target, project) is not None:
+            return error('studio_project_access_restricted', 409)
+        if canonical and (membership or grant):
+            # Remove the user's native group membership and reconcile under the
+            # existing canonical middleware journal; a failure aborts the write.
+            nextcloud_bridge.remove_project_user(project, target)
+    else:
+        ProjectMembership.objects.update_or_create(
+            project=project, user=target, defaults={'role': _STUDIO_MEMBERSHIP_ROLES[role]},
+        )
+        grant_role(project, target, _STUDIO_PROJECT_ROLES[role], granted_by=request.user)
+        if effective_role(target, project) != _STUDIO_PROJECT_ROLES[role]:
+            return error('studio_project_access_restricted', 409)
+        # Permission signals reconcile root ACL and child canonical ACLs in
+        # flush_pending before the enclosing canonical operation commits.
+    _audit(project, request.user, 'studio_project_access_changed', project,
+           user_id=target.pk, previous=previous, role=role)
+    return JsonResponse({'ok': True, 'id': project.pk, 'user_id': target.pk, 'role': role})
+
+
+def _studio_bulk_project_access(request, workspace, project, data):
+    """Explicit, atomic grants to a reviewed snapshot of current Core users.
+
+    This is deliberately not a permanent entitlement derived from Core roles:
+    new members do not gain access to previously shared native folders. Existing
+    higher roles, private projects and protected grants are never overwritten.
+    """
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    if not _studio_access_editable(project, workspace, policy_for(project)):
+        return error('studio_project_access_restricted', 409)
+    mode, entries = data.get('mode'), data.get('entries')
+    if mode not in ('team', 'admins') or not isinstance(entries, list) or not 1 <= len(entries) <= 100:
+        return error('invalid_project_access', 400)
+    if any(not isinstance(row, dict) or type(row.get('user_id')) is not int
+           or row.get('role') not in ('manager', 'viewer')
+           or not isinstance(row.get('expected'), dict) for row in entries):
+        return error('invalid_project_access', 400)
+    user_ids = [row['user_id'] for row in entries]
+    if len(set(user_ids)) != len(user_ids):
+        return error('invalid_project_access', 400)
+    # Lock in stable order. Do not silently include new teammates who were
+    # not present in the explicit preview or promote an ordinary member as admin.
+    team = {row.user_id: row for row in WorkspaceMembership.objects.select_for_update(
+        of=('self',),
+    ).filter(workspace=workspace, user_id__in=user_ids, user__is_active=True)
+      .select_related('user').order_by('user_id')}
+    if set(team) != set(user_ids):
+        return error('project_access_changed', 409)
+    changed = []
+    for entry in sorted(entries, key=lambda row: row['user_id']):
+        member = team[entry['user_id']]
+        current_core_role = core_role(member.user, workspace)
+        if current_core_role is None:
+            return error('project_access_changed', 409)
+        is_admin = current_core_role in ('owner', 'admin')
+        if mode == 'admins' and not is_admin:
+            return error('project_access_changed', 409)
+        role = 'manager' if is_admin else 'viewer'
+        if entry['role'] != role:
+            return error('project_access_changed', 409)
+        current = effective_role(member.user, project)
+        if current == 'manage' or (role == 'viewer' and current is not None):
+            return error('project_access_changed', 409)
+        response = _studio_change_project_access(request, workspace, project, {
+            'user_id': member.user_id, 'role': role, 'expected': entry['expected'],
+        })
+        if response.status_code != 200:
+            return response
+        changed.append(member.user_id)
+    return JsonResponse({'ok': True, 'id': project.pk, 'changed_user_ids': changed})
+
+
+def _studio_project_visibility(request, workspace, project, data):
+    """Owner-confirmed policy change, never a hidden mass revoke or grant."""
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if project.owner_id != request.user.pk:
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    if not _studio_access_editable(project, workspace, policy, allow_private=True):
+        return error('studio_project_access_restricted', 409)
+    mode = data.get('visibility')
+    if mode not in ('specific', 'private'):
+        return error('invalid_project_access', 400)
+    if data.get('expected_visibility') != policy.visibility:
+        return error('project_access_changed', 409)
+    if mode == policy.visibility:
+        return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+    if not active(project) and (settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+                                or settings.NEXTCLOUD_ADMIN_USER
+                                or settings.NEXTCLOUD_ADMIN_PASSWORD):
+        return error('studio_project_storage_pending', 409)
+    # Root policy changes do not silently revoke old links or unusual grants.
+    # Require explicit cleanup before making a project private, and never
+    # reactivate hidden private memberships by switching back to Specific.
+    ct = content_type_for(project)
+    members = list(ProjectMembership.objects.select_for_update().filter(
+        project=project,
+    ).exclude(user_id=project.owner_id).select_related('user').order_by('user_id'))
+    grants = {row.user_id: row for row in AccessGrant.objects.select_for_update().filter(
+        content_type=ct, object_id=project.pk,
+    ).exclude(user_id=project.owner_id)}
+    if mode == 'private' or policy.visibility == ObjectPolicy.Visibility.PRIVATE:
+        # Legacy share tokens can exist on child content, so also prohibit
+        # privacy changes while the project's public-link feature is enabled.
+        if members or grants or project.platform_profile.allow_public_links:
+            return error('project_access_cleanup_required', 409)
+        # Shared project and child tokens must be cleaned up first. Resolve
+        # their object relationship using the same project mapping as ACLs.
+        from .platform_access import _project
+        for link in ShareLink.objects.filter(active=True).select_related('content_type'):
+            obj = link.content_object
+            target_project = _project(obj) if obj is not None else None
+            if target_project is not None and target_project.pk == project.pk:
+                return error('project_access_cleanup_required', 409)
+    elif mode == 'specific':
+        # Specific uses explicit AccessGrant, unlike legacy membership-only
+        # policies. Preserve the existing role exactly; never promote an
+        # ambiguous, suspended, external or expiring grant.
+        if set(grants) - {member.user_id for member in members}:
+            return error('project_access_cleanup_required', 409)
+        for member in members:
+            if not WorkspaceMembership.objects.filter(
+                workspace=workspace, user=member.user, user__is_active=True,
+            ).exists() or core_role(member.user, workspace) is None:
+                return error('project_access_cleanup_required', 409)
+            grant = grants.get(member.user_id)
+            if not _studio_target_editable(project, request.user, member.user, member, grant):
+                return error('project_access_cleanup_required', 409)
+            if not grant:
+                role = _STUDIO_PROJECT_ROLES['manager' if member.role == 'owner' else member.role]
+                if effective_role(member.user, project) != role:
+                    return error('project_access_cleanup_required', 409)
+                grant_role(project, member.user, role, granted_by=request.user)
+    old = policy.visibility
+    policy.visibility = mode
+    policy.save(update_fields=['visibility', 'updated_at'])
+    _audit(project, request.user, 'studio_project_visibility_changed', project,
+           previous_visibility=old, visibility=mode)
+    return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+
+
+def _studio_project_access(request, workspace, project_id):
+    """Report the actual project ACL, not the user's general Core role.
+
+    This is a read-only projection of committed permissions. An unauthorized
+    caller gets no project existence, member names, or grant information.
+    """
+    project = _projects_for_workspace(workspace).filter(pk=project_id).first()
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    memberships = {row.user_id: row for row in ProjectMembership.objects.filter(project=project)}
+    grants = {row.user_id: row for row in AccessGrant.objects.filter(
+        content_type=content_type_for(project), object_id=project.pk,
+    )}
+    editable = _studio_access_editable(project, workspace, policy)
+    team = WorkspaceMembership.objects.filter(
+        workspace=workspace, user__is_active=True,
+    ).select_related('user').order_by('user__first_name', 'user_id')
+    people = []
+    for row in team:
+        enabled = core_role(row.user, workspace) is not None
+        with access_batch(row.user, [project]):
+            role = effective_role(row.user, project) if enabled else None
+            inherited_admin = enabled and studio_core_admin(row.user, project)
+        membership, grant = memberships.get(row.user_id), grants.get(row.user_id)
+        people.append({
+            'id': row.user_id,
+            'name': row.user.get_full_name() or row.user.get_username(),
+            'core_role': row.role,
+            'project_role': membership.role if membership else None,
+            'effective_role': role,
+            'is_owner': row.user_id == project.owner_id,
+            'inherited_admin': inherited_admin,
+            'editable': bool(editable and enabled and not inherited_admin and _studio_target_editable(
+                project, request.user, row.user, membership, grant,
+            )),
+            'expected': _access_snapshot(membership, grant),
+        })
+    # Never label the historical WORKSPACE policy "Team": the canonical
+    # Research project rule deliberately requires individual membership.
+    visibility = policy.visibility if policy else None
+    return JsonResponse({
+        'ok': True, 'id': project.pk, 'visibility': visibility,
+        'owner_id': project.owner_id, 'people': people,
+        'can_change_visibility': request.user.pk == project.owner_id and _studio_access_editable(
+            project, workspace, policy, allow_private=True,
+        ),
+    })
+
+
+@require_http_methods(['GET', 'POST', 'PATCH'])
 @studio_access
 @transaction.atomic
 def studio_project(request, workspace, project_id=None):
+    if request.method == 'GET':
+        if project_id is None:
+            return error('project_not_found', 404)
+        return _studio_project_access(request, workspace, project_id)
     data = _body(request) or {}
     action = data.get('action')
     user = request.user
@@ -85,6 +385,12 @@ def studio_project(request, workspace, project_id=None):
     project = _projects_for_workspace(workspace).select_for_update(
         of=('self',), no_key=action == 'kpis',
     ).filter(pk=project_id).first()
+    if action == 'access':
+        return _studio_change_project_access(request, workspace, project, data)
+    if action == 'access_bulk':
+        return _studio_bulk_project_access(request, workspace, project, data)
+    if action == 'access_policy':
+        return _studio_project_visibility(request, workspace, project, data)
     own_decision = action == 'resolve_decision' and project and can_view(user, project)
     if not own_decision and not _project_scope(user, workspace, project):
         return error('project_not_found', 404)

@@ -21,7 +21,7 @@ from .operating_models import (
     OperatingMeeting, OperatingMilestone, OperatingProcess, OperatingTask, OperatingTaskPredecessor,
     StrategicObjective, WorkStatus,
 )
-from .platform_access import INHERIT_VISIBILITY, access_batch, can_comment, can_edit, can_manage, can_view, content_type_for, policy_for
+from .platform_access import INHERIT_VISIBILITY, access_batch, access_flags, can_comment, can_edit, can_manage, can_view, content_type_for, policy_for
 from .platform_models import AccessGrant, ObjectPolicy, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .task_board_api import (
@@ -136,12 +136,16 @@ def studio_state(request, workspace):
             member.update({key:value for key,value in preference.profile.items() if key in public_fields})
     project_rows = list(_projects_for_workspace(workspace).order_by('title', 'pk'))
     with access_batch(user, project_rows):
-        projects = [
-            {'id': project.pk, 'title': project.title, 'description': project.description,
-             'owner_id': project.owner_id, 'archived': project.archived,
-             'can_edit': board['can_edit'] and can_edit(user, project)}
-            for project in project_rows if can_view(user, project)
-        ]
+        projects = []
+        for project in project_rows:
+            flags = access_flags(user, project)
+            if flags['role']:
+                projects.append({
+                    'id': project.pk, 'title': project.title, 'description': project.description,
+                    'owner_id': project.owner_id, 'archived': project.archived,
+                    'can_edit': board['can_edit'] and flags['can_edit'],
+                    'can_manage_access': flags['can_manage'],
+                })
     project_ids = {project['id'] for project in projects}
     task_ids = [task['id'] for task in board['tasks']]
     rows = list(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids).select_related('workspace', 'project__workspace').prefetch_related('studio_contributors'))

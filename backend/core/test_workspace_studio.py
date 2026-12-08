@@ -52,6 +52,282 @@ class WorkspaceStudioTests(TestCase):
             **payload, 'expected_updated_at': task.updated_at.isoformat(),
         }, content_type='application/json')
 
+    def test_project_access_inventory_distinguishes_core_admin_and_project_permissions(self):
+        from .models import ProjectMembership
+        from .platform_access import grant_role
+        admin = get_user_model().objects.create_user('studio-other-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='admin')
+        policy_for(self.project, create=True, created_by=self.admin,
+                   default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        result = self.client.get(url)
+        self.assertEqual(result.status_code, 200, result.content)
+        people = {row['id']: row for row in result.json()['people']}
+        self.assertEqual(people[self.admin.pk]['effective_role'], 'manage')
+        self.assertEqual(people[admin.pk]['core_role'], 'admin')
+        self.assertIsNone(people[admin.pk]['effective_role'])
+        self.assertNotIn(self.external.pk, people)
+        self.assertTrue(next(row for row in self.state()['projects'] if row['id'] == self.project.pk)['can_manage_access'])
+        self.client.force_login(admin)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        ProjectMembership.objects.create(project=self.project, user=admin, role='viewer')
+        self.assertEqual(self.client.get(url).status_code, 403)
+        row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+        self.assertFalse(row['can_manage_access'])
+        grant_role(self.project, admin, 'manage', granted_by=self.admin)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.external)
+        self.assertEqual(self.client.get(url).status_code, 403)
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_internal_project_access_grant_edit_revoke_and_protected_boundaries(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import content_type_for
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, created_by=self.admin,
+                            default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def snapshot(user):
+            people = self.client.get(url).json()['people']
+            return next(row['expected'] for row in people if row['id'] == user.pk)
+        def change(user, role, expected):
+            return self.client.patch(url, {
+                'action': 'access', 'user_id': user.pk, 'role': role, 'expected': expected,
+            }, content_type='application/json')
+        initial = snapshot(self.member)
+        self.assertEqual(change(self.admin, 'none', snapshot(self.admin)).status_code, 409)
+        self.assertEqual(change(self.external, 'editor', initial).status_code, 400)
+        policy.visibility = ObjectPolicy.Visibility.PRIVATE
+        policy.save()
+        self.assertEqual(change(self.member, 'viewer', initial).status_code, 409)
+        policy.visibility = ObjectPolicy.Visibility.WORKSPACE
+        policy.save()
+        result = change(self.member, 'viewer', initial)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(change(self.member, 'editor', initial).status_code, 409)
+        self.client.force_login(self.member)
+        row = next(row for row in self.state()['projects'] if row['id'] == self.project.pk)
+        self.assertFalse(row['can_edit'])
+        self.assertEqual(change(self.member, 'manager', initial).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'editor', snapshot(self.member)).status_code, 200)
+        self.client.force_login(self.member)
+        self.assertTrue(next(row for row in self.state()['projects'] if row['id'] == self.project.pk)['can_edit'])
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'manager', snapshot(self.member)).status_code, 200)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.client.force_login(self.admin)
+        self.assertEqual(change(self.member, 'none', snapshot(self.member)).status_code, 200)
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+        self.assertFalse(AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                                    object_id=self.project.pk, user=self.member).exists())
+        self.assertEqual(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').count(), 4)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_project_access_waits_for_native_storage_and_rolls_back_on_acl_failure(self):
+        from .canonical_models import CanonicalProject
+        from .cloud import CloudError
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import content_type_for
+
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy_for(self.project, create=True, created_by=self.admin,
+                   default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def change(role, expected):
+            return self.client.patch(url, {
+                'action': 'access', 'user_id': self.member.pk,
+                'role': role, 'expected': expected,
+            }, content_type='application/json')
+        empty = {'membership': None, 'grant': None, 'grant_updated_at': None}
+        response = change('editor', empty)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['error'], 'studio_project_storage_pending')
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        with patch('core.canonical_middleware.refresh_task_scope'), \
+             patch('core.canonical_signals.flush_pending', side_effect=CloudError('native ACL unavailable')) as flush:
+            response = change('editor', empty)
+            self.assertEqual(response.status_code, 503, response.content)
+            flush.assert_called_once()
+            self.assertIn(('permissions', self.project.pk), flush.call_args.args[0])
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=self.member).exists())
+        self.assertFalse(AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                                    object_id=self.project.pk, user=self.member).exists())
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_share_with_current_team_is_explicit_atomic_and_project_scoped(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import ResearchProjectProfile, ProjectAuditEvent
+        from .platform_access import effective_role
+        admin = get_user_model().objects.create_user('studio-bulk-member@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='member')
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, created_by=self.admin,
+                            default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        unrelated = ResearchProject.objects.create(
+            workspace=self.project.workspace, owner=self.admin, title='Unrelated private Research')
+        policy_for(unrelated, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        url = STUDIO + f'projects/{self.project.pk}/'
+        people = {row['id']: row for row in self.client.get(url).json()['people']}
+        entries = [{'user_id': user.pk, 'expected': people[user.pk]['expected'],
+                    'role': 'viewer'}
+                   for user in (admin, self.member)]
+        def share(mode, selected):
+            return self.client.patch(url, {
+                'action': 'access_bulk', 'mode': mode, 'entries': selected,
+            }, content_type='application/json')
+        # An admin-only request cannot silently elevate a normal Core member.
+        self.assertEqual(share('admins', entries).status_code, 409)
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project, user=admin).exists())
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+        # A stale second recipient rolls back the entire reviewed batch.
+        stale = [dict(row) for row in entries]
+        stale[0]['expected'] = {'membership': 'owner', 'grant': None, 'grant_updated_at': None}
+        self.assertEqual(share('team', stale).status_code, 409)
+        self.assertIsNone(effective_role(admin, self.project))
+        self.assertIsNone(effective_role(self.member, self.project))
+        self.assertFalse(ProjectAuditEvent.objects.filter(project=self.project,
+            action='studio_project_access_changed').exists())
+        # A change in Core role since review must not silently elevate a viewer.
+        WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='admin')
+        self.assertEqual(share('team', entries).status_code, 409)
+        self.assertEqual(effective_role(self.member, self.project), 'manage')
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project,user=self.member).exists())
+        WorkspaceMembership.objects.filter(workspace=self.workspace, user=self.member).update(role='member')
+        policy.visibility = ObjectPolicy.Visibility.PRIVATE
+        policy.save()
+        self.assertEqual(share('team', entries).status_code, 409)
+        policy.visibility = ObjectPolicy.Visibility.WORKSPACE
+        policy.save()
+        response = share('team', entries)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(set(response.json()['changed_user_ids']), {admin.pk, self.member.pk})
+        self.assertEqual(effective_role(admin, self.project), 'view')
+        self.assertEqual(effective_role(self.member, self.project), 'view')
+        self.assertIsNone(effective_role(admin, unrelated))
+        self.assertIsNone(effective_role(self.member, unrelated))
+        self.assertEqual(share('team', entries).status_code, 409)
+        later = get_user_model().objects.create_user('studio-later-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=later, role='admin')
+        self.assertEqual(effective_role(later, self.project), 'manage')
+        self.assertIsNone(effective_role(later, unrelated))
+        self.assertFalse(ProjectMembership.objects.filter(project=self.project,user=later).exists())
+        self.client.force_login(later)
+        self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        self.assertNotIn(unrelated.pk, [row['id'] for row in self.state()['projects']])
+
+    def test_internal_studio_project_role_caps_direct_task_and_note_permissions(self):
+        from .models import KnowledgeResource, ProjectMembership, WorkspaceStudioProject
+        from .platform_models import ResearchProjectProfile
+        from .platform_access import access_batch, can_edit, can_view, grant_role, INHERIT_VISIBILITY
+
+        core_admin = get_user_model().objects.create_user('studio-scope-admin@example.test')
+        WorkspaceMembership.objects.create(workspace=self.workspace, user=core_admin, role='member')
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        task = self.task('Restricted project task', project=self.project)
+        note = KnowledgeResource.objects.create(
+            workspace=self.project.workspace, project=self.project, owner=self.admin,
+            kind='note', title='Restricted project note',
+        )
+        policy_for(task, create=True, default_visibility=INHERIT_VISIBILITY)
+        policy_for(note, create=True, default_visibility=INHERIT_VISIBILITY)
+        grant_role(task, core_admin, 'edit', granted_by=self.admin)
+        self.assertFalse(can_view(core_admin, task))
+        self.assertFalse(can_view(core_admin, note))
+        self.client.force_login(core_admin)
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
+        ProjectMembership.objects.create(project=self.project, user=core_admin, role='viewer')
+        with access_batch(core_admin, [task, note]):
+            self.assertTrue(can_view(core_admin, task))
+            self.assertTrue(can_view(core_admin, note))
+            self.assertFalse(can_edit(core_admin, task))
+            self.assertFalse(can_edit(core_admin, note))
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 200)
+        self.assertEqual(self.client.patch(BOARD + f'{task.pk}/', {'title': 'Forbidden edit'},
+            content_type='application/json').status_code, 403)
+        ProjectMembership.objects.filter(project=self.project, user=core_admin).update(role='editor')
+        self.assertTrue(can_edit(core_admin, task))
+        private_task = self.task('Owner-only task', project=self.project)
+        policy_for(private_task, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        self.assertFalse(can_view(core_admin, private_task))
+        ProjectMembership.objects.filter(project=self.project, user=core_admin).delete()
+        self.assertFalse(can_view(core_admin, task))
+        self.assertEqual(self.client.get(BOARD + f'{task.pk}/').status_code, 404)
+        self.assertNotIn(task.pk, [row['id'] for row in self.state()['tasks']])
+        WorkspaceMembership.objects.filter(workspace=self.workspace,user=core_admin).update(role='admin')
+        self.assertTrue(can_edit(core_admin, task))
+        self.assertTrue(can_edit(core_admin, private_task))
+        self.assertTrue(can_edit(core_admin, note))
+        self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
+        self.assertEqual(self.client.get(STUDIO + f'projects/{self.project.pk}/').status_code, 200)
+        WorkspaceMembership.objects.filter(workspace=self.workspace,user=core_admin).update(role='member')
+        self.assertFalse(can_view(core_admin, task))
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=False,
+                       NEXTCLOUD_ADMIN_USER='', NEXTCLOUD_ADMIN_PASSWORD='')
+    def test_internal_project_visibility_preserves_members_and_requires_private_cleanup(self):
+        from .models import ProjectMembership, WorkspaceStudioProject
+        from .platform_models import AccessGrant, ResearchProjectProfile, ShareLink
+        from .platform_access import can_view, effective_role, content_type_for
+        WorkspaceStudioProject.objects.create(project=self.project)
+        ResearchProjectProfile.objects.create(project=self.project)
+        policy = policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
+        ProjectMembership.objects.create(project=self.project, user=self.member, role='editor')
+        url = STUDIO + f'projects/{self.project.pk}/'
+        def visibility(mode, expected):
+            return self.client.patch(url, {'action':'access_policy', 'visibility':mode,
+                'expected_visibility':expected}, content_type='application/json')
+        self.assertEqual(visibility('private', 'workspace').status_code, 409)
+        self.client.force_login(self.member)
+        self.assertEqual(visibility('specific', 'workspace').status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(visibility('specific', 'private').status_code, 409)
+        response = visibility('specific', 'workspace')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(effective_role(self.member, self.project), 'edit')
+        self.assertEqual(policy_for(self.project).visibility, 'specific')
+        self.assertEqual(visibility('private', 'specific').status_code, 409)
+        ProjectMembership.objects.filter(project=self.project, user=self.member).delete()
+        AccessGrant.objects.filter(content_type=content_type_for(self.project),
+                                   object_id=self.project.pk, user=self.member).delete()
+        link = ShareLink.objects.create(content_type=content_type_for(self.project),
+                                       object_id=self.project.pk, created_by=self.admin)
+        self.assertEqual(visibility('private', 'specific').status_code, 409)
+        link.active = False
+        link.save(update_fields=['active'])
+        response = visibility('private', 'specific')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(policy_for(self.project).visibility, 'private')
+        self.assertFalse(can_view(self.member, self.project))
+        self.assertEqual(visibility('specific', 'private').status_code, 200)
+        self.assertFalse(can_view(self.member, self.project))
+
+    def test_project_access_read_does_not_create_or_change_policy(self):
+        self.assertIsNone(policy_for(self.project))
+        response = self.client.get(STUDIO + f'projects/{self.project.pk}/')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertIsNone(policy_for(self.project))
+
     def test_workspace_state_does_not_fetch_task_workspaces_one_at_a_time(self):
         self.task('Initial task', project=self.project)
         self.state()
