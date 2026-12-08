@@ -1,4 +1,4 @@
-name: Open approved Workspace staging maintenance window
+name: Checkpoint and apply Workspace schema 0134 on staging
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -8,14 +8,14 @@ jobs:
   prepare:
     if: github.repository == 'hsdarestani/gravitas'
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 12
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Inspect staging and restore the approved QA release marker
+      - name: Verify an isolated staging backup before applying the approved migration
         shell: bash
         run: |
           set -euo pipefail
@@ -38,41 +38,178 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=7665744f3bd852af1ff8014cc724a8705f2ad5ee
+          umask 077
+          expected=44046b96201e75c6ae77232b9409fc80e582f43c
+          candidate=d244fbbd91c14e6e72173ba3c26c714335643653
           service=gravitas-workspace-staging
-          config="/etc/$service"
+          config=/etc/$service
+          state=/var/lib/$service
+          base=/opt/$service/releases
+          unit=/etc/systemd/system/$service.service
+          site=/etc/nginx/sites-available/$service
+          db=$service-postgres
+          cloud=$service-nextcloud
+          stage_database=gravitas_workspace_staging
+          nc_database=workspace_staging_nextcloud
+          migration=0134_canonical_studio_exports
+          test "$(id -u)" = 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$base/$expected/source/backend"
+          test "$(readlink "/etc/nginx/sites-enabled/$service")" = "$site"
+          grep -Fq 'server_name staging.graviquest.com;' "$site"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          live="$base/$expected/source/backend"
+          source="$base/$candidate/source"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          systemctl is-active --quiet "$service"
+          systemctl is-active --quiet "$service-team-folders.timer"
+          install -d -m 0755 "$source"
+          test "$(realpath "$source")" = "$source"
+          if [ ! -d "$source/.git" ]; then git init -q "$source"; fi
+          if [ "$(git -C "$source" rev-parse -q --verify HEAD || true)" != "$candidate" ]; then
+            git -C "$source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+            git -C "$source" checkout --detach -q FETCH_HEAD
+          fi
+          test "$(git -C "$source" rev-parse HEAD)" = "$candidate"
+          test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
+          if git -C "$source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END {exit !invalid}'; then exit 1; fi
+          cmp "$live/requirements.txt" "$source/backend/requirements.txt"
+          chmod -R a+rX "$source"
+          python=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1/bin/python|p' "$unit")
+          [[ "$python" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv/bin/python$ ]]
+          stage_run() {
+            local revision=$1
+            shift
+            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "Environment=PYTHONPATH=$base/$revision/source/backend" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$base/$revision/source/backend" -p MemoryMax=512M -p CPUQuota=75% "$python" "$@"
+            curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/nextcloud/status.php | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["installed"] and not r["maintenance"] and not r["needsDbUpgrade"]'
+          }
+          check_health() {
+            curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok"'
+          }
+          check_health
+          stage_run "$expected" -m django migrate --check
+          stage_run "$candidate" /usr/local/lib/gravitas-staging/check_target.py
+          stage_run "$candidate" -m django shell -c 'from django.db import connection; from django.db.migrations.executor import MigrationExecutor; from django.db.migrations.operations.models import CreateModel; e=MigrationExecutor(connection); p=e.migration_plan(e.loader.graph.leaf_nodes()); assert len(p)==1; m,reverse=p[0]; assert not reverse and m.app_label=="core" and m.name=="0134_canonical_studio_exports" and len(m.operations)==1 and isinstance(m.operations[0],CreateModel) and m.operations[0].name=="CanonicalStudioExport"; print("Only the new canonical Studio export table is pending.")'
+          
+          backup=/var/backups/$service
+          revision=$expected
+          awk '$1 == "MemAvailable:" {exit ($2 < 2560000)}' /proc/meminfo
+          awk '{exit ($1 >= 2.5)}' /proc/loadavg
+          test "$(df -Pk "$state" | awk 'NR==2 {print $4}')" -ge 20971520
+          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$db")" = "$state/postgres"
+          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$cloud")" = "$state/nextcloud"
+          test ! -L "$state/nextcloud"
+          test "$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$db")" = '127.0.0.1:15432'
+          proof=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
+            SELECT count(*) FROM pg_database d JOIN pg_roles r ON d.datdba=r.oid
+            WHERE (d.datname,d.datname=r.rolname,r.rolsuper) IN
+                (('gravitas_workspace_staging',true,false),('workspace_staging_nextcloud',true,false));")
+          test "$proof" = 2
+          echo staging_mounts_and_db_roles_verified
+          nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
+          test "$nextcloud_data" -le 536870912
+          
+          install -d -m 0700 -o root -g root "$backup"
+          test "$(stat -c '%u:%a' "$backup")" = '0:700'
+          pending=$(mktemp -d "$backup/.rehearsal-XXXXXX")
+          restore=$service-restore-$(date +%s)
+          started=0
+          cleanup() {
+            local status=$?
+            if [ "$started" = 1 ]; then docker rm -f "$restore" >/dev/null 2>&1 || true; fi
+            if [ -d "$pending" ]; then rm -rf -- "$pending"; fi
+            exit "$status"
+          }
+          trap cleanup EXIT
+          cloud_catalog() {
+            docker exec "$db" psql -XqtA -U postgres -d workspace_staging_nextcloud -v ON_ERROR_STOP=1 -c "
+              SELECT md5(coalesce(string_agg(md5(row::text), '' ORDER BY fileid), '')) FROM oc_filecache row;
+              SELECT md5(coalesce(string_agg(md5(row::text), '' ORDER BY id), '')) FROM oc_share row;"
+          }
+          start_catalog=$(cloud_catalog)
+          for database in gravitas_workspace_staging workspace_staging_nextcloud; do
+            docker exec "$db" nice -n 15 pg_dump --lock-wait-timeout=4000 -U postgres -Fc "$database" > "$pending/$database.dump"
+            docker exec -i "$db" pg_restore --list < "$pending/$database.dump" > "$pending/$database.contents"
+          done
+          ionice -c 3 nice -n 15 tar -czf "$pending/nextcloud-files.tar.gz" --one-file-system   --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*'   -C "$state/nextcloud" ./data ./config
+          test "$start_catalog" = "$(cloud_catalog)" || { echo 'Nextcloud catalog changed during the snapshot. Retry when file QA is idle.' >&2; exit 1; }
+          tar -tzf "$pending/nextcloud-files.tar.gz" > "$pending/nextcloud-files.contents"
+          (
+            cd "$pending"
+            sha256sum -- *.dump nextcloud-files.tar.gz > SHA256SUMS
+            sha256sum --check --quiet SHA256SUMS
+          )
+          test -s "$pending/nextcloud-files.contents"
+          echo stage_snapshot_and_archive_ok
+          install -m 0600 "$config/application.env" "$pending/application.env"
+          install -m 0600 "$unit" "$pending/staging.service"
+          install -m 0600 "$site" "$pending/nginx.conf"
+          for suffix in service timer; do
+            install -m 0600 "/etc/systemd/system/$service-team-folders.$suffix" "$pending/team-folders.$suffix"
+          done
+          printf '%s\n' "$revision" > "$pending/revision"
+          
+          # Same image as live staging. No published ports, network, external credentials,
+          # production mounts or persistent files. Restore solely into this container.
+          image=$(docker inspect --format '{{.Image}}' "$db")
+          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          postgres_uid=$(docker exec "$db" id -u postgres)
+          postgres_gid=$(docker exec "$db" id -g postgres)
+          [[ "$postgres_uid" =~ ^[0-9]+$ && "$postgres_gid" =~ ^[0-9]+$ ]]
+          install -d -m 0700 -o "$postgres_uid" -g "$postgres_gid" "$pending/restore"
+          docker run --detach --name "$restore" --network none --memory 288m --cpus 0.4 --pids-limit 48   --tmpfs /run/postgresql:rw,nosuid,size=16m   --mount "type=bind,source=$pending/restore,target=/scratch"   --env PGDATA=/scratch/pg --env POSTGRES_HOST_AUTH_METHOD=trust "$image"   postgres -c listen_addresses= -c shared_buffers=24MB -c max_connections=8 >/dev/null
+          started=1
+          ready=0
+          for try in {1..40}; do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$restore")" != true ]; then break; fi
+            if [ "$(docker exec "$restore" cat /proc/1/comm 2>/dev/null)" = postgres ] &&
+              docker exec "$restore" psql -XqtA -U postgres -d postgres -c 'SELECT 1' 2>/dev/null | grep -Fxq 1; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" = 0 ]; then
+            docker logs --tail 12 "$restore"
+            exit 1
+          fi
+          echo isolated_restore_container_started
+          for database in gravitas_workspace_staging workspace_staging_nextcloud; do
+            docker exec "$restore" createdb -U postgres "$database"
+            docker exec -i "$restore" pg_restore -U postgres --exit-on-error --no-owner --no-acl -d "$database" < "$pending/$database.dump"
+          done
+          docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c   "SELECT (to_regclass('django_migrations') IS NOT NULL) AND (to_regclass('auth_user') IS NOT NULL)" | grep -Fxq t
+          docker exec "$restore" psql -XqtA -U postgres -d workspace_staging_nextcloud -c   "SELECT (to_regclass('oc_filecache') IS NOT NULL) AND (to_regclass('oc_appconfig') IS NOT NULL)" | grep -Fxq t
+          docker rm -f "$restore" >/dev/null
+          started=0
+          rm -rf -- "$pending/restore"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$base/$expected/source/backend"
+          check_health
+          checkpoint="$backup/$(date -u '+%Y%m%dT%H%M%SZ')-workspace-0134"
+          mv "$pending" "$checkpoint"
+          printf '%s\n' 'staging_postgres_nextcloud_and_configuration_checkpoint_verified=1'
+          stage_run "$candidate" -m django migrate core "$migration" --noinput
+          stage_run "$candidate" -m django migrate --check
+          stage_run "$expected" -m django migrate --check
+          stage_run "$candidate" -m django shell -c 'from core.canonical_models import CanonicalStudioExport; assert not CanonicalStudioExport.objects.exists(); print("Staging export outbox exists and is empty.")'
+          check_health
+          printf '%s\n' 'staging_additive_migration_complete=0134_canonical_studio_exports'
           marker="$config/qa-release"
-          live="/opt/$service/releases/$expected/source/backend"
-          release=/usr/local/lib/gravitas-staging/release.sh
-
-          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
-          test "$(id -u)" -eq 0 || fail operator_not_root
-          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
-          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
-          systemctl is-active --quiet "$service" || fail staging_service_inactive
-          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 48044227757 ops/staging-release-control \
-            || fail installed_release_inspect_failed
-
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9 || fail staging_release_lock_busy
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
-            || fail unexpected_staging_working_directory
-          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
-
           if [[ -e "$marker" || -L "$marker" ]]; then
-            test -f "$marker" && test ! -L "$marker" || fail invalid_qa_marker_type
-            test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-            test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+            test -f "$marker" && test ! -L "$marker" || exit 1 # invalid_qa_marker_type
+            test "$(stat -c '%u:%a' "$marker")" = 0:600 || exit 1 # invalid_qa_marker_mode_or_owner
+            test "$(cat "$marker")" = "$expected" || exit 1 # invalid_qa_marker_revision
             printf 'qa_release_marker_before=present_and_valid\n'
           else
             printf 'qa_release_marker_before=missing\n'
             pending=$(mktemp "$config/.qa-release-workspace.XXXXXX")
-            trap 'rm -f -- "$pending"' EXIT
             printf '%s\n' "$expected" > "$pending"
             mv -T -- "$pending" "$marker"
           fi
-          test "$(stat -c '%u:%a' "$marker")" = 0:600 || fail invalid_qa_marker_mode_or_owner
-          test "$(cat "$marker")" = "$expected" || fail invalid_qa_marker_revision
+          test "$(stat -c '%u:%a' "$marker")" = 0:600 || exit 1 # invalid_qa_marker_mode_or_owner
+          test "$(cat "$marker")" = "$expected" || exit 1 # invalid_qa_marker_revision
           printf 'qa_release_window=%s\n' "$expected"
           REMOTE
