@@ -1,4 +1,4 @@
-name: Profile Workspace staging startup and task export queue
+name: Compare Workspace staging bootstrap query timings
 on:
   push:
     branches: [ops/staging-workspace-folder-diagnostics]
@@ -37,11 +37,23 @@ jobs:
           remote_command='sudo -n bash -s'
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
-          expected=6b96776b3098056be4196041a949fc144259f47c
           service=gravitas-workspace-staging
           config="/etc/$service"
           worker="$service-team-folders"
-          live="/opt/$service/releases/$expected/source/backend"
+          live=$(systemctl show "$service" -p WorkingDirectory --value)
+          [[ "$live" =~ ^/opt/gravitas-workspace-staging/releases/(6b96776b3098056be4196041a949fc144259f47c|c786a7659f35b014c7cd792b935c3f7d2ba80a79)/source/backend$ ]]
+          expected=$(git -C "$live" rev-parse HEAD)
+          [[ "$live" == "/opt/$service/releases/$expected/source/backend" ]]
+          candidate=5fde2af52ae887fcda2c0e1cc7d0750aeb7e3e6a
+          scratch=$(mktemp -d /tmp/gravitas-staging-bootstrap-XXXXXXXX)
+          trap 'rm -rf -- "$scratch"' EXIT
+          git init -q "$scratch/source"
+          git -C "$scratch/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$scratch/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$scratch/source" rev-parse HEAD)" = "$candidate"
+          cmp "$live/requirements.txt" "$scratch/source/backend/requirements.txt"
+          chmod a+rx "$scratch"
+          chmod -R a+rX "$scratch/source"
           test "$(cat "$config/created-by")" = "$service"
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
           test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
@@ -79,7 +91,9 @@ jobs:
           SQL
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
-          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% "$runtime/bin/python" - <<'PY'
+          for profile_backend in "$live" "$scratch/source/backend"; do
+          echo "profile_code_revision=$(git -C "$profile_backend" rev-parse HEAD)"
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "Environment=PYTHONPATH=$profile_backend" -p "WorkingDirectory=$profile_backend" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% "$runtime/bin/python" - <<'PY'
           from collections import Counter
           import os
           from time import perf_counter
@@ -122,4 +136,5 @@ jobs:
                     'largest_sql_groups', [(table, round(ms, 1), calls[table]) for table, ms in stats.most_common(12)],
                     'largest_query_counts', calls.most_common(10))
           PY
+          done
           REMOTE
