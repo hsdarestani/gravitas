@@ -25,8 +25,8 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
-import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea } from './studio-data.js';
-import { studioWrites } from './studio-writes.js';
+import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from './studio-data.js';
+import { clearConfirmedNoteDraft, studioWrites } from './studio-writes.js';
 import { notebookSaves } from './notebook-saves.js';
 import { asDate, dayAt, dayIndex, planLayout, timeZone, timing, today } from './timing.js';
 import {findMeeting, meetingsInWindow, seriesOccurrence, weeklyDay} from './meeting-series.js';
@@ -1855,9 +1855,9 @@ function saveProjectNote(form,fields,flow) {
   }
   return runWrite(()=>workspaceApi.projectNote(flow,body,parentId,submission.id),result=>{
     noteSubmissions.delete(key);
-    if ((noteDrafts.get(key)||'').trim()===body) noteDrafts.delete(key);
+    const cleared=clearConfirmedNoteDraft(noteDrafts,key,body);
     if (ui.project===flow.id) {
-      ui.projectReply=null;
+      if (cleared&&(ui.projectReply||'')===parentId) ui.projectReply=null;
       ui.focusProjectNote=String(result.id);
     }
   },form,{
@@ -5025,7 +5025,10 @@ document.addEventListener('change',event=>{
     const entry=item[field.dataset.check][Number(field.dataset.index)];
     if (!entry) return;
     if (!entry.id) return;
-    return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked),null,null,{scope:'task:'+item.id});
+    return runWrite(()=>workspaceApi.check(item.id,entry.id,field.checked),null,null,{
+      scope:'task:'+item.id,
+      apply:result=>applyConfirmedChecklistItem(task(item.id),entry.id,result),
+    });
   }
   if (field.form?.getAttribute('id')==='meeting-form') {
     if (['date','time','repeat'].includes(field.name)) updateRepeatFields(field.form);
@@ -6279,10 +6282,12 @@ const studioForms = new Map(Object.entries({
   'note-form': (form,fields,item)=>{
     const body=fields.get('body').trim();
     if (!body) return announce('Write a note before posting.','danger');
-    runWrite(()=>workspaceApi.note(item.id,body,mentionIds(body),fields.get('parentId')),()=>{
-      noteDrafts.delete(noteDraftKey('task/'+item.id,fields.get('parentId')));
-      ui.replyNote=null;
-    },form);
+    const parent=fields.get('parentId');
+    const key=noteDraftKey('task/'+item.id,parent);
+    runWrite(()=>workspaceApi.note(item.id,body,mentionIds(body),parent),()=>{
+      const cleared=clearConfirmedNoteDraft(noteDrafts,key,body);
+      if (cleared&&ui.task===item.id&&(ui.replyNote||'')===parent) ui.replyNote=null;
+    },form,{scope:'task:'+item.id});
   },
   'task-block-form': (form,fields,item)=>{
     const reason=fields.get('reason').trim();

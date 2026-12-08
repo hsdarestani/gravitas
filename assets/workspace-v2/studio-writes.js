@@ -46,3 +46,11 @@ export function studioWrites(load, apply) {
     refresh: () => (refresh ||= reconcile().finally(() => { refresh = undefined; })),
   };
 }
+
+// A user can keep typing while the previously submitted text is in flight.
+export function clearConfirmedNoteDraft(drafts, key, submitted) {
+  const current = drafts.get(key);
+  if (current !== undefined && current.trim() !== submitted) return false;
+  drafts.delete(key);
+  return true;
+}

@@ -43,8 +43,8 @@ test('validation and changed retry content give actionable errors without silent
 });
 
 
-import { insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea } from '../assets/workspace-v2/studio-data.js';
-import { studioWrites } from '../assets/workspace-v2/studio-writes.js';
+import { insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from '../assets/workspace-v2/studio-data.js';
+import { clearConfirmedNoteDraft, studioWrites } from '../assets/workspace-v2/studio-writes.js';
 
 test('confirmed task appears locally without waiting for a full state reload', () => {
   const state={actor:'7',tasks:[],projects:[{id:'12',frames:[],groups:[],edges:[],layoutArrows:[]}]};
@@ -221,4 +221,24 @@ test('native upload confirms the exact path and folder 404 explains caller acces
   await assert.rejects(workspaceApi.projectFiles(27,'02_Working'), error => error.status===404 && /for your account/.test(error.message));
   assert.deepEqual(paths,['/api/platform/projects/27/structure/?receipt=1',
     '/api/platform/projects/27/structure/?receipt=1','/api/platform/projects/27/structure/?path=02_Working']);
+});
+
+
+test('checklist confirmation updates only the item acknowledged by the server', () => {
+  const task = {checklist:[{id:'4',label:'Original',done:false},{id:'5',label:'Other item',done:false}]};
+  const receipt = {ok:true,item:{id:4,title:'Checked',is_completed:true}};
+  assert.equal(applyConfirmedChecklistItem(task,'5',receipt),false);
+  assert.equal(applyConfirmedChecklistItem(task,'4',{ok:true,item:{id:4,title:'Checked'}}),false);
+  assert.equal(task.checklist[0].done,false);
+  assert.equal(applyConfirmedChecklistItem(task,'4',receipt),true);
+  assert.deepEqual(task.checklist,[{id:'4',label:'Checked',done:true},{id:'5',label:'Other item',done:false}]);
+});
+
+
+test('note confirmation preserves text typed after the submitted draft', () => {
+  const drafts = new Map([['task', 'New draft'], ['project', ' Submitted reply ']]);
+  assert.equal(clearConfirmedNoteDraft(drafts,'task','Original submission'),false);
+  assert.equal(drafts.get('task'),'New draft');
+  assert.equal(clearConfirmedNoteDraft(drafts,'project','Submitted reply'),true);
+  assert.equal(drafts.has('project'),false);
 });

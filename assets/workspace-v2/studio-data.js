@@ -193,6 +193,16 @@ export function workspaceData(payload) {
   };
 }
 
+export function applyConfirmedChecklistItem(item, expectedId, result) {
+  const row = result?.item;
+  if (result?.ok !== true || !Number.isSafeInteger(row?.id) || id(row.id) !== expectedId
+      || typeof row.title !== 'string' || typeof row.is_completed !== 'boolean') return false;
+  const entry = item?.checklist?.find(candidate => candidate.id === expectedId);
+  if (!entry) return false;
+  Object.assign(entry, {label: row.title, done: row.is_completed});
+  return true;
+}
+
 export function taskDetailsData(payload) {
   return {
     checklist:payload.checklist.map(row=>({id:id(row.id), label:row.title, done:row.is_completed})),
