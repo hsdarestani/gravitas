@@ -22,10 +22,10 @@ import { canReadTask, canReadEvent } from './task-access.js';
 import { weightedMosaic } from './showroom-layout.js';
 
 import { tidyWorkflow } from './workflow-layout.js';
-import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes } from './workflow-markdown.js';
+import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
-import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask } from './studio-data.js';
+import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea } from './studio-data.js';
 import { studioWrites } from './studio-writes.js';
 import { asDate, dayAt, dayIndex, planLayout, timeZone, timing, today } from './timing.js';
 import {findMeeting, meetingsInWindow, seriesOccurrence, weeklyDay} from './meeting-series.js';
@@ -897,11 +897,24 @@ function markdownWorkflowDialog(source='', name='Workflow Markdown') {
     '<div class="form-actions">'+button('workflow-md-download','Export .md','download','ghost')+'</div>',
     'Import as template');
   const form=dialog.querySelector('#workflow-md-form');
+  const download=form.querySelector('[data-action="workflow-md-download"]');
+  const updateExport=()=>{
+    try {
+      parseWorkflowMarkdown(form.elements.source.value);
+      download.disabled=false;
+      download.title='';
+    } catch (error) {
+      download.disabled=true;
+      download.title=error.message;
+    }
+  };
+  form.elements.source.addEventListener('input',updateExport);
+  updateExport();
   form.elements.file.addEventListener('change',async()=>{
     const file=form.elements.file.files[0];
     if (!file) return;
     if (file.size>maxBytes) return formError(form,'Workflow file is too large.');
-    try {const value=await file.text();parseWorkflowMarkdown(value);if(form.isConnected)form.elements.source.value=value;}
+    try {const value=await file.text();parseWorkflowMarkdown(value);if(form.isConnected){form.elements.source.value=value;updateExport();}}
     catch(error){if(form.isConnected)formError(form,error.message);}
     finally{if(form.isConnected)form.elements.file.value='';}
   });
@@ -909,6 +922,7 @@ function markdownWorkflowDialog(source='', name='Workflow Markdown') {
 async function openWorkflowMarkdown(id) {
   const flow=project(id);
   if (!flow || !canEdit(flow.id)) return;
+  if (!projectTasks(id).length) return announce(emptyWorkflowMessage);
   try {
     const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id),
       name:flow.title.slice(0,120),description:(flow.description||'').slice(0,1600)});
@@ -1536,7 +1550,10 @@ function canvas(flow,items) {
         ${hasSchedule&&ui.timeView==='schedule'&&!ui.editor?button('jump-today','Today','','ghost today-button'):''}
         ${graphical||ui.editor?`${iconButton('zoom-out','Zoom out','minus','','toolbar-btn')}<span class="zoom-text mono">100%</span>${iconButton('zoom-in','Zoom in','plus','','toolbar-btn')}${iconButton('fit','Fit workflow to canvas','fit','','toolbar-btn')}`:''}
         ${(edit||ui.editor)&&(graphical||flow.canvasVersions?.length)?iconButton('canvas-versions','Canvas versions','clock','','toolbar-btn'):''}
-        ${canEdit(flow.id)&&flow.id!=='unassigned'?button('workflow-md-text','Workflow text / Export','file','ghost',flow.id):''}
+        ${canEdit(flow.id)&&flow.id!=='unassigned'?(items.length?
+          button('workflow-md-text','Workflow text / Export','file','ghost',flow.id):
+          `<button class="btn ghost" type="button" disabled aria-describedby="empty-workflow-export">${symbol('file')}Workflow text / Export</button>
+           <span id="empty-workflow-export" class="help">${esc(emptyWorkflowMessage)}</span>`):''}
       </div>
     </div>
     ${ui.editor?builderToolbar():live.length?`<div class="mission-strip">
@@ -3159,7 +3176,8 @@ function addExistingAccountDialog() {
 }
 function areaDialog(group) {
   formDialog(group?'Edit work area':'Add work area','area-form',`<input type="hidden" name="id" value="${group?.id || ''}">
-    ${textField('title','Work area name',group?.title,46)}
+    <input type="hidden" name="updatedAt" value="${esc(group?.updatedAt)}">
+    ${textField('title','Work area name',group?.title,180)}
     ${selectField('lead','Work area lead',option('','Unassigned',group?.lead||'')+data.team.map(member=>option(member.id,member.name,group?.lead)).join(''))}`,'Save work area');
 }
 function identityDialog() {
@@ -3911,13 +3929,20 @@ function savePerson(form,fields) {
   return runWrite(()=>workspaceApi.profile(member.id,{name,handle,roleTitle,color,role:role.toLowerCase()}),()=>dialog.close(),form);
 }
 function saveArea(form,fields) {
-  if (!isAdmin()) return;
-  const group=area(fields.get('id'));
+  if (!isAdmin()) return formError(form,'Only Core administrators can save work areas.');
+  const id=fields.get('id');
   const title=fields.get('title').trim(), lead=fields.get('lead');
   if (!title) return formError(form,'Enter a work area name.');
-  if (data.areas.some(item=>item!==group&&item.title.toLowerCase()===title.toLowerCase())) return formError(form,'That work area already exists.');
-  if (group&&!group.id.startsWith('area-')) return formError(form,'Choose a work area to edit.');
-  return runWrite(()=>workspaceApi.area(group?.id,{action:'area',title,owner_id:lead?Number(lead):null}),()=>dialog.close(),form);
+  if (id && (!id.startsWith('area-') || !area(id))) return formError(form,'This work area is no longer available.');
+  return runWrite(()=>workspaceApi.area(id,{
+    action:'area', title, owner_id:lead?Number(lead):null, expected_updated_at:fields.get('updatedAt')||undefined,
+  }),()=>{if (dialog.contains(form)) dialog.close();},form,{
+    apply:({area:row})=>{
+      applyConfirmedWorkArea(data.areas,row);
+      return true;
+    },
+    reconcile:false,
+  });
 }
 function periodFilter(scope) {
   return `<label class="period-control"><span class="sr-only">Filter by period</span><select data-period-filter="${scope}">${periodChoices.map(([id,label])=>option(id,label,ui.periods[scope]||'')).join('')}</select></label>`;
@@ -5748,7 +5773,7 @@ async function loadTaskDetails(item) {
   return promise;
 }
 
-async function runWrite(request, complete, form, {scope=null, apply}={}) {
+async function runWrite(request, complete, form, {scope=null, apply, reconcile=true}={}) {
   const formAlert=form?.querySelector('.form-error');
   if (form?.hasAttribute('aria-busy')) return;
   const finish=writes.begin(scope);
@@ -5760,7 +5785,7 @@ async function runWrite(request, complete, form, {scope=null, apply}={}) {
   }
   const kpiForm=form?.getAttribute('id')==='kpi-form';
   const taskForm=['task-form','canvas-task-form'].includes(form?.getAttribute('id'));
-  const submit=kpiForm || taskForm ? form.querySelector('button[type="submit"]') : null;
+  const submit=form?.querySelector('button[type="submit"]');
   const remove=kpiForm ? form.querySelector('[data-action="remove-kpi"]') : null;
   const submitLabel=submit?.textContent;
   if (submit) {
@@ -5773,6 +5798,9 @@ async function runWrite(request, complete, form, {scope=null, apply}={}) {
   if (!form && scope!==null) announce('Saving…');
   let committed = false;
   let shown = false;
+  const success = result => result?.canonical_sync === 'pending'
+    ? 'Saved. Nextcloud synchronization is pending.'
+    : 'Saved.';
   try {
     const result=await request();
     committed = true;
@@ -5781,17 +5809,17 @@ async function runWrite(request, complete, form, {scope=null, apply}={}) {
       shown = true;
       complete?.(result);
       render();
-      announce('Task saved. Refreshing workspace…','success');
+      announce(success(result),'success');
     }
+    if (!reconcile) return;
     await writes.refresh();
     if (!shown) complete?.(result);
     render();
-    announce('Saved.','success');
+    announce(success(result),'success');
   } catch (error) {
     const message = committed ? 'Saved. Reload the workspace to see the updated records.' : error.message;
-    // The POST returned a confirmed task ID. A failed board refresh is not
-    // a failed creation; do not leave a submit button inviting a duplicate.
-    if ((kpiForm || taskForm) && committed && dialog.contains(form)) dialog.close();
+    // A confirmed write is complete even if the follow-up read fails.
+    if (committed && complete && form && dialog.contains(form)) dialog.close();
     if (formAlert && !committed) formError(form,message || 'The change could not be saved. Try again.');
     else announce(message,'danger');
     if (!form && !committed) render();

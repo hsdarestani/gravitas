@@ -148,9 +148,8 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
     project still require the strict move/archive boundary.
     """
     from .operating_models import OperatingTask
-    from .canonical_models import CanonicalTaskSyncOutbox, CanonicalFile
-    from django.db.models import F
-    from django.utils import timezone
+    from .canonical_models import CanonicalFile
+    from .canonical_task_outbox import queue_task_sync
     import json
     import time
 
@@ -238,19 +237,8 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
                 if unexpected:
                     transaction.set_rollback(True)
                     return JsonResponse({'ok': False, 'error': 'unsupported_canonical_task_edit'}, status=409)
-                CanonicalTaskSyncOutbox.objects.get_or_create(
-                    project_id=sync_project_id, task_id=task_id,
-                    defaults={'next_attempt_at': timezone.now()},
-                )
-                CanonicalTaskSyncOutbox.objects.filter(
-                    project_id=sync_project_id, task_id=task_id,
-                ).update(
-                    generation=F('generation') + 1,
-                    next_attempt_at=timezone.now(),
-                    state='pending',
-                    last_error='',
-                    attempts=0,
-                )
+                task.project_id = sync_project_id
+                queue_task_sync(task)
                 response['X-Canonical-Sync'] = 'pending'
                 # Distinguish confirmed database persistence from
                 # an asynchronously pending native file revision.
@@ -306,9 +294,13 @@ class CanonicalProjectMiddleware:
         # every existing file's ACL before acknowledging a create.
         if request.method == 'POST' and request.path == '/api/workspace-v2/tasks/':
             return None
+        # Studio canvas is a DB-only projection. Review passes queue changes
+        # to task projections and never write native files in the request.
+        if re.fullmatch(r'/api/workspace-v2/projects/\d+/(?:canvas|review)/', request.path):
+            return None
         # Workflow history lives in Django. The workflow transactions queue
         # canonical task snapshots for each created or completed subtask.
-        if re.fullmatch(r'/api/(?:operating/tasks|platform/projects/\d+/tasks)/\d+/workflow/', request.path):
+        if re.fullmatch(r'/api/(?:workspace-v2/tasks|operating/tasks|platform/projects/\d+/tasks)/\d+/workflow/', request.path):
             return None
         if request.method == 'POST' and re.fullmatch(
             r'/api/(?:operating/(?:tasks|task-board)|platform/projects/\d+/tasks)/', request.path,

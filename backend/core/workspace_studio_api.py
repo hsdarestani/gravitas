@@ -242,6 +242,10 @@ def studio_state(request, workspace):
     ]
     from .workspace_studio_google_calendar import calendar_status
 
+    areas = list(OperatingProcess.objects.filter(workspace=workspace, active=True)
+                 .values('id', 'key', 'name', 'owner_id', 'updated_at', 'studio_task_presets'))
+    for area in areas:
+        area['updated_at'] = area['updated_at'].isoformat()
     return JsonResponse({
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
@@ -263,8 +267,7 @@ def studio_state(request, workspace):
         'admin_review_days': workspace.platform_profile.studio_review_days,
         'daily_reports': [{'id':r.pk, 'date':r.report_date, 'text':r.original_text,
                            'at':r.confirmed_at or r.updated_at} for r in reports],
-        'areas': list(OperatingProcess.objects.filter(workspace=workspace, active=True)
-                      .values('id', 'key', 'name', 'owner_id', 'studio_task_presets')),
+        'areas': areas,
         'meetings': meetings, 'meeting_series': series,
         'google_calendar': calendar_status(request, workspace),
         'calendar_notes': calendar_notes(workspace, user),
@@ -639,7 +642,9 @@ def _change_dependency(request, workspace, payload):
             with suppress():
                 target.save(update_fields=['dependency', 'updated_at'])
             from .canonical_models import CanonicalProject
-            if CanonicalProject.objects.filter(project_id=target.project_id, enabled=True).exists():
+            from .studio_storage import team_folder_pending
+            if (team_folder_pending(target.project_id)
+                    or CanonicalProject.objects.filter(project_id=target.project_id, enabled=True).exists()):
                 queue_task_sync(target)
         OperatingTaskPredecessor.objects.filter(task=target, predecessor=previous).delete()
     else:

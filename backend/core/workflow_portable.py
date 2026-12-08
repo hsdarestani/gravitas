@@ -1,10 +1,18 @@
 """Validation for portable Workflow Studio definitions (not live execution state)."""
+import json
 import re
 from django.core.exceptions import ValidationError
 from .studio_canvas import validate_canvas
 
 SCHEMA = 'graviquest.workflow/v1'
 MAX_BYTES = 512_000
+
+
+def document_fits(document):
+    try:
+        return len(json.dumps(document, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) <= MAX_BYTES
+    except (UnicodeError, RecursionError):
+        return False
 
 
 def validate_portable_workflow(snapshot):
