@@ -1,4 +1,4 @@
-name: Inspect Workspace staging Team Folder queue
+name: Inspect Workspace staging task export benchmark
 on:
   push:
     branches: [ops/staging-workspace-folder-diagnostics]
@@ -37,7 +37,7 @@ jobs:
           remote_command='sudo -n bash -s'
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
-          expected=12f89a0b3c2a74bfa628edb4ad83650f20d6799f
+          expected=6b96776b3098056be4196041a949fc144259f47c
           service=gravitas-workspace-staging
           config="/etc/$service"
           worker="$service-team-folders"
@@ -47,79 +47,34 @@ jobs:
           test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
           test "$(git -C "$live" rev-parse HEAD)" = "$expected"
           test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$service-nextcloud")" = "/var/lib/$service/nextcloud"
-          systemctl show "$worker.timer" -p LoadState -p ActiveState -p SubState -p LastTriggerUSec -p NextElapseUSecMonotonic
-          systemctl show "$worker.service" -p WorkingDirectory -p User -p EnvironmentFiles -p ExecStart -p ActiveState -p Result -p TimeoutStartUSec
-          journalctl -u "$worker.service" --since "7 days ago" --no-pager -o short-iso -g 'start operation timed out|Failed with result .timeout' | awk '{print $1, "worker_timeout"}' || true
-          journalctl -u "$worker.service" --since "2 days ago" --no-pager -o short-iso -n 900 | python3 -c '
-          import collections, re, sys
-          patterns = r"Studio Team Folder setup deferred: studio_project=[0-9]+ reason=[A-Za-z_][A-Za-z_0-9]*|studio_team_folder=(?:ready|idle|deferred|disabled)|start operation timed out|Failed with result [^ .]+|status=[0-9]+/[A-Z]+|canonical_[a-z_]*(?:required|changed|failed|missing)|(?:OperationalError|ProgrammingError|IntegrityError|CloudError):"
-          rows = [(line.split()[0], match.group(0)) for line in sys.stdin if (match := re.search(patterns, line))]
-          print("worker_event_counts", dict(collections.Counter(event for _, event in rows)))
-          for row in rows[-55:]: print(*row)
+
+          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$service-postgres")" = "/var/lib/$service/postgres"
+          systemctl show "$worker.timer" -p ActiveState -p SubState -p LastTriggerUSec
+          systemctl show "$worker.service" -p WorkingDirectory -p ActiveState -p SubState -p Result -p TimeoutStartUSec -p ExecMainStartTimestamp
+          journalctl -u "$worker.service" --since "90 minutes ago" --no-pager -o short-iso -n 900 | python3 -c '
+          import re, sys
+          pattern = r"canonical_(?:task|studio)_synced=[0-9]+ deferred=[0-9]+ conflicts=[0-9]+ skipped=[0-9]+|studio_team_folder=(?:ready|idle|deferred|disabled)|Studio Team Folder setup deferred: (?:project|studio_project)=[0-9]+ reason=[A-Za-z_0-9]+|Task canonical sync deferred: job=[0-9]+ reason=[A-Za-z_0-9]+|start operation timed out|Failed with result [^ .]+|status=[0-9]+/[A-Z]+"
+          rows = [(line.split()[0], match.group(0)) for line in sys.stdin if (match := re.search(pattern, line))]
+          for row in rows[-65:]: print(*row)
           '
           docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'SQL'
           SELECT current_database();
-          SELECT p.id AS project_id, s.id AS studio_id, p.archived, COALESCE(c.enabled,false) AS canonical, c.activated_at, s.nextcloud_provision_at AS queued_for,
-           (SELECT count(*) FROM core_operatingtask t WHERE t.project_id=p.id) AS tasks
+          SELECT p.id AS project_id, COALESCE(c.enabled,false) AS canonical, c.activated_at,
+                 s.nextcloud_provision_at AS queued_for
           FROM core_researchproject p LEFT JOIN core_workspacestudioproject s ON s.project_id=p.id
-          LEFT JOIN core_canonicalproject c ON c.project_id=p.id ORDER BY p.id;
-          SELECT state, count(*) FROM core_canonicaltasksyncoutbox GROUP BY state;
+          LEFT JOIN core_canonicalproject c ON c.project_id=p.id WHERE p.id IN (27,29);
+          SELECT project_id, state, last_error, attempts, count(*),
+                 min(next_attempt_at) AS oldest, max(next_attempt_at) AS newest
+          FROM core_canonicaltasksyncoutbox
+          GROUP BY project_id, state, last_error, attempts ORDER BY project_id, state, attempts;
+          SELECT task.id, queue.state, queue.attempts, queue.last_error, queue.next_attempt_at,
+                 EXISTS (SELECT 1 FROM core_canonicalfile f WHERE f.project_id=27 AND
+                         f.object_type='OperatingTask' AND f.object_id=task.id AND NOT f.deleted) AS export_receipt
+          FROM core_operatingtask task LEFT JOIN core_canonicaltasksyncoutbox queue
+          ON queue.task_id=task.id AND queue.project_id=27 WHERE task.project_id=27
+          AND task.id BETWEEN 169 AND 178 ORDER BY task.id;
+          SELECT project_id, object_type, state, last_error, count(*)
+          FROM core_canonicalstudioexport
+          WHERE project_id IN (27,29) GROUP BY project_id, object_type, state, last_error;
           SQL
-          docker exec -i -e 'PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000' "$service-postgres" psql -X -v ON_ERROR_STOP=1 -U postgres -d workspace_staging_nextcloud <<'SQL'
-          SELECT appid, configkey, CASE WHEN configkey='service_user' THEN CASE WHEN configvalue<>'' THEN 'configured' ELSE 'empty' END ELSE configvalue END AS status
-          FROM oc_appconfig WHERE appid IN ('gravitascanonical','groupfolders') AND configkey IN ('installed_version','enabled','service_user') ORDER BY 1,2;
-          SELECT column_name FROM information_schema.columns WHERE table_name='oc_group_folders' AND column_name IN ('mount_point','name');
-          SQL
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p 'Environment=PGOPTIONS=-c\x20default_transaction_read_only=on' "$runtime/bin/python" - <<'PY'
-          import hashlib, json, os
-          from pathlib import PurePosixPath
-          from xml.etree import ElementTree
-          os.environ['PGOPTIONS'] = '-c default_transaction_read_only=on -c statement_timeout=5000'
-          import django
-          django.setup()
-          from django.conf import settings
-          from core import cloud
-          from core.canonical_acl import desired_rules, read_acl
-          from core.canonical_models import CanonicalWriteCommit
-          from core.canonical_projects import dav_read
-          from core.models import ResearchProject
-          project = ResearchProject.objects.get(pk=12)
-          root = cloud.project_mountpoint(project)
-          folder = root + '/06_Archive/CanonicalTransactions'
-          try:
-              mounts = cloud.list_team_folders()
-              print('staging_service_ocs=ok', 'native_project_12_exists=' + str(any(row.get('mount_point') == root for row in mounts)))
-              response = cloud._request('PROPFIND', cloud._admin_dav_url(folder), auth=cloud._admin_auth(), expected={207,404}, headers={'Depth':'1'})
-              print('project_12_journal_collection_status=' + str(response.status_code))
-              if response.status_code == 404: raise SystemExit()
-              manifests = [PurePosixPath(n.findtext('{DAV:}href') or '').name for n in ElementTree.fromstring(response.content).findall('{DAV:}response')]
-              totals = {'pending': 0, 'committed': 0, 'rolled_back': 0, 'other': 0}
-              for name in sorted(v for v in manifests if v.endswith('.json')):
-                  remote = dav_read(folder + '/' + name)
-                  record = json.loads(remote['content'])
-                  state = record.get('state')
-                  totals[state if state in totals else 'other'] += 1
-                  if state != 'pending': continue
-                  witnessed = CanonicalWriteCommit.objects.filter(pk=record['batch_id']).exists()
-                  print('pending_journal', 'db_committed=' + str(witnessed), 'operations=' + str(len(record['operations'])), 'sha256=' + hashlib.sha256(remote['content'].encode()).hexdigest())
-                  for op in reversed(record['operations']):
-                      path, kind = op['path'], op.get('kind')
-                      assert path == root or path.startswith(root + '/')
-                      if kind == 'acl':
-                          current = read_acl(path)['rules']
-                          private = desired_rules(cloud.project_group_id(project), {}, 'private', cloud.canonical_native_groups(project).values())
-                          info = dict(service_only_before=op['before']['rules']==private, before_matches=current == op['before']['rules'], recorded_write=bool(op.get('written')), written_matches=bool(op.get('written') and current == op['written']['rules']), intended_matches=current == op.get('rules'))
-                      else:
-                          current, before = dav_read(path), op.get('before')
-                          info = dict(before_exists=bool(before), current_exists=bool(current), before_matches=current == before, recorded_write=bool(op.get('written_etag')), etag_matches=bool(current and current['etag'] == op.get('written_etag')), intended_matches=bool(current and current['content'] == op.get('content')))
-                      print('operation', kind, 'project_root=' + str(path == root), 'restored=' + str(bool(op.get('restored'))), 'not_written=' + str(bool(op.get('not_written'))), json.dumps(info, sort_keys=True))
-              print('journal_totals', json.dumps(totals, sort_keys=True))
-          except cloud.CloudError as exc:
-              import re
-              code = re.match(r'(?:canonical_[a-z_]+|Cloud storage returned HTTP [0-9]+)', str(exc))
-              print('checked_stage_error=' + (code.group(0) if code else type(exc).__name__))
-              raise SystemExit(1) from None
-          PY
           REMOTE
