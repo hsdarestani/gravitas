@@ -1,4 +1,4 @@
-name: Inspect final staging export queue
+name: Inspect the synthetic staging DAV recovery blocker
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Check staging-only export backlog and worker results
+      - name: Run guarded journal recovery for the existing synthetic fixture
         shell: bash
         run: |
           set -euo pipefail
@@ -52,16 +52,32 @@ jobs:
           systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
             -p "WorkingDirectory=$live" -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=7min "$runtime/bin/python" - <<'PY'
           import json
-          from django.utils import timezone
-          from django.db.models import Count, Min, Max
+          from unittest.mock import patch
+          from django.db import transaction
           exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
-          from core.canonical_models import CanonicalStudioExport, CanonicalTaskSyncOutbox
-          queue = CanonicalStudioExport.objects
-          print('studio_queue=' + json.dumps(list(queue.values('project_id', 'object_type', 'state', 'last_error', 'project__canonical_storage__enabled').annotate(count=Count('pk'), min_attempts=Min('attempts'), max_attempts=Max('attempts'))), default=str))
-          print('studio_due=' + str(queue.filter(state='pending', next_attempt_at__lte=timezone.now()).count()))
-          print('task_queue=' + json.dumps(list(CanonicalTaskSyncOutbox.objects.values('state').annotate(count=Count('pk')))))
+          from core import canonical_journal
+          from core.canonical_models import CanonicalProject, CanonicalWriteCommit
+          from core.canonical_projects import dav_read
+          original = canonical_journal.recover_journal
+          def inspect(path):
+              try:
+                  return original(path)
+              except canonical_journal.RecoveryRequired as error:
+                  print('recovery_reason=' + str(error).partition(':')[0])
+                  remote = dav_read(path)
+                  if remote:
+                      manifest = json.loads(remote['content'])
+                      print('recovery_evidence=' + json.dumps({'state': manifest.get('state'), 'witness': CanonicalWriteCommit.objects.filter(pk=manifest.get('batch_id')).exists(), 'operations': [{'kind': op.get('kind'), 'written_etag': bool(op.get('written_etag')), 'relative': '/06_Archive/' in op.get('path', ''), 'has_before': bool(op.get('before'))} for op in manifest.get('operations', [])]}))
+                  raise
+          with transaction.atomic():
+              storage = CanonicalProject.objects.select_for_update(no_key=True).get(project_id=27, enabled=True)
+              assert storage.project.title == f'QA #452 · Managed performance ({storage.project.owner_id})'
+              try:
+                  with patch.object(canonical_journal, 'recover_journal', inspect):
+                      canonical_journal.recover_project(storage.project)
+              except canonical_journal.RecoveryRequired:
+                  print('synthetic_recovery=review_required')
+              else:
+                  print('synthetic_recovery=completed')
           PY
-          systemctl show "$service-team-folders.service" -p Result -p ExecMainStatus
-          systemctl show "$service-team-folders.timer" -p ActiveState -p LastTriggerUSec
-          journalctl -u "$service-team-folders.service" --since '30 minutes ago' --no-pager -o cat | grep -E '^canonical_(studio|task)_(synced|deferred)=' | tail -12 || true
           REMOTE
