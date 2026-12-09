@@ -1,4 +1,4 @@
-name: Evaluate Pulsar segmentation on published staging knowledge
+name: Verify native receipts on the final Workspace staging revision
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -8,14 +8,14 @@ jobs:
   prepare:
     if: github.repository == 'hsdarestani/gravitas'
     runs-on: ubuntu-latest
-    timeout-minutes: 32
+    timeout-minutes: 14
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Compare the same public questions and stage-only provider
+      - name: Verify the final SHA, workers, and synthetic Nextcloud receipts
         shell: bash
         run: |
           set -euo pipefail
@@ -38,90 +38,115 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          umask 077
+          expected=e1755b78bbdf287004d83393a27a318b5825d89c
           service=gravitas-workspace-staging
           config="/etc/$service"
-          base="/opt/$service"
-          unit="/etc/systemd/system/$service.service"
-          test "$(id -u)" -eq 0
-          test "$(cat "$config/created-by")" = "$service"
-          live=$(systemctl show "$service" -p WorkingDirectory --value)
-          case "$live" in "$base/releases/496c261bcbbcf231d7505870bfd979b5b659792a/source/backend"|"$base/releases/e1755b78bbdf287004d83393a27a318b5825d89c/source/backend") ;;
-            *) exit 1 ;;
-          esac
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "$unit")
+          live="/opt/$service/releases/$expected/source/backend"
+          release=/usr/local/lib/gravitas-staging/release.sh
+
+          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
+          test "$(id -u)" -eq 0 || fail operator_not_root
+          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
+          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
+          systemctl is-active --quiet "$service" || fail staging_service_inactive
+          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
+          "$release" inspect "$expected" "$expected" 48316307479 ops/staging-release-control \
+            || fail installed_release_inspect_failed
+
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9 || fail staging_release_lock_busy
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
+            || fail unexpected_staging_working_directory
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
+
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
-          candidate=e610b0ad8a1b4551f6ad775d1ebe59b286ddec71
-          work=$(mktemp -d "$base/.knowledge-evaluation.XXXXXXXX")
-          trap 'rm -rf -- "$work"' EXIT
-          chmod 0755 "$work"
-          git init -q "$work/source"
-          git -C "$work/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$work/source" checkout --detach -q FETCH_HEAD
-          test "$(git -C "$work/source" rev-parse HEAD)" = "$candidate"
-          chmod -R a+rX "$work/source"
-          systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
-            -p "WorkingDirectory=$work/source/backend" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=6min "$runtime/bin/python" - <<'PY'
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=10min "$runtime/bin/python" - <<'PY'
           import json
-          from time import monotonic
-          
-          exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
-          from core import topic_01
-          from core.management.commands.evaluate_pulsar_public import compare_segmentation
-          from core.pulsar import PulsarError
-          from core.pulsar_public_guide import PUBLIC_SYSTEM, present_answer
-          from core.pulsar_public_knowledge import fixed_chunks, published_labs, records, retrieve, sentence_chunks, topic_inventory
-          from core.pulsar_public_pages import public_pages
-          from core.pulsar_runtime.staging_provider import StagingCloudflareGateway, staging_budget_status
-          from core.topic_essay_api import TOPIC_01_PAGE
-          
-          summary = compare_segmentation(None)
-          fields = ('records', 'ranked_cases', 'heuristic_hits', 'first_result_hits', 'exact_source_cases', 'exact_source_hit_at_5',
-                    'evidence_concept_coverage', 'projection_ms', 'p95_ms', 'estimated_evidence_tokens_p95')
-          print('staging_segmentation_retrieval=' + json.dumps({key: {field: row[field] for field in fields}
-                                                               for key, row in summary['variants'].items()}), flush=True)
-          cases = (
-              ('en-reference', 'en', TOPIC_01_PAGE, 'sources', 'Why can a genuine citation fail to support a claim? Explain how to check it.'),
-              ('fa-vision', 'fa', '/lab', 'visual-pathway', 'مسیر بینایی از شبکیه تا قشر بینایی چگونه است؟ مراحل اصلی را بگو.'),
-              ('de-doi', 'de', TOPIC_01_PAGE, 'sources', 'Warum ist eine echte DOI kein Beleg dafür, dass ein Artikel die konkrete Behauptung stützt?'),
-          )
-          try:
-              budget = staging_budget_status()
-          except (OSError, ValueError, TypeError, KeyError):
-              print('staging_segmentation_generation=budget_unverified', flush=True)
-              raise SystemExit(0)
-          gateway = StagingCloudflareGateway()
-          pairs = min(len(cases), max(0, (budget['remaining'] - 6) // 2), budget['burst_remaining'] // 2)
-          print('staging_segmentation_budget=' + json.dumps({**budget, 'pairs': pairs, 'provider_configured': gateway.configured()}), flush=True)
-          if not gateway.configured() or not pairs:
-              raise SystemExit(0)
-          source = (public_pages(), topic_inventory(), published_labs())
-          variants = {'fixed': tuple(records(*source, chunker=fixed_chunks)),
-                      'sentence_paragraph': tuple(records(*source, chunker=sentence_chunks))}
-          for index, (case, language, page, section, question) in enumerate(cases[:pairs]):
-              order = list(variants)
-              if index % 2:
-                  order.reverse()
-              for variant in order:
-                  start = monotonic()
-                  evidence = retrieve(variants[variant], question=question, history=[], page=page,
-                                      topic=topic_01.SLUG if page == TOPIC_01_PAGE else '', section=section,
-                                      level='', language=language, limit=4)
-                  retrieval_ms = round((monotonic() - start) * 1000, 3)
-                  prompt = json.dumps({'question': question, 'retrieved_public_evidence': evidence, 'response_format': 'At most 120 words. Include a Markdown link using an exact supplied evidence URL when it supports the answer.'}, ensure_ascii=False)
-                  row = {'case': case, 'variant': variant, 'retrieval_ms': retrieval_ms,
-                         'retrieved_links': [item['url'] for item in evidence]}
-                  try:
-                      result = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=760, temperature=0, tier='general')
-                  except PulsarError as error:
-                      print('staging_segmentation_sample=' + json.dumps({**row, 'status': 'provider_failure',
-                            'code': getattr(error, 'code', type(error).__name__)}), flush=True)
-                      raise SystemExit(0)
-                  reply, links = present_answer(result.text, {item['url']: item['title'] for item in evidence}, page)
-                  row.update(status='generated', model=result.model, provider=result.provider, answer=reply,
-                             citations=[item['href'] for item in links], input_tokens=result.input_tokens,
-                             output_tokens=result.output_tokens, estimated_cost_usd=result.estimated_cost_usd,
-                             provider_latency_ms=result.latency_ms)
-                  print('staging_segmentation_sample=' + json.dumps(row, ensure_ascii=False), flush=True)
+          import os
+          from collections import Counter
+          from concurrent.futures import ThreadPoolExecutor
+          from time import perf_counter
+          from urllib.parse import urlsplit
+
+          assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
+          import django
+
+          django.setup()
+          from django.conf import settings
+          from django.db.models import Count
+          from core import cloud
+          from core.canonical_models import CanonicalFile, CanonicalProject, CanonicalStudioExport, CanonicalTaskSyncOutbox
+          from core.models import NextcloudIdentity, ResearchProject
+          from core.operating_models import OperatingTask
+          from core.platform_access import can_view
+          from core.studio_storage import team_folder_pending
+
+          assert settings.DATABASES['default']['NAME'] == 'gravitas_workspace_staging'
+          assert urlsplit(settings.NEXTCLOUD_INTERNAL_URL).hostname in {
+              'nextcloud-staging', '127.0.0.1', 'cloud-staging.graviquest.com',
+          }
+          project = ResearchProject.objects.select_related('owner').get(pk=27, archived=False)
+          assert project.title == f'QA #452 · Managed performance ({project.owner_id})'
+          assert project.studio_project.process.name == f'QA #452 · Managed staging ({project.owner_id})'
+          task_ids = range(169, 179)
+          tasks = list(OperatingTask.objects.filter(project=project, pk__in=task_ids).order_by('pk'))
+          assert [t.pk for t in tasks] == list(task_ids)
+          assert all(t.title.startswith('QA452-API-48121788621-') for t in tasks)
+          files = list(CanonicalFile.objects.filter(project=project, object_type='OperatingTask',
+                                                   object_id__in=task_ids, deleted=False).order_by('object_id'))
+          owner_identity = NextcloudIdentity.objects.filter(user=project.owner).first()
+          mount = cloud.project_mountpoint(project)
+
+
+          def propfind(url, credentials):
+              start = perf_counter()
+              try:
+                  result = cloud._request('PROPFIND', url, auth=credentials, expected={207, 401, 403, 404},
+                                          headers={'Depth': '0'})
+                  return {'status': result.status_code, 'ms': round((perf_counter() - start) * 1000)}
+              except cloud.CloudError as exc:
+                  return {'error': type(exc).__name__, 'ms': round((perf_counter() - start) * 1000)}
+
+
+          def receipt(row):
+              if not row.etag or not row.file_id:
+                  return 'index_receipt_missing'
+              try:
+                  response = cloud._request('GET', cloud._admin_dav_url(f'{mount}/{row.path}'),
+                                            auth=cloud._admin_auth(), expected={200, 403, 404},
+                                            headers={'Accept-Encoding': 'identity'})
+                  if response.status_code != 200:
+                      return f'http_{response.status_code}'
+                  data = response.json()
+                  if data.get('id') != row.object_id or data.get('project_id') != project.pk:
+                      return 'receipt_identity_mismatch'
+                  if data.get('fields', {}).get('description') != 'Persisted synthetic edit':
+                      return 'latest_edit_missing'
+                  if (response.headers.get('ETag') or response.headers.get('OC-ETag')) != row.etag:
+                      return 'etag_mismatch'
+                  return 'matched_latest_edit_and_etag'
+              except (cloud.CloudError, ValueError):
+                  return 'receipt_unavailable'
+
+
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              receipts = Counter(pool.map(receipt, files))
+          print('staging_native_diagnostic=' + json.dumps({
+              'canonical_enabled': CanonicalProject.objects.filter(project=project, enabled=True).exists(),
+              'provision_pending': team_folder_pending(project.pk),
+              'db_tasks': len(tasks), 'canonical_indexed_tasks': len(files), 'receipt_counts': receipts,
+              'task_queue': dict(Counter(CanonicalTaskSyncOutbox.objects.filter(project=project, task_id__in=task_ids)
+                                        .values_list('state', flat=True))),
+              'staging_task_queue': dict(CanonicalTaskSyncOutbox.objects.values_list('state').annotate(total=Count('pk'))),
+              'staging_studio_queue': dict(CanonicalStudioExport.objects.values_list('state').annotate(total=Count('pk'))),
+              'platform_owner_can_view': can_view(project.owner, project),
+              'owner_mount': (propfind(cloud._dav_url(owner_identity, mount), cloud._auth(owner_identity))
+                              if owner_identity else {'status': 'identity_not_provisioned'}),
+              'service_mount': propfind(cloud._admin_dav_url(mount), cloud._admin_auth()),
+          }, sort_keys=True))
           PY
+
+          systemctl show "$service-team-folders.service" -p Result -p ExecMainStatus -p LastTriggerUSec
+
           REMOTE
