@@ -1,4 +1,4 @@
-name: Verify native receipts on the final Workspace staging revision
+name: Verify persisted Workspace module writes on final staging
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Verify the final SHA, workers, and synthetic Nextcloud receipts
+      - name: Run authenticated Workspace mutations in isolated stage fixtures
         shell: bash
         run: |
           set -euo pipefail
@@ -38,115 +38,230 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
-          expected=e1755b78bbdf287004d83393a27a318b5825d89c
           service=gravitas-workspace-staging
           config="/etc/$service"
+          expected=e1755b78bbdf287004d83393a27a318b5825d89c
           live="/opt/$service/releases/$expected/source/backend"
-          release=/usr/local/lib/gravitas-staging/release.sh
-
-          fail() { printf 'staging_preflight=%s\n' "$1" >&2; exit 1; }
-          test "$(id -u)" -eq 0 || fail operator_not_root
-          test "$(cat "$config/created-by")" = "$service" || fail incorrect_staging_directory
-          test "$(stat -c '%u' "$release")" = 0 || fail invalid_staging_release_command_owner
-          systemctl is-active --quiet "$service" || fail staging_service_inactive
-          systemctl is-active --quiet "$service-team-folders.timer" || fail staging_nextcloud_timer_inactive
-          "$release" inspect "$expected" "$expected" 48316307479 ops/staging-release-control \
-            || fail installed_release_inspect_failed
-
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9 || fail staging_release_lock_busy
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live" \
-            || fail unexpected_staging_working_directory
-          test "$(git -C "$live" rev-parse HEAD)" = "$expected" || fail unexpected_staging_git_revision
-
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "/etc/systemd/system/$service.service")
+          unit="/etc/systemd/system/$service.service"
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "$unit")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
-          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$live" -p "EnvironmentFile=$config/application.env" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=10min "$runtime/bin/python" - <<'PY'
+          systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
+            -p "WorkingDirectory=$live" -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=7min "$runtime/bin/python" - <<'PY'
+          """Authenticated operator acceptance against a new staging-only fixture."""
+          from datetime import timedelta
           import json
-          import os
-          from collections import Counter
-          from concurrent.futures import ThreadPoolExecutor
           from time import perf_counter
-          from urllib.parse import urlsplit
-
-          assert os.environ['DJANGO_SETTINGS_MODULE'] == 'gravitas_backend.workspace_staging_settings'
-          import django
-
-          django.setup()
+          from uuid import uuid4
+          
+          exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
+          
+          from django.contrib.auth import get_user_model
+          from django.contrib.auth.models import Permission
+          from time import sleep
           from django.conf import settings
-          from django.db.models import Count
-          from core import cloud
-          from core.canonical_models import CanonicalFile, CanonicalProject, CanonicalStudioExport, CanonicalTaskSyncOutbox
-          from core.models import NextcloudIdentity, ResearchProject
-          from core.operating_models import OperatingTask
-          from core.platform_access import can_view
-          from core.studio_storage import team_folder_pending
-
-          assert settings.DATABASES['default']['NAME'] == 'gravitas_workspace_staging'
-          assert urlsplit(settings.NEXTCLOUD_INTERNAL_URL).hostname in {
-              'nextcloud-staging', '127.0.0.1', 'cloud-staging.graviquest.com',
-          }
-          project = ResearchProject.objects.select_related('owner').get(pk=27, archived=False)
-          assert project.title == f'QA #452 · Managed performance ({project.owner_id})'
-          assert project.studio_project.process.name == f'QA #452 · Managed staging ({project.owner_id})'
-          task_ids = range(169, 179)
-          tasks = list(OperatingTask.objects.filter(project=project, pk__in=task_ids).order_by('pk'))
-          assert [t.pk for t in tasks] == list(task_ids)
-          assert all(t.title.startswith('QA452-API-48121788621-') for t in tasks)
-          files = list(CanonicalFile.objects.filter(project=project, object_type='OperatingTask',
-                                                   object_id__in=task_ids, deleted=False).order_by('object_id'))
-          owner_identity = NextcloudIdentity.objects.filter(user=project.owner).first()
-          mount = cloud.project_mountpoint(project)
-
-
-          def propfind(url, credentials):
+          from django.test import Client
+          from django.utils import timezone
+          from core.models import WorkspaceMembership
+          from core.operating_models import StrategicObjective, KeyResult, OperatingTaskChecklistItem
+          from core.layer_models import ActivityEvent
+          from core.platform_models import WorkspaceProfile
+          from core.platform_runtime_v3 import _canonical_workspace
+          
+          REVISION = 'e1755b78bbdf287004d83393a27a318b5825d89c'
+          ROOT = '/api/workspace-v2/'
+          core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+          tag = 'QA staging acceptance ' + uuid4().hex[:12]
+          today = timezone.localdate().isoformat()
+          due = (timezone.localdate() + timedelta(days=14)).isoformat()
+          password = uuid4().hex + uuid4().hex
+          users = get_user_model().objects
+          admin = users.create_user(tag.replace(' ', '-').lower() + '-admin@example.test', email=tag.replace(' ', '-').lower() + '-admin@example.test', password=password)
+          member = users.create_user(tag.replace(' ', '-').lower() + '-member@example.test', email=tag.replace(' ', '-').lower() + '-member@example.test', password=password)
+          WorkspaceMembership.objects.create(workspace=core, user=admin, role='admin')
+          WorkspaceMembership.objects.create(workspace=core, user=member, role='member')
+          times = {}
+          failures = []
+          
+          
+          def call(client, path, method='GET', payload=None, expected=200, metric=None):
+              if not path.startswith('/api/'):
+                  path = ROOT + path
+              overrides = {'HTTP_ORIGIN': settings.PUBLIC_BASE_URL, 'HTTP_REFERER': settings.PUBLIC_BASE_URL + '/workspace-v2'}
+              if method != 'GET' and settings.CSRF_COOKIE_NAME in client.cookies:
+                  overrides['HTTP_X_CSRFTOKEN'] = client.cookies[settings.CSRF_COOKIE_NAME].value
               start = perf_counter()
+              response = client.generic(method, path, json.dumps(payload).encode() if payload is not None else b'',
+                                        'application/json', secure=True, **overrides)
+              if metric:
+                  times[metric] = round((perf_counter() - start) * 1000, 1)
+              if response.status_code not in (expected if isinstance(expected, tuple) else (expected,)):
+                  code = response.json().get('error') if response.headers.get('Content-Type','').startswith('application/json') else None
+                  raise AssertionError(f'{method} {path} returned {response.status_code}, expected {expected}, error={code}')
+              return response.json()
+          
+          
+          def sign_in(account):
+              session = Client(enforce_csrf_checks=True, HTTP_HOST='staging.graviquest.com')
+              call(session, '/api/auth/csrf/')
+              assert call(session, '/api/auth/login/', 'POST', {'email': account.email, 'password': password, 'keep': False})['ok']
+              return session
+          
+          
+          def case(name, verify):
               try:
-                  result = cloud._request('PROPFIND', url, auth=credentials, expected={207, 401, 403, 404},
-                                          headers={'Depth': '0'})
-                  return {'status': result.status_code, 'ms': round((perf_counter() - start) * 1000)}
-              except cloud.CloudError as exc:
-                  return {'error': type(exc).__name__, 'ms': round((perf_counter() - start) * 1000)}
-
-
-          def receipt(row):
-              if not row.etag or not row.file_id:
-                  return 'index_receipt_missing'
-              try:
-                  response = cloud._request('GET', cloud._admin_dav_url(f'{mount}/{row.path}'),
-                                            auth=cloud._admin_auth(), expected={200, 403, 404},
-                                            headers={'Accept-Encoding': 'identity'})
-                  if response.status_code != 200:
-                      return f'http_{response.status_code}'
-                  data = response.json()
-                  if data.get('id') != row.object_id or data.get('project_id') != project.pk:
-                      return 'receipt_identity_mismatch'
-                  if data.get('fields', {}).get('description') != 'Persisted synthetic edit':
-                      return 'latest_edit_missing'
-                  if (response.headers.get('ETag') or response.headers.get('OC-ETag')) != row.etag:
-                      return 'etag_mismatch'
-                  return 'matched_latest_edit_and_etag'
-              except (cloud.CloudError, ValueError):
-                  return 'receipt_unavailable'
-
-
-          with ThreadPoolExecutor(max_workers=2) as pool:
-              receipts = Counter(pool.map(receipt, files))
-          print('staging_native_diagnostic=' + json.dumps({
-              'canonical_enabled': CanonicalProject.objects.filter(project=project, enabled=True).exists(),
-              'provision_pending': team_folder_pending(project.pk),
-              'db_tasks': len(tasks), 'canonical_indexed_tasks': len(files), 'receipt_counts': receipts,
-              'task_queue': dict(Counter(CanonicalTaskSyncOutbox.objects.filter(project=project, task_id__in=task_ids)
-                                        .values_list('state', flat=True))),
-              'staging_task_queue': dict(CanonicalTaskSyncOutbox.objects.values_list('state').annotate(total=Count('pk'))),
-              'staging_studio_queue': dict(CanonicalStudioExport.objects.values_list('state').annotate(total=Count('pk'))),
-              'platform_owner_can_view': can_view(project.owner, project),
-              'owner_mount': (propfind(cloud._dav_url(owner_identity, mount), cloud._auth(owner_identity))
-                              if owner_identity else {'status': 'identity_not_provisioned'}),
-              'service_mount': propfind(cloud._admin_dav_url(mount), cloud._admin_auth()),
-          }, sort_keys=True))
+                  verify()
+              except Exception as error:
+                  failures.append(name)
+                  print('module_result=' + json.dumps({'module': name, 'pass': False, 'reason': str(error) if isinstance(error, AssertionError) else type(error).__name__}), flush=True)
+              else:
+                  print('module_result=' + json.dumps({'module': name, 'pass': True}), flush=True)
+          
+          
+          def main():
+              owner, participant = sign_in(admin), sign_in(member)
+              assert call(owner, '/api/staging/release/')['revision'] == REVISION
+              state = lambda: call(owner, 'state/')
+              def project_row():
+                  return next(row for row in state()['projects'] if row['id'] == project_id)
+              area = call(owner, 'areas/', 'POST', {'action': 'area', 'title': tag, 'owner_id': admin.pk}, 201, 'work_area_ms')
+              project_id = call(owner, 'projects/', 'POST', {'action': 'create', 'title': tag, 'description': 'Synthetic staging QA',
+                                'owner_id': admin.pk, 'process_id': area['id'], 'start_date': today}, 201, 'project_create_ms')['id']
+              prefix = f'projects/{project_id}/'
+              assert project_row()['process_id'] == area['id']
+              print('synthetic_workspace_fixture=' + json.dumps({'area': area['id'], 'project': project_id}), flush=True)
+              created = []
+              for label in ('Prepare', 'Review', 'Publish'):
+                  token = str(uuid4())
+                  body = {'title': tag + ' ' + label, 'project_id': project_id, 'duration_days': 1,
+                          'status': 'ready', 'owner_id': admin.pk, 'client_create_id': token, 'priority': 'p2',
+                          'definition_of_done': 'Synthetic QA', 'checklist': ['Verify persistence']}
+                  result = call(owner, 'tasks/', 'POST', body, 201, 'task_create_ms')
+                  assert call(owner, 'tasks/', 'POST', body)['id'] == result['id']
+                  created.append(result['id'])
+              assert {row['id'] for row in state()['tasks'] if row['project_id'] == project_id} == set(created)
+              print('module_result=' + json.dumps({'module': 'Work Areas, Projects and Tasks', 'pass': True}), flush=True)
+          
+              def verify_notes():
+                  body = {'body': tag, 'client_id': str(uuid4())}
+                  result = call(owner, prefix + 'notes/', 'POST', body, 201, 'project_note_ms')
+                  assert call(owner, prefix + 'notes/', 'POST', body)['id'] == result['id']
+                  call(owner, prefix + 'notes/', 'POST', {**body, 'body': tag + ' conflict'}, 409)
+                  assert [row['body'] for row in project_row()['notes']].count(tag) == 1
+          
+              def verify_kpis():
+                  revision = project_row()['revision']
+                  kpis = [{'id': 'qa-metric', 'label': tag, 'target': '80', 'result': '20'}]
+                  body = {'action': 'kpis', 'kpis': kpis, 'revision': revision}
+                  call(owner, prefix, 'PATCH', body, metric='kpi_ms')
+                  call(owner, prefix, 'PATCH', {**body, 'kpis': []}, 409)
+                  assert project_row()['kpis'] == kpis
+          
+              def verify_milestone_and_result():
+                  endpoint = prefix + 'milestones/'
+                  milestone = call(owner, endpoint, 'POST', {'title': tag, 'owner_id': admin.pk, 'due_date': due, 'task_ids': [created[0]]}, 201, 'milestone_ms')
+                  row = next(item for item in state()['milestones'] if item['id'] == milestone['id'])
+                  assert row['task_ids'] == [created[0]]
+                  call(owner, endpoint + f"{row['id']}/", 'PATCH', {'completed': True, 'expected_updated_at': row['updated_at']})
+                  assert next(item for item in state()['milestones'] if item['id'] == row['id'])['status'] == 'done'
+                  objective = StrategicObjective.objects.create(workspace=core, owner=admin, title=tag)
+                  key_result = KeyResult.objects.create(objective=objective, owner=admin, title=tag, target_value=80)
+                  endpoint = f'results/{key_result.pk}/'
+                  call(owner, endpoint, 'PATCH', {'action': 'check_in', 'value': 20, 'note': tag}, metric='okr_ms')
+                  call(owner, endpoint, 'PATCH', {'action': 'link', 'project_id': project_id, 'milestone_id': row['id']})
+                  call(participant, endpoint, 'PATCH', {'action': 'check_in', 'value': 50, 'note': tag}, 403)
+                  key_result.refresh_from_db()
+                  assert key_result.current_value == 20
+          
+              def verify_notebook():
+                  body = {'date': today, 'revision': 0, 'blocks': [{'id': 'acceptance', 'type': 'text', 'text': tag}]}
+                  call(owner, 'notebook/', 'PATCH', body, metric='notebook_ms')
+                  call(owner, 'notebook/', 'PATCH', body, 409)
+                  assert any(row['blocks'] == body['blocks'] for row in state()['notebooks'])
+                  assert all(row['blocks'] != body['blocks'] for row in call(participant, 'state/')['notebooks'])
+                  project_note = {'project_id': project_id, 'revision': 0, 'blocks': body['blocks']}
+                  call(owner, 'notebook/', 'PATCH', project_note, metric='project_notebook_ms')
+                  assert project_row()['work_report']['blocks'] == body['blocks']
+          
+              def verify_canvas_workflow():
+                  revision = project_row()['canvas_revision']
+                  canvas = {'positions': {str(created[0]): {'x': 10, 'y': 10}}, 'frames': [], 'groups': [], 'arrows': [], 'start_date': today}
+                  call(owner, prefix + 'canvas/', 'PATCH', {'revision': revision, 'canvas': canvas}, metric='canvas_ms')
+                  call(owner, prefix + 'canvas/', 'PATCH', {'revision': revision, 'canvas': canvas}, 409)
+                  assert project_row()['canvas'] == canvas
+                  result = call(owner, 'templates/', 'POST', {'action': 'export_markdown', 'project_id': project_id, 'name': tag, 'description': 'Synthetic workflow'})
+                  workflow = result['document']['workflow']
+                  ids = [row['id'] for row in workflow['tasks']]
+                  assert len(ids) == 3
+                  workflow['edges'] = [[ids[0], ids[1]], [ids[0], ids[2]]]
+                  workflow['groups'] = [{'id': 'parallel-qa', 'title': 'Parallel work', 'members': ids[1:]}]
+                  data = {'action': 'import_markdown', 'document': result['document']}
+                  first = call(owner, 'templates/', 'POST', data, 201, 'workflow_import_ms')
+                  assert first['id'] and call(owner, 'templates/', 'POST', data, 409)['error']
+                  assert any(row['id'] == first['id'] for row in state()['saved_templates'])
+          
+              def verify_admin():
+                  assert project_row()['can_manage_access']
+                  access = call(owner, prefix)
+                  assert any(row['id'] == admin.pk and row['effective_role'] == 'manage' for row in access['people'])
+                  denied = participant.get(ROOT + prefix, secure=True)
+                  assert denied.status_code in (403, 404), 'A Core member unexpectedly has project access management permission'
+          
+              def verify_calendar():
+                  created = call(owner, 'calendar/notes/', 'POST', {'date': today, 'visibility': 'personal', 'text': tag}, 201, 'calendar_ms')
+                  from core.models import WorkspaceStudioCalendarNote
+                  row = WorkspaceStudioCalendarNote.objects.get(pk=created['id'], author=admin)
+                  assert row.text == tag and row.visibility == 'personal'
+                  call(participant, f"calendar/notes/{row.pk}/", 'DELETE', {'expected_updated_at': row.updated_at.isoformat()}, 404)
+                  call(owner, f"calendar/notes/{row.pk}/", 'DELETE', {'expected_updated_at': row.updated_at.isoformat()})
+          
+              def verify_checklist():
+                  row = OperatingTaskChecklistItem.objects.get(task_id=created[0], title='Verify persistence')
+                  url = f'tasks/{created[0]}/checklist/{row.pk}/'
+                  receipt = call(owner, url, 'PATCH', {'is_completed': True}, metric='checklist_ms')
+                  assert receipt.get('item', receipt).get('is_completed') is True, 'Missing committed checklist receipt'
+                  row.refresh_from_db()
+                  assert row.is_completed
+          
+              def verify_inspection_permission():
+                  control = 'pulsar/requests/'
+                  rating = '/api/pulsar/feedback/'
+                  answer = call(owner, '/api/platform/ai/ask/', 'POST', {'surface': 'core', 'question': 'Where is Research Intelligence?'})
+                  receipt = answer['feedback_receipt']
+                  base = control + receipt['response_id'] + '/'
+                  action = {'token': receipt['token'], 'action': 'rate', 'rating': 'dislike',
+                            'issue': 'sources', 'reason': 'Synthetic QA reviewer@example.test'}
+                  try:
+                      assert call(owner, rating, 'POST', action)['feedback']['reason'] == 'Synthetic QA [redacted]'
+                      for attempt in range(24):
+                          if call(owner, base, expected=200 if attempt == 23 else (200, 404)).get('ok'):
+                              break
+                          sleep(.25)
+                      call(owner, base + 'content/', 'POST', {}, 403)
+                      admin.user_permissions.add(Permission.objects.get(codename='inspect_pulsar_content'))
+                      assert call(owner, base + 'content/', 'POST', {})['content']['feedback_reason'] == ['Synthetic QA [redacted]']
+                      assert ActivityEvent.objects.filter(actor=admin, action='pulsar_context_inspected',
+                                                          object_id=receipt['response_id']).exists()
+                  finally:
+                      call(owner, rating, 'POST', {'token': receipt['token'], 'action': 'remove'})
+          
+              for name, verify in (('Project Notes', verify_notes), ('KPIs', verify_kpis), ('Milestones and OKRs', verify_milestone_and_result),
+                                   ('Personal and Project Notebook', verify_notebook), ('Canvas and Workflow import/export', verify_canvas_workflow),
+                                   ('Admin Access', verify_admin), ('Calendar Notes', verify_calendar),
+                                   ('Task Checklist', verify_checklist), ('Pulsar permission-controlled audit', verify_inspection_permission)):
+                  case(name, verify)
+              print('module_application_ms=' + json.dumps(times), flush=True)
+              call(owner, '/api/auth/logout/', 'POST', {})
+              call(participant, '/api/auth/logout/', 'POST', {})
+              assert not failures, ', '.join(failures)
+          
+          
+          try:
+              main()
+          finally:
+              users.filter(pk__in=[admin.pk, member.pk]).update(is_active=False)
           PY
-
-          systemctl show "$service-team-folders.service" -p Result -p ExecMainStatus -p LastTriggerUSec
-
           REMOTE
