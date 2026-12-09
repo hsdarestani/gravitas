@@ -4,6 +4,8 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Permission
+from django.db import connection
+from django.db.migrations.loader import MigrationLoader
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
@@ -33,6 +35,15 @@ class PulsarFeedbackTests(TestCase):
     def send(self, client, receipt, action='rate', **kwargs):
         return client.post(FEEDBACK, {'token': receipt['token'], 'action': action, **kwargs},
                            content_type='application/json')
+
+    def test_previous_release_can_record_observations_after_schema_upgrade(self):
+        state = MigrationLoader(connection).project_state(('core', '0134_canonical_studio_exports'))
+        previous_observation = state.apps.get_model('core', 'PulsarObservation')
+        now = timezone.now()
+        previous_observation.objects.create(request_id=uuid4().hex, surface='core', status='completed',
+                                            started_at=now, finished_at=now)
+        row = PulsarObservation.objects.get()
+        self.assertEqual((row.feedback_version, row.feedback_strategy), ('', ''))
 
     def test_public_receipt_stays_bound_to_the_response_and_supports_retry_change_remove(self):
         anonymous = Client(enforce_csrf_checks=True)
