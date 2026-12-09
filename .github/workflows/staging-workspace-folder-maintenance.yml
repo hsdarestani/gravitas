@@ -108,11 +108,11 @@ jobs:
                                       topic=topic_01.SLUG if page == TOPIC_01_PAGE else '', section=section,
                                       level='', language=language, limit=4)
                   retrieval_ms = round((monotonic() - start) * 1000, 3)
-                  prompt = json.dumps({'question': question, 'retrieved_public_evidence': evidence}, ensure_ascii=False)
+                  prompt = json.dumps({'question': question, 'retrieved_public_evidence': evidence, 'response_format': 'At most 120 words. Include a Markdown link using an exact supplied evidence URL when it supports the answer.'}, ensure_ascii=False)
                   row = {'case': case, 'variant': variant, 'retrieval_ms': retrieval_ms,
                          'retrieved_links': [item['url'] for item in evidence]}
                   try:
-                      result = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=425, temperature=0, tier='general')
+                      result = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=760, temperature=0, tier='general')
                   except PulsarError as error:
                       print('staging_segmentation_sample=' + json.dumps({**row, 'status': 'provider_failure',
                             'code': getattr(error, 'code', type(error).__name__)}), flush=True)
