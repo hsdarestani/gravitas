@@ -1,4 +1,4 @@
-name: Verify persisted Workspace module writes on final staging
+name: Inspect final staging export queue
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Run authenticated Workspace mutations in isolated stage fixtures
+      - name: Check staging-only export backlog and worker results
         shell: bash
         run: |
           set -euo pipefail
@@ -51,217 +51,17 @@ jobs:
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
           systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
             -p "WorkingDirectory=$live" -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=7min "$runtime/bin/python" - <<'PY'
-          """Authenticated operator acceptance against a new staging-only fixture."""
-          from datetime import timedelta
           import json
-          from time import perf_counter
-          from uuid import uuid4
-          
-          exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
-          
-          from django.contrib.auth import get_user_model
-          from django.contrib.auth.models import Permission
-          from time import sleep
-          from django.conf import settings
-          from django.test import Client
           from django.utils import timezone
-          from core.models import WorkspaceMembership
-          from core.operating_models import StrategicObjective, KeyResult, OperatingTaskChecklistItem
-          from core.layer_models import ActivityEvent
-          from core.platform_models import WorkspaceProfile
-          from core.platform_runtime_v3 import _canonical_workspace
-          
-          REVISION = 'e1755b78bbdf287004d83393a27a318b5825d89c'
-          ROOT = '/api/workspace-v2/'
-          core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
-          tag = 'QA staging acceptance ' + uuid4().hex[:12]
-          today = timezone.localdate().isoformat()
-          due = (timezone.localdate() + timedelta(days=14)).isoformat()
-          password = uuid4().hex + uuid4().hex
-          users = get_user_model().objects
-          admin = users.create_user(tag.replace(' ', '-').lower() + '-admin@example.test', email=tag.replace(' ', '-').lower() + '-admin@example.test', password=password)
-          member = users.create_user(tag.replace(' ', '-').lower() + '-member@example.test', email=tag.replace(' ', '-').lower() + '-member@example.test', password=password)
-          WorkspaceMembership.objects.create(workspace=core, user=admin, role='admin')
-          WorkspaceMembership.objects.create(workspace=core, user=member, role='member')
-          times = {}
-          failures = []
-          
-          
-          def call(client, path, method='GET', payload=None, expected=200, metric=None):
-              if not path.startswith('/api/'):
-                  path = ROOT + path
-              overrides = {'HTTP_ORIGIN': settings.PUBLIC_BASE_URL, 'HTTP_REFERER': settings.PUBLIC_BASE_URL + '/workspace-v2'}
-              if method != 'GET' and settings.CSRF_COOKIE_NAME in client.cookies:
-                  overrides['HTTP_X_CSRFTOKEN'] = client.cookies[settings.CSRF_COOKIE_NAME].value
-              start = perf_counter()
-              response = client.generic(method, path, json.dumps(payload).encode() if payload is not None else b'',
-                                        'application/json', secure=True, **overrides)
-              if metric:
-                  times[metric] = round((perf_counter() - start) * 1000, 1)
-              if response.status_code not in (expected if isinstance(expected, tuple) else (expected,)):
-                  code = response.json().get('error') if response.headers.get('Content-Type','').startswith('application/json') else None
-                  raise AssertionError(f'{method} {path} returned {response.status_code}, expected {expected}, error={code}')
-              return response.json()
-          
-          
-          def sign_in(account):
-              session = Client(enforce_csrf_checks=True, HTTP_HOST='staging.graviquest.com')
-              call(session, '/api/auth/csrf/')
-              assert call(session, '/api/auth/login/', 'POST', {'email': account.email, 'password': password, 'keep': False})['ok']
-              return session
-          
-          
-          def case(name, verify):
-              try:
-                  verify()
-              except Exception as error:
-                  failures.append(name)
-                  print('module_result=' + json.dumps({'module': name, 'pass': False, 'reason': str(error) if isinstance(error, AssertionError) else type(error).__name__}), flush=True)
-              else:
-                  print('module_result=' + json.dumps({'module': name, 'pass': True}), flush=True)
-          
-          
-          def main():
-              owner, participant = sign_in(admin), sign_in(member)
-              assert call(owner, '/api/staging/release/')['revision'] == REVISION
-              state = lambda: call(owner, 'state/')
-              def project_row():
-                  return next(row for row in state()['projects'] if row['id'] == project_id)
-              area = call(owner, 'areas/', 'POST', {'action': 'area', 'title': tag, 'owner_id': admin.pk}, 201, 'work_area_ms')
-              project_id = call(owner, 'projects/', 'POST', {'action': 'create', 'title': tag, 'description': 'Synthetic staging QA',
-                                'owner_id': admin.pk, 'process_id': area['id'], 'start_date': today}, 201, 'project_create_ms')['id']
-              prefix = f'projects/{project_id}/'
-              assert project_row()['process_id'] == area['id']
-              print('synthetic_workspace_fixture=' + json.dumps({'area': area['id'], 'project': project_id}), flush=True)
-              created = []
-              for label in ('Prepare', 'Review', 'Publish'):
-                  token = str(uuid4())
-                  body = {'title': tag + ' ' + label, 'project_id': project_id, 'duration_days': 1,
-                          'status': 'ready', 'owner_id': admin.pk, 'client_create_id': token, 'priority': 'p2',
-                          'definition_of_done': 'Synthetic QA', 'checklist': ['Verify persistence']}
-                  result = call(owner, 'tasks/', 'POST', body, 201, 'task_create_ms')
-                  assert call(owner, 'tasks/', 'POST', body)['id'] == result['id']
-                  created.append(result['id'])
-              assert {row['id'] for row in state()['tasks'] if row['project_id'] == project_id} == set(created)
-              print('module_result=' + json.dumps({'module': 'Work Areas, Projects and Tasks', 'pass': True}), flush=True)
-          
-              def verify_notes():
-                  body = {'body': tag, 'client_id': str(uuid4())}
-                  result = call(owner, prefix + 'notes/', 'POST', body, 201, 'project_note_ms')
-                  assert call(owner, prefix + 'notes/', 'POST', body)['id'] == result['id']
-                  call(owner, prefix + 'notes/', 'POST', {**body, 'body': tag + ' conflict'}, 409)
-                  assert [row['body'] for row in project_row()['notes']].count(tag) == 1
-          
-              def verify_kpis():
-                  revision = project_row()['revision']
-                  kpis = [{'id': 'qa-metric', 'label': tag, 'target': '80', 'result': '20'}]
-                  body = {'action': 'kpis', 'kpis': kpis, 'revision': revision}
-                  call(owner, prefix, 'PATCH', body, metric='kpi_ms')
-                  call(owner, prefix, 'PATCH', {**body, 'kpis': []}, 409)
-                  assert project_row()['kpis'] == kpis
-          
-              def verify_milestone_and_result():
-                  endpoint = prefix + 'milestones/'
-                  milestone = call(owner, endpoint, 'POST', {'title': tag, 'owner_id': admin.pk, 'due_date': due, 'task_ids': [created[0]]}, 201, 'milestone_ms')
-                  row = next(item for item in state()['milestones'] if item['id'] == milestone['id'])
-                  assert row['task_ids'] == [created[0]]
-                  call(owner, endpoint + f"{row['id']}/", 'PATCH', {'completed': True, 'expected_updated_at': row['updated_at']})
-                  assert next(item for item in state()['milestones'] if item['id'] == row['id'])['status'] == 'done'
-                  objective = StrategicObjective.objects.create(workspace=core, owner=admin, title=tag)
-                  key_result = KeyResult.objects.create(objective=objective, owner=admin, title=tag, target_value=80)
-                  endpoint = f'results/{key_result.pk}/'
-                  call(owner, endpoint, 'PATCH', {'action': 'check_in', 'value': 20, 'note': tag}, metric='okr_ms')
-                  call(owner, endpoint, 'PATCH', {'action': 'link', 'project_id': project_id, 'milestone_id': row['id']})
-                  call(participant, endpoint, 'PATCH', {'action': 'check_in', 'value': 50, 'note': tag}, 403)
-                  key_result.refresh_from_db()
-                  assert key_result.current_value == 20
-          
-              def verify_notebook():
-                  body = {'date': today, 'revision': 0, 'blocks': [{'id': 'acceptance', 'type': 'text', 'text': tag}]}
-                  call(owner, 'notebook/', 'PATCH', body, metric='notebook_ms')
-                  call(owner, 'notebook/', 'PATCH', body, 409)
-                  assert any(row['blocks'] == body['blocks'] for row in state()['notebooks'])
-                  assert all(row['blocks'] != body['blocks'] for row in call(participant, 'state/')['notebooks'])
-                  project_note = {'project_id': project_id, 'revision': 0, 'blocks': body['blocks']}
-                  call(owner, 'notebook/', 'PATCH', project_note, metric='project_notebook_ms')
-                  assert project_row()['work_report']['blocks'] == body['blocks']
-          
-              def verify_canvas_workflow():
-                  revision = project_row()['canvas_revision']
-                  canvas = {'positions': {str(created[0]): {'x': 10, 'y': 10}}, 'frames': [], 'groups': [], 'arrows': [], 'start_date': today}
-                  call(owner, prefix + 'canvas/', 'PATCH', {'revision': revision, 'canvas': canvas}, metric='canvas_ms')
-                  call(owner, prefix + 'canvas/', 'PATCH', {'revision': revision, 'canvas': canvas}, 409)
-                  assert project_row()['canvas'] == canvas
-                  result = call(owner, 'templates/', 'POST', {'action': 'export_markdown', 'project_id': project_id, 'name': tag, 'description': 'Synthetic workflow'})
-                  workflow = result['document']['workflow']
-                  ids = [row['id'] for row in workflow['tasks']]
-                  assert len(ids) == 3
-                  workflow['edges'] = [[ids[0], ids[1]], [ids[0], ids[2]]]
-                  workflow['groups'] = [{'id': 'parallel-qa', 'title': 'Parallel work', 'members': ids[1:]}]
-                  data = {'action': 'import_markdown', 'document': result['document']}
-                  first = call(owner, 'templates/', 'POST', data, 201, 'workflow_import_ms')
-                  assert first['id'] and call(owner, 'templates/', 'POST', data, 409)['error']
-                  assert any(row['id'] == first['id'] for row in state()['saved_templates'])
-          
-              def verify_admin():
-                  assert project_row()['can_manage_access']
-                  access = call(owner, prefix)
-                  assert any(row['id'] == admin.pk and row['effective_role'] == 'manage' for row in access['people'])
-                  denied = participant.get(ROOT + prefix, secure=True)
-                  assert denied.status_code in (403, 404), 'A Core member unexpectedly has project access management permission'
-          
-              def verify_calendar():
-                  created = call(owner, 'calendar/notes/', 'POST', {'date': today, 'visibility': 'personal', 'text': tag}, 201, 'calendar_ms')
-                  from core.models import WorkspaceStudioCalendarNote
-                  row = WorkspaceStudioCalendarNote.objects.get(pk=created['id'], author=admin)
-                  assert row.text == tag and row.visibility == 'personal'
-                  call(participant, f"calendar/notes/{row.pk}/", 'DELETE', {'expected_updated_at': row.updated_at.isoformat()}, 404)
-                  call(owner, f"calendar/notes/{row.pk}/", 'DELETE', {'expected_updated_at': row.updated_at.isoformat()})
-          
-              def verify_checklist():
-                  row = OperatingTaskChecklistItem.objects.get(task_id=created[0], title='Verify persistence')
-                  url = f'tasks/{created[0]}/checklist/{row.pk}/'
-                  receipt = call(owner, url, 'PATCH', {'is_completed': True}, metric='checklist_ms')
-                  assert receipt.get('item', receipt).get('is_completed') is True, 'Missing committed checklist receipt'
-                  row.refresh_from_db()
-                  assert row.is_completed
-          
-              def verify_inspection_permission():
-                  control = 'pulsar/requests/'
-                  rating = '/api/pulsar/feedback/'
-                  answer = call(owner, '/api/platform/ai/ask/', 'POST', {'surface': 'core', 'question': 'Where is Research Intelligence?'})
-                  receipt = answer['feedback_receipt']
-                  base = control + receipt['response_id'] + '/'
-                  action = {'token': receipt['token'], 'action': 'rate', 'rating': 'dislike',
-                            'issue': 'sources', 'reason': 'Synthetic QA reviewer@example.test'}
-                  try:
-                      assert call(owner, rating, 'POST', action)['feedback']['reason'] == 'Synthetic QA [redacted]'
-                      for attempt in range(24):
-                          if call(owner, base, expected=200 if attempt == 23 else (200, 404)).get('ok'):
-                              break
-                          sleep(.25)
-                      call(owner, base + 'content/', 'POST', {}, 403)
-                      admin.user_permissions.add(Permission.objects.get(codename='inspect_pulsar_content'))
-                      assert call(owner, base + 'content/', 'POST', {})['content']['feedback_reason'] == ['Synthetic QA [redacted]']
-                      assert ActivityEvent.objects.filter(actor=admin, action='pulsar_context_inspected',
-                                                          object_id=receipt['response_id']).exists()
-                  finally:
-                      call(owner, rating, 'POST', {'token': receipt['token'], 'action': 'remove'})
-          
-              for name, verify in (('Project Notes', verify_notes), ('KPIs', verify_kpis), ('Milestones and OKRs', verify_milestone_and_result),
-                                   ('Personal and Project Notebook', verify_notebook), ('Canvas and Workflow import/export', verify_canvas_workflow),
-                                   ('Admin Access', verify_admin), ('Calendar Notes', verify_calendar),
-                                   ('Task Checklist', verify_checklist), ('Pulsar permission-controlled audit', verify_inspection_permission)):
-                  case(name, verify)
-              print('module_application_ms=' + json.dumps(times), flush=True)
-              call(owner, '/api/auth/logout/', 'POST', {})
-              call(participant, '/api/auth/logout/', 'POST', {})
-              assert not failures, ', '.join(failures)
-          
-          
-          try:
-              main()
-          finally:
-              users.filter(pk__in=[admin.pk, member.pk]).update(is_active=False)
+          from django.db.models import Count, Min, Max
+          exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
+          from core.canonical_models import CanonicalStudioExport, CanonicalTaskSyncOutbox
+          queue = CanonicalStudioExport.objects
+          print('studio_queue=' + json.dumps(list(queue.values('project_id', 'object_type', 'state', 'last_error', 'project__canonical_storage__enabled').annotate(count=Count('pk'), min_attempts=Min('attempts'), max_attempts=Max('attempts'))), default=str))
+          print('studio_due=' + str(queue.filter(state='pending', next_attempt_at__lte=timezone.now()).count()))
+          print('task_queue=' + json.dumps(list(CanonicalTaskSyncOutbox.objects.values('state').annotate(count=Count('pk')))))
           PY
+          systemctl show "$service-team-folders.service" -p Result -p ExecMainStatus
+          systemctl show "$service-team-folders.timer" -p ActiveState -p LastTriggerUSec
+          journalctl -u "$service-team-folders.service" --since '30 minutes ago' --no-pager -o cat | grep -E '^canonical_(studio|task)_(synced|deferred)=' | tail -12 || true
           REMOTE
