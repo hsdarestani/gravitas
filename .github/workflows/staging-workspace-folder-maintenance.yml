@@ -1,4 +1,4 @@
-name: Compare staging DAV journal with native ACLs
+name: Capture staging export recovery baseline
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Read-only ACL and export inventory
+      - name: Record synthetic export identities and QA marker status
         shell: bash
         run: |
           set -euo pipefail
@@ -53,52 +53,18 @@ jobs:
             -p "WorkingDirectory=$live" -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=7min "$runtime/bin/python" - <<'PY'
           import json
           from hashlib import sha256
-          from pathlib import PurePosixPath
-          from unittest.mock import patch
-          from django.db import transaction
           exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
-          from core import canonical_journal, cloud, nextcloud_bridge
+          from core import cloud
           from core.canonical_acl import read_acl
-          from core.canonical_projects import dav_read, relative_path, file_acl
-          from core.canonical_studio_exports import EXPORT_MODELS
-          from core.canonical_models import CanonicalProject, CanonicalStudioExport, CanonicalFile
-          from core.models import NextcloudIdentity
-          from uuid import UUID
-          def existing_identity(user):
-              return NextcloudIdentity.objects.get(user_id=user.pk)
-          with transaction.atomic():
-              storage = CanonicalProject.objects.select_for_update(no_key=True).get(project_id=27, enabled=True)
-              project = storage.project
-              assert project.title == f'QA #452 · Managed performance ({project.owner_id})'
-              root = cloud.project_mountpoint(project)
-              batch_id = UUID('cd932080-ce0b-46a0-9f6b-9f767fe975c3')
-              path = root + '/06_Archive/CanonicalTransactions/' + str(batch_id) + '.json'
-              remote = dav_read(path)
-              manifest = json.loads(remote['content'])
-              assert manifest['project_id'] == project.pk and manifest['state']=='pending'
-              assert len(manifest['operations'])==1 and manifest['operations'][0]['kind']=='acl'
-              operation = manifest['operations'][0]
-              jobs = list(CanonicalStudioExport.objects.filter(project=project))
-              matches = []
-              for job in jobs:
-                  obj = EXPORT_MODELS[job.object_type].objects.get(pk=job.object_id, project=project)
-                  parent = str(PurePosixPath(relative_path(obj)).parent)
-                  if root+'/'+parent == operation['path']:
-                      matches.append((job, obj, parent))
-              print('journal_sha256=' + sha256(remote['content'].encode()).hexdigest())
-              print('matching_exports=' + str(len(matches)))
-              print('target_shape=' + json.dumps({'canonical': operation['path'].startswith(root+'/02_Working/Research/'), 'folder': PurePosixPath(operation['path']).name if __import__('re').fullmatch(r'[A-Za-z]+-[0-9]+', PurePosixPath(operation['path']).name) else 'other'}))
-          for file in CanonicalFile.objects.filter(project=project):
-              parent = str(PurePosixPath(file.path).parent)
-              if root+'/'+parent == operation['path']:
-                  print('indexed_type=' + file.object_type)
-                  model = __import__('django.apps', fromlist=['apps']).apps.get_model('core', file.object_type)
-                  obj = model.objects.get(pk=file.object_id)
-                  matches.append((file, obj, parent))
-          for job,obj,parent in matches:
-                  with patch.object(nextcloud_bridge, 'ensure_user', side_effect=existing_identity), patch.object(canonical_journal, '_batch') as context:
-                      file_acl(obj, parent)
-                      expected = context.get.return_value.acl.call_args.args[2]
-                  print('policy=' + json.dumps({'type':job.object_type,'object_id':job.object_id,'native_equals_app_policy':read_acl(operation['path'])['rules']==expected,'expected_count':len(expected)}))
+          from core.canonical_models import CanonicalProject, CanonicalStudioExport
+          storage=CanonicalProject.objects.get(project_id=27,enabled=True)
+          project=storage.project
+          assert project.title == f'QA #452 · Managed performance ({project.owner_id})'
+          root=cloud.project_mountpoint(project)
+          def digest(rules):
+              return sha256(json.dumps(rules,sort_keys=True).encode()).hexdigest()
+          print('root_acl_sha256='+digest(read_acl(root)['rules']))
+          print('export_identities='+json.dumps(list(CanonicalStudioExport.objects.filter(project=project,state='pending').order_by('pk').values_list('pk','object_type','object_id'))))
           PY
+          if [[ -f "$config/qa-release" ]] && [[ "$(cat "$config/qa-release")" == "$expected" ]]; then echo qa_marker=existing_current_sha; else echo qa_marker=awaiting_qa_owner; fi
           REMOTE
