@@ -1371,13 +1371,20 @@ def studio_meeting_series(request, workspace, series_id):
         return error('series_not_found', 404)
     if int(series.defaults['owner']) != request.user.pk and core_role(request.user, workspace) not in ('admin','owner'):
         return error('permission_denied',403)
-    raw = (_body(request) or {}).get('end_date')
+    payload = _body(request) or {}
+    raw = payload.get('end_date')
     try:
         end = date.fromisoformat(raw) if raw else None
+        original = payload.get('original_end_date')
+        original_end = date.fromisoformat(original) if original else None
     except (ValueError, TypeError):
         return error('invalid_series_end',400)
     if end and end < series.start:
         return error('invalid_series_end',400)
+    if 'original_end_date' in payload and series.end != original_end:
+        if end == original_end or end == series.end:
+            return JsonResponse({'ok': True})
+        return error('meeting_series_changed', 409)
     series.end=end
     series.save(update_fields=['end'])
     return JsonResponse({'ok':True})

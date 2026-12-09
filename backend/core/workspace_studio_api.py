@@ -871,12 +871,37 @@ def _edited_meeting_agenda(payload, current, user):
     return list(result.values()), '', None
 
 
+def _meeting_schedule(values):
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+    from django.utils.dateparse import parse_date
+
+    try:
+        date = parse_date(values.get('date', ''))
+        start = time.fromisoformat(values.get('time', ''))
+        stop = time.fromisoformat(values['end']) if values.get('end') else None
+        if not date or start.tzinfo or stop is not None and (stop <= start or stop.tzinfo):
+            raise ValueError
+    except (TypeError, ValueError):
+        return None
+    local_start = datetime.combine(date, start)
+    duration = int((datetime.combine(date, stop) - local_start).total_seconds() / 60) if stop else 60
+    return local_start.replace(tzinfo=ZoneInfo('Asia/Tehran')), duration, stop
+
+
 @require_http_methods(['POST', 'PATCH'])
 @studio_access
 @transaction.atomic
 def studio_meeting(request, workspace, meeting_id=None):
-    from datetime import datetime, time
-    from zoneinfo import ZoneInfo
+    response = _save_studio_meeting(request, workspace, meeting_id)
+    if response.status_code >= 400:
+        # Resolving a virtual recurrence can materialize it inside this transaction.
+        transaction.set_rollback(True)
+    return response
+
+
+def _save_studio_meeting(request, workspace, meeting_id):
+
     from django.utils.dateparse import parse_date
     from .models import WorkspaceStudioMeetingDetails, WorkspaceStudioMeetingSeries
     from .workspace_studio_projects import meeting_visible_reference, studio_meeting_record
@@ -886,7 +911,7 @@ def studio_meeting(request, workspace, meeting_id=None):
     payload = _body(request)
     if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
                                           'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned',
-                                          'participant_ids','append_task_reference','refs_original','followups_original'}:
+                                          'participant_ids','append_task_reference','refs_original','followups_original','fields_original'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
     append = 'append_task_reference' in payload
@@ -929,29 +954,23 @@ def studio_meeting(request, workspace, meeting_id=None):
             details.save(update_fields=['pinned'])
             return JsonResponse({'ok':True})
         if meeting.owner_id != request.user.pk and not admin:
-            transaction.set_rollback(True)
             return error('permission_denied', 403)
         if append:
             if meeting.status in (WorkStatus.ARCHIVED, WorkStatus.DONE):
-                transaction.set_rollback(True)
                 return error('meeting_closed', 409)
             reference = payload['append_task_reference']
             if not isinstance(reference, dict) or set(reference) != {'section', 'task_id'}:
-                transaction.set_rollback(True)
                 return error('invalid_meeting_reference', 400)
             section, task_id = reference['section'], reference['task_id']
             if section not in ('refs', 'followups') or type(task_id) is not int or not 0 < task_id < 2**63:
-                transaction.set_rollback(True)
                 return error('invalid_meeting_reference', 400)
             ref = f'task:{task_id}'
             if not meeting_visible_reference(workspace, request.user, ref):
-                transaction.set_rollback(True)
                 return error('invalid_meeting_reference', 400)
             field = 'references' if section == 'refs' else 'followups'
             references = getattr(details, field)
             if ref not in references:
                 if len(references) >= 120:
-                    transaction.set_rollback(True)
                     return error('invalid_meeting_reference', 400)
                 references.append(ref)
                 details.save(update_fields=[field])
@@ -962,14 +981,11 @@ def studio_meeting(request, workspace, meeting_id=None):
     title, notes = payload.get('title'), payload.get('notes', '')
     if not isinstance(title, str) or not title.strip() or len(title) > 220 or not isinstance(notes, str) or len(notes) > 10000:
         return error('invalid_meeting', 400)
-    try:
-        date = parse_date(payload.get('date', ''))
-        start = time.fromisoformat(payload.get('time', ''))
-        stop = time.fromisoformat(payload['end']) if payload.get('end') else None
-        if not date or start.tzinfo or stop is not None and (stop <= start or stop.tzinfo):
-            raise ValueError
-    except (TypeError, ValueError):
+    schedule = _meeting_schedule(payload)
+    if not schedule:
         return error('invalid_meeting_time', 400)
+    scheduled, duration, stop = schedule
+    date, start = scheduled.date(), scheduled.time()
     owner_id = payload.get('owner_id')
     if type(owner_id) is not int or not WorkspaceMembership.objects.filter(
         workspace=workspace, user_id=owner_id, user__is_active=True,
@@ -982,21 +998,51 @@ def studio_meeting(request, workspace, meeting_id=None):
             or any(type(pk) is not int or pk <= 0 for pk in participant_ids)):
         return error('invalid_meeting_participants', 400)
     participant_ids = list(dict.fromkeys(pk for pk in participant_ids if pk != owner_id))
-    if 'participant_ids' in payload and set(participant_ids) != set(WorkspaceMembership.objects.filter(
+    title, notes = title.strip(), notes.strip()
+    original = payload.get('fields_original')
+    if 'fields_original' in payload:
+        if create or not isinstance(original, dict) or set(original) != {
+            'title', 'notes', 'date', 'time', 'end', 'participant_ids',
+        } or not all(isinstance(original[key], str) for key in ('title', 'notes', 'date', 'time', 'end')):
+            return error('invalid_meeting', 400)
+        original_schedule = _meeting_schedule(original)
+        original_participants = original['participant_ids']
+        if (not original_schedule or not isinstance(original_participants, list)
+                or len(original_participants) > 250 or any(type(pk) is not int or pk <= 0 for pk in original_participants)):
+            return error('invalid_meeting', 400)
+        submitted = (title.strip(), notes.strip(), (scheduled, duration), set(participant_ids))
+        before = (original['title'].strip(), original['notes'].strip(), original_schedule[:2], set(original_participants))
+        current = (meeting.title, meeting.notes, (meeting.scheduled_for, meeting.duration_minutes),
+                   set(details.participant_ids))
+        if any(value != base and latest not in (base, value)
+               for value, base, latest in zip(submitted, before, current)):
+            return error('meeting_fields_changed', 409)
+        title, notes, (scheduled, duration), confirmed_participants = [
+            latest if value == base else value for value, base, latest in zip(submitted, before, current)
+        ]
+        if confirmed_participants == current[3]:
+            participant_ids = details.participant_ids
+    if ('participant_ids' in payload and (original is None or participant_ids != details.participant_ids)
+            and set(participant_ids) != set(WorkspaceMembership.objects.filter(
         workspace=workspace, user__is_active=True, user_id__in=participant_ids,
-    ).values_list('user_id', flat=True)):
+    ).values_list('user_id', flat=True))):
         return error('invalid_meeting_participants', 400)
-    scheduled = datetime.combine(date, start, ZoneInfo('Asia/Tehran'))
-    duration = int((datetime.combine(date, stop) - scheduled.replace(tzinfo=None)).total_seconds() / 60) if stop else 60
-    changes = {'title': title.strip(), 'notes': notes.strip(), 'scheduled_for': scheduled.isoformat(), 'duration_minutes': duration}
+    changes = {'title': title, 'notes': notes, 'scheduled_for': scheduled.isoformat(), 'duration_minutes': duration}
     if create:
         changes.update({'owner_id':owner_id, 'kind':OperatingMeeting.Kind.WEEKLY})
     current_agenda = details.agenda if details else []
-    if 'agenda_original' in payload and payload['agenda_original'] != [entry['text'] for entry in current_agenda]:
-        return error('meeting_agenda_changed', 409)
-    agenda, agenda_error, agenda_status = _edited_meeting_agenda(payload.get('agenda', []), current_agenda, request.user)
-    if agenda_error:
-        return error(agenda_error, agenda_status)
+    agenda_payload = payload.get('agenda', [])
+    agenda_original = payload.get('agenda_original')
+    if original is not None and isinstance(agenda_original, list) and isinstance(agenda_payload, list) and agenda_payload == [
+        {'text': text, 'previous': text} for text in agenda_original
+    ]:
+        agenda = current_agenda
+    else:
+        if 'agenda_original' in payload and agenda_original != [entry['text'] for entry in current_agenda]:
+            return error('meeting_agenda_changed', 409)
+        agenda, agenda_error, agenda_status = _edited_meeting_agenda(agenda_payload, current_agenda, request.user)
+        if agenda_error:
+            return error(agenda_error, agenda_status)
     refs, followups = payload.get('refs',[]), payload.get('followups',[])
     visible = lambda ref: meeting_visible_reference(workspace, request.user, ref)
     for collection in (refs,followups):
@@ -1037,7 +1083,6 @@ def studio_meeting(request, workspace, meeting_id=None):
     request._body = json.dumps(changes).encode()
     response = operating_api.meetings(request) if create else operating_api.meeting_detail(request, meeting.pk)
     if response.status_code >= 400:
-        transaction.set_rollback(True)
         return response
     result = json.loads(response.content)
     if create:

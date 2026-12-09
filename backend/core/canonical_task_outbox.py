@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from .canonical_models import CanonicalTaskSyncOutbox, CanonicalFile, CanonicalProject
 from .canonical_projects import CanonicalConflict, export_object
-from .canonical_journal import canonical_operation
+from . import canonical_journal
 from .operating_models import OperatingTask
 
 logger = logging.getLogger(__name__)
@@ -48,14 +48,15 @@ def process_task_sync_outbox(*, limit=5):
             continue
         lease = CanonicalTaskSyncOutbox.objects.filter(pk=job.pk, generation=job.generation, attempts=attempt)
         try:
-            with canonical_operation():
+            with canonical_journal.canonical_operation():
                 # Serialize native writers before loading the projection. No
                 # lock on the task or job row is held while DAV is in flight.
-                CanonicalProject.objects.select_for_update(no_key=True).get(
+                storage = CanonicalProject.objects.select_for_update(no_key=True).get(
                     project_id=job.project_id, enabled=True,
                 )
                 if not lease.exists():
                     continue
+                canonical_journal.recover_project(storage.project)
                 task = OperatingTask.objects.filter(pk=job.task_id, project_id=job.project_id).first()
                 # The object must be read from the latest DB projection and
                 # conflicts with changed native ETags must fail closed.
@@ -83,6 +84,7 @@ def process_task_sync_outbox(*, limit=5):
             totals['synced' if task is not None else 'skipped'] += 1
         except CanonicalConflict:
             lease.update(state='conflict', last_error='native_revision_conflict')
+            logger.warning('Task canonical sync needs native revision review: job=%s', job.pk)
             totals['conflict'] += 1
         except Exception as exc:
             delay = min(30, 2 ** min(attempt, 4))

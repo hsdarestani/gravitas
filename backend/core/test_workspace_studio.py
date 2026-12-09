@@ -579,7 +579,7 @@ class WorkspaceStudioTests(TestCase):
             self.assertEqual(provision_next_team_folder(), 'ready')
         studio.refresh_from_db()
         self.assertIsNone(studio.nextcloud_provision_at)
-        with patch('core.canonical_task_outbox.export_object') as export:
+        with patch('core.canonical_journal.recover_project'), patch('core.canonical_task_outbox.export_object') as export:
             self.assertEqual(process_task_sync_outbox()['synced'], 2)
             self.assertFalse(job.exists())
             self.assertEqual(export.call_args_list[0].args[0].title, 'QA edited task')
@@ -700,7 +700,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(response.status_code, 201, response.content)
         task = OperatingTask.objects.get(pk=response.json()['id'])
         self.assertEqual(policy_for(task).visibility, ObjectPolicy.Visibility.PRIVATE)
-        with patch('core.canonical_task_outbox.export_object') as export:
+        with patch('core.canonical_journal.recover_project'), patch('core.canonical_task_outbox.export_object') as export:
             self.assertEqual(process_task_sync_outbox()['synced'], 1)
             self.assertEqual(export.call_args_list[0].args[0].pk, task.pk)
         self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=self.project).exists())
@@ -1099,7 +1099,7 @@ class WorkspaceStudioTests(TestCase):
         task = self.task('Durable task', project=self.project)
         CanonicalProject.objects.create(project=self.project, enabled=True)
         queue_task_sync(task)
-        with patch('core.canonical_task_outbox.export_object', side_effect=CloudError('DAV unavailable')):
+        with patch('core.canonical_journal.recover_project'), patch('core.canonical_task_outbox.export_object', side_effect=CloudError('DAV unavailable')):
             self.assertEqual(process_task_sync_outbox()['deferred'], 1)
         job = CanonicalTaskSyncOutbox.objects.get(task_id=task.pk)
         self.assertEqual(job.attempts, 1)
@@ -1109,12 +1109,12 @@ class WorkspaceStudioTests(TestCase):
         def newer_save(_task, **kwargs):
             queue_task_sync(task)
 
-        with patch('core.canonical_task_outbox.export_object', side_effect=newer_save):
+        with patch('core.canonical_journal.recover_project'), patch('core.canonical_task_outbox.export_object', side_effect=newer_save):
             self.assertEqual(process_task_sync_outbox()['synced'], 1)
         job.refresh_from_db()
         self.assertEqual(job.generation, 3)
         self.assertEqual(job.attempts, 0)
-        with patch('core.canonical_task_outbox.export_object'):
+        with patch('core.canonical_journal.recover_project'), patch('core.canonical_task_outbox.export_object'):
             self.assertEqual(process_task_sync_outbox()['synced'], 1)
         self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(task_id=task.pk).exists())
 
@@ -1530,6 +1530,50 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(meeting['notes'], 'Revised report')
         self.assertEqual(meeting['refs'], [concurrent_ref, selected_ref])
         self.assertEqual(meeting['followups'], [concurrent_ref])
+
+    def test_meeting_editors_merge_independent_fields_and_reject_report_conflicts(self):
+        original = {'title': 'Planning', 'notes': 'Original report', 'date': '2026-12-03',
+                    'time': '09:00', 'end': '10:00', 'participant_ids': []}
+        fields = {**original, 'owner_id': self.admin.pk, 'agenda': ['Original item']}
+        created = self.post('meetings/', fields)
+        self.assertEqual(created.status_code, 201, created.content)
+        meeting_id = created.json()['meeting']['id']
+        route = f'meetings/{meeting_id}/'
+        editor = {**fields, 'fields_original': original, 'agenda_original': ['Original item'],
+                  'agenda': [{'text': 'Original item', 'previous': 'Original item'}]}
+        report = self.patch_studio(route, {**editor, 'notes': 'New report', 'participant_ids': [self.member.pk]})
+        self.assertEqual(report.status_code, 200, report.content)
+        self.assertEqual(self.patch_studio(route, {
+            'agenda_action': 'add', 'agenda_text': 'Added elsewhere',
+        }).status_code, 200)
+        schedule = self.patch_studio(route, {**editor, 'time': '09:30'})
+        self.assertEqual(schedule.status_code, 200, schedule.content)
+        rejected = self.patch_studio(route, {**editor, 'notes': 'Conflicting report'})
+        self.assertEqual(rejected.status_code, 409, rejected.content)
+        self.assertEqual(rejected.json()['error'], 'meeting_fields_changed')
+        meeting = next(row for row in self.state()['meetings'] if row['real_id'] == meeting_id)
+        self.assertEqual(meeting['notes'], 'New report')
+        self.assertEqual(meeting['participant_ids'], [self.member.pk])
+        self.assertEqual(meeting['duration_minutes'], 30)
+        self.assertEqual([entry['text'] for entry in meeting['agenda']], ['Original item', 'Added elsewhere'])
+
+    def test_stale_repeat_editor_preserves_changed_end_and_rejects_conflict(self):
+        created = self.post('meetings/', {
+            'title': 'Weekly', 'date': '2026-12-03', 'time': '09:00', 'owner_id': self.admin.pk,
+            'repeat': 'weekly', 'repeat_end': '2026-12-31',
+        })
+        self.assertEqual(created.status_code, 201, created.content)
+        series_id = created.json()['studio_id'].split(':')[1]
+        route = f'meeting-series/{series_id}/'
+        baseline = {'original_end_date': '2026-12-31'}
+        changed = self.patch_studio(route, {**baseline, 'end_date': '2027-01-07'})
+        self.assertEqual(changed.status_code, 200, changed.content)
+        same = self.patch_studio(route, {**baseline, 'end_date': '2026-12-31'})
+        self.assertEqual(same.status_code, 200, same.content)
+        rejected = self.patch_studio(route, {**baseline, 'end_date': '2027-01-14'})
+        self.assertEqual(rejected.status_code, 409, rejected.content)
+        series = next(row for row in self.state()['meeting_series'] if row['id'] == series_id)
+        self.assertEqual(series['endDate'], '2027-01-07')
 
     def test_meeting_participants_persist_validate_and_inherit(self):
         payload = {'title':'Participant planning','date':'2026-12-03','time':'09:00',
