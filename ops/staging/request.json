@@ -1,7 +1,8 @@
 {
   "operation": "deploy",
-  "revision": "496c261bcbbcf231d7505870bfd979b5b659792a",
-  "expected_current_sha": "5fde2af52ae887fcda2c0e1cc7d0750aeb7e3e6a",
-  "ci_run": 48176557454,
-  "retry_of_run": 48307231194
+  "revision": "e1755b78bbdf287004d83393a27a318b5825d89c",
+  "expected_current_sha": "496c261bcbbcf231d7505870bfd979b5b659792a",
+  "ci_run": 48314899827,
+  "performance": "workspace-saves",
+  "acceptance": "pulsar-feedback"
 }
