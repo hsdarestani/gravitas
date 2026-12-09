@@ -61,7 +61,7 @@ jobs:
           from core.canonical_acl import read_acl
           from core.canonical_projects import dav_read, relative_path, file_acl
           from core.canonical_studio_exports import EXPORT_MODELS
-          from core.canonical_models import CanonicalProject, CanonicalStudioExport
+          from core.canonical_models import CanonicalProject, CanonicalStudioExport, CanonicalFile
           from core.models import NextcloudIdentity
           from uuid import UUID
           def existing_identity(user):
@@ -87,7 +87,15 @@ jobs:
                       matches.append((job, obj, parent))
               print('journal_sha256=' + sha256(remote['content'].encode()).hexdigest())
               print('matching_exports=' + str(len(matches)))
-              for job,obj,parent in matches:
+              print('target_shape=' + json.dumps({'canonical': operation['path'].startswith(root+'/02_Working/Research/'), 'folder': PurePosixPath(operation['path']).name if __import__('re').fullmatch(r'[A-Za-z]+-[0-9]+', PurePosixPath(operation['path']).name) else 'other'}))
+          for file in CanonicalFile.objects.filter(project=project):
+              parent = str(PurePosixPath(file.path).parent)
+              if root+'/'+parent == operation['path']:
+                  print('indexed_type=' + file.object_type)
+                  model = __import__('django.apps', fromlist=['apps']).apps.get_model('core', file.object_type)
+                  obj = model.objects.get(pk=file.object_id)
+                  matches.append((file, obj, parent))
+          for job,obj,parent in matches:
                   with patch.object(nextcloud_bridge, 'ensure_user', side_effect=existing_identity), patch.object(canonical_journal, '_batch') as context:
                       file_acl(obj, parent)
                       expected = context.get.return_value.acl.call_args.args[2]
