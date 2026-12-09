@@ -35,10 +35,14 @@ def studio_audit(project, user, action, obj):
     return queue_studio_export(event)
 
 
-def process_studio_exports(*, limit):
+def process_studio_exports(*, limit, project_id=None, confirmed_journals=None):
     due = CanonicalStudioExport.objects.filter(
         state='pending', next_attempt_at__lte=timezone.now(), project__canonical_storage__enabled=True,
     )
+    if project_id is not None:
+        due = due.filter(project_id=project_id)
+    if confirmed_journals is None:
+        confirmed_journals = {}
     totals = {'synced': 0, 'deferred': 0, 'conflict': 0, 'skipped': 0}
     for job in list(due.order_by('next_attempt_at', 'pk')[:max(1, min(limit, 10))]):
         if not due.filter(pk=job.pk, attempts=job.attempts).update(
@@ -56,7 +60,7 @@ def process_studio_exports(*, limit):
                     continue
                 obj = EXPORT_MODELS[job.object_type].objects.filter(pk=job.object_id, project_id=job.project_id).first()
                 if obj:
-                    recover_project(state.project)
+                    recover_project(state.project, confirmed=confirmed_journals)
                     export_object(obj, reject_external_changes=True)
             lease.delete()
             totals['synced' if obj else 'skipped'] += 1

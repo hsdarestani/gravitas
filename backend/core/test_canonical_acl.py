@@ -1,6 +1,6 @@
 from unittest.mock import Mock, patch
 from django.test import SimpleTestCase, override_settings
-from .canonical_acl import read_acl, write_acl, protect_service_folder
+from .canonical_acl import NativeAclReadbackPending, read_acl, write_acl, protect_service_folder
 from .cloud import CloudError
 
 
@@ -51,6 +51,18 @@ class CanonicalACLTests(SimpleTestCase):
              patch('core.canonical_acl.cloud._ocs_data', return_value={'applied': False}):
             with self.assertRaises(CloudError):
                 write_acl('GRV-000001/path', [], {'rules': [], 'etag': 'old'})
+
+    def test_only_acknowledged_writes_supply_a_readback_pending_receipt(self):
+        before = {'rules': [], 'etag': 'old'}
+        with patch('core.canonical_acl.cloud._request', return_value=Mock(status_code=200)), \
+                patch('core.canonical_acl.cloud._ocs_data', return_value={'applied': True}), \
+                patch('core.canonical_acl.read_acl', side_effect=CloudError('temporary read failure')):
+            with self.assertRaises(NativeAclReadbackPending):
+                write_acl('GRV-000001/path', [], before)
+        with patch('core.canonical_acl.cloud._request', side_effect=CloudError('write response lost')):
+            with self.assertRaises(CloudError) as error:
+                write_acl('GRV-000001/path', [], before)
+            self.assertNotIsInstance(error.exception, NativeAclReadbackPending)
 
     def test_empty_native_acl_requires_positive_manager_and_mount_witnesses(self):
         xml = '<d:multistatus xmlns:d="DAV:" xmlns:n="http://nextcloud.org/ns"><d:response><d:propstat><d:prop><d:getetag>fresh</d:getetag><n:acl-enabled>1</n:acl-enabled><n:acl-can-manage>{manage}</n:acl-can-manage><n:group-folder-id>{folder}</n:group-folder-id></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><n:acl-list/></d:prop><d:status>HTTP/1.1 {status}</d:status></d:propstat></d:response></d:multistatus>'
