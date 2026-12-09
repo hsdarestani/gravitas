@@ -8,6 +8,7 @@ import contextvars
 import json
 import uuid
 from functools import wraps
+from hashlib import sha256
 from contextlib import contextmanager
 from urllib.parse import unquote
 from xml.etree import ElementTree
@@ -20,6 +21,9 @@ _batch = contextvars.ContextVar('canonical_write_batch', default=None)
 
 class RecoveryRequired(cloud.CloudError):
     pass
+
+
+TERMINAL_STATES = {'committed', 'rolled_back', 'reconciled'}
 
 
 class WriteBatch:
@@ -79,7 +83,7 @@ class WriteBatch:
         return result
 
     def acl(self, project, path, rules):
-        from .canonical_acl import read_acl, write_acl, normalize
+        from .canonical_acl import NativeAclReadbackPending, read_acl, write_acl, normalize
         before = read_acl(path)
         rules = normalize(rules)
         if before['rules'] == rules:
@@ -97,7 +101,14 @@ class WriteBatch:
             op['not_written'] = True
             self.persist(journal)
             raise RecoveryRequired('canonical_acl_changed')
-        result = write_acl(path, rules, current)
+        try:
+            result = write_acl(path, rules, current)
+        except NativeAclReadbackPending:
+            # Only an acknowledged native compare-and-set can supply this
+            # receipt. Recovery still compares the full ACL before restoring.
+            op['written'] = {'rules': rules}
+            self.persist(journal)
+            raise
         if result is None:
             op['not_written'] = True
         else:
@@ -205,11 +216,16 @@ def journal_transaction(func):
     return guarded
 
 
-def recover_project(project):
+def recover_project(project, *, confirmed=None):
     """Call while holding the CanonicalProject DB row lock, before projections."""
     folder = cloud.project_mountpoint(project) + '/06_Archive/CanonicalTransactions'
+    headers = {'Depth': '1'}
+    options = {}
+    if confirmed is not None:
+        headers['Content-Type'] = 'application/xml'
+        options['data'] = b'<d:propfind xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns"><d:prop><d:getetag/><o:id/></d:prop></d:propfind>'
     response = cloud._request('PROPFIND', cloud._admin_dav_url(folder), auth=cloud._admin_auth(),
-                              expected={207, 404}, headers={'Depth': '1'})
+                              expected={207, 404}, headers=headers, **options)
     if response.status_code == 404:
         return
     root = ElementTree.fromstring(response.content)
@@ -228,10 +244,21 @@ def recover_project(project):
         # older crashed operations, but never roll back our own live journal.
         if active_journal and active_journal['path'] == path:
             continue
-        recover_journal(path)
+        if confirmed is None:
+            recover_journal(path)
+            continue
+        props = next((entry.find('{DAV:}prop') for entry in item.findall('{DAV:}propstat')
+                      if ' 200 ' in (entry.findtext('{DAV:}status') or '')), None)
+        etag = props.findtext('{DAV:}getetag') if props is not None else None
+        file_id = props.findtext('{http://owncloud.org/ns}id') if props is not None else None
+        receipt = (etag, file_id)
+        if etag and not etag.startswith('W/') and file_id and confirmed.get(path) == receipt:
+            continue
+        confirmed.pop(path, None)
+        recover_journal(path, confirmed=confirmed)
 
 
-def recover_journal(path):
+def recover_journal(path, *, confirmed=None):
     from .canonical_projects import dav_read, dav_write
     remote = dav_read(path)
     if not remote:
@@ -243,7 +270,7 @@ def recover_journal(path):
     project_root, filename = path.split(suffix)
     if filename != str(uuid.UUID(manifest.get('batch_id', ''))) + '.json':
         raise RecoveryRequired('canonical_journal_identity_invalid')
-    if manifest.get('schema') != 1 or manifest.get('state') not in {'pending', 'committed', 'rolled_back'}:
+    if manifest.get('schema') != 1 or manifest.get('state') not in {'pending', *TERMINAL_STATES}:
         raise RecoveryRequired('canonical_journal_schema:' + path)
     from .canonical_projects import ROOT
     for op in manifest.get('operations', []):
@@ -251,7 +278,9 @@ def recover_journal(path):
         allowed = (target == project_root or target.startswith(project_root + '/')) if op.get('kind') == 'acl' else (target == project_root + '/project.md' or target.startswith(project_root + '/' + ROOT + '/'))
         if not allowed or '..' in target.split('/') or target.startswith(project_root + '/06_Archive/CanonicalTransactions'):
             raise RecoveryRequired('canonical_journal_target_invalid:' + path)
-    if manifest['state'] in {'committed', 'rolled_back'}:
+    if manifest['state'] in TERMINAL_STATES:
+        if confirmed is not None and remote.get('etag') and remote.get('file_id'):
+            confirmed[path] = (remote['etag'], str(remote['file_id']))
         return manifest['state']
     if CanonicalWriteCommit.objects.filter(pk=manifest['batch_id']).exists():
         manifest['state'] = 'committed'
@@ -319,3 +348,49 @@ def recover_journal(path):
     if not dav_write(path, json.dumps(manifest, ensure_ascii=False), remote['etag']):
         raise RecoveryRequired('canonical_journal_changed:' + path)
     return manifest['state']
+
+
+def reconcile_acl_journal(project, batch_id, journal_sha256, acl_sha256):
+    """Record a reviewed live ACL without changing any native permissions.
+
+    The operator must compare the live ACL with the authorized application
+    policy independently. Both exact snapshots are pinned here, and file or
+    multi-operation journals still require their normal recovery process.
+    """
+    from .canonical_acl import normalize, read_acl
+    from .canonical_models import CanonicalProject
+    from .canonical_projects import dav_read, dav_write
+
+    with transaction.atomic():
+        CanonicalProject.objects.select_for_update(no_key=True).get(project=project, enabled=True)
+        root = cloud.project_mountpoint(project)
+        path = f'{root}/06_Archive/CanonicalTransactions/{uuid.UUID(str(batch_id))}.json'
+        remote = dav_read(path)
+        if not remote or sha256(remote['content'].encode()).hexdigest() != journal_sha256:
+            raise RecoveryRequired('canonical_reviewed_journal_changed')
+        manifest = json.loads(remote['content'])
+        operations = manifest.get('operations', [])
+        if (manifest.get('schema') != 1 or manifest.get('project_id') != project.pk
+                or manifest.get('batch_id') != str(batch_id) or manifest.get('state') != 'pending'
+                or len(operations) != 1 or CanonicalWriteCommit.objects.filter(pk=batch_id).exists()):
+            raise RecoveryRequired('canonical_acl_reconciliation_ineligible')
+        op = operations[0]
+        target = op.get('path', '')
+        if (op.get('kind') != 'acl' or op.get('written') or op.get('restored') or op.get('not_written')
+                or not target.startswith(root + '/02_Working/Research/')
+                or any(part in ('', '.', '..') for part in target[len(root) + 1:].split('/'))):
+            raise RecoveryRequired('canonical_acl_reconciliation_ineligible')
+        current = read_acl(target)
+        if (current['rules'] != normalize(op['rules'])
+                or sha256(json.dumps(current['rules'], sort_keys=True).encode()).hexdigest() != acl_sha256):
+            raise RecoveryRequired('canonical_reviewed_acl_changed')
+        manifest['state'] = 'reconciled'
+        manifest['reconciliation'] = {'acl_sha256': acl_sha256, 'journal_sha256': journal_sha256}
+        saved = dav_write(path, json.dumps(manifest, ensure_ascii=False), remote['etag'])
+        if not saved:
+            raise RecoveryRequired('canonical_reviewed_journal_changed')
+        if read_acl(target)['rules'] != current['rules']:
+            if not dav_write(path, remote['content'], saved['etag']):
+                raise RecoveryRequired('canonical_reviewed_journal_changed')
+            raise RecoveryRequired('canonical_reviewed_acl_changed_after_reconciliation')
+        return manifest['state']

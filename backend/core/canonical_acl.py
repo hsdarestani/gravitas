@@ -7,6 +7,10 @@ D = '{DAV:}'
 N = '{http://nextcloud.org/ns}'
 
 
+class NativeAclReadbackPending(cloud.CloudError):
+    """The native compare-and-set committed, but its DAV readback failed."""
+
+
 def normalize(rules):
     return sorted([{'type': str(r['type']), 'id': str(r['id']),
                     'mask': int(r['mask']), 'permissions': int(r['permissions'])}
@@ -71,7 +75,10 @@ def write_acl(path, rules, expected):
     result = cloud._ocs_data(response, 'Could not conditionally update native ACL')
     if not isinstance(result, dict) or result.get('applied') is not True:
         raise cloud.CloudError('canonical_acl_property_write_failed')
-    saved = read_acl(path)
+    try:
+        saved = read_acl(path)
+    except cloud.CloudError as exc:
+        raise NativeAclReadbackPending('canonical_acl_readback_pending') from exc
     if saved['rules'] != normalize(rules):
         raise cloud.CloudError('canonical_acl_readback_failed')
     return saved

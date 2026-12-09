@@ -1,8 +1,12 @@
 import json
+from hashlib import sha256
 from unittest.mock import patch
 from django.test import TransactionTestCase
 from .test_canonical_projects import MemoryDAV
-from .canonical_journal import WriteBatch, recover_journal, RecoveryRequired, commit_witness, write_batch, recover_project
+from .canonical_journal import (
+    WriteBatch, RecoveryRequired, commit_witness, reconcile_acl_journal,
+    recover_journal, recover_project, write_batch,
+)
 from .canonical_models import CanonicalWriteCommit
 
 
@@ -189,6 +193,82 @@ class CanonicalJournalTests(TransactionTestCase):
                 batch.acl(self.project, path, [])
         with self.assertRaises(RecoveryRequired):
             batch.finalize()
+
+    def test_acknowledged_acl_survives_temporary_readback_failure(self):
+        from .canonical_acl import NativeAclReadbackPending
+        path, old, state = self.acl_store()
+        from .canonical_acl import write_acl
+        batch = WriteBatch()
+
+        def delayed_receipt(*args):
+            write_acl(*args)
+            raise NativeAclReadbackPending()
+
+        with patch('core.canonical_acl.write_acl', side_effect=delayed_receipt):
+            with self.assertRaises(NativeAclReadbackPending):
+                batch.acl(self.project, path, [])
+        journal = batch.journals[self.project.pk]['path']
+        self.assertEqual(json.loads(self.dav.files[journal]['content'])['operations'][0]['written'], {'rules': []})
+        self.assertEqual(recover_journal(journal), 'rolled_back')
+        self.assertEqual(state['rules'], old)
+
+    def test_terminal_listing_cache_requires_both_native_identity_and_revision(self):
+        from types import SimpleNamespace
+        from xml.sax.saxutils import escape
+        batch = WriteBatch()
+        batch.put(self.project, 'project/project.md', 'content', None)
+        commit_witness(batch)
+        batch.finalize()
+        path = batch.journals[self.project.pk]['path']
+        remote = self.dav.files[path]
+        remote['file_id'] = '123'
+
+        def listing(file_id):
+            return SimpleNamespace(status_code=207, content=(
+                '<d:multistatus xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns"><d:response>'
+                f'<d:href>{escape(path)}</d:href><d:propstat><d:prop>'
+                f'<d:getetag>{escape(remote["etag"])}</d:getetag><o:id>{file_id}</o:id>'
+                '</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>'
+            ).encode())
+
+        confirmed = {}
+        with patch('core.canonical_journal.cloud._request', return_value=listing('123')) as request, \
+                patch('core.canonical_projects.dav_read', wraps=self.dav.read) as read:
+            recover_project(self.project, confirmed=confirmed)
+            recover_project(self.project, confirmed=confirmed)
+            self.assertEqual(read.call_count, 1)
+            request.return_value = listing('124')
+            recover_project(self.project, confirmed=confirmed)
+            self.assertEqual(read.call_count, 2)
+
+    def test_reviewed_acl_reconciliation_keeps_effective_access_and_is_pinned(self):
+        path, old, state = self.acl_store()
+        from .canonical_acl import write_acl
+        batch = WriteBatch()
+
+        def ambiguous_write(*args):
+            write_acl(*args)
+            raise RuntimeError('response lost')
+
+        with patch('core.canonical_acl.write_acl', side_effect=ambiguous_write):
+            with self.assertRaises(RuntimeError):
+                batch.acl(self.project, path, [])
+        journal = batch.journals[self.project.pk]['path']
+        digest = sha256(self.dav.files[journal]['content'].encode()).hexdigest()
+        acl_digest = sha256(json.dumps([], sort_keys=True).encode()).hexdigest()
+        with patch('core.canonical_models.CanonicalProject.objects.select_for_update'), \
+                patch('core.canonical_acl.write_acl') as write:
+            with self.assertRaisesMessage(RecoveryRequired, 'canonical_reviewed_journal_changed'):
+                reconcile_acl_journal(self.project, batch.id, 'stale', acl_digest)
+            state['rules'] = old
+            with self.assertRaisesMessage(RecoveryRequired, 'canonical_reviewed_acl_changed'):
+                reconcile_acl_journal(self.project, batch.id, digest, acl_digest)
+            state['rules'] = []
+            self.assertEqual(reconcile_acl_journal(self.project, batch.id, digest, acl_digest), 'reconciled')
+            self.assertEqual(recover_journal(journal), 'reconciled')
+            self.assertEqual(state['rules'], [])
+            write.assert_not_called()
+        self.assertFalse(CanonicalWriteCommit.objects.filter(pk=batch.id).exists())
 
     def test_deleted_file_restored_on_rollback_and_kept_deleted_on_commit(self):
         path = 'project/02_Working/Research/notes/note.md'
