@@ -1,4 +1,4 @@
-name: Inspect the failed Workspace staging release
+name: Prepare the authorized Workspace staging QA release
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Inspect the staging release without changing the host
+      - name: Verify the failed release and restore its missing one-use QA marker
         shell: bash
         run: |
           set -euo pipefail
@@ -38,76 +38,45 @@ jobs:
           if [[ "$login" == root ]]; then remote_command='bash -s'; fi
           ssh "${opts[@]}" "$login@$SSH_HOST" "$remote_command" <<'REMOTE'
           set -euo pipefail
+          umask 077
           service=gravitas-workspace-staging
           config="/etc/$service"
           base="/opt/$service"
-          scripts=/usr/local/lib/gravitas-staging
           expected=5fde2af52ae887fcda2c0e1cc7d0750aeb7e3e6a
           candidate=496c261bcbbcf231d7505870bfd979b5b659792a
           run=48307231194
-          unit="/etc/systemd/system/$service.service"
+          release=/usr/local/lib/gravitas-staging/release.sh
+          marker="$config/qa-release"
+          live="$base/releases/$expected/source/backend"
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
-          
-          for script in release.sh ssh-command; do
-            stat -c "installed_$script=%F:%u:%a:%y" "$scripts/$script"
-            sha256sum "$scripts/$script"
-            bash -n "$scripts/$script"
-          done
-          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit" && echo unit_identity_verified=true
-          systemctl is-active "$service" "$service-team-folders.timer" || true
-          path=$(systemctl show "$service" -p WorkingDirectory --value)
-          case "$path" in "$base"/releases/*/source/backend) ;;
-            *) echo unexpected_runtime_path=true; exit 1 ;;
-          esac
-          git -C "$path" rev-parse HEAD | sed 's/^/active_git_revision=/'
-          live=$(basename "$(dirname "$(dirname "$path")")")
-          echo "active_unit_revision=$live"
-          readlink "/etc/nginx/sites-enabled/$service" | awk -v service="$service" '$0 == "/etc/nginx/sites-available/"service { print "nginx_stage_link_verified=true" }'
-          grep -Fxq "    root $base/releases/$live/source;" "/etc/nginx/sites-available/$service" && echo nginx_stage_revision_matches=true
-          if test -e "/run/lock/$service.lock"; then
-            exec 9<"/run/lock/$service.lock"
-            if flock -n -x 9; then echo staging_lock=free; flock -u 9; else echo staging_lock=held; lslocks -n -o PID,COMMAND,PATH | awk -v path="/run/lock/$service.lock" '$NF == path { print "staging_lock_holder="$1 ":" $2 }'; fi
-          else
-            echo staging_lock=path_missing
-          fi
-          
-          marker="$config/qa-release"
-          if test -e "$marker" || test -L "$marker"; then
-            stat -c 'qa_marker=%F:%u:%a:%y' "$marker"
-            if test ! -L "$marker" && test -f "$marker" && test "$(stat -c '%s' "$marker")" -le 42 && grep -Exq '[0-9a-f]{40}' "$marker"; then
-              sed -nE 's/^([0-9a-f]{40})$/qa_marker_revision=\1/p' "$marker"
-            else
-              echo qa_marker_revision=invalid_or_unreported
-            fi
-          else
-            echo qa_marker=missing
-          fi
-          for name in "run-$run" "$candidate"; do
-            receipt="$config/deployments/$name.json"
-            if test -f "$receipt"; then
-              python3 -c 'import json,re,sys; d=json.load(open(sys.argv[1])); print({k:v for k,v in d.items() if k in {"revision","run_id","operation","status","deployed_at"} and re.fullmatch(r"[a-z0-9T:_.+\-]+",str(v))})' "$receipt"
-            else
-              echo "deployment_receipt_$name=missing"
-            fi
-          done
-          if test -d "$base/releases/$candidate"; then stat -c 'candidate_directory=%y' "$base/releases/$candidate"; fi
-          journalctl --utc --no-pager -o short-iso --since '2026-12-09 13:01:40 UTC' --until '2026-12-09 13:02:05 UTC' \
-            -u "$service" -u "$service-release-prepare" -u "$service-team-folders.timer" -u ssh -u sshd \
-            | awk 'BEGIN{IGNORECASE=1}
-              /gq-stage-deploy|gravitas-workspace-staging/ {
-                type="stage_event";
-                if ($0 ~ /accepted publickey/) type="stage_ssh_key_accepted";
-                else if ($0 ~ /failed|denied|error|invalid|permission/) type="stage_error";
-                else if ($0 ~ /prepare/) type="stage_release_prepare_event";
-                else if ($0 ~ /session opened/) type="stage_ssh_session_open";
-                else if ($0 ~ /session closed/) type="stage_ssh_session_closed";
-                print $1, type;
-              }'
-          if "$scripts/release.sh" inspect "$expected" "$expected" "$run" ops/staging-release-control; then
-            echo installed_inspect_status=0
-          else
-            status=$?
-            echo "installed_inspect_status=$status"
-          fi
+          test "$(stat -c '%u:%a' "$release")" = '0:755'
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          test ! -e "$config/deployments/run-$run.json"
+          test ! -e "$config/deployments/$candidate.json"
+          test ! -e "$base/releases/$candidate"
+          grep -nFx 'test -f "$config/qa-release"' "$release"
+          grep -nFx 'test "$(stat -c '\''%u:%a'\'' "$config/qa-release")" = '\''0:600'\''' "$release"
+          grep -nFx 'test "$(cat "$config/qa-release")" = "$previous_revision"' "$release"
+          grep -nFx 'rm -f "$config/qa-release"' "$release"
+          printf 'installed_worker_timeout='
+          systemctl show "$service-team-folders.service" -p TimeoutStartUSec --value
+          journalctl --utc --no-pager -o short-iso -t sudo --since '2026-12-09 13:01:40 UTC' --until '2026-12-09 13:02:05 UTC' \
+            | awk -v run="$run" -v script="$release" 'index($0,run) && index($0,script){print $1, "staging_release_sudo_invocation_recorded"}'
+          "$release" inspect "$expected" "$expected" "$run" ops/staging-release-control
+          exec 9<"/run/lock/$service.lock"
+          flock -n -x 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$live"
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          test ! -e "$marker" && test ! -L "$marker"
+          pending=$(mktemp "$config/.qa-release-XXXXXX")
+          trap 'rm -f -- "$pending"' EXIT
+          printf '%s\n' "$expected" > "$pending"
+          chown root:root "$pending"
+          chmod 0600 "$pending"
+          ln -T -- "$pending" "$marker"
+          test "$(stat -c '%u:%g:%a' "$marker")" = '0:0:600'
+          test "$(cat "$marker")" = "$expected"
+          printf 'qa_release_marker_prepared_for=%s\n' "$expected"
           REMOTE
