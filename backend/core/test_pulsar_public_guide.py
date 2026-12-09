@@ -1,3 +1,4 @@
+from django.test import SimpleTestCase
 """Public safety and continuity contracts, using the actual published-page parser."""
 import json
 from pathlib import Path
@@ -182,3 +183,30 @@ class PublicGuideTests(TestCase):
         ContentItem.objects.create(kind='topic', status='draft', slug='private-draft', title='Secret draft')
         self.ask('What is this about?', page='/topic', topic_slug='private-draft')
         self.assertNotIn('Secret draft', model.call_args.kwargs['user'])
+
+
+class PublicSegmentationTests(SimpleTestCase):
+    def test_sentences_and_paragraphs_preserve_text_and_prefer_boundaries(self):
+        from .pulsar_public_knowledge import sentence_chunks
+
+        first = 'Dr. Mertens reviewed the source. ' * 31
+        second = 'این جمله به منبع عمومی اشاره می‌کند؟ ' * 22
+        third = 'Die Prüfung verwendet veröffentlichte Quellen. ' * 25
+        body = (first + second + third).strip()
+        paragraph_ends = (len(first.rstrip()), len((first + second).rstrip()))
+        chunks = list(sentence_chunks(body, paragraph_ends=paragraph_ends))
+        self.assertIn(chunks[1][0], paragraph_ends)
+        self.assertTrue(all(0 < len(text) <= 1330 for _, text in chunks))
+        self.assertTrue(all(text.endswith(('.', '؟')) for _, text in chunks))
+        assembled = ''.join(body[start:stop] for (start, _), stop in zip(
+            chunks, [*[start for start, _ in chunks[1:]], len(body)],
+        ))
+        self.assertEqual(assembled, body)
+
+    def test_long_unbroken_source_has_a_bounded_lossless_fallback(self):
+        from .pulsar_public_knowledge import sentence_chunks
+
+        body = 'a' * 4200
+        chunks = list(sentence_chunks(body))
+        self.assertTrue(all(len(text) <= 1150 for _, text in chunks))
+        self.assertEqual(''.join(text for _, text in chunks), body)

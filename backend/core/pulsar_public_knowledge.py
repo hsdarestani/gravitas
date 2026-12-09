@@ -54,14 +54,63 @@ def topic_inventory():
     ).values_list('slug', 'title'))
 
 
-def records(pages, topics, labs):
+def fixed_chunks(body, *, paragraph_ends=()):
+    for offset in range(0, len(body), 1050):
+        yield offset, body[max(0, offset - 100):offset + 1050]
+
+
+_SENTENCE_END = re.compile(r'[.!?؟。！？]+["”’»\)\]]*(?=\s|$)')
+_ABBREVIATION = re.compile(r'(?:\b(?:mr|mrs|ms|dr|prof|etc|vs|bzw|ca|nr|fig|vol)\.|\b(?:[a-z]\.){2,}|\b[A-Z]\.)$', re.I)
+
+
+def sentence_chunks(body, *, paragraph_ends=()):
+    """Experiment with whole-sentence overlap and bounded long-sentence fallback."""
+    from bisect import bisect_right
+
+    sentences = {match.end() for match in _SENTENCE_END.finditer(body)
+                 if not _ABBREVIATION.search(body[max(0, match.end() - 12):match.end()])}
+    boundaries = sorted(sentences | set(paragraph_ends) | {len(body)})
+    paragraphs = set(paragraph_ends)
+    cursor, overlap = 0, 0
+    while cursor < len(body):
+        max_end = min(cursor + 1150, len(body))
+        candidates = boundaries[bisect_right(boundaries, cursor + 720):bisect_right(boundaries, max_end)]
+        if candidates:
+            stop = min(candidates, key=lambda end: abs(end - (cursor + 1050)) - (140 if end in paragraphs else 0))
+        elif max_end == len(body):
+            stop = max_end
+        else:
+            stop = body.rfind(' ', cursor + 720, max_end)
+            if stop == -1:
+                stop = max_end
+        yield cursor, body[overlap:stop].strip()
+        previous = bisect_right(boundaries, stop - 1) - 1
+        tail = boundaries[previous] if previous >= 0 else cursor
+        overlap = tail if tail >= cursor and 30 <= stop - tail <= 180 and stop in sentences else stop
+        cursor = stop
+
+
+def records(pages, topics, labs, *, chunker=fixed_chunks):
     def sections(kind, identity, url, rows, *, topic='', language='en', level='', revision='', updated=''):
         for index, row in enumerate(rows):
             title = clean_text(row.get('title'), 200)
             section = clean_text(row.get('id'), 90)
-            body = clean_text(row.get('text'), 65000)
-            for offset in range(0, len(body), 1050):
-                text = body[max(0, offset - 100):offset + 1050]
+            raw = row.get('text')
+            body = clean_text(raw, 65000)
+            paragraph_ends = ()
+            if chunker is not fixed_chunks and isinstance(raw, str):
+                lengths = [len(value) for part in re.split(r'\n\s*\n', raw)
+                           if (value := clean_text(part, 65000))]
+                offset = 0
+                ends = []
+                for length in lengths[:-1]:
+                    offset += length
+                    if offset >= len(body):
+                        break
+                    ends.append(offset)
+                    offset += 1
+                paragraph_ends = tuple(ends)
+            for offset, text in chunker(body, paragraph_ends=paragraph_ends):
                 checksum = hashlib.sha256(f'{title}\n{text}'.encode()).hexdigest()
                 yield Evidence(
                     f'{kind}:{identity}:{index}:{offset}', str(identity), kind, url, topic,
