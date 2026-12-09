@@ -17,6 +17,8 @@ class PulsarObservation(models.Model):
     model = models.CharField(max_length=240, blank=True)
     error_code = models.CharField(max_length=100, blank=True)
     fallback = models.BooleanField(default=False)
+    feedback_version = models.CharField(max_length=80, blank=True)
+    feedback_strategy = models.CharField(max_length=80, blank=True)
     latency_ms = models.FloatField(null=True)
     retrieval_ms = models.FloatField(null=True)
     provider_ms = models.FloatField(null=True)

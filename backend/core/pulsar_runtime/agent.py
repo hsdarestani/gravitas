@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from django.utils import timezone
 
 from .observation import observe_agent
+from .types import HarnessResult
 from .continuity import get_thread, normalize_thread_key
 from .errors import PulsarApprovalRequired, PulsarError, PulsarPermissionError
 from .harness import PulsarHarness
@@ -112,6 +113,8 @@ class AgentOutcome:
     sources: List[Dict[str, Any]] = field(default_factory=list)
     data: Dict[str, Any] = field(default_factory=dict)
     approval_required: bool = False
+    model_result: Optional[HarnessResult] = None
+    feedback_receipt: Optional[Dict[str, str]] = None
 
 
 def _json_object(value):
@@ -530,6 +533,7 @@ class PulsarAgent:
             status='completed',
             reply=result.text,
             run_id=result.run_id,
+            model_result=result,
             tool=tool_name,
             sources=sources,
             data=data,

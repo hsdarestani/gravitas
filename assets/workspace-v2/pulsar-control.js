@@ -1,13 +1,13 @@
 import {request} from './studio-api.js';
 
 const base = '/api/workspace-v2/pulsar/';
-const tabs = {overview:'Overview', requests:'Live requests', knowledge:'Knowledge', memory:'Memory',
+const tabs = {overview:'Overview', requests:'Live requests', ratings:'Feedback', knowledge:'Knowledge', memory:'Memory',
   providers:'Providers & costs', evaluation:'Evaluation', diagnostics:'Diagnostics'};
 const timeline = {input:'User input', intent:'Intent detection', assembly:'Context assembly', retrieval:'Retrieval',
   selection:'Context selection', routing:'Model routing', inference:'Inference', tools:'Tools and validation', response:'Response'};
 const labels = {question:'Original question', selected_history:'Selected conversation history',
   memory_and_continuity_prefix:'Continuity text and included memory', dispatched_system:'Dispatched system instructions',
-  dispatched_user:'Dispatched user context', provider_response:'Provider output', response:'Delivered response'};
+  dispatched_user:'Dispatched user context', provider_response:'Provider output', response:'Delivered response', feedback_reason:'Feedback explanation'};
 const errors = {pulsar_control_unavailable:'The Control Center is unavailable on this environment.',
   core_admin_required:'Core administrator access is required.', content_permission_required:'Sensitive-content access is required.',
   evaluation_cooldown:'An evaluation was started recently. Wait briefly before starting another.',
@@ -30,7 +30,7 @@ const selectOptions = (values, selected) => Object.entries(values).map(([v, name
 const table = (headers, rows, message) => !rows.length ? empty(message) : `<div class="pulsar-table" tabindex="0" role="region" aria-label="${esc(headers[0])} table"><table><thead><tr>${headers.map(name=>`<th scope="col">${esc(name)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${row.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const metric = (label, value, note='') => `<div class="panel pulsar-metric"><span>${esc(label)}</span><strong>${esc(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;
 const group = (rows, key) => table(['Group', 'Requests'], rows.map(row=>[esc(key(row)), number(row.total, 0)]), 'No activity in this period.');
-const dismissOnNavigate = new Set(['overview', 'requests', 'providers', 'diagnostics']);
+const dismissOnNavigate = new Set(['overview', 'requests', 'ratings', 'providers', 'diagnostics']);
 
 class PulsarControl extends HTMLElement {
   tab = 'overview';
@@ -99,7 +99,10 @@ class PulsarControl extends HTMLElement {
       <label>Source type<select name="kind">${selectOptions({'':'All public sources', page:'Pages', topic:'Topics', translation:'Translations', essay:'Essays', lab:'Labs', workspace:'Authorized workspace'}, this.search.kind)}</select></label>
       <label>Current page<input name="page" value="${esc(this.search.page)}" placeholder="/"></label>
       <label>Language<select name="language">${selectOptions({en:'English',fa:'Persian',de:'German'}, this.search.language)}</select></label>`:'';
-    this.controls.innerHTML = dates||requests||knowledge ? `<form data-role="filters">${dates}${requests}${knowledge}<button class="btn primary" type="submit">${this.tab==='knowledge'?'Search':'Apply'}</button>
+    const feedbackFilters = this.tab==='ratings' ? [
+      ['surface','Surface'], ['provider','Provider'], ['model','Model'], ['version','Pulsar version'], ['retrieval_strategy','Retrieval strategy'],
+    ].map(([field,label])=>`<label>${label}<input name="${field}" value="${esc(this.search[field])}" placeholder="All"></label>`).join('') : '';
+    this.controls.innerHTML = dates||requests||knowledge||feedbackFilters ? `<form data-role="filters">${dates}${requests}${knowledge}${feedbackFilters}<button class="btn primary" type="submit">${this.tab==='knowledge'?'Search':'Apply'}</button>
       ${this.tab==='requests'?`<label class="pulsar-check"><input name="refresh" type="checkbox" ${this.active?'checked':''}> Live refresh</label>`:''}</form>` : '';
   }
 
@@ -109,7 +112,7 @@ class PulsarControl extends HTMLElement {
     const params = new URLSearchParams({...this.filters, ...this.search});
     if (this.cursor != null) params.set(tab==='knowledge'?'offset':'before', this.cursor);
     if (tab==='diagnostics') params.set('diagnostics', '1');
-    const route = tab==='diagnostics'?'requests':tab;
+    const route = tab==='diagnostics'?'requests':tab==='ratings'?'feedback':tab;
     this.loading = true;
     if (!quiet) {
       this.feedback.textContent = 'Loading…';
@@ -153,6 +156,25 @@ class PulsarControl extends HTMLElement {
       `<div class="pulsar-page">${this.cursor?button('Newest','newest'):''}${data.next!=null?button('Older requests','next',data.next):''}</div>`);
   }
 
+  ratings(data) {
+    const m = data.metrics;
+    const counts = row => [number(row.rated,0), number(row.likes,0), number(row.dislikes,0), pct(row.rated ? row.likes/row.rated : null)];
+    const byGroup = (title, rows, label) => panel(title, table(
+      ['Group','Rated','Likes','Dislikes','Positive'], rows.map(row=>[esc(label(row)), ...counts(row)]), 'No ratings match these filters.'));
+    return `<div class="pulsar-kpis">${metric('Rated responses',number(m.rated,0))}${metric('Likes',number(m.likes,0))}
+      ${metric('Dislikes',number(m.dislikes,0))}${metric('Positive feedback',pct(m.positive_rate))}
+      ${metric('Feedback rate',pct(m.observed_feedback_rate),`${number(m.observed_responses,0)} observed eligible responses`)}</div>
+      <p class="pulsar-note">The rate uses observed responses. Feedback is available here for up to ${data.retention_days} days.</p>
+      ${panel('Feedback over time',table(['UTC time','Rated','Likes','Dislikes','Positive'],data.series.map(row=>[esc(date(row.bucket)),...counts(row)]),'No ratings in this period.'))}
+      <div class="pulsar-pair">${byGroup('Provider, model and Pulsar version',data.models,row=>[row.provider,row.model,row.version].filter(Boolean).join(' · ') || 'Unavailable')}
+      ${byGroup('Retrieval strategy',data.strategies,row=>pretty(row.retrieval_strategy) || 'Unavailable')}</div>
+      ${panel('Frequently reported problems',table(['Problem','Reports'],data.issues.map(row=>[esc(data.issue_labels[row.issue]),number(row.total,0)]),'No problems selected.'))}
+      ${panel('Recent negative feedback',table(['UTC time','Response','Surface','Provider / model','Problem'],data.recent_negative.map(row=>[
+        esc(date(row.rated_at)), row.can_inspect ? button(row.response_id.slice(0,12),'inspect',row.response_id) : esc(row.response_id.slice(0,12)),
+        esc(row.surface), esc([row.provider,row.model].filter(Boolean).join(' · ')), esc(data.issue_labels[row.issue] || '—'),
+      ]),'No dislikes in this period.'))}`;
+  }
+
   async inspect(id) {
     this.currentRequest = id;
     this.inspector.hidden = false;
@@ -169,7 +191,7 @@ class PulsarControl extends HTMLElement {
           const entries = data.steps[key];
           return `<details${key==='selection'&&entries?.length?' open':''}><summary><span>${title}</span>${pill(entries?.at(-1)?.status||'unobserved')}</summary>${entries?.length?json(entries):empty('This step has no recorded evidence.')}</details>`;
         }).join('')}</div><aside class="pulsar-private"><p>Content capture ${esc(pretty(data.capture))}. Dispatch attempts can precede provider rejection or timeout.</p>
-        ${data.can_inspect_content && ['redacted','partial'].includes(data.capture)?button('Reveal recorded content','reveal',id):''}<div class="pulsar-content"></div></aside>`;
+        ${data.can_inspect_content && (data.has_feedback_reason || ['redacted','partial'].includes(data.capture))?button('Reveal recorded content','reveal',id):''}<div class="pulsar-content"></div></aside>`;
       this.inspector.querySelector('button').focus({preventScroll:true});
     } catch (error) {
       if (this.currentRequest===id) this.inspector.innerHTML = button('Close inspector','close')+empty(errors[error.code]||error.message);
@@ -287,7 +309,8 @@ class PulsarControl extends HTMLElement {
     if (event.target.name==='refresh') this.active=event.target.checked;
     if (event.target.name==='period') {
       const values = Object.fromEntries(new FormData(event.target.form));
-      this.search = Object.fromEntries(['q','surface','status'].filter(key=>key in values).map(key=>[key,values[key]]));
+      for (const key of ['period','start','end','refresh']) delete values[key];
+      this.search = values;
       this.filters.period=event.target.value;
       this.renderFilters();
       this.controls.querySelector('[name="period"]').focus();

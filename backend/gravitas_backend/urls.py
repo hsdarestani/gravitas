@@ -24,6 +24,7 @@ from core.oidc_provider import (
 from core.operating_api_v4 import operating_dashboard, milestones, risks, tasks, work_packages
 from core.project_cockpit_v2 import project_cockpit
 from core.pulsar_api import public_pulsar_ask
+from core.pulsar_feedback_api import response_feedback
 from core.pulsar_profile_api import pulsar_memory_profile
 from core.pulsar_runtime_api import pulsar_runtime_status
 from core import pulsar_control_api
@@ -103,6 +104,7 @@ urlpatterns = [
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
     path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
+    path('api/workspace-v2/pulsar/feedback/', pulsar_control_api.feedback),
     path('api/workspace-v2/pulsar/requests/', pulsar_control_api.requests),
     path('api/workspace-v2/pulsar/requests/<str:request_id>/', pulsar_control_api.request_detail),
     path('api/workspace-v2/pulsar/requests/<str:request_id>/content/', pulsar_control_api.request_content),
@@ -192,6 +194,7 @@ urlpatterns = [
     path('api/platform/pulsar/reminders/', pulsar_reminders),
     path('api/platform/pulsar/reminders/<str:run_id>/', pulsar_reminder_detail),
     path('api/pulsar/ask/', public_pulsar_ask),
+    path('api/pulsar/feedback/', response_feedback),
     path('api/platform/ai/providers/<int:provider_id>/', ai_provider_detail),
     path('api/platform/space/tree/', require_research_or_core(space_tree)),
     path('api/platform/space/nodes/<int:node_id>/', require_research_or_core(space_node_detail)),
