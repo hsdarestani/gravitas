@@ -1,4 +1,4 @@
-name: Back up staging and apply Pulsar feedback migration 0135
+name: Evaluate Pulsar segmentation on published staging knowledge
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Rehearse the stage-only backup and apply the exact additive migration
+      - name: Compare the same public questions and stage-only provider
         shell: bash
         run: |
           set -euo pipefail
@@ -40,196 +40,88 @@ jobs:
           set -euo pipefail
           umask 077
           service=gravitas-workspace-staging
-          config=/etc/$service
-          state=/var/lib/$service
-          backup=/var/backups/$service
-          db=$service-postgres
-          cloud=$service-nextcloud
-          unit=/etc/systemd/system/$service.service
-          vhost=/etc/nginx/sites-available/$service
-          domain=staging.graviquest.com
-          
-          test "$(id -u)" = 0
+          config="/etc/$service"
+          base="/opt/$service"
+          unit="/etc/systemd/system/$service.service"
+          test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
-          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
-          test "$(readlink "/etc/nginx/sites-enabled/$service")" = "$vhost"
-          grep -Fq "server_name $domain;" "$vhost"
-          active_revision() {
-            local backend
-            backend=$(systemctl show "$service" -p WorkingDirectory --value)
-            [[ "$backend" =~ ^/opt/gravitas-workspace-staging/releases/([a-f0-9]{40})/source/backend$ ]]
-            printf '%s\n' "${BASH_REMATCH[1]}"
-          }
-          health() {
-            local host=$1 port=443
-            curl --noproxy '*' -fsS --max-time 8 --resolve "$host:$port:127.0.0.1" "https://$host/api/health/" |
-              python3 -c 'import json,sys; health=json.load(sys.stdin); assert health["status"] == health["database"] == "ok"'
-          }
-          expected=496c261bcbbcf231d7505870bfd979b5b659792a
-          candidate=e1755b78bbdf287004d83393a27a318b5825d89c
-          revision=$(active_revision)
-          test "$revision" = "$expected"
-          test "$(git -C "/opt/$service/releases/$revision/source" rev-parse HEAD)" = "$expected"
-          test ! -e "$config/qa-release" && test ! -L "$config/qa-release"
-          systemctl is-active --quiet "$service" "$service-team-folders.timer"
-          health "$domain"
-          live="/opt/$service/releases/$revision/source/backend"
+          live=$(systemctl show "$service" -p WorkingDirectory --value)
+          case "$live" in "$base/releases/496c261bcbbcf231d7505870bfd979b5b659792a/source/backend"|"$base/releases/e1755b78bbdf287004d83393a27a318b5825d89c/source/backend") ;;
+            *) exit 1 ;;
+          esac
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[a-f0-9]\{40\}/venv\)/bin/gunicorn .*|\1|p' "$unit")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[a-f0-9]{40}/venv$ ]]
-          candidate_dir=$(mktemp -d "/opt/$service/.feedback-schema.XXXXXXXX")
-          chmod 0755 "$candidate_dir"
-          trap 'rm -rf -- "$candidate_dir"' EXIT
-          git init -q "$candidate_dir/source"
-          git -C "$candidate_dir/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$candidate_dir/source" checkout --detach -q FETCH_HEAD
-          test "$(git -C "$candidate_dir/source" rev-parse HEAD)" = "$candidate"
-          cmp "$live/requirements.txt" "$candidate_dir/source/backend/requirements.txt"
-          chmod -R a+rX "$candidate_dir/source"
+          candidate=e610b0ad8a1b4551f6ad775d1ebe59b286ddec71
+          work=$(mktemp -d "$base/.knowledge-evaluation.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          chmod 0755 "$work"
+          git init -q "$work/source"
+          git -C "$work/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$work/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$work/source" rev-parse HEAD)" = "$candidate"
+          chmod -R a+rX "$work/source"
+          systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
+            -p "WorkingDirectory=$work/source/backend" -p MemoryMax=256M -p CPUQuota=50% -p TimeoutStartSec=6min "$runtime/bin/python" - <<'PY'
+          import json
+          from time import monotonic
           
-          stage_python() {
-            local directory=$1
-            shift
-            systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' \
-              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$directory" \
-              -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=90s "$runtime/bin/python" "$@"
-          }
-          candidate_backend="$candidate_dir/source/backend"
-          stage_python "$candidate_backend" -c 'import sys; sys.path.insert(0,"."); exec(compile(open("/usr/local/lib/gravitas-staging/check_target.py").read(), "check_target", "exec"))'
-          stage_python "$live" -m django migrate --check
-          stage_python "$candidate_backend" -m django migrate --plan | tee "$candidate_dir/plan"
-          test "$(grep -Ec '^[a-z_]+\.[0-9]{4}_' "$candidate_dir/plan")" -eq 1
-          grep -Fxq 'core.0135_pulsar_feedback' "$candidate_dir/plan"
-          stage_python "$candidate_backend" -m django sqlmigrate core 0135 > "$candidate_dir/0135.sql"
-          grep -Fq 'CREATE TABLE "core_pulsarfeedback"' "$candidate_dir/0135.sql"
-          # Fail before writing if the live staging release changes or the resources are busy.
-          echo staging_backup_preflight
-          exec 9<"/run/lock/$service.lock"
-          flock -n -x 9
-          test "$revision" = "$(active_revision)"
-          awk '$1 == "MemAvailable:" {exit ($2 < 2560000)}' /proc/meminfo
-          awk '{exit ($1 >= 2.5)}' /proc/loadavg
-          test "$(df -Pk "$state" | awk 'NR==2 {print $4}')" -ge 20971520
-          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$db")" = "$state/postgres"
-          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$cloud")" = "$state/nextcloud"
-          test ! -L "$state/nextcloud"
-          test "$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$db")" = '127.0.0.1:15432'
-          proof=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c "
-            SELECT count(*) FROM pg_database d JOIN pg_roles r ON d.datdba=r.oid
-            WHERE (d.datname,d.datname=r.rolname,r.rolsuper) IN
-                (('gravitas_workspace_staging',true,false),('workspace_staging_nextcloud',true,false));")
-          test "$proof" = 2
-          echo staging_mounts_and_db_roles_verified
-          nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
-          free_bytes=$(df -PB1 "$state" | awk 'NR==2 {print $4}')
-          printf 'staging_nextcloud_bytes=%s\nstaging_free_bytes=%s\n' "$nextcloud_data" "$free_bytes"
-          test "$((nextcloud_data * 3 + 2147483648))" -le "$free_bytes"
+          exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
+          from core import topic_01
+          from core.management.commands.evaluate_pulsar_public import compare_segmentation
+          from core.pulsar import PulsarError
+          from core.pulsar_public_guide import PUBLIC_SYSTEM, present_answer
+          from core.pulsar_public_knowledge import fixed_chunks, published_labs, records, retrieve, sentence_chunks, topic_inventory
+          from core.pulsar_public_pages import public_pages
+          from core.pulsar_runtime.staging_provider import StagingCloudflareGateway, staging_budget_status
+          from core.topic_essay_api import TOPIC_01_PAGE
           
-          install -d -m 0700 -o root -g root "$backup"
-          test "$(stat -c '%u:%a' "$backup")" = '0:700'
-          pending=$(mktemp -d "$backup/.rehearsal-XXXXXX")
-          restore=$service-restore-$(date +%s)
-          started=0
-          cleanup() {
-            local status=$?
-            if [ "$started" = 1 ]; then docker rm -f "$restore" >/dev/null 2>&1 || true; fi
-            if [ -d "$pending" ]; then rm -rf -- "$pending"; fi
-            rm -rf -- "$candidate_dir"
-            exit "$status"
-          }
-          trap cleanup EXIT
-          cloud_catalog() {
-            docker exec "$db" psql -XqtA -U postgres -d workspace_staging_nextcloud -v ON_ERROR_STOP=1 -c "
-              SELECT md5(coalesce(string_agg(md5(row::text), '' ORDER BY fileid), '')) FROM oc_filecache row;
-              SELECT md5(coalesce(string_agg(md5(row::text), '' ORDER BY id), '')) FROM oc_share row;"
-          }
-          start_catalog=$(cloud_catalog)
-          for database in gravitas_workspace_staging workspace_staging_nextcloud; do
-            docker exec "$db" nice -n 15 pg_dump --lock-wait-timeout=4000 -U postgres -Fc "$database" > "$pending/$database.dump"
-            docker exec -i "$db" pg_restore --list < "$pending/$database.dump" > "$pending/$database.contents"
-          done
-          timeout 600 ionice -c 3 nice -n 15 tar -czf "$pending/nextcloud-files.tar.gz" --one-file-system   --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*'   -C "$state/nextcloud" ./data ./config
-          test "$start_catalog" = "$(cloud_catalog)" || { echo 'Nextcloud catalog changed during the snapshot. Retry when file QA is idle.' >&2; exit 1; }
-          tar -tzf "$pending/nextcloud-files.tar.gz" > "$pending/nextcloud-files.contents"
-          (
-            cd "$pending"
-            sha256sum -- *.dump nextcloud-files.tar.gz > SHA256SUMS
-            sha256sum --check --quiet SHA256SUMS
+          summary = compare_segmentation(None)
+          fields = ('records', 'ranked_cases', 'heuristic_hits', 'first_result_hits', 'exact_source_cases', 'exact_source_hit_at_5',
+                    'evidence_concept_coverage', 'projection_ms', 'p95_ms', 'estimated_evidence_tokens_p95')
+          print('staging_segmentation_retrieval=' + json.dumps({key: {field: row[field] for field in fields}
+                                                               for key, row in summary['variants'].items()}), flush=True)
+          cases = (
+              ('en-reference', 'en', TOPIC_01_PAGE, 'sources', 'Why can a genuine citation fail to support a claim? Explain how to check it.'),
+              ('fa-vision', 'fa', '/lab', 'visual-pathway', 'مسیر بینایی از شبکیه تا قشر بینایی چگونه است؟ مراحل اصلی را بگو.'),
+              ('de-doi', 'de', TOPIC_01_PAGE, 'sources', 'Warum ist eine echte DOI kein Beleg dafür, dass ein Artikel die konkrete Behauptung stützt?'),
           )
-          test -s "$pending/nextcloud-files.contents"
-          echo stage_snapshot_and_archive_ok
-          install -m 0600 "$unit" "$pending/staging.service"
-          install -m 0600 "$vhost" "$pending/nginx.conf"
-          for suffix in service timer; do
-            install -m 0600 "/etc/systemd/system/$service-team-folders.$suffix" "$pending/team-folders.$suffix"
-          done
-          printf '%s\n' "$revision" > "$pending/revision"
-          
-          # Same image as live staging. No published ports, network, external credentials,
-          # production mounts or persistent files. Restore solely into this container.
-          image=$(docker inspect --format '{{.Image}}' "$db")
-          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
-          postgres_uid=$(docker exec "$db" id -u postgres)
-          postgres_gid=$(docker exec "$db" id -g postgres)
-          [[ "$postgres_uid" =~ ^[0-9]+$ && "$postgres_gid" =~ ^[0-9]+$ ]]
-          install -d -m 0700 -o "$postgres_uid" -g "$postgres_gid" "$pending/restore"
-          docker run --detach --name "$restore" --network none --memory 288m --cpus 0.4 --pids-limit 48   --tmpfs /run/postgresql:rw,nosuid,size=16m   --mount "type=bind,source=$pending/restore,target=/scratch"   --env PGDATA=/scratch/pg --env POSTGRES_HOST_AUTH_METHOD=trust "$image"   postgres -c listen_addresses= -c shared_buffers=24MB -c max_connections=8 >/dev/null
-          started=1
-          ready=0
-          for try in {1..40}; do
-            if [ "$(docker inspect -f '{{.State.Running}}' "$restore")" != true ]; then break; fi
-            if [ "$(docker exec "$restore" cat /proc/1/comm 2>/dev/null)" = postgres ] &&
-              docker exec "$restore" psql -XqtA -U postgres -d postgres -c 'SELECT 1' 2>/dev/null | grep -Fxq 1; then
-              ready=1
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" = 0 ]; then
-            docker logs --tail 12 "$restore"
-            exit 1
-          fi
-          echo isolated_restore_container_started
-          for database in gravitas_workspace_staging workspace_staging_nextcloud; do
-            docker exec "$restore" createdb -U postgres "$database"
-            docker exec -i "$restore" pg_restore -U postgres --exit-on-error --no-owner --no-acl -d "$database" < "$pending/$database.dump"
-          done
-          docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c   "SELECT (to_regclass('django_migrations') IS NOT NULL) AND (to_regclass('auth_user') IS NOT NULL)" | grep -Fxq t
-          docker exec "$restore" psql -XqtA -U postgres -d workspace_staging_nextcloud -c   "SELECT (to_regclass('oc_filecache') IS NOT NULL) AND (to_regclass('oc_appconfig') IS NOT NULL)" | grep -Fxq t
-          verify_feedback_schema() {
-            docker exec "$1" psql -XqtA -U postgres -d gravitas_workspace_staging -v ON_ERROR_STOP=1 -c "
-              SELECT to_regclass('core_pulsarfeedback') IS NOT NULL AND count(*) = 2
-              FROM information_schema.columns
-              WHERE table_schema = 'public' AND table_name = 'core_pulsarobservation'
-                AND column_name IN ('feedback_strategy', 'feedback_version')
-                AND is_nullable = 'NO' AND column_default LIKE (chr(39) || chr(39) || '%');" | grep -Fxq t
-          }
-          docker exec -i "$restore" psql -Xq -U postgres -d gravitas_workspace_staging -v ON_ERROR_STOP=1 < "$candidate_dir/0135.sql"
-          verify_feedback_schema "$restore"
-          echo disposable_postgres_migration_0135_verified=true
-          docker rm -f "$restore" >/dev/null
-          started=0
-          rm -rf -- "$pending/restore"
-          test "$revision" = "$(active_revision)"
-          printf '%s\n' "$candidate" > "$pending/candidate"
-          checkpoint="$backup/$(date -u '+%Y%m%dT%H%M%SZ')-pulsar-0135-$revision"
-          mv "$pending" "$checkpoint"
-          printf 'staging_backup_checkpoint=%s\n' "$(basename "$checkpoint")"
-          
-          stage_python "$candidate_backend" -m django migrate core 0135 --noinput
-          stage_python "$candidate_backend" -m django migrate --check
-          stage_python "$live" -m django migrate --check
-          verify_feedback_schema "$db"
-          health "$domain"
-          test "$revision" = "$(active_revision)"
-          printf 'staging_schema_0135_applied_for=%s\n' "$candidate"
-          test ! -e "$config/qa-release" && test ! -L "$config/qa-release"
-          marker_tmp=$(mktemp "$config/.qa-release-XXXXXX")
-          printf '%s\n' "$revision" > "$marker_tmp"
-          chown root:root "$marker_tmp"
-          chmod 0600 "$marker_tmp"
-          ln -T -- "$marker_tmp" "$config/qa-release"
-          rm -f -- "$marker_tmp"
-          test "$(stat -c '%u:%g:%a' "$config/qa-release")" = '0:0:600'
-          test "$(cat "$config/qa-release")" = "$revision"
-          printf 'qa_release_marker_prepared_for=%s\n' "$revision"
+          try:
+              budget = staging_budget_status()
+          except (OSError, ValueError, TypeError, KeyError):
+              print('staging_segmentation_generation=budget_unverified', flush=True)
+              raise SystemExit(0)
+          gateway = StagingCloudflareGateway()
+          pairs = min(len(cases), max(0, (budget['remaining'] - 6) // 2), budget['burst_remaining'] // 2)
+          print('staging_segmentation_budget=' + json.dumps({**budget, 'pairs': pairs, 'provider_configured': gateway.configured()}), flush=True)
+          if not gateway.configured() or not pairs:
+              raise SystemExit(0)
+          source = (public_pages(), topic_inventory(), published_labs())
+          variants = {'fixed': tuple(records(*source, chunker=fixed_chunks)),
+                      'sentence_paragraph': tuple(records(*source, chunker=sentence_chunks))}
+          for index, (case, language, page, section, question) in enumerate(cases[:pairs]):
+              order = list(variants)
+              if index % 2:
+                  order.reverse()
+              for variant in order:
+                  start = monotonic()
+                  evidence = retrieve(variants[variant], question=question, history=[], page=page,
+                                      topic=topic_01.SLUG if page == TOPIC_01_PAGE else '', section=section,
+                                      level='', language=language, limit=4)
+                  retrieval_ms = round((monotonic() - start) * 1000, 3)
+                  prompt = json.dumps({'question': question, 'retrieved_public_evidence': evidence}, ensure_ascii=False)
+                  row = {'case': case, 'variant': variant, 'retrieval_ms': retrieval_ms,
+                         'retrieved_links': [item['url'] for item in evidence]}
+                  try:
+                      result = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=425, temperature=0, tier='general')
+                  except PulsarError as error:
+                      print('staging_segmentation_sample=' + json.dumps({**row, 'status': 'provider_failure',
+                            'code': getattr(error, 'code', type(error).__name__)}), flush=True)
+                      raise SystemExit(0)
+                  reply, links = present_answer(result.text, {item['url']: item['title'] for item in evidence}, page)
+                  row.update(status='generated', model=result.model, provider=result.provider, answer=reply,
+                             citations=[item['href'] for item in links], input_tokens=result.input_tokens,
+                             output_tokens=result.output_tokens, estimated_cost_usd=result.estimated_cost_usd,
+                             provider_latency_ms=result.latency_ms)
+                  print('staging_segmentation_sample=' + json.dumps(row, ensure_ascii=False), flush=True)
+          PY
           REMOTE
