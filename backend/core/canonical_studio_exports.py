@@ -62,6 +62,7 @@ def process_studio_exports(*, limit):
             totals['synced' if obj else 'skipped'] += 1
         except CanonicalConflict:
             lease.update(state='conflict', last_error='native_revision_conflict')
+            logger.warning('Studio canonical export needs native revision review: job=%s', job.pk)
             totals['conflict'] += 1
         except Exception as exc:
             lease.update(next_attempt_at=timezone.now() + timedelta(minutes=2 ** min(attempt, 4)),

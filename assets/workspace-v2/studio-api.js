@@ -15,6 +15,8 @@ const messages = {
   authentication_required: 'Sign in to GraviQuest to open this workspace.',
   core_workspace_required: 'Your account needs GraviQuest Core workspace access.',
   studio_preview_unavailable: 'Workspace Studio preview is unavailable.',
+  meeting_fields_changed: 'Someone changed the same meeting details. Your edits are still here. Reopen the meeting to compare.',
+  meeting_series_changed: 'Someone changed the repeat window. Reopen it before saving.',
   meeting_agenda_changed: 'Someone changed the agenda. Reopen this meeting to see the latest items.',
   permission_denied: 'Your workspace role does not allow this change.',
   project_edit_required: 'You need permission to edit this project.',
@@ -166,7 +168,7 @@ export const workspaceApi = {
   templateVersion: (id,number) => request(studio+`templates/${Number(id)}/revisions/${Number(number)}/`),
   fileRevisions: (id,path,version) => request(`/api/platform/projects/${Number(id)}/file-revisions/?path=${encodeURIComponent(path)}`+
     (version?'&revision_id='+Number(version):'')),
-  meetingSeries: (id,end_date) => request(studio+'meeting-series/'+Number(id)+'/','PATCH',{end_date}),
+  meetingSeries: (id,end_date,original_end_date) => request(studio+'meeting-series/'+Number(id)+'/','PATCH',{end_date,original_end_date}),
   notebook: fields => request(studio + 'notebook/', 'PATCH', fields),
   notebookImage: (file,scope) => {
     const body=new FormData();

@@ -226,6 +226,12 @@ def dav_read(path, etag=None):
     return {'content': response.content.decode('utf-8'), 'etag': etag, 'file_id': file_id}
 
 
+
+class NativeWriteReceiptPending(cloud.CloudError):
+    def __init__(self, etag):
+        super().__init__('canonical_write_readback_unavailable')
+        self.etag = etag
+
 def dav_write(path, content, etag=None):
     parent = str(PurePosixPath(path).parent)
     if not etag:
@@ -234,7 +240,15 @@ def dav_write(path, content, etag=None):
                               headers={'Accept-Encoding': 'identity', **({'If-Match': etag} if etag else {'If-None-Match': '*'})}, data=content.encode('utf-8'))
     if response.status_code == 412:
         return None
-    result = dav_read(path)
+    accepted_etag = response.headers.get('ETag') or response.headers.get('OC-ETag')
+    try:
+        result = dav_read(path)
+    except cloud.CloudError as exc:
+        # Keep the conditional PUT receipt even if the following GET times out.
+        # The journal can later restore this exact revision under If-Match.
+        if accepted_etag and accepted_etag.startswith('"') and accepted_etag.endswith('"'):
+            raise NativeWriteReceiptPending(accepted_etag) from exc
+        raise
     if not result or result['content'] != content or not result['etag']:
         raise cloud.CloudError('canonical_write_readback_failed')
     return result
@@ -390,12 +404,15 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
         # revision or overwrite newer local database edits during a merge.
         # Defer conflicts to review while keeping the accepted DB edit intact.
         if reject_external_changes:
-            raise CanonicalConflict(path, file.base_content, mine, remote['content'], remote['etag'])
-        merged = merge_content(obj, file.base_content, mine, remote['content'])
-        if merged is None:
-            raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
-        decode(obj, merged)  # Validate before touching remote content.
-        mine = merged
+            # A journal restore can give the same file and bytes a new ETag.
+            if not file.file_id or remote['file_id'] != file.file_id or remote['content'] != file.base_content:
+                raise CanonicalConflict(path, file.base_content, mine, remote['content'], remote['etag'])
+        else:
+            merged = merge_content(obj, file.base_content, mine, remote['content'])
+            if merged is None:
+                raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
+            decode(obj, merged)  # Validate before touching remote content.
+            mine = merged
     elif not created and not remote:
         # External deletes are an explicit conflict, never recreation from DB.
         raise CanonicalConflict(path, file.base_content, mine, '', '')

@@ -23,7 +23,8 @@ class MemoryDAV:
         if row and row['etag'] != etag or not row and etag:
             return None
         self.counter += 1
-        self.files[path] = {'content': content, 'etag': f'"r{self.counter}"', 'file_id': str(self.counter)}
+        self.files[path] = {'content': content, 'etag': f'"r{self.counter}"',
+                            'file_id': row['file_id'] if row else str(self.counter)}
         return dict(self.files[path])
     def external(self, path, content):
         row = self.files[path]
@@ -338,6 +339,56 @@ class CanonicalProjectTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.title, 'Durably committed')
         self.assertEqual(CanonicalTaskSyncOutbox.objects.get(task_id=task.pk).state, 'pending')
+
+    def test_worker_recovers_native_receipt_timeout_without_replaying_ordinary_save(self):
+        from django.utils import timezone
+        from .canonical_journal import recover_journal
+        from .canonical_projects import NativeWriteReceiptPending
+        from .canonical_task_outbox import process_task_sync_outbox
+        from .operating_models import OperatingTask
+
+        task = OperatingTask.objects.create(workspace=ensure_platform_workspaces(self.owner)['core'],
+            project=self.project, owner=self.owner, title='Before outage', definition_of_done='Recovered')
+        self.adopt()
+        path = self.full(relative_path(task))
+        previous = self.dav.files[path]['content']
+        response = self.client.patch(f'/api/operating/task-board/{task.pk}/',
+            data=json.dumps({'title': 'Saved during outage'}), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.dav.files[path]['content'], previous)
+
+        def drop_readback(name, content, etag=None):
+            result = self.dav.write(name, content, etag)
+            if name == path:
+                raise NativeWriteReceiptPending(result['etag'])
+            return result
+
+        with patch('core.canonical_projects.dav_write', side_effect=drop_readback):
+            self.assertEqual(process_task_sync_outbox()['deferred'], 1)
+        self.assertIn('Saved during outage', self.dav.files[path]['content'])
+        task.refresh_from_db()
+        self.assertEqual(task.title, 'Saved during outage')
+        job = CanonicalTaskSyncOutbox.objects.get(task_id=task.pk)
+        self.assertEqual(job.state, 'pending')
+        self.assertGreater(job.next_attempt_at, timezone.now())
+        self.assertEqual(process_task_sync_outbox()['synced'], 0)
+
+        def recover_pending(project):
+            self.assertEqual(project.pk, self.project.pk)
+            journal = next(name for name, row in self.dav.files.items()
+                if '/CanonicalTransactions/' in name and json.loads(row['content'])['state'] == 'pending'
+                and any(op['path'] == path and op['content'] != previous
+                        for op in json.loads(row['content'])['operations']))
+            self.assertEqual(recover_journal(journal), 'rolled_back')
+            self.assertEqual(self.dav.files[path]['content'], previous)
+
+        CanonicalTaskSyncOutbox.objects.filter(pk=job.pk).update(next_attempt_at=timezone.now())
+        with patch('core.canonical_journal.recover_project', side_effect=recover_pending):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        indexed = CanonicalFile.objects.get(project=self.project, path=relative_path(task))
+        self.assertEqual(indexed.etag, self.dav.files[path]['etag'])
+        self.assertIn('Saved during outage', self.dav.files[path]['content'])
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(pk=job.pk).exists())
 
     def test_native_refresh_cannot_overwrite_a_confirmed_queued_task_edit(self):
         from .operating_models import OperatingTask
@@ -833,7 +884,7 @@ class NativeCanonicalRepresentationTests(TestCase):
         from types import SimpleNamespace
         from .canonical_projects import dav_write
         from .canonical_journal import dav_delete
-        with patch('core.canonical_projects.cloud.admin_make_folder') as folder, patch('core.canonical_projects.dav_read', return_value={'content': 'new', 'etag': '"next"'}), patch('core.canonical_projects.cloud._request', return_value=SimpleNamespace(status_code=204)) as request:
+        with patch('core.canonical_projects.cloud.admin_make_folder') as folder, patch('core.canonical_projects.dav_read', return_value={'content': 'new', 'etag': '"next"'}), patch('core.canonical_projects.cloud._request', return_value=SimpleNamespace(status_code=204, headers={})) as request:
             dav_write('GRV-000208/project.md', 'new', '"native"')
             folder.assert_not_called()
             self.assertEqual(request.call_args.kwargs['headers'], {'Accept-Encoding': 'identity', 'If-Match': '"native"'})

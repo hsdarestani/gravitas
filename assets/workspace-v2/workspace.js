@@ -5575,6 +5575,7 @@ function editMeetingDialog(id) {
   form.dataset.originalFollowups = JSON.stringify(initialSelection.getAll('followups'));
   updateRepeatFields(form);
   updateMeetingOwnerParticipant(form);
+  if (item) form.dataset.originalMeetingFields = JSON.stringify(meetingEditorFields(new FormData(form), item));
 }
 function updateMeetingOwnerParticipant(form) {
   const owner=form.elements.owner.value;
@@ -5590,6 +5591,15 @@ function updateMeetingOwnerParticipant(form) {
     }
   }
 }
+function meetingEditorFields(fields,item) {
+  const hiddenParticipants=(item?.participants||[]).filter(id=>isMeetingServiceAccount(person(id)));
+  return {
+    title:fields.get('title').trim(),notes:fields.get('note').trim(),
+    date:fields.get('date'),time:fields.get('time'),end:fields.get('end'),
+    participant_ids:[...fields.getAll('participants'),...hiddenParticipants]
+      .filter(id=>id!==fields.get('owner')).map(Number),
+  };
+}
 function saveMeeting(form,fields) {
   const item=meetingRecord(fields.get('id'));
   if (item&&!meetingOwnerCanEdit(item)) return;
@@ -5603,11 +5613,10 @@ function saveMeeting(form,fields) {
   const agenda=[...form.querySelectorAll('input[name="agenda"]')].map(input=>({
     text:input.value.trim(),...(input.hasAttribute('data-agenda-previous')?{previous:input.dataset.agendaPrevious}:{}),
   })).filter(entry=>entry.text);
-  const hiddenParticipants=(item?.participants||[]).filter(id=>isMeetingServiceAccount(person(id)));
-  const participants=[...fields.getAll('participants'),...hiddenParticipants];
   return runWrite(()=>workspaceApi.meeting(item?.id,{
-    title,date,time,end,owner_id:Number(owner.id),participant_ids:participants.filter(id=>id!==owner.id).map(Number),
-    agenda,agenda_original:JSON.parse(fields.get('agendaOriginal')),notes:fields.get('note').trim(),
+    ...meetingEditorFields(fields,item),owner_id:Number(owner.id),
+    ...(form.dataset.originalMeetingFields ? {fields_original:JSON.parse(form.dataset.originalMeetingFields)} : {}),
+    agenda,agenda_original:JSON.parse(fields.get('agendaOriginal')),
     refs:fields.getAll('refs'),followups:fields.getAll('followups'),
     refs_original:JSON.parse(form.dataset.originalRefs),followups_original:JSON.parse(form.dataset.originalFollowups),
     repeat:weekly?'weekly':'',repeat_end:repeatEnd,
@@ -5626,6 +5635,7 @@ function repeatWindowDialog(id) {
   const item=meetingRecord(id),series=item&&meetingSeriesRecord(item.seriesId);
   if (!series||(!isAdmin()&&series.owner!==ui.actor)) return;
   formDialog('Manage weekly repeat','meeting-series-form',`<input type="hidden" name="id" value="${esc(series.id)}">
+    <input type="hidden" name="originalDate" value="${esc(series.endDate)}">
     <p class="schedule-task-name">${symbol('loop')} <strong>${esc(meetingRepeatLabel(item))}</strong></p>
     <label class="field">Repeat through <small>Optional</small><input type="date" name="date" min="${esc(series.start)}" value="${esc(series.endDate)}"></label>
     <p class="dim">Leave the date empty to keep repeating. Previously saved sessions keep their dates and reports.</p>
@@ -5636,7 +5646,7 @@ function saveRepeatWindow(form,fields) {
   if (!series||(!isAdmin()&&series.owner!==ui.actor)) return;
   const date=fields.get('date');
   if (date&&(!isScheduleDate(date)||date<series.start)) return formError(form,'Choose a date on or after the first meeting.');
-  return runWrite(()=>workspaceApi.meetingSeries(series.id,date),()=>dialog.close(),form);
+  return runWrite(()=>workspaceApi.meetingSeries(series.id,date,fields.get('originalDate')),()=>dialog.close(),form);
 }
 function meetingToDaily(id) {
   const item=meetingRecord(id);
