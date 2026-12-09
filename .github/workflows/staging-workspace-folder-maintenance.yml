@@ -1,4 +1,4 @@
-name: Inspect the synthetic staging DAV recovery blocker
+name: Compare staging DAV journal with native ACLs
 on:
   push:
     branches: [ops/staging-workspace-folder-maintenance]
@@ -15,7 +15,7 @@ jobs:
       SSH_PORT: ${{ secrets.DEPLOY_PORT }}
       SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     steps:
-      - name: Run guarded journal recovery for the existing synthetic fixture
+      - name: Read-only ACL and export inventory
         shell: bash
         run: |
           set -euo pipefail
@@ -52,32 +52,37 @@ jobs:
           systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' -p "EnvironmentFile=$config/application.env" \
             -p "WorkingDirectory=$live" -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=7min "$runtime/bin/python" - <<'PY'
           import json
+          from hashlib import sha256
           from unittest.mock import patch
           from django.db import transaction
+          from django.db.models import Count
           exec(compile(open('/usr/local/lib/gravitas-staging/check_target.py').read(), 'check_target', 'exec'))
-          from core import canonical_journal
-          from core.canonical_models import CanonicalProject, CanonicalWriteCommit
+          from core import canonical_journal, cloud
+          from core.canonical_acl import read_acl, normalize
           from core.canonical_projects import dav_read
-          original = canonical_journal.recover_journal
+          from core.canonical_models import CanonicalProject, CanonicalWriteCommit, CanonicalStudioExport
+          def digest(rules):
+              return sha256(json.dumps(rules, sort_keys=True).encode()).hexdigest()
           def inspect(path):
-              try:
-                  return original(path)
-              except canonical_journal.RecoveryRequired as error:
-                  print('recovery_reason=' + str(error).partition(':')[0])
-                  remote = dav_read(path)
-                  if remote:
-                      manifest = json.loads(remote['content'])
-                      print('recovery_evidence=' + json.dumps({'state': manifest.get('state'), 'witness': CanonicalWriteCommit.objects.filter(pk=manifest.get('batch_id')).exists(), 'operations': [{'kind': op.get('kind'), 'written_etag': bool(op.get('written_etag')), 'relative': '/06_Archive/' in op.get('path', ''), 'has_before': bool(op.get('before'))} for op in manifest.get('operations', [])]}))
-                  raise
+              remote = dav_read(path)
+              manifest = json.loads(remote['content'])
+              if manifest['state'] != 'pending':
+                  return
+              print('pending=' + json.dumps({'batch': str(manifest['batch_id']), 'project': manifest['project_id'], 'witness': CanonicalWriteCommit.objects.filter(pk=manifest['batch_id']).exists(), 'operations': len(manifest['operations'])}))
+              for op in manifest['operations']:
+                  if op.get('kind') != 'acl':
+                      print('non_acl_operation')
+                      continue
+                  current = read_acl(op['path'])
+                  previous = normalize(op['before']['rules'])
+                  intended = normalize(op['rules'])
+                  print('comparison=' + json.dumps({'project_root': op['path'] == root, 'inside_project': op['path'].startswith(root+'/'), 'before_count': len(previous), 'intended_count': len(intended), 'live_count': len(current['rules']), 'matches_before': current['rules']==previous, 'matches_intended': current['rules']==intended, 'written': bool(op.get('written')), 'before_hash': digest(previous), 'intended_hash': digest(intended), 'live_hash': digest(current['rules'])}))
           with transaction.atomic():
               storage = CanonicalProject.objects.select_for_update(no_key=True).get(project_id=27, enabled=True)
               assert storage.project.title == f'QA #452 · Managed performance ({storage.project.owner_id})'
-              try:
-                  with patch.object(canonical_journal, 'recover_journal', inspect):
-                      canonical_journal.recover_project(storage.project)
-              except canonical_journal.RecoveryRequired:
-                  print('synthetic_recovery=review_required')
-              else:
-                  print('synthetic_recovery=completed')
+              root = cloud.project_mountpoint(storage.project)
+              with patch.object(canonical_journal, 'recover_journal', inspect):
+                  canonical_journal.recover_project(storage.project)
+              print('exports=' + json.dumps(list(CanonicalStudioExport.objects.values('project_id','object_type','state','last_error').annotate(count=Count('pk')))))
           PY
           REMOTE
