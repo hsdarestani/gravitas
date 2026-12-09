@@ -37,6 +37,17 @@ def _workspace_navigation(question):
     return None
 
 
+def _assistant_feedback(request, payload, *, surface, strategy, thread_id, started):
+    with observing(surface, actor=request.user) as trace:
+        if trace:
+            trace.row.update(provider=payload['provider'], fallback=payload['provider'] == 'fallback')
+        payload['feedback_receipt'] = response_receipt(
+            request.user, surface=surface, provider=payload['provider'], version='pulsar-runtime-v1',
+            strategy=strategy, sources=payload['sources'], thread_id=thread_id, started=started,
+        )
+    return JsonResponse(payload)
+
+
 @require_POST
 def assistant_ask(request):
     started = monotonic()
@@ -63,13 +74,15 @@ def assistant_ask(request):
         skill = 'research'
         surface = 'research'
 
+    thread_id = str(data.get('thread_id') or 'primary')[:160]
     navigation = _workspace_navigation(question)
     if navigation is not None:
         try:
             assert_skill_allowed(request.user, 'research')
         except PulsarPermissionError as exc:
             return JsonResponse({'ok': False, 'error': str(exc)}, status=403)
-        return JsonResponse(navigation)
+        return _assistant_feedback(request, navigation, surface=surface, strategy='navigation',
+                                   thread_id=thread_id, started=started)
 
     try:
         package = PulsarContextEngine().workspace(
@@ -91,7 +104,6 @@ def assistant_ask(request):
 
     if configured():
         try:
-            thread_id = str(data.get('thread_id') or 'primary')[:160]
             with observing(surface, actor=request.user) as trace:
                 if trace:
                     trace.private('question', question)
@@ -162,22 +174,13 @@ def assistant_ask(request):
         except PulsarError:
             pass
 
-    if not package.text:
-        return JsonResponse({
-            'ok': True,
-            'grounded': True,
-            'answer': (
-                'I could not find this in the GraviQuest material you are allowed to access, '
-                'and the managed AI service is temporarily unavailable.'
-            ),
-            'sources': [],
-            'provider': 'fallback',
-        })
-
-    return JsonResponse({
+    answer = ('I found the following in your accessible GraviQuest context:\n\n' + package.text[:800]
+              if package.text else 'I could not find this in the GraviQuest material you are allowed to access, '
+              'and the managed AI service is temporarily unavailable.')
+    return _assistant_feedback(request, {
         'ok': True,
         'grounded': True,
-        'answer': 'I found the following in your accessible GraviQuest context:\n\n' + package.text[:800],
-        'sources': package.sources[:4],
+        'answer': answer,
+        'sources': package.sources[:4] if package.text else [],
         'provider': 'fallback',
-    })
+    }, surface=surface, strategy=package.metadata.get('retrieval_mode', ''), thread_id=thread_id, started=started)

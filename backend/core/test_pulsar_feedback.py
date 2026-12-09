@@ -97,6 +97,18 @@ class PulsarFeedbackTests(TestCase):
             self.assertEqual(self.send(anonymous, receipt, rating='like').status_code, 410)
         self.assertFalse(PulsarFeedback.objects.exists())
 
+    def test_authenticated_navigation_and_fallback_responses_have_distinct_receipts(self):
+        questions = (('Where is Research Intelligence?', 'workspace_navigation'),
+                     ('Summarize synthetic project notes', 'fallback'))
+        with patch('core.assistant_api.configured', return_value=False), patch('core.pulsar_runtime.observation.enqueue'):
+            for question, provider in questions:
+                result = self.client.post('/api/platform/ai/ask/', {'question': question, 'surface': 'core'},
+                                          content_type='application/json').json()
+                receipt = result['feedback_receipt']
+                self.assertEqual(self.send(self.client, receipt, rating='like').status_code, 200)
+                self.assertEqual(PulsarFeedback.objects.get(pk=receipt['response_id']).provider, provider)
+        self.assertEqual(PulsarFeedback.objects.count(), 2)
+
     def test_analytics_excludes_other_scopes_and_audits_reason_reveal(self):
         key = uuid4().hex
         now = timezone.now()
