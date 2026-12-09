@@ -8,7 +8,7 @@ jobs:
   prepare:
     if: github.repository == 'hsdarestani/gravitas'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 32
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
@@ -120,7 +120,9 @@ jobs:
           test "$proof" = 2
           echo staging_mounts_and_db_roles_verified
           nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
-          test "$nextcloud_data" -le 536870912
+          free_bytes=$(df -PB1 "$state" | awk 'NR==2 {print $4}')
+          printf 'staging_nextcloud_bytes=%s\nstaging_free_bytes=%s\n' "$nextcloud_data" "$free_bytes"
+          test "$((nextcloud_data * 3 + 2147483648))" -le "$free_bytes"
           
           install -d -m 0700 -o root -g root "$backup"
           test "$(stat -c '%u:%a' "$backup")" = '0:700'
@@ -145,7 +147,7 @@ jobs:
             docker exec "$db" nice -n 15 pg_dump --lock-wait-timeout=4000 -U postgres -Fc "$database" > "$pending/$database.dump"
             docker exec -i "$db" pg_restore --list < "$pending/$database.dump" > "$pending/$database.contents"
           done
-          ionice -c 3 nice -n 15 tar -czf "$pending/nextcloud-files.tar.gz" --one-file-system   --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*'   -C "$state/nextcloud" ./data ./config
+          timeout 600 ionice -c 3 nice -n 15 tar -czf "$pending/nextcloud-files.tar.gz" --one-file-system   --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*'   -C "$state/nextcloud" ./data ./config
           test "$start_catalog" = "$(cloud_catalog)" || { echo 'Nextcloud catalog changed during the snapshot. Retry when file QA is idle.' >&2; exit 1; }
           tar -tzf "$pending/nextcloud-files.tar.gz" > "$pending/nextcloud-files.contents"
           (
@@ -220,4 +222,14 @@ jobs:
           health "$domain"
           test "$revision" = "$(active_revision)"
           printf 'staging_schema_0135_applied_for=%s\n' "$candidate"
+          test ! -e "$config/qa-release" && test ! -L "$config/qa-release"
+          marker_tmp=$(mktemp "$config/.qa-release-XXXXXX")
+          printf '%s\n' "$revision" > "$marker_tmp"
+          chown root:root "$marker_tmp"
+          chmod 0600 "$marker_tmp"
+          ln -T -- "$marker_tmp" "$config/qa-release"
+          rm -f -- "$marker_tmp"
+          test "$(stat -c '%u:%g:%a' "$config/qa-release")" = '0:0:600'
+          test "$(cat "$config/qa-release")" = "$revision"
+          printf 'qa_release_marker_prepared_for=%s\n' "$revision"
           REMOTE
