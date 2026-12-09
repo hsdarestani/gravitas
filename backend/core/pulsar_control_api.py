@@ -20,6 +20,8 @@ from .platform_access import access_batch, can_view
 from .platform_models import WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .pulsar_observation_models import PulsarObservation
+from .pulsar_feedback_api import ISSUES
+from .pulsar_feedback_models import PulsarFeedback
 from .pulsar_public_context import public_page
 from .pulsar_public_knowledge import published_labs, records, retrieve, topic_inventory
 from .pulsar_public_pages import public_pages
@@ -200,6 +202,9 @@ def request_detail(request, workspace, request_id):
     if not row:
         return error('request_not_found', 404)
     can_inspect = _can_read_content(request, row)
+    row['has_feedback_reason'] = can_inspect and PulsarFeedback.objects.filter(
+        pk=request_id, user_id=row['user_id'], rating='dislike',
+    ).exclude(reason='').exists()
     row.pop('user_id')
     row.pop('public_surface')
     return JsonResponse({'ok': True, **row, 'can_inspect_content': can_inspect})
@@ -215,7 +220,64 @@ def request_content(request, workspace, request_id):
     if not _can_read_content(request, row):
         return error('content_permission_required', 403)
     _audit(request, workspace, 'pulsar_context_inspected', request_id, subject_id=row['user_id'])
-    return JsonResponse({'ok': True, 'capture': row['capture'], 'content': rows.values_list('content', flat=True).first() or {}})
+    content = rows.values_list('content', flat=True).first() or {}
+    reason = PulsarFeedback.objects.filter(pk=request_id, user_id=row['user_id'], rating='dislike').values_list(
+        'reason', flat=True,
+    ).first()
+    if reason:
+        content['feedback_reason'] = [reason]
+    return JsonResponse({'ok': True, 'capture': row['capture'], 'content': content})
+
+
+@require_GET
+@control_admin
+def feedback(request, workspace):
+    try:
+        start, end = _period(request.GET, timezone.now())
+    except (ValueError, OverflowError):
+        return error('invalid_dates', 400)
+    cutoff = timezone.now() - timedelta(days=retention_days())
+    ratings = PulsarFeedback.objects.filter(responded_at__gte=max(start, cutoff), responded_at__lt=end).filter(
+        Q(public_surface=True, workspace_id__isnull=True) | Q(workspace_id=workspace.pk)
+        | Q(workspace_id__isnull=True, user=request.user)
+    )
+    observations = _scoped(request, workspace).filter(
+        finished_at__gte=start, finished_at__lt=end, status='completed',
+    ).exclude(feedback_version='')
+    for field, trace_field in {'surface': 'surface', 'provider': 'provider', 'model': 'model',
+                               'version': 'feedback_version', 'retrieval_strategy': 'feedback_strategy'}.items():
+        value = request.GET.get(field, '').strip()[:240]
+        if value:
+            ratings = ratings.filter(**{field: value})
+            observations = observations.filter(**{trace_field: value})
+    counts = {'rated': Count('pk'), 'likes': Count('pk', filter=Q(rating='like')),
+              'dislikes': Count('pk', filter=Q(rating='dislike'))}
+    metrics = ratings.aggregate(**counts)
+    responses = observations.count()
+    rated_observed = ratings.filter(response_id__in=observations.order_by().values('pk')).count()
+    metrics.update(observed_responses=responses, positive_rate=metrics['likes'] / metrics['rated'] if metrics['rated'] else None,
+                   observed_feedback_rate=rated_observed / responses if responses else None)
+    truncation = TruncHour if end - start <= timedelta(days=1) else TruncDay
+    series = ratings.annotate(bucket=truncation('responded_at', tzinfo=utc.utc)).values('bucket').annotate(
+        **counts,
+    ).order_by('bucket')
+
+    def group(*fields):
+        return list(ratings.order_by().values(*fields).annotate(**counts).order_by('-rated', *fields)[:25])
+
+    negative = list(ratings.filter(rating='dislike').order_by('-rated_at', '-pk').values(
+        'response_id', 'rated_at', 'surface', 'provider', 'model', 'version', 'issue',
+    )[:30])
+    observation_ids = set(_scoped(request, workspace).filter(pk__in=[row['response_id'] for row in negative])
+                          .values_list('pk', flat=True))
+    for row in negative:
+        row['can_inspect'] = row['response_id'] in observation_ids
+    return JsonResponse({
+        'ok': True, 'start': start, 'end': end, 'metrics': metrics, 'series': list(series),
+        'models': group('provider', 'model', 'version'), 'strategies': group('retrieval_strategy'),
+        'issues': _groups(ratings.filter(rating='dislike').exclude(issue=''), 'issue'), 'issue_labels': ISSUES,
+        'recent_negative': negative, 'retention_days': retention_days(),
+    })
 
 
 def public_records():

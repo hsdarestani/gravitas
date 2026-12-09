@@ -44,6 +44,7 @@ def pulsar_agent_run(request):
             metadata=metadata,
             confirm=confirm,
             cancel=cancel,
+            feedback_receipt=True,
         )
     except PulsarPermissionError as exc:
         return JsonResponse(
@@ -66,4 +67,5 @@ def pulsar_agent_run(request):
         'sources': outcome.sources,
         'data': outcome.data,
         'approval_required': outcome.approval_required,
+        **({'feedback_receipt': outcome.feedback_receipt} if outcome.feedback_receipt else {}),
     })

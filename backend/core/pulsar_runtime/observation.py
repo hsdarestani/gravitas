@@ -191,21 +191,24 @@ def observing(surface, *, actor=None, workspace_id=None, public_surface=False):
         current.reset(token)
 
 
-def observe_view(surface):
+def observe_view(surface, *, feedback=False):
     """Record the validated HTTP outcome, including deterministic responses."""
     def decorate(view):
         @wraps(view)
         def wrapped(request, *args, **kwargs):
+            started = monotonic()
             with observing(surface, actor=request.user, public_surface=True) as trace:
                 response = view(request, *args, **kwargs)
+                if trace is None and not feedback:
+                    return response
+                payload = None
+                if response.get('Content-Type', '').startswith('application/json'):
+                    try:
+                        payload = json.loads(response.content)
+                    except (ValueError, UnicodeDecodeError):
+                        pass
                 if trace is not None:
                     response['X-Pulsar-Request-ID'] = trace.row['request_id']
-                    payload = None
-                    if response.get('Content-Type', '').startswith('application/json'):
-                        try:
-                            payload = json.loads(response.content)
-                        except (ValueError, UnicodeDecodeError):
-                            pass
                     if isinstance(payload, dict):
                         trace.row.setdefault('provider', safe_code(payload.get('provider'), ''))
                         response_run = payload.get('run_id')
@@ -219,6 +222,16 @@ def observe_view(surface):
                                    http_status=response.status_code, result=safe_code(payload.get('status'), None))
                     if response.status_code >= 400:
                         trace.row['outcome'] = 'failed'
+                if (feedback and response.status_code == 200 and isinstance(payload, dict) and payload.get('ok')
+                        and payload.get('reply') and payload.get('provider') != 'public_context_missing'):
+                    from core.pulsar_feedback_api import response_receipt
+
+                    payload['feedback_receipt'] = response_receipt(
+                        request.user, surface=surface, version=payload['version'], provider=payload.get('provider', ''),
+                        public_surface=True, started=started, **getattr(request, '_public_feedback', {}),
+                    )
+                    response.content = json.dumps(payload)
+                    response['Cache-Control'] = 'private, no-store'
                 return response
         return wrapped
     return decorate
@@ -240,6 +253,8 @@ def observe_agent(method):
     @wraps(method)
     def wrapped(self, actor, message, **kwargs):
         surface = kwargs.get('surface', 'core')
+        feedback = kwargs.pop('feedback_receipt', False)
+        started = monotonic()
         workspace_id = None
         if enabled() and getattr(actor, 'is_authenticated', False) and surface in ('core', 'workspace', 'telegram'):
             from core.platform_models import WorkspaceProfile
@@ -258,6 +273,14 @@ def observe_agent(method):
                 trace.private('response', result.reply)
                 trace.row['outcome'] = {'cancelled': 'cancelled', 'failed': 'failed',
                                         'approval_required': 'waiting'}.get(result.status, 'completed')
+            if feedback and result.status == 'completed' and result.reply and result.run_id:
+                from core.pulsar_feedback_api import response_receipt
+
+                result.feedback_receipt = response_receipt(
+                    actor, surface=surface, version='pulsar-runtime-v1', result=result.model_result,
+                    run_id=result.run_id, strategy='agent-tools' if result.tool else '',
+                    sources=result.sources, thread_id=kwargs.get('thread_id') or '', started=started,
+                )
             return result
     return wrapped
 

@@ -1,6 +1,7 @@
 /* Project command center. All views use the same ACL-scoped OperatingTask
  * objects; canonical Nextcloud documents remain the source of truth.
  * These views do not persist a competing task representation. */
+import {attachPulsarFeedback} from '../pulsar-feedback.js';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import { mountAnchoredComments } from './ws-anchored-comments.js?v=20261016-task1';
 import { renderTaskTimeline, taskDateFields } from './ws-task-timeline.js?v=20261016-task1&patch=20261102execution1';
@@ -391,6 +392,7 @@ export function renderProjectManagement(doc, projectId, cockpit, { go, refresh }
           thread_id:'project-'+projectId,metadata:{project_id:Number(projectId)}
         }});
         out.textContent=res.reply||'Pulsar returned no explanation.';
+        attachPulsarFeedback(actions,res.feedback_receipt,{buttonClass:'btn ghost'});
         if(res.sources?.length){const cited=node('div','pm-source');cited.append(node('small','','Verified sources:'));res.sources.slice(0,12).forEach(source=>{if(source.href?.startsWith('/workspace/'))cited.append(btn(source.title||'Source',()=>go(source.href)));});actions.append(cited);}
         pending=!!res.approval_required;
         if(pending){const preview=node('p','pm-notice-warning','Proposed action: '+String(res.tool||'unknown')+' · '+JSON.stringify(res.tool_args||{}).slice(0,800));actions.append(preview,btn('Approve proposed action',()=>run(true)),btn('Cancel',async()=>{await P.call('/platform/pulsar/agent/',{method:'POST',body:{cancel:true,message:'',thread_id:'project-'+projectId,skill:'project_task',surface:'projects',metadata:{project_id:Number(projectId)}}});out.textContent='Action cancelled.';actions.replaceChildren();}));}

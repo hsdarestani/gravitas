@@ -1,6 +1,10 @@
+from datetime import timedelta
+
 from django.core.management.base import BaseCommand
 from django.db import DatabaseError
+from django.utils import timezone
 
+from core.pulsar_feedback_models import PulsarFeedback
 from core.pulsar_observation_models import PulsarObservation
 from core.pulsar_runtime.observation import enabled, prune_observations
 from core.canonical_studio_exports import process_studio_exports
@@ -31,3 +35,10 @@ class Command(BaseCommand):
                 prune_observations(PulsarObservation)
             except DatabaseError:
                 self.stderr.write('Pulsar observation retention cleanup could not run.')
+        try:
+            expired = list(PulsarFeedback.objects.filter(responded_at__lt=timezone.now() - timedelta(days=30))
+                           .order_by('responded_at').values_list('pk', flat=True)[:500])
+            if expired:
+                PulsarFeedback.objects.filter(pk__in=expired).delete()
+        except DatabaseError:
+            self.stderr.write('Pulsar feedback retention cleanup could not run.')

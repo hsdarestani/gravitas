@@ -113,7 +113,7 @@ def _synced_page_context(snapshot, message, anchor):
 
 @csrf_exempt
 @require_POST
-@observe_view('public')
+@observe_view('public', feedback=True)
 def public_pulsar_ask(request):
     started = time.monotonic()
     if len(request.body) > 24000:
@@ -128,6 +128,8 @@ def public_pulsar_ask(request):
     if not message:
         return JsonResponse({'ok': False, 'error': 'message_required'}, status=400)
 
+    thread_id = clean_text(data.get('thread_id'), 160)
+    request._public_feedback = {'thread_id': thread_id, 'strategy': 'verified-navigation'}
     trace = current.get()
     if trace:
         trace.private('question', data.get('message'))
@@ -305,7 +307,7 @@ def public_pulsar_ask(request):
             result = run_text(system=PUBLIC_SYSTEM, user=prompt,
                 max_tokens=answer_tokens(route),
                 surface='public', skill='public', operation=model_operation(route),
-                thread_id=clean_text(data.get('thread_id'), 160) or None,
+                thread_id=thread_id or None,
                 # Public continuity is the visitor's bounded local thread.
                 # Never resolve an anonymous client-supplied thread to DB memory.
                 locale=clean_text(data.get('locale'), 40) or None,
@@ -326,6 +328,8 @@ def public_pulsar_ask(request):
                 reply = 'This preview is not publicly available as an interactive Lab. ' + reply
             if anchor.startswith('essay') and not links and key == TOPIC_01_PAGE and key + '#essay' in offered:
                 links = [{'label': 'Read the essays', 'href': key + '#essay'}]
+            request._public_feedback.update(result=result, strategy='public-structural-lexical',
+                                            sources=context.get('Retrieved published evidence', []))
             return JsonResponse({'ok': True, 'reply': reply, 'links': links,
                 'provider': result.provider, 'run_id': result.run_id, 'version': 'public-guide-v2',
                 'metrics': {'latency_ms': int((time.monotonic() - started) * 1000),
