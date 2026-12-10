@@ -76,6 +76,32 @@ class PulsarControlTests(TestCase):
         csrf_client.force_login(self.owner)
         self.assertEqual(csrf_client.post(path + private.pk + '/content/').status_code, 403)
 
+    @override_settings(GQ_PULSAR_CAPTURE_CONTENT=True)
+    def test_owner_requires_explicit_permission_to_capture_and_reveal(self):
+        from .pulsar_runtime.observation import observing
+
+        overview = self.client.get(CONTROL + 'overview/').json()
+        self.assertTrue(overview['capture_enabled'])
+        self.assertFalse(overview['content_permission_granted'])
+        with patch('core.pulsar_runtime.observation.enqueue') as write:
+            with observing('core', actor=self.owner) as trace:
+                trace.private('question', 'Private text')
+            record = write.call_args.args[0]
+        self.assertEqual(record['capture'], 'metadata')
+        self.assertEqual(record['content'], {})
+        row = PulsarObservation.objects.create(**record)
+        path = CONTROL + f'requests/{row.pk}/'
+        self.assertEqual(self.client.get(path).json()['content_state'], 'restricted')
+
+        self.grant_content()
+        self.owner.refresh_from_db()
+        self.assertTrue(self.client.get(CONTROL + 'overview/').json()['content_permission_granted'])
+        self.assertEqual(self.client.get(path).json()['content_state'], 'metadata_only')
+        completed = self.row(user=self.owner, capture='redacted', content={'response': ['Visible to the subject']})
+        self.assertEqual(self.client.get(CONTROL + f'requests/{completed.pk}/').json()['content_state'], 'available')
+        empty = self.row(user=self.owner, capture='partial')
+        self.assertEqual(self.client.get(CONTROL + f'requests/{empty.pk}/').json()['content_state'], 'unavailable')
+
     def test_memory_scope_remains_self_and_workspace_scoped(self):
         self.grant_content()
         allowed = PulsarMemoryEntry.objects.create(user=self.owner, scope={'workspace_id': str(self.workspace.pk)},

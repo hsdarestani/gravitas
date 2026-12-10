@@ -8,6 +8,13 @@ const timeline = {input:'User input', intent:'Intent detection', assembly:'Conte
 const labels = {question:'Original question', selected_history:'Selected conversation history',
   memory_and_continuity_prefix:'Continuity text and included memory', dispatched_system:'Dispatched system instructions',
   dispatched_user:'Dispatched user context', provider_response:'Provider output', response:'Delivered response', feedback_reason:'Feedback explanation'};
+const contentDescriptions = {
+  available: 'Redacted content is available for this request.',
+  restricted: 'You do not have access to view content for this request.',
+  pending: 'This request is still running. Reopen the trace after it completes.',
+  metadata_only: 'Only metadata was recorded. No prompts, context, or responses can be recovered for this request.',
+  unavailable: 'No request content is available.',
+};
 const errors = {pulsar_control_unavailable:'The Control Center is unavailable on this environment.',
   core_admin_required:'Core administrator access is required.', content_permission_required:'Sensitive-content access is required.',
   evaluation_cooldown:'An evaluation was started recently. Wait briefly before starting another.',
@@ -140,7 +147,7 @@ class PulsarControl extends HTMLElement {
       ${metric('Failed',number(m.failed,0),delta(m.failed,p.failed))}${metric('Active now',number(data.active,0),'Observed starts within five minutes')}
       ${metric('Identified users',number(m.users,0),'Anonymous visitors are excluded')}${metric('Average response',ms(m.average_ms),delta(m.average_ms,p.average_ms,ms))}</div>
       ${panel('Request activity', chart)}<div class="pulsar-pair">${panel('Latency and context', `<div class="pulsar-kpis pulsar-inner">${metric('P50',ms(m.p50_ms))}${metric('P95',ms(m.p95_ms))}${metric('P99',ms(m.p99_ms))}${metric('Average retrieval',ms(m.retrieval_ms))}${metric('Average provider',ms(m.provider_ms))}${metric('Average context',m.context_chars==null?'—':number(m.context_chars,0)+' chars')}</div><p class="pulsar-note">Percentiles use ${number(m.latency_sample,0)} of ${number(m.latency_count,0)} recorded timings.</p>`)}
-      ${panel('Usage', `<div class="pulsar-kpis pulsar-inner">${metric('Input tokens',number(m.input_tokens,0),`${m.input_samples} measured requests`)}${metric('Output tokens',number(m.output_tokens,0),`${m.output_samples} measured requests`)}${metric('Estimated cost',usd(m.estimated_cost),`${m.cost_samples} priced requests`)}${metric('Daily quota',data.budget?`${number(data.budget.daily,0)} / ${number(data.budget.limit,0)}`:'—','Production model gateway')}</div><p class="pulsar-note">— indicates unavailable telemetry. ${data.capture_enabled?'Redacted content capture is enabled.':'Content capture is disabled.'} Records are retained for ${data.retention_days} days.</p>`)}</div>
+      ${panel('Usage', `<div class="pulsar-kpis pulsar-inner">${metric('Input tokens',number(m.input_tokens,0),`${m.input_samples} measured requests`)}${metric('Output tokens',number(m.output_tokens,0),`${m.output_samples} measured requests`)}${metric('Estimated cost',usd(m.estimated_cost),`${m.cost_samples} priced requests`)}${metric('Daily quota',data.budget?`${number(data.budget.daily,0)} / ${number(data.budget.limit,0)}`:'—','Production model gateway')}</div><p class="pulsar-note">— indicates unavailable telemetry. ${data.capture_enabled?'Redacted content capture is enabled.':'Content capture is disabled.'} ${data.content_permission_granted?'Your account has permission to inspect eligible records.':'Your account lacks the content inspection permission.'} Records are retained for ${data.retention_days} days.</p>`)}</div>
       <div class="pulsar-pair">${panel('Surfaces', group(data.surfaces,r=>r.surface))}${panel('Providers and models', group(data.providers,r=>[r.provider,r.model].filter(Boolean).join(' · ') || 'Unavailable'))}${panel('Error distribution',group(data.errors,r=>pretty(r.error_code)))}${panel('Lab usage events',group(data.lab_events,r=>pretty(r.kind)))}</div>`;
   }
 
@@ -190,8 +197,8 @@ class PulsarControl extends HTMLElement {
         <div class="pulsar-timeline" aria-label="Execution timeline">${Object.entries(timeline).map(([key,title])=>{
           const entries = data.steps[key];
           return `<details${key==='selection'&&entries?.length?' open':''}><summary><span>${title}</span>${pill(entries?.at(-1)?.status||'unobserved')}</summary>${entries?.length?json(entries):empty('This step has no recorded evidence.')}</details>`;
-        }).join('')}</div><aside class="pulsar-private"><p>Content capture ${esc(pretty(data.capture))}. Dispatch attempts can precede provider rejection or timeout.</p>
-        ${data.can_inspect_content && (data.has_feedback_reason || ['redacted','partial'].includes(data.capture))?button('Reveal recorded content','reveal',id):''}<div class="pulsar-content"></div></aside>`;
+        }).join('')}</div><aside class="pulsar-private"><p>${esc(contentDescriptions[data.content_state] || contentDescriptions.unavailable)} ${data.content_state==='available'&&data.capture==='partial'?'Some content was redacted or shortened.':''}</p>
+        ${data.content_state==='available' || data.has_feedback_reason?button('Reveal recorded content','reveal',id):''}<div class="pulsar-content"></div></aside>`;
       this.inspector.querySelector('button').focus({preventScroll:true});
     } catch (error) {
       if (this.currentRequest===id) this.inspector.innerHTML = button('Close inspector','close')+empty(errors[error.code]||error.message);

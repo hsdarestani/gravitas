@@ -19,6 +19,7 @@ from .errors import PulsarError, PulsarProviderError
 
 logger = logging.getLogger('core.pulsar')
 current = ContextVar('pulsar_observation', default=None)
+CONTENT_PERMISSION = 'core.inspect_pulsar_content'
 _PENDING = queue.Queue(maxsize=256)
 _LOCK = Lock()
 _worker = None
@@ -135,7 +136,7 @@ class Observation:
         self.content = {}
         self.remaining = _MAX_CONTENT
         self.capture = (settings.GQ_PULSAR_CAPTURE_CONTENT and surface != 'forum_moderation'
-                        and pilot_for_user(actor) and actor.has_perm('core.inspect_pulsar_content'))
+                        and pilot_for_user(actor) and actor.has_perm(CONTENT_PERMISSION))
         self.partial = False
 
     def start(self):
@@ -171,9 +172,11 @@ class Observation:
         return code
 
     def finish(self, status):
+        capture = 'metadata'
+        if self.capture:
+            capture = ('partial' if self.partial else 'redacted') if self.content else 'unavailable'
         self.row.update(status=status, finished_at=timezone.now(), latency_ms=elapsed(self.started),
-                        capture=('metadata' if not self.capture else 'partial' if self.partial
-                                 else 'redacted' if self.content else 'unavailable'),
+                        capture=capture,
                         steps=self.steps, content=self.content)
         enqueue(self.row)
 
