@@ -152,6 +152,8 @@ def measure_project_notes(run):
             'parent_id': parent if index else None,
         }
         result = call(endpoint, method='POST', expected=201, metric='project_note_save', data=data)
+        print(json.dumps({'qa_run': run, 'qa_project_note': result['id'], 'project': project_id,
+                          'client_id': data['client_id']}), flush=True)
         note = result['note']
         assert note['id'] == str(result['id']) and note['body'] == data['body']
         assert note['parentId'] == (str(parent) if parent else None)
@@ -214,6 +216,8 @@ def main():
             }
             data = call(TASKS, method='POST', data=payload, expected=201, metric='task_create')
             task_id = data['id']
+            print(json.dumps({'qa_run': run, 'qa_task': task_id, 'project': project,
+                              'client_id': payload['client_create_id']}), flush=True)
             assert data['canonical_sync'] == 'pending' and data['task']['title'] == payload['title']
             assert task_id not in ids
             ids.add(task_id)

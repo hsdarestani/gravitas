@@ -155,12 +155,21 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
       - name: Verify the Workspace Meeting release with isolated records
+        id: workspace_meeting
         if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.operation == 'deploy' && needs.validate.outputs.revision == '496c261bcbbcf231d7505870bfd979b5b659792a' }}
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/meeting-acceptance-481.py
+      - name: Recover meeting fixtures after failed or interrupted acceptance
+        if: ${{ always() && (steps.workspace_meeting.outcome == 'failure' || steps.workspace_meeting.outcome == 'cancelled') }}
+        timeout-minutes: 2
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/meeting-acceptance-481.py --cleanup
       - name: Measure browser feedback and confirmed task visibility
         if: ${{ steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
         env:

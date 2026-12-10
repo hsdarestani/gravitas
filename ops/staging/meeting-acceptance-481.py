@@ -3,10 +3,11 @@ from datetime import datetime
 from http.cookiejar import CookieJar
 import json
 import os
+import re
+import sys
 from time import perf_counter
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from smoke import NoRedirect, ORIGIN
@@ -29,7 +30,12 @@ class Session:
         assert result.get('ok'), 'Staging sign-in failed'
         assert any(cookie.name == 'gravitas_staging_sessionid' and cookie.secure and not cookie.domain_specified
                    for cookie in self.cookies), 'Invalid staging session scope'
-        assert self.call('/api/staging/release/')['revision'] == EXPECTED, 'Unexpected live staging revision'
+        self.check_release()
+
+    def check_release(self):
+        release = self.call('/api/staging/release/')
+        if release.get('environment') != 'staging' or release.get('revision') != EXPECTED:
+            raise RuntimeError('Unexpected live staging revision')
 
     def call(self, path, method='GET', payload=None, *, status=200):
         assert path.startswith('/') and not path.startswith('//'), 'Invalid staging path'
@@ -53,9 +59,52 @@ class Session:
             return json.loads(data) if data and response.headers.get_content_type() == 'application/json' else {}
 
 
+def run_titles():
+    run = os.environ['GITHUB_RUN_ID']
+    attempt = os.environ['GITHUB_RUN_ATTEMPT']
+    if (os.environ['GITHUB_REPOSITORY'] != 'hsdarestani/gravitas'
+            or not re.fullmatch(r'[1-9][0-9]{0,19}', run) or not re.fullmatch(r'[1-9][0-9]{0,3}', attempt)):
+        raise RuntimeError('Invalid GitHub Actions run identity')
+    return [f'QA #481 · Synthetic meeting · Actions {run}/{number}' for number in range(1, int(attempt) + 1)]
+
+
+def cleanup(session, titles):
+    session.check_release()
+    state = session.call(WORKSPACE + 'state/')
+    owner_id = state['actor']['id']
+    targets = [row for row in state['meetings'] if row['title'] in titles]
+    for row in targets:
+        series_id = row['seriesId']
+        series = next((item for item in state['meeting_series'] if item['id'] == series_id), None)
+        if (row['owner']['id'] != owner_id or row['google'] is not None or row['participant_ids']
+                or not series or series['firstId'] != row['id'] or series['title'] != row['title']
+                or any(item['seriesId'] == series_id and item['id'] != row['id'] for item in state['meetings'])):
+            raise RuntimeError('Synthetic meeting or series was changed. Review before deleting it.')
+    for row in targets:
+        session.check_release()
+        result = session.call(f"/api/operating/meetings/{row['real_id']}/", 'DELETE')
+        assert result.get('ok'), 'Synthetic cleanup declined'
+    if targets:
+        current = session.call(WORKSPACE + 'state/')
+        series_ids = {row['seriesId'] for row in targets}
+        assert not any(row['title'] in titles for row in current['meetings'])
+        assert not any(row['id'] in series_ids for row in current['meeting_series'])
+        print(json.dumps({'synthetic_meetings_removed': [row['real_id'] for row in targets]}), flush=True)
+
+
 def main():
     assert os.environ['STAGE_EXPECTED_REVISION'] == EXPECTED, 'Wrong acceptance revision'
-    editor, concurrent = Session(), Session()
+    titles = run_titles()
+    editor = Session()
+    try:
+        cleanup(editor, titles)
+        if '--cleanup' not in sys.argv:
+            acceptance(editor, titles[-1])
+    finally:
+        editor.call('/api/auth/logout/', 'POST', {})
+
+
+def acceptance(editor, title):
     state = editor.call(WORKSPACE + 'state/')
     owner_id = state['actor']['id']
     project = next((p for p in state['projects'] if p['id'] == FIXTURE_PROJECT), None)
@@ -64,15 +113,15 @@ def main():
              and row['id'] in (169, 170, 171) and row['title'].startswith('QA452-API-48121788621-')}
     assert set(tasks) == {169, 170, 171}, 'Expected isolated QA tasks are unavailable'
     day = datetime.now(ZoneInfo('Asia/Tehran')).date().isoformat()
-    title = 'QA #481 · synthetic ' + uuid4().hex
     fields = {'title': title, 'date': day, 'time': '14:15', 'owner_id': owner_id}
-    created = editor.call(WORKSPACE + 'meetings/', 'POST', {
-        **fields, 'repeat': 'weekly', 'agenda': ['Synthetic agenda'], 'refs': ['task:169'],
-    }, status=201)
-    identity = created['meeting']['id']
-    key = created['studio_id']
-    path = WORKSPACE + f'meetings/{key}/'
+    concurrent = Session()
     try:
+        created = editor.call(WORKSPACE + 'meetings/', 'POST', {
+            **fields, 'repeat': 'weekly', 'agenda': ['Synthetic agenda'], 'refs': ['task:169'],
+        }, status=201)
+        key = created['studio_id']
+        path = WORKSPACE + f'meetings/{key}/'
+        print(json.dumps({'synthetic_meeting': created['meeting']['id'], 'fixture': title}), flush=True)
         for section in ('refs', 'followups'):
             request = {'append_task_reference': {'section': section, 'task_id': 170}}
             for _ in range(2):
@@ -94,14 +143,10 @@ def main():
                           'intentional_add_and_remove': True, 'agenda_report_readback': True,
                           'weekly_series_readback': True, 'http_save_ms': save_ms}))
     finally:
-        if editor.call('/api/staging/release/')['revision'] != EXPECTED:
-            raise RuntimeError('Staging revision changed before synthetic cleanup')
-        current = editor.call(WORKSPACE + 'state/')
-        assert any(row['real_id'] == identity and row['title'] == title for row in current['meetings']), 'Synthetic cleanup target changed'
-        result = editor.call(f'/api/operating/meetings/{identity}/', 'DELETE')
-        assert result.get('ok'), 'Synthetic cleanup declined'
-        assert not any(row['real_id'] == identity for row in editor.call(WORKSPACE + 'state/')['meetings'])
-        print('synthetic_meeting_removed=true')
+        try:
+            cleanup(editor, [title])
+        finally:
+            concurrent.call('/api/auth/logout/', 'POST', {})
 
 
 if __name__ == '__main__':

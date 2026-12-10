@@ -110,6 +110,7 @@ try {
     assert.equal(response.status(), 201);
     const saved = await response.json();
     assert.ok(Number.isInteger(saved.id) && saved.task?.title === title, 'The POST must return a persisted task');
+    console.log(JSON.stringify({qa_browser_task: saved.id, project, title}));
     await page.waitForFunction(() => window.__qa452.sample.visible !== null);
     const timing = await page.evaluate(() => window.__qa452.sample);
     assert.ok(timing.feedback !== null && timing.visible >= timing.feedback, 'Missing pending feedback');
