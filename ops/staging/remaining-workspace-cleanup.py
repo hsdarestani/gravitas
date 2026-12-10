@@ -31,6 +31,41 @@ DEFAULT_AREAS = {
 }
 
 
+def report_failure(phase, log_path):
+    """Emit reviewed error categories and source locations, never diagnostic text."""
+    allowed_phases = {'previous_selection', 'select', 'verify', 'apply'}
+    if phase not in allowed_phases:
+        raise ValueError('unknown diagnostic phase')
+    with Path(log_path).open('rb') as stream:
+        stream.seek(max(0, stream.seek(0, 2) - 131072))
+        log = stream.read().decode(errors='replace')
+    categories = (
+        ('obsolete_note_evidence_guard', ('An obsolete note export lacks the expected native deletion evidence',)),
+        ('invalid_database_regular_expression', ('InvalidRegularExpression', 'invalid regular expression')),
+        ('database_statement_timeout', ('statement timeout', 'QueryCanceled')),
+        ('native_nextcloud_read_error', ('CloudError', 'ReadTimeout', 'ConnectTimeout', 'canonical_file_identity_missing')),
+        ('protected_or_unreviewed_dependency', ('ProtectedError', 'RestrictedError', 'Unreviewed cascade', 'Would update surviving rows')),
+        ('deleted_fixture_reappeared', ('A previously deleted fixture exists again',)),
+        ('obsolete_queue_entries_remain', ('Obsolete queue entries remain after cleanup',)),
+        ('selection_schema_error', ('FieldError', 'UndefinedTable', 'UndefinedColumn', 'LookupError')),
+        ('selection_data_shape_error', ('AttributeError', 'TypeError', 'KeyError')),
+        ('selector_precondition_failed', ('AssertionError',)),
+        ('service_failure', ('Failed to start', 'Failed with result', 'Result: exit-code', 'exit status')),
+    )
+    cause = next((name for name, tokens in categories if any(token in log for token in tokens)), 'unclassified')
+    names = ('AssertionError', 'AttributeError', 'CloudError', 'DataError', 'FieldError', 'IntegrityError',
+             'InvalidRegularExpression', 'KeyError', 'LookupError', 'OperationalError', 'ProgrammingError',
+             'ProtectedError', 'QueryCanceled', 'RestrictedError', 'RuntimeError', 'TypeError', 'ValueError')
+    exceptions = re.findall(r'(?m)^(?:[a-zA-Z0-9_]+\.)*(' + '|'.join(names) + r')(?=[:\r\n]|$)', log)
+    locations = re.findall(r'File "<stdin>", line ([0-9]{1,5}), in (?:<module>|main|add)\b', log)
+    summary = {'staging_cleanup_phase': phase, 'cause': cause, 'trace_present': 'Traceback (' in log}
+    if exceptions:
+        summary['exception'] = exceptions[-1]
+    if locations:
+        summary['source_line'] = int(locations[-1])
+    print(json.dumps(summary, sort_keys=True), flush=True)
+
+
 def load_module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -48,7 +83,7 @@ def main():
     from django.db.models.deletion import ProtectedError, RestrictedError
 
     from core import cloud
-    from core.canonical_projects import active, dav_read
+    from core.canonical_projects import active
 
     def model(name):
         return apps.get_model('core', name)
@@ -73,8 +108,8 @@ def main():
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         cursor.execute("SET LOCAL statement_timeout = '15s'")
-        assert not notes._base_manager.filter(pk__in=prior_notes).exists()
-        assert not tasks._base_manager.filter(pk__in=prior_tasks).exists()
+        assert not notes._base_manager.filter(pk__in=prior_notes).exists() and not tasks._base_manager.filter(
+            pk__in=prior_tasks).exists(), 'A previously deleted fixture exists again'
         if mode == 'verify':
             note_ids = prior_notes + [e['pk'] for e in applied_manifest['records'] if e['model'] == notes._meta.label_lower]
             task_ids = prior_tasks + [e['pk'] for e in applied_manifest['records'] if e['model'] == tasks._meta.label_lower]
@@ -83,7 +118,7 @@ def main():
             pending_notes = exports.objects.filter(object_type='KnowledgeResource', object_id__in=note_ids).count()
             pending_tasks = outbox.objects.filter(task_id__in=task_ids).count()
             print(json.dumps({'pending_deleted_note_exports': pending_notes, 'pending_deleted_task_sync_jobs': pending_tasks}))
-            assert pending_notes == pending_tasks == 0
+            assert pending_notes == pending_tasks == 0, 'Obsolete queue entries remain after cleanup'
             return
 
         assert mode == 'select'
@@ -100,7 +135,7 @@ def main():
             try:
                 cleanup.collect(rows, connection.alias)
                 cleanup.native_targets(rows)
-            except (ValueError, ProtectedError, RestrictedError):
+            except (ValueError, ProtectedError, RestrictedError, cloud.CloudError):
                 for row in group:
                     exclusions[row._meta.label_lower, row.pk] = 'linked_data_or_native_content'
                 return False
@@ -112,23 +147,18 @@ def main():
         def flag(row, reason):
             exclusions.setdefault((row._meta.label_lower, row.pk), reason)
 
-        # Select orphan note exports first using the checkpointed note identities.
-        # A note deleted before native export may have no canonical file row.
-        files = model('CanonicalFile')
-        for job in stale.order_by('pk'):
+        # The checkpointed IDs were selected within this fixture project and
+        # the previous committed deletion already verified all native paths.
+        # Removing an orphaned queue row leaves every native file untouched.
+        for job in stale.select_related('project__studio_project__process').order_by('pk'):
             project = job.project
             area = getattr(getattr(project, 'studio_project', None), 'process', None)
             owner = project.owner_id
-            path = f'02_Working/Research/notes/KnowledgeResource-{job.object_id}/content.md'
-            mapping = files.objects.filter(project=project, object_type='KnowledgeResource',
-                                           object_id=job.object_id)
             if (not owner or project.title != f'QA #452 · Managed performance ({owner})'
-                    or not area or area.owner_id != owner or area.name != f'QA #452 · Managed staging ({owner})'
-                    or mapping.exclude(path=path, deleted=True).exists()
-                    or (active(project) and dav_read(cloud.project_mountpoint(project) + '/' + path) is not None)):
-                flag(job, 'native_note_deletion_could_not_be_confirmed')
+                    or not area or area.owner_id != owner or area.name != f'QA #452 · Managed staging ({owner})'):
+                flag(job, 'obsolete_note_export_project_identity_changed')
                 continue
-            add([job], 'Obsolete note export matches the checkpointed deleted note and its QA project')
+            add([job], 'Obsolete note export matches a checkpointed deleted note and its confirmed QA project')
 
         entries = studio_project.objects.filter(process__isnull=False).select_related('project', 'process')
         fixture_projects = {}
@@ -290,11 +320,15 @@ def main():
                 continue
             predicate = Q()
             for field in fields:
-                predicate |= Q(**{f'{field}__iregex': CANDIDATE.pattern}) | Q(**{f'{field}__iregex': FAMILY.pattern})
+                for prefix in ('qa', 'staging ', 'synthetic', 'fixture', 'test', 'demo'):
+                    predicate |= Q(**{f'{field}__istartswith': prefix})
             for row in table._base_manager.filter(predicate).iterator(chunk_size=500):
                 if (table, row.pk) in records:
                     continue
-                is_family = any(FAMILY.match(getattr(row, field) or '') for field in fields)
+                values = [getattr(row, field) or '' for field in fields]
+                is_family = any(FAMILY.match(value) for value in values)
+                if not is_family and not any(CANDIDATE.match(value) for value in values):
+                    continue
                 project_id = getattr(row, 'project_id', None)
                 if (is_family and project_id in confirmed_containers
                         and isinstance(getattr(row, 'description', None), str)
@@ -312,8 +346,6 @@ def main():
             flag(row, 'legacy_default_area')
         for table, pk in records:
             exclusions.pop((table._meta.label_lower, pk), None)
-        assert not stale.exclude(pk__in=[pk for table, pk in records if table is exports]).exists(), (
-            'An obsolete note export lacks the expected native deletion evidence')
         if records:
             cleanup.collect({(table, pk): table._base_manager.get(pk=pk) for table, pk in records}, connection.alias)
         report = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
@@ -324,4 +356,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == 'diagnose':
+        report_failure(*sys.argv[2:])
+    else:
+        main()

@@ -93,6 +93,14 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only cleanup.'
             exit 1
           fi
+          remaining_retry_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 9dcb83985aade634c2001faf213d216838560786 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9137976bafa05031cba3512c35e1c77453cec760 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 7d87bb565fd8847bc9881f3c41f6d213d056d4a4 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only selector retry.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
