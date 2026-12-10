@@ -28,6 +28,10 @@ BROWSER = re.compile(r'QA452-Browser-[1-9]\d{0,19}-[1-9]\d{0,3}(?:-[0-9a-f]{7})?
 # Producer evidence: ops/workspace-staging/{acceptance,storage-and-scheduling,canonical-files,project-files}.sh
 # and {team-folder-qa,team-folder-final-qa}.cjs on ops/staging-parity-host-evidence.
 HISTORICAL_OWNER = 'workspace-staging-qa-owner@example.test'
+RETENTION_PRINCIPAL = 'staging-audit-retention@example.test'
+FIXTURE_ACCOUNTS = {
+    HISTORICAL_OWNER, 'workspace-staging-qa-member@example.test', 'workspace-staging-qa-research@example.test',
+}
 HISTORICAL_PROJECT = re.compile(
     r'Staging (?:historical snapshot|nested project|QA(?: Team Folder| promoted idea)?) [a-f0-9]{8}'
 )
@@ -47,13 +51,14 @@ def manifest_primary_key(value):
     return value if isinstance(value, (str, int)) else str(value)
 
 
-def serialize_manifest(revision, records, exclusions, area_plan=()):
+def serialize_manifest(revision, records, exclusions, area_plan=(), retirement_plan=()):
     remaining = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
     return json.dumps({
         'revision': revision,
         'records': [{**entry, 'pk': manifest_primary_key(entry['pk'])} for entry in records],
         'remaining': dict(remaining),
         'area_plan': list(area_plan),
+        'retirement_plan': list(retirement_plan),
         'private_findings': [{'model': label, 'pk': manifest_primary_key(pk), 'reason': reason}
                              for (label, pk), reason in exclusions.items()],
     })
@@ -150,6 +155,233 @@ def apply_planned_areas(plan, area_model, studio_model, cleanup):
     print(json.dumps({'deleted_work_areas': len(deleted), 'retained_work_areas': dict(blockers)}))
 
 
+class RetirementConflict(ValueError):
+    """A fixture has evidence or normal access outside the retirement boundary."""
+
+
+def retire_projects(plan, apps, cleanup):
+    from django.contrib.auth import get_user_model
+    from django.db import transaction
+    from django.db.models import Q
+    from core import cloud, nextcloud_bridge
+    from core.canonical_journal import canonical_operation
+    from core.canonical_models import CanonicalTaskSyncOutbox
+    from core.canonical_projects import active, suppress
+    from core.canonical_studio_exports import queue_studio_export
+    from core.platform_api import _audit
+    from core.platform_access import _project, can_view
+    from core.workspace_studio_api import _projects_for_workspace
+
+    def model(name):
+        return apps.get_model('core', name)
+
+    users = get_user_model()
+    projects, workspace_model = model('ResearchProject'), model('Workspace')
+    studios, memberships = model('WorkspaceStudioProject'), model('ProjectMembership')
+    members = model('WorkspaceMembership')
+    tasks, milestones = model('OperatingTask'), model('OperatingMilestone')
+    verified_ids = []
+    blockers = Counter()
+    retired = 0
+    principal, _ = users.objects.get_or_create(
+        username=RETENTION_PRINCIPAL, defaults={'email': RETENTION_PRINCIPAL, 'is_active': False, 'password': '!'},
+    )
+    if (principal.email != RETENTION_PRINCIPAL or principal.is_active or principal.is_staff
+            or principal.is_superuser or principal.has_usable_password()
+            or members.objects.filter(user=principal).exists()):
+        raise RetirementConflict('Retention principal is not isolated')
+    workspace, _ = workspace_model.objects.get_or_create(
+        owner=principal, kind=workspace_model.Kind.PERSONAL,
+        defaults={'name': 'Staging operator audit retention'},
+    )
+    if workspace.organization_id or workspace.memberships.exists():
+        raise RetirementConflict('Retention workspace is not isolated')
+    accepted = {entry['pk'] for entry in plan}
+    known_users = set(users.objects.filter(email__in=FIXTURE_ACCOUNTS, is_staff=False, is_superuser=False)
+                      .values_list('pk', flat=True))
+    for entry in plan:
+        project = None
+        original_groups = {}
+        native_changed = False
+        try:
+            with canonical_operation():
+                project = projects.objects.select_for_update().get(pk=entry['pk'])
+                studio = studios.objects.select_for_update().get(project_id=project.pk)
+                if (project.pk == 21 or not project.workspace.organization_id
+                        or cleanup.fingerprint(project) != entry['sha256']):
+                    raise RetirementConflict('Project identity changed after selection')
+                origin = project.workspace
+                fixture_users = known_users | {project.owner_id}
+                links = list(memberships.objects.filter(project=project).select_related('user'))
+                if any(link.user_id not in fixture_users for link in links):
+                    raise RetirementConflict('Project has an unreviewed participant')
+                fixture_grants = []
+                for item in model('AccessGrant').objects.select_related('content_type'):
+                    obj = item.content_object
+                    parent = _project(obj) if obj is not None else None
+                    if parent is not None and parent.pk == project.pk:
+                        if item.user_id not in fixture_users:
+                            raise RetirementConflict('Project has an unreviewed direct grant')
+                        fixture_grants.append(item)
+                for item in model('ShareLink').objects.filter(active=True).select_related('content_type'):
+                    obj = item.content_object
+                    parent = _project(obj) if obj is not None else None
+                    if parent is not None and parent.pk == project.pk:
+                        raise RetirementConflict('Project has an active share')
+                if CanonicalTaskSyncOutbox.objects.filter(project=project).exists():
+                    raise RetirementConflict('Project still has pending native task writes')
+
+                related_tasks = tasks.objects.filter(project=project)
+                task_ids = list(related_tasks.values_list('pk', flat=True))
+                if (related_tasks.exclude(owner_id__in=fixture_users).exists()
+                        or related_tasks.filter(Q(initiative__isnull=False) | Q(work_package__isnull=False)
+                                                | Q(cycle__isnull=False) | Q(meeting__isnull=False)).exists()
+                        or related_tasks.exclude(Q(parent__isnull=True) | Q(parent__project_id__in=accepted)).exists()
+                        or related_tasks.exclude(Q(dependency__isnull=True) | Q(dependency__project_id__in=accepted)).exists()
+                        or related_tasks.exclude(Q(milestone__isnull=True) | Q(milestone__project_id__in=accepted)).exists()
+                        or tasks.objects.exclude(project_id__in=accepted).filter(
+                            Q(parent_id__in=task_ids) | Q(dependency_id__in=task_ids)).exists()
+                        or milestones.objects.filter(project=project).exclude(owner_id__in=fixture_users).exists()):
+                    raise RetirementConflict('Project contains tasks or milestones tied to unreviewed work')
+                predecessors = model('OperatingTaskPredecessor').objects
+                if (predecessors.filter(task_id__in=task_ids).exclude(predecessor__project_id__in=accepted).exists()
+                        or predecessors.filter(predecessor_id__in=task_ids).exclude(task__project_id__in=accepted).exists()):
+                    raise RetirementConflict('Surviving work has a task predecessor link')
+                ideas = model('WorkspaceStudioIdea').objects.filter(project=project)
+                if (model('KnowledgeResource').objects.filter(project=project).exclude(owner_id__in=fixture_users).exists()
+                        or model('Collection').objects.filter(project=project).exclude(created_by_id__in=fixture_users).exists()
+                        or ideas.exclude(author_id__in=fixture_users).exists()):
+                    raise RetirementConflict('Project contains files, collections, or ideas owned by another user')
+
+                for canvas in model('WorkspaceStudioCanvas').objects.exclude(project_id__in=accepted).values_list('canvas', flat=True):
+                    if any(str(node.get('targetProjectId')) == str(project.pk)
+                           for node in (canvas or {}).get('nodes', []) if isinstance(node, dict)):
+                        raise RetirementConflict('A surviving project references this project in its graph')
+                old_owner_id = project.owner_id
+                old_audits = set(project.audit_events.values_list('pk', flat=True))
+                revisions = model('CanonicalFileRevision').objects.filter(file__project=project)
+                old_revisions = set(revisions.values_list('pk', flat=True))
+                native = active(project)
+                if native:
+                    admin_name = cloud._admin_auth()[0]
+                    group = cloud.project_group_id(project)
+                    writers = cloud.canonical_native_groups(project)['writers']
+                    known_native = set(model('NextcloudIdentity').objects.filter(user_id__in=fixture_users)
+                                       .values_list('username', flat=True))
+                    original_groups = {group: cloud.group_users(group), writers: cloud.group_users(writers)}
+                    if any(current - ({admin_name} | known_native) for current in original_groups.values()):
+                        raise RetirementConflict('Native project has unreviewed group members')
+                elif any(folder.get('mount_point') == cloud.project_mountpoint(project) for folder in cloud.list_team_folders()):
+                    raise RetirementConflict('Noncanonical project still has a native Team Folder')
+
+                with transaction.atomic():
+                    # Preserve every existing project/audit/revision identity.
+                    # Only the project placement, active status, and access change.
+                    projects.objects.filter(pk=project.pk).update(workspace=workspace, owner=principal, archived=True)
+                    project.workspace, project.owner, project.archived = workspace, principal, True
+                    studio.process = None
+                    studio.revision += 1
+                    studio.save(update_fields=('process', 'revision'))
+                    for table in (tasks, milestones, model('Collection'), model('KnowledgeResource')):
+                        table.objects.filter(project=project).update(workspace=workspace)
+                    ideas.update(workspace=workspace, process=None)
+                    memberships.objects.filter(project=project).delete()
+                    model('AccessGrant').objects.filter(pk__in=[item.pk for item in fixture_grants]).delete()
+                    with suppress():
+                        event = _audit(project, None, 'staging_fixture_retired', project,
+                                       previous_workspace_id=origin.pk, previous_owner_id=old_owner_id,
+                                       previous_memberships=[{'id': link.pk, 'user_id': link.user_id, 'role': link.role}
+                                                             for link in links],
+                                       previous_fixture_grants=[{'id': item.pk, 'user_id': item.user_id,
+                                                                 'role': item.role, 'object_id': item.object_id,
+                                                                 'content_type_id': item.content_type_id}
+                                                                for item in fixture_grants])
+                    queue_studio_export(event)
+                    if native:
+                        native_changed = True
+                        for gid, current in original_groups.items():
+                            for username in sorted(current - {admin_name}):
+                                cloud.remove_user_from_group(username, gid)
+                        nextcloud_bridge.ensure_project_space(project)
+                        if cloud.group_users(group) != {admin_name} or cloud.group_users(writers):
+                            raise RetirementConflict('Native project remains exposed to a user')
+                    if (not old_audits <= set(project.audit_events.values_list('pk', flat=True))
+                            or old_revisions != set(revisions.values_list('pk', flat=True))):
+                        raise RetirementConflict('Audit or revision identity changed during retirement')
+
+                # These are the same workspace and project permissions used by
+                # active, archived, graph and My Work projections.
+                core_spaces = workspace_model.objects.filter(
+                    organization_id=origin.organization_id, platform_profile__purpose='core',
+                )
+                if any(_projects_for_workspace(space).filter(pk=project.pk).exists() for space in core_spaces):
+                    raise RetirementConflict('Project is still in the live or archived Studio query')
+                ui_users = users.objects.filter(gravitas_workspace_memberships__workspace__in=core_spaces,
+                                                is_active=True).distinct()
+                if any(can_view(user, project) for user in ui_users):
+                    raise RetirementConflict('A live Core user can still view the retired project')
+            verified_ids.append(project.pk)
+            retired += 1
+        except Exception as error:
+            if native_changed:
+                restored = projects.objects.get(pk=entry['pk'])
+                nextcloud_bridge.ensure_project_space(restored)
+                for gid, members_before in original_groups.items():
+                    for username in sorted(members_before - cloud.group_users(gid)):
+                        cloud.add_user_to_group(username, gid)
+                    if cloud.group_users(gid) != members_before:
+                        raise RetirementConflict('Native compensation could not be verified') from error
+            if isinstance(error, RetirementConflict):
+                blockers['unreviewed_dependency_or_visibility'] += 1
+            elif isinstance(error, cloud.CloudError):
+                blockers['native_project_access_could_not_be_verified'] += 1
+            else:
+                raise
+    if projects.objects.filter(pk__in=verified_ids, archived=True, workspace=workspace).count() != retired:
+        raise RetirementConflict('Retired project placement did not persist')
+    print(json.dumps({'retired_projects': retired, 'retained_projects': dict(blockers),
+                      'retired_projects_absent_from_studio_and_archived_lists': retired}))
+
+
+def build_retirement_manifest(revision, apps, cleanup):
+    from django.db import connection, transaction
+    from django.db.models import Q
+
+    studio_model = apps.get_model('core', 'WorkspaceStudioProject')
+    area_model = apps.get_model('core', 'OperatingProcess')
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        cursor.execute("SET LOCAL statement_timeout = '15s'")
+        projects = {}
+        studio_rows = studio_model.objects.filter(
+            Q(project__title__startswith='Staging ') | Q(project__title__startswith='QA'),
+            project__workspace__organization__isnull=False,
+        ).exclude(project_id=21).select_related('project__owner')
+        for studio in studio_rows:
+            project = studio.project
+            historical = historical_owner(project.owner) and HISTORICAL_PROJECT.fullmatch(project.title)
+            managed = (project.title == f'QA #452 · Managed performance ({project.owner_id})'
+                       and project.description == 'Synthetic staging acceptance for Task #452.')
+            notes = project.pk == 29 and project.title == 'QA 473 · Synthetic Notes benchmark'
+            legacy = project.pk == 26 and re.fullmatch(r'QA #452 · f82c2bb performance(?: [^\n]+)?', project.title)
+            if historical or managed or notes or legacy:
+                projects[project.pk] = {'pk': project.pk, 'sha256': cleanup.fingerprint(project)}
+        areas = []
+        for area in area_model.objects.filter(
+                Q(name__startswith='Staging QA area ') | Q(name__startswith='QA staging acceptance ')
+        ).select_related('owner'):
+            historical = historical_owner(area.owner) and HISTORICAL_AREA.fullmatch(area.name)
+            acceptance = (re.fullmatch(r'QA staging acceptance [a-f0-9]{12}', area.name)
+                          and area.owner_id is not None and (not area.owner.is_active or historical_owner(area.owner)))
+            if not (historical or acceptance) or not area.key.startswith('studio-'):
+                continue
+            linked = set(studio_model.objects.filter(process=area).values_list('project_id', flat=True))
+            if linked <= projects.keys():
+                # Run after retirement and require every placement to be gone.
+                areas.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area), 'studios': []})
+    print(serialize_manifest(revision, (), {}, areas, projects.values()))
+
+
 def main():
     mode, revision = sys.argv[1:]
     guard = INSTALLED / 'check_target.py'
@@ -177,6 +409,13 @@ def main():
     area_model = model('OperatingProcess')
     meeting_details = model('WorkspaceStudioMeetingDetails')
     user_model = apps.get_model('auth', 'User')
+    if mode == 'select-retirement':
+        build_retirement_manifest(revision, apps, cleanup)
+        return
+    if mode == 'retire-projects':
+        assert applied_manifest['revision'] == revision
+        retire_projects(applied_manifest['retirement_plan'], apps, cleanup)
+        return
     if mode == 'apply-areas':
         assert applied_manifest['revision'] == revision
         apply_planned_areas(applied_manifest['area_plan'], area_model, studio_project, cleanup)

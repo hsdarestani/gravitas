@@ -118,6 +118,13 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only fixture containers.'
             exit 1
           fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 53d9601a4311d35974d7a4cb67cfabf6e354b581 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9a3e888b863cfe601a5cf63a415535946ef61475 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == a528f9c8522a3eb2c788e8e5ec0645d2644eba4e ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only canonical fixture retirement.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then

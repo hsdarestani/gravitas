@@ -50,7 +50,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$BEFORE" = 5586c2d6433be3dc5a8c9c64c7907f3828cf7b0e
+          test "$BEFORE" = 217bec92c841361115ac44bca157310b31ebbb64
           expected=$(printf 'M\t.github/workflows/deploy.yml\nM\t.github/workflows/staging-operator-bootstrap.yml\nM\tops/staging/remaining-workspace-cleanup.py\nM\tops/staging/remaining-workspace-cleanup.sh')
           test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$expected"
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" | jq -e '

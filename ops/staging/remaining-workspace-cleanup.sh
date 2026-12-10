@@ -33,21 +33,23 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
 done
 # Require the preceding successful deletion receipt. This batch does not
 # replay the committed task and checklist cleanup.
-previous_runs=("$config"/maintenance/48571010862-*)
+previous_runs=("$config"/maintenance/48576321585-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
 test "$(stat -c '%u:%a' "$previous")" = 0:700
-for file in "$previous/deletion.json" "$previous/consumed-qa-release"; do
+for file in "$previous/deletion.json" "$previous/area-deletion.json" "$previous/consumed-qa-release"; do
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
 test "$(cat "$previous/consumed-qa-release")" = "$revision"
-python3 - "$previous/deletion.json" <<'PYRECEIPT'
+python3 - "$previous/deletion.json" "$previous/area-deletion.json" <<'PYRECEIPT'
 import json, sys
 with open(sys.argv[1]) as source:
     result = json.load(source)
-assert result['deleted'] == 57 and result['verified_native_paths'] == 38
+assert result['deleted'] == 2
+with open(sys.argv[2]) as source:
+    assert json.load(source)['deleted_work_areas'] == 2
 PYRECEIPT
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
@@ -110,6 +112,7 @@ apply = 'django workspace-cleanup-apply apply "$revision" < "$report/manifest.js
 assert source.count(validate) == source.count(apply) == 1
 source = source.replace(validate, '''record_count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["records"]))' "$report/manifest.json")
 area_count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["area_plan"]))' "$report/manifest.json")
+project_count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["retirement_plan"]))' "$report/manifest.json")
 if (( record_count > 0 )); then
   ''' + validate + '''
 else
@@ -120,8 +123,11 @@ source = source.replace(apply, '''if (( record_count > 0 )); then
 else
   printf '%s\n' '{"deleted":0,"models":{},"verified_native_paths":0}' > "$report/deletion.json"
 fi
+if (( project_count > 0 )); then
+  bash "''' + str(report / 'execute-placements.sh') + '''" retire-projects > "$report/project-retirement.json"
+fi
 if (( area_count > 0 )); then
-  bash "''' + str(report / 'apply-areas.sh') + '''" > "$report/area-deletion.json"
+  bash "''' + str(report / 'execute-placements.sh') + '''" apply-areas > "$report/area-deletion.json"
 fi''')
 path.write_text(source.replace(final_check, '\nfor attempt in {1..20}; do\n'
     '  if health; then break; fi\n'
@@ -153,46 +159,47 @@ trap 'exit 143' TERM HUP INT
 resume_worker=true
 systemctl stop "$worker.timer" "$worker.service"
 build_and_run() {
-  local mode=$1
+  local mode=$1 timeout=5min
+  if [[ "$mode" == retire-projects ]]; then timeout=12min; fi
   {
     python3 - "$selection" "$report/selection.json" "$mode" <<'PYINPUT'
 import json, sys
 with open(sys.argv[1]) as source:
     print('prior_manifest = ' + repr(json.load(source)))
-if sys.argv[3] in ('verify', 'apply-areas'):
+if sys.argv[3] in ('verify', 'apply-areas', 'retire-projects'):
     with open(sys.argv[2]) as source:
         print('applied_manifest = ' + repr(json.load(source)))
 PYINPUT
     test -r "$source_dir/remaining-workspace-cleanup.py" &&
       cat "$source_dir/remaining-workspace-cleanup.py"
-  } | systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage     -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$backend"     -p "Environment=PYTHONPATH=$backend" -p MemoryMax=384M -p CPUQuota=50%     -p TimeoutStartSec=5min "$runtime/bin/python" - "$mode" "$revision"
+  } | systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage     -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$backend"     -p "Environment=PYTHONPATH=$backend" -p MemoryMax=384M -p CPUQuota=50%     -p TimeoutStartSec="$timeout" "$runtime/bin/python" - "$mode" "$revision"
 }
 exec 2>"$report/errors.log"
-echo 'Selecting fixtures from checkpointed and producer evidence.'
-if build_and_run select > "$report/selection.json" 2>"$report/selector.log"; then
+echo 'Selecting canonical projects from confirmed fixture producers.'
+if build_and_run select-retirement > "$report/selection.json" 2>"$report/selector.log"; then
   echo 'Fixture selection completed.'
 else
   status=$?
   diagnose select "$report/selector.log"
   exit "$status"
 fi
-read -r rows areas < <(python3 - "$report/selection.json" <<'PYPLAN'
+read -r rows areas projects < <(python3 - "$report/selection.json" <<'PYPLAN'
 import json, sys
 with open(sys.argv[1]) as source:
     plan = json.load(source)
-print(len(plan['records']), len(plan['area_plan']))
+print(len(plan['records']), len(plan['area_plan']), len(plan['retirement_plan']))
 PYPLAN
 )
-if (( rows > 0 || areas > 0 )); then
+if (( rows > 0 || areas > 0 || projects > 0 )); then
   {
     for name in selection source_dir report config backend runtime revision; do
       printf '%s=%q\n' "$name" "${!name}"
     done
     declare -f build_and_run
     echo 'set -euo pipefail'
-    echo 'build_and_run apply-areas'
-  } > "$report/apply-areas.sh"
-  chmod 0700 "$report/apply-areas.sh"
+    echo 'build_and_run "$1"'
+  } > "$report/execute-placements.sh"
+  chmod 0700 "$report/execute-placements.sh"
   ln -- "$report/selection.json" "$manifest"
   owns_manifest=true
   if [[ ! -e "$marker" && ! -L "$marker" ]]; then
@@ -220,6 +227,10 @@ PYCOUNTS
     exit "$status"
   fi
   test -s "$applied/deletion.json"
+  if (( projects > 0 )); then
+    test -s "$applied/project-retirement.json"
+    cat "$applied/project-retirement.json"
+  fi
   if (( areas > 0 )); then
     test -s "$applied/area-deletion.json"
     cat "$applied/area-deletion.json"
