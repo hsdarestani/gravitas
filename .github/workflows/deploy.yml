@@ -58,8 +58,8 @@ jobs:
           selector=ops/staging/one-time-workspace-cleanup.py
           cleanup_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$selector")
           if [[ "$changes" == "$cleanup_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == d2ffc6e760511c9fc2fcf6ca6e4042243f81da25 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$selector")" == eabc3a4b10b9d4f3a1fb69223c35150a447a4ea5 ]]; then
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 18df68ded0ba6013141899a1f7b2ab0113747f92 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$selector")" == 210aba78f6d9145644c7f28bf21fbbd4ddba63dc ]]; then
             # A successful run would also trigger live production E2E, even with deploy skipped.
             echo '::notice::Production deployment and downstream production checks blocked for staging-only registration.'
             exit 1
