@@ -541,7 +541,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     if (route.page === 'nextcloud') mirrorCrumbs();
     else setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Platform Admin', path: '/workspace/core/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
     if (route.page === 'pulsar') {
-      await import('./ws-pulsar-control.js?v=20261016-task1');
+      await import('./ws-pulsar-control.js?v=20261016-task1&patch=20261210capture');
       if (pathKind()?.page === 'pulsar') host.replaceChildren(document.createElement('pulsar-control'));
     }
     if (route.page === 'overview') await renderAdminOverview(host, ctx);

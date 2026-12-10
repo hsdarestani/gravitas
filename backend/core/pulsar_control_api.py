@@ -28,12 +28,11 @@ from .pulsar_public_knowledge import published_labs, records, retrieve, topic_in
 from .pulsar_public_pages import public_pages
 from .pulsar_runtime import default_harness
 from .pulsar_runtime.context import _candidate_resources, _resource_text, _terms
-from .pulsar_runtime.observation import enabled, redact, retention_days
+from .pulsar_runtime.observation import CONTENT_PERMISSION, enabled, redact, retention_days
 from .pulsar_runtime.production_provider import ProductionPublicCloudflare, production_budget_status
 from .topic_essay_api import TOPIC_01_PAGE
 
 
-CONTENT_PERMISSION = 'core.inspect_pulsar_content'
 SUMMARY_FIELDS = ('request_id', 'run_id', 'surface', 'status', 'started_at', 'finished_at', 'provider', 'model',
                   'error_code', 'fallback', 'latency_ms', 'retrieval_ms', 'provider_ms', 'context_chars',
                   'input_tokens', 'output_tokens', 'estimated_cost', 'capture')
@@ -157,7 +156,8 @@ def overview(request, workspace):
     ).order_by('bucket')
     return JsonResponse({'ok': True, 'start': start, 'end': end, 'metrics': _metrics(selected),
                          'previous': _metrics(previous), 'active': active, 'retention_days': retention_days(),
-                         'capture_enabled': getattr(settings, 'GQ_PULSAR_CAPTURE_CONTENT', False),
+                         'capture_enabled': settings.GQ_PULSAR_CAPTURE_CONTENT,
+                         'content_permission_granted': request.user.has_perm(CONTENT_PERMISSION),
                          'series': list(series), 'series_unit': 'hour' if truncation is TruncHour else 'day',
                          'surfaces': _groups(selected, 'surface'), 'providers': _groups(selected, 'provider', 'model'),
                          'errors': _groups(selected.exclude(error_code=''), 'error_code'),
@@ -207,16 +207,29 @@ def _can_read_content(request, row):
 @require_GET
 @control_admin
 def request_detail(request, workspace, request_id):
-    row = _scoped(request, workspace).filter(pk=request_id).values(*SUMMARY_FIELDS, 'steps', 'user_id', 'public_surface').first()
+    rows = _scoped(request, workspace).filter(pk=request_id)
+    row = rows.values(*SUMMARY_FIELDS, 'steps', 'user_id', 'public_surface').first()
     if not row:
         return error('request_not_found', 404)
     can_inspect = _can_read_content(request, row)
     row['has_feedback_reason'] = can_inspect and PulsarFeedback.objects.filter(
         pk=request_id, user_id=row['user_id'], rating='dislike',
     ).exclude(reason='').exists()
+    has_content = (can_inspect and row['capture'] in ('redacted', 'partial')
+                   and rows.exclude(content={}).exists())
+    if not can_inspect:
+        content_state = 'restricted'
+    elif has_content:
+        content_state = 'available'
+    elif row['status'] == 'running':
+        content_state = 'pending'
+    elif row['capture'] == 'metadata':
+        content_state = 'metadata_only'
+    else:
+        content_state = 'unavailable'
     row.pop('user_id')
     row.pop('public_surface')
-    return JsonResponse({'ok': True, **row, 'can_inspect_content': can_inspect})
+    return JsonResponse({'ok': True, **row, 'can_inspect_content': can_inspect, 'content_state': content_state})
 
 
 @require_POST

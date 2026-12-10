@@ -37,12 +37,15 @@ def _workspace_navigation(question):
     return None
 
 
-def _assistant_feedback(request, payload, *, surface, strategy, thread_id, started):
+def _assistant_feedback(request, payload, *, question, surface, strategy, thread_id, started):
     if not feedback_enabled(request.user):
         return JsonResponse(payload)
     with observing(surface, actor=request.user) as trace:
         if trace:
             trace.row.update(provider=payload['provider'], fallback=payload['provider'] == 'fallback')
+            trace.private('question', question)
+            trace.private('response', payload['answer'])
+            trace.step('response', status='delivered', provider=payload['provider'])
         payload['feedback_receipt'] = response_receipt(
             request.user, surface=surface, provider=payload['provider'], version='pulsar-runtime-v1',
             strategy=strategy, sources=payload['sources'], thread_id=thread_id, started=started,
@@ -83,7 +86,7 @@ def assistant_ask(request):
             assert_skill_allowed(request.user, 'research')
         except PulsarPermissionError as exc:
             return JsonResponse({'ok': False, 'error': str(exc)}, status=403)
-        return _assistant_feedback(request, navigation, surface=surface, strategy='navigation',
+        return _assistant_feedback(request, navigation, question=question, surface=surface, strategy='navigation',
                                    thread_id=thread_id, started=started)
 
     try:
@@ -109,6 +112,8 @@ def assistant_ask(request):
             with observing(surface, actor=request.user) as trace:
                 if trace:
                     trace.private('question', question)
+                    trace.step('retrieval', status='recorded' if package.sources else 'no_matches',
+                               sources=len(package.sources), mode=package.metadata.get('retrieval_mode', ''))
                 result = run_text(
                     system=(
                         'You are Pulsar inside the authenticated GraviQuest workspace. '
@@ -185,4 +190,4 @@ def assistant_ask(request):
         'answer': answer,
         'sources': package.sources[:4] if package.text else [],
         'provider': 'fallback',
-    }, surface=surface, strategy=package.metadata.get('retrieval_mode', ''), thread_id=thread_id, started=started)
+    }, question=question, surface=surface, strategy=package.metadata.get('retrieval_mode', ''), thread_id=thread_id, started=started)
