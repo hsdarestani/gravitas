@@ -55,6 +55,12 @@ jobs:
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
           registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
+          diagnostic_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$diagnostic_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == deea9e3ea32c2cd487c2694f1a4b4d828b70164a ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only diagnostics.'
+            exit 1
+          fi
           selector=ops/staging/one-time-workspace-cleanup.py
           cleanup_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$selector")
           if [[ "$changes" == "$cleanup_registration" ]] &&
