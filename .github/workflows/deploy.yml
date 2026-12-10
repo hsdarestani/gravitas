@@ -55,6 +55,12 @@ jobs:
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
           registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
+          retry_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7f1156141b7be0984cbca9a79646c20343a1440b ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only checkpoint retry.'
+            exit 1
+          fi
           diagnostic_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
           if [[ "$changes" == "$diagnostic_registration" ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == deea9e3ea32c2cd487c2694f1a4b4d828b70164a ]]; then

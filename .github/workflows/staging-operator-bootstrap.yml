@@ -46,7 +46,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          test "$BEFORE" = 9dadb3a21f8c767cd2dfddf3426c4b1d51cc2ddf
+          test "$BEFORE" = 2dc1a08ce9faee54548bbebe0f9c76a24a928787
           expected=$(printf 'M\t.github/workflows/deploy.yml\nM\t.github/workflows/staging-operator-bootstrap.yml')
           test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$expected"
           echo 'cleanup=true' >> "$GITHUB_OUTPUT"
@@ -141,13 +141,13 @@ jobs:
     needs: verify-protection
     if: needs.verify-protection.outputs.cleanup == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 55
     environment: workspace-staging-bootstrap
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Diagnose the failed protected staging cleanup
+      - name: Resume confirmed staging cleanup with a size-budgeted checkpoint
         env:
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
           SSH_USER: ${{ secrets.DEPLOY_USER }}
@@ -178,10 +178,14 @@ jobs:
           set -euo pipefail
           umask 077
           revision=e1755b78bbdf287004d83393a27a318b5825d89c
+          run=ONETIME_RUN_ID
           service=gravitas-workspace-staging
           config=/etc/$service
+          installed=/usr/local/lib/gravitas-staging
           unit=/etc/systemd/system/$service.service
           backend=/opt/$service/releases/$revision/source/backend
+          prior=$config/maintenance/48547302241-eK0pYV
+          selection=$config/maintenance/one-time-cleanup-495/selection.json
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
           test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
@@ -189,76 +193,101 @@ jobs:
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$backend"
           test "$(git -C "$backend" rev-parse HEAD)" = "$revision"
           systemctl is-active --quiet "$service"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
           exec 9>/run/lock/gravitas-workspace-staging.lock
           flock -n 9
-          python3 - <<'PY'
-          import json
+          for directory in "$prior" "$(dirname "$selection")"; do
+            test -d "$directory" && test ! -L "$directory"
+            test "$(stat -c '%u:%a' "$directory")" = 0:700
+          done
+          for file in "$selection" "$prior/manifest.json" "$prior/checkpoint.log" "$prior/validated.json"; do
+            test -f "$file" && test ! -L "$file"
+            test "$(stat -c '%u:%a' "$file")" = 0:600
+          done
+          cmp -s "$selection" "$prior/manifest.json"
+          test "$(cat "$prior/checkpoint.log")" = "$(printf 'staging_backup_preflight\nstaging_mounts_and_db_roles_verified')"
+          test ! -e "$prior/consumed-qa-release"
+          test ! -e "$prior/deletion.json"
+          python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); v=json.load(open(sys.argv[2])); assert m["revision"]==sys.argv[3] and len(m["records"])==v["reviewed_rows"]==116 and sum(map(len,m["ambiguous"].values()))==50' "$selection" "$prior/validated.json" "$revision"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test "$(git hash-object "$installed/host-maintenance.sh")" = c498dd807a0ebf40b0e716e80cb885d3d88745f8
+          test "$(git hash-object "$installed/workspace-maintenance.sh")" = 4bc77e18c6df9359f35a10f0f812326051b1f01b
+          report=$(mktemp -d "$config/maintenance/retry-$run-XXXXXX")
+          python3 - "$installed" "$report" <<'PY'
           from pathlib import Path
-          import re
-          import stat
+          import sys
 
-          maintenance = Path('/etc/gravitas-workspace-staging/maintenance')
-          apply = maintenance / '48547302241-eK0pYV'
-          caller = maintenance / 'one-time-cleanup-495'
-          for path in (maintenance, apply, caller):
-              info = path.lstat()
-              assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o700
+          installed, report = map(Path, sys.argv[1:])
+          def copy_with_change(name, old, new):
+              source = (installed / name).read_text()
+              assert source.count(old) == 1
+              path = report / name
+              path.write_text(source.replace(old, new))
+              path.chmod(0o700)
 
-          def read_log(path):
-              info = path.lstat()
-              assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077
-              assert info.st_size < 4_000_000
-              return path.read_text(errors='replace')
-
-          logs = {name: read_log(path) for name, path in {
-              'errors.log': apply / 'errors.log', 'operator.log': caller / 'operator.log',
-          }.items()}
-          checkpoint = apply / 'checkpoint.log'
-          if checkpoint.is_file():
-              logs['checkpoint.log'] = read_log(checkpoint)
-          signals = {
-              'lock failure': r'flock:|failed to acquire lock',
-              'service failure': r'Job for \S+ (?:failed|canceled)|Failed to (?:start|stop) ',
-              'resource exhaustion': r'out of memory|No space left on device|status=9/KILL|status=137',
-              'SQL constraint failure': r'violates (?:foreign key|unique|check) constraint|IntegrityError',
-              'database dump failure': r'pg_dump: error:',
-              'database restore failure': r'pg_restore: error:',
-              'archive compare failure': r'file changed as we read it|: (?:Mod time|Size|Contents|Mode|Uid|Gid) differs',
-              'snapshot catalog drift': r'Nextcloud catalog changed during the snapshot',
-              'native mapping mismatch': r'canonical mapping changed|Untracked or changed Nextcloud content|canonical mapping points to a missing file',
-              'stale manifest': r'Provenance missing or record changed',
-              'protected dependency': r'Unreviewed cascade or protected history|Would update surviving rows|ProtectedError|RestrictedError',
-              'native content survived': r'Canonical content still exists after cleanup',
-              'checkpoint preflight': r'^staging_backup_preflight$',
-              'checkpoint verified': r'^staging_checkpoint=[0-9]+T[0-9]+-[a-f0-9]{40}$',
-              'Nextcloud paused': r'container .* is paused|Container .* is paused',
-              'docker failure': r'Error response from daemon|docker: Error',
-              'HTTP failure': r'curl: \([0-9]+\)|HTTPError',
-          }
-          for name, content in logs.items():
-              frames = re.findall(r'File "(?:[^"\n]*/)?([a-zA-Z0-9_.-]+\.py)", line ([0-9]+), in ([a-zA-Z0-9_<>]+)', content)
-              exceptions = re.findall(r'^([a-zA-Z0-9_.]*(?:Error|Exception|DoesNotExist|SystemExit))(?::|$)', content, re.M)
-              print(json.dumps({'log': name, 'lines': len(content.splitlines()),
-                                'signals': [key for key, pattern in signals.items()
-                                            if re.search(pattern, content, re.MULTILINE)],
-                                'frames': frames[-12:], 'exception_types': exceptions[-12:]}))
-
-          consumed = (apply / 'consumed-qa-release').is_file()
-          deletion = apply / 'deletion.json'
-          result = {'validated': (apply / 'validated.json').stat().st_size > 0
-                                 if (apply / 'validated.json').is_file() else False,
-                    'checkpoint_started': checkpoint.is_file(),
-                    'checkpoint_verified': bool(re.search(signals['checkpoint verified'],
-                                                           logs.get('checkpoint.log', ''), re.M)),
-                    'qa_marker_consumed': consumed,
-                    'deletion_started': deletion.is_file()}
-          if deletion.is_file() and deletion.stat().st_size:
-              parsed = json.loads(read_log(deletion))
-              result['deletion_result'] = {key: parsed[key] for key in ('deleted', 'models', 'verified_native_paths')}
-          print(json.dumps(result))
+          copy_with_change('host-maintenance.sh', 'test "$nextcloud_data" -le 536870912', r'''if [ "$operation" = cleanup-checkpoint ]; then
+              # Budget for a full archive using the larger of logical and allocated sizes.
+              cloud_tree="$state/nextcloud"
+              allocated=$(du -s -x -B1 "$cloud_tree/data" "$cloud_tree/config" | awk '{sum += $1} END {printf "%.0f\n", sum}')
+              apparent=$(du --apparent-size -s -x -B1 "$cloud_tree/data" "$cloud_tree/config" | awk '{sum += $1} END {printf "%.0f\n", sum}')
+              bytes=$(( allocated > apparent ? allocated : apparent ))
+              backup_fs=$backup
+              if [ ! -d "$backup_fs" ]; then backup_fs=/var/backups; fi
+              available=$(df -PB1 "$backup_fs" | awk 'NR==2 {print $4}')
+              reserve=$((16 * 1024 * 1024 * 1024))
+              printf 'staging_checkpoint_nextcloud_bytes=%s\n' "$bytes"
+              if (( bytes > 8 * 1024 * 1024 * 1024 || available < reserve + 2 * bytes )); then
+                  echo 'Staging checkpoint storage budget exceeded.' >&2
+                  exit 1
+              fi
+          else
+              test "$nextcloud_data" -le 536870912
+          fi''')
+          copy_with_change('workspace-maintenance.sh', '"$installed/host-maintenance.sh" cleanup-checkpoint',
+                           f'"{report}/host-maintenance.sh" cleanup-checkpoint')
           PY
+          manifest=$config/cleanup-manifest.json
+          marker=$config/qa-release
+          owns_manifest=false
+          owns_marker=false
+          finish() {
+            if "$owns_manifest"; then rm -f -- "$manifest"; fi
+            if "$owns_marker"; then rm -f -- "$marker"; fi
+          }
+          trap finish EXIT
+          ln -- "$selection" "$manifest"
+          owns_manifest=true
+          if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+            (set -o noclobber; printf '%s\n' "$revision" > "$marker")
+            owns_marker=true
+          fi
+          result=$report/operator.log
+          status=0
+          "$report/workspace-maintenance.sh" cleanup-apply "$revision" "$run" "$backend" "$runtime/bin/python" > "$result" 2>&1 || status=$?
+          grep -E '^staging_(report|checkpoint|live_revision)=' "$result" || true
+          applied=$(sed -n 's/^staging_report=//p' "$result")
+          [[ "$applied" =~ ^/etc/gravitas-workspace-staging/maintenance/[0-9]+-[A-Za-z0-9]+$ ]]
+          if [[ -f "$applied/checkpoint.log" ]]; then
+            grep -E '^staging_checkpoint_nextcloud_bytes=[0-9]+$|^stage_snapshot_and_archive_ok$|^isolated_restore_container_started$' "$applied/checkpoint.log" || true
+          fi
+          if [[ -s "$applied/deletion.json" ]]; then
+            python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k:d[k] for k in ("deleted","models","verified_native_paths")}))' "$applied/deletion.json"
+          fi
+          if (( status != 0 )); then
+            printf 'staging_apply_exit=%s\n' "$status"
+            if [[ -f "$applied/consumed-qa-release" ]]; then echo 'staging_qa_marker_consumed=true'; fi
+            if [[ -f "$applied/deletion.json" ]]; then echo 'staging_deletion_started=true'; fi
+            if grep -Fqx 'Staging checkpoint storage budget exceeded.' "$applied/errors.log"; then
+              echo 'Staging checkpoint storage budget exceeded.'
+            fi
+            exit "$status"
+          fi
+          test -s "$applied/deletion.json"
           REMOTE
           )
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          remote="${remote/ONETIME_RUN_ID/$GITHUB_RUN_ID}"
           quoted=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$remote")
           command="bash -c"
           if [[ "$SSH_USER" != root ]]; then
