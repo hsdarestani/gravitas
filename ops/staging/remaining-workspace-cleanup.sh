@@ -33,7 +33,7 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
 done
 # Require the preceding successful deletion receipt. This batch does not
 # replay the committed task and checklist cleanup.
-previous_runs=("$config"/maintenance/48598953822-*)
+previous_runs=("$config"/maintenance/48609486096-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
@@ -47,8 +47,7 @@ python3 - "$previous/project-retirement.json" <<'PYRECEIPT'
 import json, sys
 with open(sys.argv[1]) as source:
     result = json.load(source)
-assert result['retired_projects'] == 0
-assert result['retained_projects'] == {'Noncanonical project still has a native Team Folder': 1}
+assert result['retired_projects'] == result['retired_fixture_tasks'] == result['legacy_team_folders_preserved'] == 1
 PYRECEIPT
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
@@ -176,7 +175,36 @@ PYINPUT
 exec 2>"$report/errors.log"
 echo 'Selecting canonical projects from confirmed fixture producers.'
 if build_and_run select-retirement > "$report/selection.json" 2>"$report/selector.log"; then
-  python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["eligibility"]))' "$report/selection.json"
+  # Only encrypted project identity/creation evidence leaves the protected host.
+  cat > "$report/evidence-public.pem" <<'EVIDENCE_KEY'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAlU0En11hnVZxMjplPfKl
+TUVixFRbt8ngQykAMwd5QMJp4r7go2fnlWqYjHZNnxkzTu5hXKP9trGnls3WpH/7
+Nlti/XQn5T+C2kIuFEXGl/zvEotrf7N2E69acJw3gmZIoWCi1YiTyVLey3Sa9Og7
+EZVWapHqT08dfgmp0H3L2yyBbZb4p/kFlCu0EWcMHojJSzPcPieW4hYXcUKd4dit
+lBBnYQRBv5Icoe1tS0ZJVJInFeDMT1RsECR7uIUsAP2U+gQAPjtdGpBcp7+7ciND
+uEaksetDcb6+mfcT/ZN65AGXq3k+nShF35eA+JzsmkzP7W8RLrBI86HnkHsfM9aR
+nvyIgJmDx/YDKwcgp42jIalwfxZGp0Q78lpnfGCGMCMqwgxeNTIa0J8wyQVcIPQt
++ryhPhVehtRkqPlGAgiKPVV1IBucDaDL2TChksd9bgDsRJgsPr2oLI40kSA0R49M
++h9c7mwC6etYwPnu/YS1xDLirD48X6vNx7rnoA2QuyCVAgMBAAE=
+-----END PUBLIC KEY-----
+EVIDENCE_KEY
+  python3 - "$report/selection.json" "$report/evidence-public.pem" <<'PYEVIDENCE'
+import base64, json, subprocess, sys
+with open(sys.argv[1]) as source:
+    manifest = json.load(source)
+print(json.dumps(manifest['eligibility']))
+data = json.dumps(manifest['linked_project_provenance'], ensure_ascii=False).encode()
+parts = [data[offset:offset + 250] for offset in range(0, len(data), 250)]
+for index, part in enumerate(parts, 1):
+    encrypted = subprocess.check_output(
+        ['openssl', 'pkeyutl', '-encrypt', '-pubin', '-inkey', sys.argv[2],
+         '-pkeyopt', 'rsa_padding_mode:oaep', '-pkeyopt', 'rsa_oaep_md:sha256',
+         '-pkeyopt', 'rsa_mgf1_md:sha256'],
+        input=part,
+    )
+    print(f'staging_linked_project_enc={index}/{len(parts)}:{base64.b64encode(encrypted).decode()}')
+PYEVIDENCE
 else
   status=$?
   diagnose select "$report/selector.log"

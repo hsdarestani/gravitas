@@ -139,6 +139,13 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging legacy Team Folder retirement.'
             exit 1
           fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4e5aa1dae0aac8e60bb53523dde26c709b9fa1ae ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 97b644b0cd675f592b6316ace739e772376e36fd ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == b549d63ebffb76af3e6dc212f582d7702da93873 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging acceptance area reconciliation.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
