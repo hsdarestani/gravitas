@@ -30,18 +30,26 @@ jobs:
           set -euo pipefail
           request=ops/staging/request.json
           action=$(jq -er .operation "$request")
-          case "$action" in idle) exit 0 ;; inspect|deploy|rollback) ;; *) exit 2 ;; esac
+          case "$action" in
+            idle) exit 0 ;;
+            inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;;
+            *) exit 2 ;;
+          esac
           performance=$(jq -er '.performance // ""' "$request")
           case "$performance" in ""|workspace-452|workspace-area-471|workspace-startup|workspace-saves) ;; *) exit 2 ;; esac
-          if [ -n "$performance" ]; then test "$action" != rollback; fi
+          if [ -n "$performance" ]; then
+            case "$action" in inspect|deploy) ;; *) exit 2 ;; esac
+          fi
           acceptance=$(jq -er '.acceptance // ""' "$request")
           case "$acceptance" in "") ;; pulsar-feedback) test "$action" = deploy ;; *) exit 2 ;; esac
           revision=$(jq -er .revision "$request")
           current=$(jq -er .expected_current_sha "$request")
           ci=$(jq -er .ci_run "$request")
           [[ "$revision" =~ ^[a-f0-9]{40}$ && "$current" =~ ^[a-f0-9]{40}$ && "$ci" =~ ^[1-9][0-9]{0,19}$ ]]
-          if [ "$action" = inspect ]; then test "$revision" = "$current"; fi
-          if [ "$action" != inspect ]; then test "$revision" != "$current"; fi
+          case "$action" in
+            inspect|cleanup-*) test "$revision" = "$current" ;;
+            *) test "$revision" != "$current" ;;
+          esac
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
@@ -70,7 +78,7 @@ jobs:
     needs: validate
     if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 35
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/
@@ -125,7 +133,7 @@ jobs:
           port=${SSH_PORT:-22}
           [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
           [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          case "$OPERATION" in inspect|deploy|rollback) ;; *) exit 2 ;; esac
+          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
           umask 077
           keydir=$(mktemp -d)
           trap 'rm -rf -- "$keydir"' EXIT
@@ -155,12 +163,21 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
       - name: Verify the Workspace Meeting release with isolated records
+        id: workspace_meeting
         if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.operation == 'deploy' && needs.validate.outputs.revision == '496c261bcbbcf231d7505870bfd979b5b659792a' }}
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/meeting-acceptance-481.py
+      - name: Recover meeting fixtures after failed or interrupted acceptance
+        if: ${{ always() && (steps.workspace_meeting.outcome == 'failure' || steps.workspace_meeting.outcome == 'cancelled') }}
+        timeout-minutes: 2
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/meeting-acceptance-481.py --cleanup
       - name: Measure browser feedback and confirmed task visibility
         if: ${{ steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
         env:

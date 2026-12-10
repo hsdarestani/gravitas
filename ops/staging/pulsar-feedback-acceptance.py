@@ -1,12 +1,12 @@
 """Exercise the live feedback API using two synthetic responses."""
 
+from contextlib import ExitStack
 from http.cookiejar import CookieJar
 import json
 import os
 from time import monotonic, sleep
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
-from uuid import uuid4
 
 from smoke import NoRedirect, ORIGIN
 
@@ -54,23 +54,39 @@ def wait_for_observation(owner, response_id):
     raise AssertionError('The feedback observation was not recorded')
 
 
+def remove_rating(owner, session, receipt, revision):
+    release = owner.call(RELEASE)
+    assert release['environment'] == 'staging' and release['revision'] == revision, 'Staging changed before feedback cleanup'
+    assert rate(session, receipt, 'remove')['feedback'] is None
+    assert rate(session, receipt, 'read')['feedback'] is None
+
+
 def main():
     owner, visitor = StagingSession(), StagingSession()
     assert owner.call('/api/auth/login/', post={'email': os.environ['STAGE_OWNER_EMAIL'],
                       'password': os.environ['STAGE_OWNER_PASSWORD'], 'keep': False})['ok']
-    revision = os.environ['STAGE_EXPECTED_REVISION']
-    assert owner.call(RELEASE)['revision'] == revision
-    assert visitor.call(CONTROL + 'feedback/', expected=(401,))['error']
-    thread_id = 'staging-feedback-' + uuid4().hex
-    public = visitor.call('/api/pulsar/ask/', post={'message': 'Which labs are available?', 'page': '/lab',
-                          'thread_id': thread_id})['feedback_receipt']
-    private = owner.call('/api/platform/ai/ask/', post={'question': 'Where is Research Intelligence?', 'surface': 'core',
-                         'thread_id': thread_id})['feedback_receipt']
-    key = private['response_id']
-    assert public['response_id'] != key
-    assert rate(visitor, private, 'read', expected=(404,))['error'] == 'feedback_not_found'
-    assert rate(owner, public, 'read', expected=(404,))['error'] == 'feedback_not_found'
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(owner.call, '/api/auth/logout/', post={})
+        revision = os.environ['STAGE_EXPECTED_REVISION']
+        release = owner.call(RELEASE)
+        assert release['environment'] == 'staging' and release['revision'] == revision
+        assert visitor.call(CONTROL + 'feedback/', expected=(401,))['error']
+        run = os.environ['GITHUB_RUN_ID']
+        attempt = os.environ['GITHUB_RUN_ATTEMPT']
+        assert run.isascii() and run.isdecimal() and attempt.isascii() and attempt.isdecimal()
+        thread_id = f'staging-feedback-{run}-{attempt}'
+        public = visitor.call('/api/pulsar/ask/', post={'message': 'Which labs are available?', 'page': '/lab',
+                              'thread_id': thread_id})['feedback_receipt']
+        cleanup.callback(remove_rating, owner, visitor, public, revision)
+        print(json.dumps({'qa_thread': thread_id, 'public_response': public['response_id']}), flush=True)
+        private = owner.call('/api/platform/ai/ask/', post={'question': 'Where is Research Intelligence?', 'surface': 'core',
+                             'thread_id': thread_id})['feedback_receipt']
+        cleanup.callback(remove_rating, owner, owner, private, revision)
+        key = private['response_id']
+        print(json.dumps({'qa_thread': thread_id, 'private_response': key}), flush=True)
+        assert public['response_id'] != key
+        assert rate(visitor, private, 'read', expected=(404,))['error'] == 'feedback_not_found'
+        assert rate(owner, public, 'read', expected=(404,))['error'] == 'feedback_not_found'
         for session, receipt in ((visitor, public), (owner, private)):
             assert rate(session, receipt, 'read')['feedback'] is None
             for _ in range(2):
@@ -95,12 +111,6 @@ def main():
         print(json.dumps({'pulsar_feedback_public_authenticated': True, 'persistence_and_retry': True,
                           'isolated_receipts': True, 'analytics_breakdown': True,
                           'permission_checked': True, 'reason_revealed_to_owner': bool(observation.get('has_feedback_reason'))}))
-    finally:
-        assert owner.call(RELEASE)['revision'] == revision, 'Staging changed before feedback cleanup'
-        for session, receipt in ((visitor, public), (owner, private)):
-            assert rate(session, receipt, 'remove')['feedback'] is None
-            assert rate(session, receipt, 'read')['feedback'] is None
-        owner.call('/api/auth/logout/', post={})
 
 
 if __name__ == '__main__':

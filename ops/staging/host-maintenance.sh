@@ -12,7 +12,7 @@ unit=/etc/systemd/system/$service.service
 vhost=/etc/nginx/sites-available/$service
 domain=staging.graviquest.com
 operation=${1:-inventory}
-case "$operation" in inventory|rehearse) ;; *) exit 2 ;; esac
+case "$operation" in inventory|rehearse|cleanup-checkpoint) ;; *) exit 2 ;; esac
 
 test "$(id -u)" = 0
 test "$(cat "$config/created-by")" = "$service"
@@ -30,9 +30,10 @@ health() {
   curl --noproxy '*' -fsS --max-time 8 --resolve "$host:$port:127.0.0.1" "https://$host/api/health/" |
     python3 -c 'import json,sys; health=json.load(sys.stdin); assert health["status"] == health["database"] == "ok"'
 }
+revision=$(active_revision)
+if [ "$operation" != cleanup-checkpoint ]; then
 health "$domain"
 health graviquest.com
-revision=$(active_revision)
 printf 'staging_revision=%s\n' "$revision"
 date -u '+observed_at=%Y-%m-%dT%H:%M:%SZ'
 printf 'logical_cpus=%s\n' "$(nproc)"
@@ -62,12 +63,22 @@ for target in 'staging.graviquest.com/nextcloud/status.php' 'cloud.graviquest.co
   fi
 done
 systemctl show "$service" -p MemoryCurrent -p MemoryMax -p CPUQuotaPerSecUSec
+fi
 if [ "$operation" = inventory ]; then exit; fi
 
 # Fail before writing if the live staging release changes or the resources are busy.
 echo staging_backup_preflight
-exec 9>/run/lock/gravitas-workspace-staging.lock
-flock -n 9
+if [ "$operation" = cleanup-checkpoint ]; then
+  test "${2:-}" = "$revision"
+  test "$(readlink /proc/self/fd/9)" = /run/lock/gravitas-workspace-staging.lock
+  flock -n 9
+  if systemctl is-active --quiet "$service.service" "$service-team-folders.service" "$service-team-folders.timer"; then
+    exit 1
+  fi
+else
+  exec 9>/run/lock/gravitas-workspace-staging.lock
+  flock -n 9
+fi
 test "$revision" = "$(active_revision)"
 awk '$1 == "MemAvailable:" {exit ($2 < 2560000)}' /proc/meminfo
 awk '{exit ($1 >= 2.5)}' /proc/loadavg
@@ -110,9 +121,24 @@ done
 ionice -c 3 nice -n 15 tar -czf "$pending/nextcloud-files.tar.gz" --one-file-system   --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*'   -C "$state/nextcloud" ./data ./config
 test "$start_catalog" = "$(cloud_catalog)" || { echo 'Nextcloud catalog changed during the snapshot. Retry when file QA is idle.' >&2; exit 1; }
 tar -tzf "$pending/nextcloud-files.tar.gz" > "$pending/nextcloud-files.contents"
+if [ "$operation" = cleanup-checkpoint ]; then
+  media=()
+  for directory in core-uploads topic-media lms-media; do
+    test ! -L "$state/$directory"
+    if [ -e "$state/$directory" ]; then
+      test -d "$state/$directory"
+      media+=("$directory")
+    fi
+  done
+  if [ "${#media[@]}" -gt 0 ]; then
+    tar -czf "$pending/staging-media.tar.gz" --one-file-system -C "$state" "${media[@]}"
+    tar -dzf "$pending/staging-media.tar.gz" -C "$state"
+  fi
+  tar -dzf "$pending/nextcloud-files.tar.gz" -C "$state/nextcloud"
+fi
 (
   cd "$pending"
-  sha256sum -- *.dump nextcloud-files.tar.gz > SHA256SUMS
+  sha256sum -- *.dump *.tar.gz > SHA256SUMS
   sha256sum --check --quiet SHA256SUMS
 )
 test -s "$pending/nextcloud-files.contents"
@@ -159,8 +185,12 @@ docker rm -f "$restore" >/dev/null
 started=0
 rm -rf -- "$pending/restore"
 test "$revision" = "$(active_revision)"
-health "$domain"
-health graviquest.com
-mv "$pending" "$backup/$(date -u '+%Y%m%dT%H%M%S')-$revision"
+if [ "$operation" != cleanup-checkpoint ]; then
+  health "$domain"
+  health graviquest.com
+fi
+checkpoint="$backup/$(date -u '+%Y%m%dT%H%M%S')-$revision"
+mv -T -- "$pending" "$checkpoint"
+printf 'staging_checkpoint=%s\n' "${checkpoint##*/}"
 echo 'Staging PostgreSQL and Nextcloud catalog restored in an isolated disposable container.'
-echo 'Staging files archive and host recovery checkpoint verified. Both HTTPS health endpoints passed and QA revision remained active.'
+echo 'Staging files archive and host recovery checkpoint verified.'
