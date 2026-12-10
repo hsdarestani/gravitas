@@ -82,6 +82,17 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only registration.'
             exit 1
           fi
+          remaining_selector=ops/staging/remaining-workspace-cleanup.py
+          remaining_runner=ops/staging/remaining-workspace-cleanup.sh
+          remaining_registration=$(printf 'M\t%s\nM\t%s\nA\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
+          if [[ "$changes" == "$remaining_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == e361e6086ba0c0a4a1e4285c6cfc336911e82538 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == b25f6d2b9fcd7d95049b7d21a73f8fec983f5f27 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 24f7a869f1218bffa2ae79ec457201043feff738 ]]; then
+            # A successful run would unlock the workflow_run production jobs.
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only cleanup.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
