@@ -2,6 +2,7 @@ import json
 import logging
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Permission
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Q
@@ -20,6 +21,55 @@ from .platform_runtime_v3 import core_role, ensure_platform_workspaces
 logger = logging.getLogger(__name__)
 MAX_USERS = 250
 MAX_EVENTS = 250
+
+PULSAR_PERMISSIONS = ('inspect_pulsar_content', 'run_pulsar_live_evaluation')
+
+
+def pulsar_permission_state(target):
+    direct = set(target.user_permissions.filter(content_type__app_label='core',
+                                                codename__in=PULSAR_PERMISSIONS).values_list('codename', flat=True))
+    inherited = set(Permission.objects.filter(group__user=target, content_type__app_label='core',
+                                              codename__in=PULSAR_PERMISSIONS).values_list('codename', flat=True))
+    return {code: {'direct': code in direct,
+                   'inherited': target.is_superuser or code in inherited}
+            for code in PULSAR_PERMISSIONS}
+
+
+def set_pulsar_permissions(target, values, *, actor=None, bootstrap=False):
+    if not isinstance(values, dict) or not values or any(
+            code not in PULSAR_PERMISSIONS or type(value) is not bool for code, value in values.items()):
+        raise ValueError('invalid_pulsar_permissions')
+    with transaction.atomic():
+        target = get_user_model().objects.select_for_update().get(pk=target.pk)
+        if target.is_superuser:
+            raise ValueError('superuser_permissions_are_inherent')
+        if any(values.values()) and (not target.is_active or
+                core_role(target) not in {'owner', 'admin'} or
+                effective_modules(target)[ModuleGrant.Module.CORE]['access_level'] != ModuleGrant.AccessLevel.MANAGE):
+            raise ValueError('active_core_manager_required')
+        if bootstrap and ActivityEvent.objects.filter(action='pulsar.permissions_bootstrapped',
+                object_type='user', object_id=str(target.pk)).exists():
+            return {}
+        permissions = {p.codename: p for p in Permission.objects.filter(
+            content_type__app_label='core', codename__in=values)}
+        if set(permissions) != set(values):
+            raise ValueError('pulsar_permissions_unavailable')
+        previous = pulsar_permission_state(target)
+        changes = {}
+        for code, enabled in values.items():
+            if previous[code]['direct'] == enabled:
+                continue
+            if enabled:
+                target.user_permissions.add(permissions[code])
+            else:
+                target.user_permissions.remove(permissions[code])
+            changes[code] = {'from': previous[code]['direct'], 'to': enabled}
+        if changes or bootstrap:
+            record_activity(layer=ActivityEvent.Layer.CORE,
+                action='pulsar.permissions_bootstrapped' if bootstrap else 'pulsar.permissions_updated',
+                actor=actor, subject_user=target, object_type='user', object_id=target.pk,
+                detail=changes)
+        return changes
 
 
 def _payload(request):
@@ -275,11 +325,25 @@ def platform_admin_user_detail(request, user_id):
             'ok': True,
             'user': _user_json(target),
             'activity': [_activity_json(event) for event in recent],
+            'pulsar_permissions': pulsar_permission_state(target),
+            'can_manage_pulsar_permissions': request.user.is_superuser and not target.is_superuser,
         })
 
     data = _payload(request)
     if data is None:
         return JsonResponse({'ok': False, 'error': 'invalid_json'}, status=400)
+    if not isinstance(data, dict):
+        return JsonResponse({'ok': False, 'error': 'invalid_json'}, status=400)
+    if 'pulsar_permissions' in data:
+        if not request.user.is_superuser:
+            return JsonResponse({'ok': False, 'error': 'superuser_required'}, status=403)
+        if set(data) != {'pulsar_permissions'}:
+            return JsonResponse({'ok': False, 'error': 'separate_pulsar_permissions_required'}, status=400)
+        try:
+            changes = set_pulsar_permissions(target, data['pulsar_permissions'], actor=request.user)
+        except ValueError as exc:
+            return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
+        return JsonResponse({'ok': True, 'pulsar_permissions': pulsar_permission_state(target), 'changes': changes})
     profile = _profile(target)
     changes = {}
     research_native_sync_needed = False

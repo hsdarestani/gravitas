@@ -350,6 +350,8 @@ jobs:
               "$BACKEND_PATH/.venv/bin/python" "$ESSAY_VERIFY" baseline)"
           fi
           sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/django-admin" migrate --noinput
+          # Owner-approved, audited one-time grant; subsequent revocation is preserved.
+          sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/django-admin" bootstrap_pulsar_permissions --user-id 18
           if [ -n "${ESSAY_BASELINE:-}" ]; then
             sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/python" "$ESSAY_VERIFY" verify "$ESSAY_BASELINE"
             if [ "$ESSAY_BACKEND_PAUSED" = true ]; then
