@@ -291,6 +291,47 @@ export async function renderAdminUser(host, id, { go }) {
     });
     wrap.append(form);
 
+    const pulsar = section('Pulsar Permissions', 'Explicit permissions are separate from Core access. Private content remains subject-scoped and audited.');
+    if (data.pulsar_permissions) {
+      const definitions = [
+        ['inspect_pulsar_content', 'Inspect recorded content', 'Reveal eligible captured requests and scoped knowledge or memory.'],
+        ['run_pulsar_live_evaluation', 'Run live evaluation', 'Authorize bounded live model evaluation.'],
+      ];
+      const switches = {};
+      for (const [code, title, hint] of definitions) {
+        const state = data.pulsar_permissions[code] || {};
+        const control = K.toggle(state.direct || state.inherited, title,
+          hint + (state.inherited ? ' Inherited permission; cannot be revoked here.' : ''));
+        control.input.disabled = !data.can_manage_pulsar_permissions || !!state.inherited;
+        switches[code] = control;
+      }
+      pulsar.body.append(K.switches(Object.values(switches)));
+      if (data.can_manage_pulsar_permissions) {
+        const permissionStatus = statusLine();
+        const permissionSave = action('Save Pulsar permissions', async () => {
+          const values = Object.fromEntries(Object.entries(switches)
+            .filter(([, control]) => !control.input.disabled)
+            .map(([code, control]) => [code, control.input.checked]));
+          if (!Object.keys(values).length) return;
+          permissionSave.disabled = true;
+          setStatus(permissionStatus, 'Saving…');
+          try {
+            await P.adminUpdateUser(user.id, { pulsar_permissions: values });
+            setStatus(permissionStatus, 'Pulsar permissions saved.', 'ok');
+          } catch (error) {
+            setStatus(permissionStatus, error?.message || 'Pulsar permissions were not saved.', 'bad');
+          } finally {
+            permissionSave.disabled = false;
+          }
+        }, true);
+        permissionSave.type = 'button';
+        pulsar.body.append(K.foot([permissionSave], permissionStatus));
+      } else {
+        pulsar.body.append(el('p', 'v-note', 'Only platform superusers can change these permissions.'));
+      }
+    }
+    wrap.append(K.bento([pulsar.box]));
+
     const activity = section('Account activity', 'Cross-layer events recorded for this account.');
     if (!data.activity.length) activity.body.append(K.empty('No recorded activity yet.'));
     else activity.body.append(K.list(data.activity.map((item) => activityRow(item))));
