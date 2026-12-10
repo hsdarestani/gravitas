@@ -203,6 +203,53 @@ def _project_root_roles(project):
     return roles
 
 
+
+def _sync_legacy_all_writer_ceiling(project, team, roles):
+    """Raise the existing group ceiling only for verified unrestricted writers.
+
+    Legacy projects have no separate native writer group. An ACL allow cannot
+    exceed its Team Folder group ceiling, so even managers otherwise receive
+    HTTP 403. Never raise a mixed-role group or grant native sharing rights.
+    Projects with restricted policies require a separate writer-group migration.
+    """
+    from .canonical_acl import desired_rules, read_acl
+    from .platform_access import can_edit
+
+    if not roles or any(role not in {'edit', 'manage'} for role in roles.values()):
+        return False
+    if not all(can_edit(user, project) for user in project_users(project)):
+        return False
+    if any(_visibility(obj) != INHERIT_VISIBILITY
+           for model in (Collection, KnowledgeResource)
+           for obj in model.objects.filter(project=project)):
+        return False
+    group = team['group_id']
+    admin, _ = cloud._admin_auth()
+    expected_members = set(roles) | {admin}
+    if cloud.group_users(group) != expected_members:
+        return False
+    folder = next((f for f in cloud.list_team_folders()
+                   if int(f['id']) == int(team['id'])), None)
+    if not folder or set(folder.get('groups') or {}) != {group}:
+        return False
+    root = team['mount_point']
+    expected_acl = desired_rules(group, roles, 'project')
+    if read_acl(root)['rules'] != expected_acl:
+        raise cloud.CloudError('legacy_root_acl_readback_failed')
+    try:
+        cloud._attach_permission_ceiling(
+            team['id'], group, cloud.NC_PERMISSION_READ | cloud.NC_PERMISSION_UPDATE
+            | cloud.NC_PERMISSION_CREATE | cloud.NC_PERMISSION_DELETE,
+        )
+        if cloud.group_users(group) != expected_members or read_acl(root)['rules'] != expected_acl:
+            raise cloud.CloudError('legacy_writer_access_changed_during_sync')
+    except Exception:
+        # A failed readback must never leave an unverified write ceiling.
+        cloud._attach_permission_ceiling(team['id'], group, cloud.NC_PERMISSION_READ)
+        raise
+    return True
+
+
 def ensure_project_space(project):
     """Provision a native Team Folder and reconcile eligible membership/roles.
 
@@ -236,9 +283,12 @@ def ensure_project_space(project):
 
     warnings = []
     try:
-        root_acl = _write_team_acl(mountpoint, '', group_id, _project_root_roles(project), 'project')
+        roles = _project_root_roles(project)
+        root_acl = _write_team_acl(mountpoint, '', group_id, roles, 'project')
         if canonical:
-            cloud.sync_canonical_writer_access(project, team['id'], _project_root_roles(project), root_rules=root_acl['rules'])
+            cloud.sync_canonical_writer_access(project, team['id'], roles, root_rules=root_acl['rules'])
+        else:
+            _sync_legacy_all_writer_ceiling(project, team, roles)
     except (cloud.CloudError, NextcloudBridgeError):
         from .canonical_models import CanonicalProject
         from .canonical_journal import _batch
@@ -276,11 +326,12 @@ def ensure_project_space(project):
 def add_project_user(project, user):
     if not _native_project_user_enabled(user):
         raise NextcloudBridgeError('research_access_disabled')
-    team = ensure_project_space(project)
-    identity = ensure_user(user)
-    cloud.add_user_to_group(identity.username, team['group_id'])
+    if user.pk not in {participant.pk for participant in project_users(project)}:
+        raise NextcloudBridgeError('project_membership_required')
+    # ensure_project_space drops the ceiling before reconciling membership.
+    # Do not add a member separately after it may have enabled writer access.
     ensure_project_space(project)
-    return identity
+    return ensure_user(user)
 
 
 def remove_project_user(project, user):
