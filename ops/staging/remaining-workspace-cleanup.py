@@ -31,6 +31,22 @@ DEFAULT_AREAS = {
 }
 
 
+def manifest_primary_key(value):
+    """Match the installed cleanup operator's string-or-integer manifest contract."""
+    return value if isinstance(value, (str, int)) else str(value)
+
+
+def serialize_manifest(revision, records, exclusions):
+    remaining = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
+    return json.dumps({
+        'revision': revision,
+        'records': [{**entry, 'pk': manifest_primary_key(entry['pk'])} for entry in records],
+        'remaining': dict(remaining),
+        'private_findings': [{'model': label, 'pk': manifest_primary_key(pk), 'reason': reason}
+                             for (label, pk), reason in exclusions.items()],
+    })
+
+
 def report_failure(phase, log_path):
     """Emit reviewed error categories and source locations, never diagnostic text."""
     allowed_phases = {'previous_selection', 'select', 'verify', 'apply'}
@@ -48,6 +64,7 @@ def report_failure(phase, log_path):
         ('deleted_fixture_reappeared', ('A previously deleted fixture exists again',)),
         ('obsolete_queue_entries_remain', ('Obsolete queue entries remain after cleanup',)),
         ('selection_schema_error', ('FieldError', 'UndefinedTable', 'UndefinedColumn', 'LookupError')),
+        ('manifest_value_not_json_serializable', ('is not JSON serializable',)),
         ('selection_data_shape_error', ('AttributeError', 'TypeError', 'KeyError')),
         ('selector_precondition_failed', ('AssertionError',)),
         ('service_failure', ('Failed to start', 'Failed with result', 'Result: exit-code', 'exit status')),
@@ -63,6 +80,12 @@ def report_failure(phase, log_path):
         summary['exception'] = exceptions[-1]
     if locations:
         summary['source_line'] = int(locations[-1])
+    rejected_type = re.search(
+        r'(?m)^TypeError: Object of type (UUID|Decimal|bytes|date|datetime|time) is not JSON serializable[ \t]*\r?$',
+        log,
+    )
+    if rejected_type and cause == 'manifest_value_not_json_serializable':
+        summary['json_rejected_type'] = rejected_type[1]
     print(json.dumps(summary, sort_keys=True), flush=True)
 
 
@@ -348,11 +371,7 @@ def main():
             exclusions.pop((table._meta.label_lower, pk), None)
         if records:
             cleanup.collect({(table, pk): table._base_manager.get(pk=pk) for table, pk in records}, connection.alias)
-        report = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
-        print(json.dumps({'revision': revision, 'records': list(records.values()),
-                          'remaining': dict(report),
-                          'private_findings': [{'model': label, 'pk': pk, 'reason': reason}
-                                               for (label, pk), reason in exclusions.items()]}))
+        print(serialize_manifest(revision, records.values(), exclusions))
 
 
 if __name__ == '__main__':

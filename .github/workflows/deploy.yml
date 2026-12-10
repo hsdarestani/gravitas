@@ -101,6 +101,16 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only selector retry.'
             exit 1
           fi
+          remaining_serialization_test=ops/staging/test_remaining_workspace_cleanup.py
+          remaining_serialization_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner" "$remaining_serialization_test")
+          if [[ "$changes" == "$remaining_serialization_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == c149787dddd35b64d9623c5d35ab6eaa43fa97d3 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 0e2fb60c063260e305d9ccb40a4187f34eed23fd ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 5e4e39ba226a4e7d829049c47b31911c6d6e88e7 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_serialization_test")" == e0ebbd3895b9237ca601271b30eb2288672fcb24 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only serialization retry.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
