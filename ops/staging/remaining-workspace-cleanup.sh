@@ -33,23 +33,21 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
 done
 # Require the preceding successful deletion receipt. This batch does not
 # replay the committed task and checklist cleanup.
-previous_runs=("$config"/maintenance/48576321585-*)
+previous_runs=("$config"/maintenance/48578289522-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
 test "$(stat -c '%u:%a' "$previous")" = 0:700
-for file in "$previous/deletion.json" "$previous/area-deletion.json" "$previous/consumed-qa-release"; do
+for file in "$previous/project-retirement.json" "$previous/consumed-qa-release"; do
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
 test "$(cat "$previous/consumed-qa-release")" = "$revision"
-python3 - "$previous/deletion.json" "$previous/area-deletion.json" <<'PYRECEIPT'
+python3 - "$previous/project-retirement.json" <<'PYRECEIPT'
 import json, sys
 with open(sys.argv[1]) as source:
     result = json.load(source)
-assert result['deleted'] == 2
-with open(sys.argv[2]) as source:
-    assert json.load(source)['deleted_work_areas'] == 2
+assert result['retired_projects'] == result['retired_projects_absent_from_studio_and_archived_lists'] == 12
 PYRECEIPT
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
@@ -177,7 +175,7 @@ PYINPUT
 exec 2>"$report/errors.log"
 echo 'Selecting canonical projects from confirmed fixture producers.'
 if build_and_run select-retirement > "$report/selection.json" 2>"$report/selector.log"; then
-  echo 'Fixture selection completed.'
+  python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["eligibility"]))' "$report/selection.json"
 else
   status=$?
   diagnose select "$report/selector.log"

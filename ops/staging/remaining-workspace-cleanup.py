@@ -29,6 +29,9 @@ BROWSER = re.compile(r'QA452-Browser-[1-9]\d{0,19}-[1-9]\d{0,3}(?:-[0-9a-f]{7})?
 # and {team-folder-qa,team-folder-final-qa}.cjs on ops/staging-parity-host-evidence.
 HISTORICAL_OWNER = 'workspace-staging-qa-owner@example.test'
 RETENTION_PRINCIPAL = 'staging-audit-retention@example.test'
+FINAL_QA_PROJECT = 'Staging QA d9e9da65'
+FINAL_QA_AREA = re.compile(r'QA staging acceptance [a-f0-9]{12}')
+
 FIXTURE_ACCOUNTS = {
     HISTORICAL_OWNER, 'workspace-staging-qa-member@example.test', 'workspace-staging-qa-research@example.test',
 }
@@ -183,6 +186,7 @@ def retire_projects(plan, apps, cleanup):
     verified_ids = []
     blockers = Counter()
     retired = 0
+    retired_tasks = 0
     principal, _ = users.objects.get_or_create(
         username=RETENTION_PRINCIPAL, defaults={'email': RETENTION_PRINCIPAL, 'is_active': False, 'password': '!'},
     )
@@ -197,6 +201,9 @@ def retire_projects(plan, apps, cleanup):
     if workspace.organization_id or workspace.memberships.exists():
         raise RetirementConflict('Retention workspace is not isolated')
     accepted = {entry['pk'] for entry in plan}
+    accepted.update(projects.objects.filter(
+        workspace=workspace, owner=principal, archived=True, audit_events__action='staging_fixture_retired',
+    ).values_list('pk', flat=True))
     known_users = set(users.objects.filter(email__in=FIXTURE_ACCOUNTS, is_staff=False, is_superuser=False)
                       .values_list('pk', flat=True))
     for entry in plan:
@@ -210,31 +217,41 @@ def retire_projects(plan, apps, cleanup):
                 if (project.pk == 21 or not project.workspace.organization_id
                         or cleanup.fingerprint(project) != entry['sha256']):
                     raise RetirementConflict('Project identity changed after selection')
+                if project.title != FINAL_QA_PROJECT or not historical_owner(project.owner):
+                    raise RetirementConflict('fixture_identity_changed')
                 origin = project.workspace
                 fixture_users = known_users | {project.owner_id}
                 links = list(memberships.objects.filter(project=project).select_related('user'))
-                if any(link.user_id not in fixture_users for link in links):
-                    raise RetirementConflict('Project has an unreviewed participant')
+                # Historical acceptance assigned project roles to test viewers.
+                # Preserve all scoping records for the audit, with no change to
+                # any participant's user account, roles elsewhere, or content.
                 fixture_grants = []
                 for item in model('AccessGrant').objects.select_related('content_type'):
                     obj = item.content_object
                     parent = _project(obj) if obj is not None else None
                     if parent is not None and parent.pk == project.pk:
-                        if item.user_id not in fixture_users:
-                            raise RetirementConflict('Project has an unreviewed direct grant')
+                        if item.user_id not in fixture_users and obj != project:
+                            raise RetirementConflict('unreviewed_child_access_grant')
                         fixture_grants.append(item)
+                fixture_shares = []
                 for item in model('ShareLink').objects.filter(active=True).select_related('content_type'):
                     obj = item.content_object
                     parent = _project(obj) if obj is not None else None
                     if parent is not None and parent.pk == project.pk:
-                        raise RetirementConflict('Project has an active share')
+                        if item.created_by_id not in fixture_users:
+                            raise RetirementConflict('unreviewed_active_share')
+                        fixture_shares.append(item)
                 if CanonicalTaskSyncOutbox.objects.filter(project=project).exists():
                     raise RetirementConflict('Project still has pending native task writes')
 
                 related_tasks = tasks.objects.filter(project=project)
                 task_ids = list(related_tasks.values_list('pk', flat=True))
-                if (related_tasks.exclude(owner_id__in=fixture_users).exists()
-                        or related_tasks.filter(Q(initiative__isnull=False) | Q(work_package__isnull=False)
+                for task in related_tasks.exclude(owner_id__in=fixture_users):
+                    creation = task.source_metadata or {}
+                    if (task.title not in HISTORICAL_TASKS or task.definition_of_done != 'Evidence verified'
+                            or creation.get('studio_create_actor') not in fixture_users):
+                        raise RetirementConflict('unreviewed_task_owner_or_provenance')
+                if (related_tasks.filter(Q(initiative__isnull=False) | Q(work_package__isnull=False)
                                                 | Q(cycle__isnull=False) | Q(meeting__isnull=False)).exists()
                         or related_tasks.exclude(Q(parent__isnull=True) | Q(parent__project_id__in=accepted)).exists()
                         or related_tasks.exclude(Q(dependency__isnull=True) | Q(dependency__project_id__in=accepted)).exists()
@@ -266,7 +283,8 @@ def retire_projects(plan, apps, cleanup):
                     admin_name = cloud._admin_auth()[0]
                     group = cloud.project_group_id(project)
                     writers = cloud.canonical_native_groups(project)['writers']
-                    known_native = set(model('NextcloudIdentity').objects.filter(user_id__in=fixture_users)
+                    scoped_users = fixture_users | {member.user_id for member in links} | {grant.user_id for grant in fixture_grants}
+                    known_native = set(model('NextcloudIdentity').objects.filter(user_id__in=scoped_users)
                                        .values_list('username', flat=True))
                     original_groups = {group: cloud.group_users(group), writers: cloud.group_users(writers)}
                     if any(current - ({admin_name} | known_native) for current in original_groups.values()):
@@ -287,6 +305,7 @@ def retire_projects(plan, apps, cleanup):
                     ideas.update(workspace=workspace, process=None)
                     memberships.objects.filter(project=project).delete()
                     model('AccessGrant').objects.filter(pk__in=[item.pk for item in fixture_grants]).delete()
+                    model('ShareLink').objects.filter(pk__in=[item.pk for item in fixture_shares]).update(active=False)
                     with suppress():
                         event = _audit(project, None, 'staging_fixture_retired', project,
                                        previous_workspace_id=origin.pk, previous_owner_id=old_owner_id,
@@ -295,7 +314,8 @@ def retire_projects(plan, apps, cleanup):
                                        previous_fixture_grants=[{'id': item.pk, 'user_id': item.user_id,
                                                                  'role': item.role, 'object_id': item.object_id,
                                                                  'content_type_id': item.content_type_id}
-                                                                for item in fixture_grants])
+                                                                for item in fixture_grants],
+                                       deactivated_fixture_share_ids=[item.pk for item in fixture_shares])
                     queue_studio_export(event)
                     if native:
                         native_changed = True
@@ -322,6 +342,7 @@ def retire_projects(plan, apps, cleanup):
                     raise RetirementConflict('A live Core user can still view the retired project')
             verified_ids.append(project.pk)
             retired += 1
+            retired_tasks += len(task_ids)
         except Exception as error:
             if native_changed:
                 restored = projects.objects.get(pk=entry['pk'])
@@ -332,54 +353,80 @@ def retire_projects(plan, apps, cleanup):
                     if cloud.group_users(gid) != members_before:
                         raise RetirementConflict('Native compensation could not be verified') from error
             if isinstance(error, RetirementConflict):
-                blockers['unreviewed_dependency_or_visibility'] += 1
+                blockers[str(error)] += 1
             elif isinstance(error, cloud.CloudError):
                 blockers['native_project_access_could_not_be_verified'] += 1
             else:
                 raise
     if projects.objects.filter(pk__in=verified_ids, archived=True, workspace=workspace).count() != retired:
         raise RetirementConflict('Retired project placement did not persist')
-    print(json.dumps({'retired_projects': retired, 'retained_projects': dict(blockers),
+    print(json.dumps({'retired_projects': retired, 'retired_fixture_tasks': retired_tasks, 'retained_projects': dict(blockers),
                       'retired_projects_absent_from_studio_and_archived_lists': retired}))
 
 
 def build_retirement_manifest(revision, apps, cleanup):
     from django.db import connection, transaction
     from django.db.models import Q
+    from django.db.models.deletion import ProtectedError, RestrictedError
+    from core import cloud
 
     studio_model = apps.get_model('core', 'WorkspaceStudioProject')
     area_model = apps.get_model('core', 'OperatingProcess')
+    task_model = apps.get_model('core', 'OperatingTask')
+    meeting_details = apps.get_model('core', 'WorkspaceStudioMeetingDetails')
+    task_outbox = apps.get_model('core', 'CanonicalTaskSyncOutbox')
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         cursor.execute("SET LOCAL statement_timeout = '15s'")
         projects = {}
         studio_rows = studio_model.objects.filter(
-            Q(project__title__startswith='Staging ') | Q(project__title__startswith='QA'),
-            project__workspace__organization__isnull=False,
+            project__title=FINAL_QA_PROJECT, project__workspace__organization__isnull=False,
         ).exclude(project_id=21).select_related('project__owner')
         for studio in studio_rows:
             project = studio.project
-            historical = historical_owner(project.owner) and HISTORICAL_PROJECT.fullmatch(project.title)
-            managed = (project.title == f'QA #452 · Managed performance ({project.owner_id})'
-                       and project.description == 'Synthetic staging acceptance for Task #452.')
-            notes = project.pk == 29 and project.title == 'QA 473 · Synthetic Notes benchmark'
-            legacy = project.pk == 26 and re.fullmatch(r'QA #452 · f82c2bb performance(?: [^\n]+)?', project.title)
-            if historical or managed or notes or legacy:
+            if historical_owner(project.owner):
                 projects[project.pk] = {'pk': project.pk, 'sha256': cleanup.fingerprint(project)}
-        areas = []
-        for area in area_model.objects.filter(
-                Q(name__startswith='Staging QA area ') | Q(name__startswith='QA staging acceptance ')
-        ).select_related('owner'):
-            historical = historical_owner(area.owner) and HISTORICAL_AREA.fullmatch(area.name)
-            acceptance = (re.fullmatch(r'QA staging acceptance [a-f0-9]{12}', area.name)
-                          and area.owner_id is not None and (not area.owner.is_active or historical_owner(area.owner)))
-            if not (historical or acceptance) or not area.key.startswith('studio-'):
+        direct = []
+        for task in task_model.objects.filter(project_id__in=projects, title__in=HISTORICAL_TASKS):
+            if (task.owner_id != task.project.owner_id or task.description
+                    or task.definition_of_done != 'Evidence verified' or task.studio_duration_days != 2
+                    or task.source_key or task.workflow_state or task.workflow_position is not None
+                    or task.checklist_items.exists() or task_outbox.objects.filter(task_id=task.pk).exists()):
                 continue
+            reference = f'task:{task.pk}'
+            if meeting_details.objects.filter(
+                    Q(references__icontains=reference) | Q(followups__icontains=reference)).exists():
+                continue
+            rows = {(task_model, task.pk): task}
+            try:
+                cleanup.collect(rows, connection.alias)
+                cleanup.native_targets(rows)
+            except (ValueError, ProtectedError, RestrictedError, cloud.CloudError):
+                continue
+            direct.append({
+                'model': task._meta.label_lower, 'pk': task.pk, 'sha256': cleanup.fingerprint(task),
+                'evidence': 'Exact staging acceptance task payload in the confirmed final fixture project.',
+            })
+        areas = []
+        matches = [area for area in area_model.objects.filter(
+            name__startswith='QA staging acceptance ', workspace__platform_profile__purpose='core',
+        ) if FINAL_QA_AREA.fullmatch(area.name) and area.key.startswith('studio-')]
+        if len(matches) == 1:
+            area = matches[0]
             linked = set(studio_model.objects.filter(process=area).values_list('project_id', flat=True))
             if linked <= projects.keys():
-                # Run after retirement and require every placement to be gone.
+                # Rechecked after retirement. Genuine or unconfirmed links
+                # keep the Work Area in place.
                 areas.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area), 'studios': []})
-    print(serialize_manifest(revision, (), {}, areas, projects.values()))
+        report = {
+            'target_project_found': studio_rows.exists(),
+            'target_project_confirmed': bool(projects),
+            'qa_area_matches': len(matches),
+            'qa_area_eligible_after_retirement': bool(areas),
+        }
+    manifest = json.loads(serialize_manifest(revision, direct, {}, areas, projects.values()))
+    manifest['eligibility'] = report
+    print(json.dumps(manifest))
 
 
 def main():
