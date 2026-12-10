@@ -129,24 +129,36 @@ def apply_planned_areas(plan, area_model, studio_model, cleanup):
 
     deleted = []
     blockers = Counter()
+    cleared = 0
     for entry in plan:
         try:
             with transaction.atomic():
                 area = area_model._base_manager.select_for_update().get(pk=entry['pk'])
                 studios = list(studio_model._base_manager.select_for_update()
                                .filter(process=area).select_related('project').order_by('pk'))
-                if (area.name in DEFAULT_AREAS or cleanup.fingerprint(area) != entry['sha256']
-                        or [[studio.pk, cleanup.fingerprint(studio), cleanup.fingerprint(studio.project)]
-                            for studio in studios] != entry['studios']):
-                    raise ValueError('Work Area or project links changed after selection')
-                if any(studio.project.pk == 21 for studio in studios):
-                    raise ValueError('A protected staging project is linked to the Work Area')
+                if (not FINAL_QA_AREA.fullmatch(area.name) or not area.key.startswith('studio-')
+                        or area.name in DEFAULT_AREAS or cleanup.fingerprint(area) != entry['sha256']):
+                    raise ValueError('Work Area identity changed after selection')
+                expected_studios = entry['studios']
+                if not studios and entry['retirement_planned']:
+                    retired = studio_model._base_manager.filter(
+                        project_id=entry['linked_project_id'], project__archived=True, process__isnull=True,
+                        project__workspace__owner__username=RETENTION_PRINCIPAL,
+                        project__audit_events__action='staging_fixture_retired',
+                    ).exists()
+                    if retired:
+                        expected_studios = []
+                if [[studio.pk, cleanup.fingerprint(studio), cleanup.fingerprint(studio.project)]
+                        for studio in studios] != expected_studios:
+                    raise ValueError('Work Area project links changed after selection')
                 for studio in studios:
                     # Same Studio relationship and system audit used for move_area.
                     studio.process = None
                     studio.revision += 1
                     studio.save(update_fields=('process', 'revision'))
                     studio_audit(studio.project, None, 'studio_project_move_area', studio.project)
+                    if cleanup.fingerprint(studio.project) != expected_studios[0][2]:
+                        raise ValueError('Linked project changed while clearing the Work Area')
                 cleanup.collect({(type(area), area.pk): area}, connection.alias).delete()
                 with connection.cursor() as cursor:
                     cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
@@ -154,9 +166,11 @@ def apply_planned_areas(plan, area_model, studio_model, cleanup):
             blockers['work_area_dependencies_or_change'] += 1
         else:
             deleted.append(entry['pk'])
+            cleared += len(studios)
     if area_model._base_manager.filter(pk__in=deleted).exists():
         raise ValueError('A selected Work Area still exists')
-    print(json.dumps({'deleted_work_areas': len(deleted), 'retained_work_areas': dict(blockers)}))
+    print(json.dumps({'deleted_work_areas': len(deleted), 'retained_work_areas': dict(blockers),
+                      'preserved_project_assignments_cleared': cleared}))
 
 
 class RetirementConflict(ValueError):
@@ -223,7 +237,9 @@ def retire_projects(plan, apps, cleanup):
                 if (project.pk == 21 or not project.workspace.organization_id
                         or cleanup.fingerprint(project) != entry['sha256']):
                     raise RetirementConflict('Project identity changed after selection')
-                if project.title != FINAL_QA_PROJECT or not historical_owner(project.owner):
+                area = studio.process
+                if (area is None or area.pk != entry['area_pk'] or project.title == FINAL_QA_PROJECT
+                        or not linked_project_provenance(project, studio, area, apps)['confirmed_synthetic']):
                     raise RetirementConflict('fixture_identity_changed')
                 origin = project.workspace
                 fixture_users = known_users | {project.owner_id}
@@ -416,81 +432,86 @@ def retire_projects(plan, apps, cleanup):
                       'retired_projects_absent_from_studio_and_archived_lists': retired}))
 
 
+def linked_project_provenance(project, studio, area, apps):
+    """Use only the original creation event and corroborating fixture data."""
+    event = (project.audit_events.filter(action__in=('studio_project_created', 'project_created'),
+                                        object_type='ResearchProject', object_id=str(project.pk))
+             .select_related('actor').order_by('created_at', 'pk').first())
+    actor = event.actor if event else None
+    fixture_actor = bool(actor and not actor.is_staff and not actor.is_superuser
+                         and actor.username.casefold() == actor.email.casefold()
+                         and actor.email.casefold() in FIXTURE_ACCOUNTS)
+    historical = historical_owner(project.owner) and bool(HISTORICAL_PROJECT.fullmatch(project.title))
+    run_key = area.name.rsplit(' ', 1)[-1]
+    same_acceptance = (
+        run_key in project.title and bool(FAMILY.match(project.title))
+        and bool(PRODUCER_EVIDENCE.search(project.description))
+        and bool(fixture_actor or actor and actor.pk == area.owner_id == project.owner_id)
+    )
+    fixture_tasks = list(apps.get_model('core', 'OperatingTask').objects.filter(project=project)
+                         .values('title', 'definition_of_done', 'owner_id'))
+    fixture_user_ids = {project.owner_id}
+    if fixture_actor:
+        fixture_user_ids.add(actor.pk)
+    ambiguous_tasks = sum(row['owner_id'] not in fixture_user_ids or not (
+        (row['title'] in HISTORICAL_TASKS and row['definition_of_done'] == 'Evidence verified')
+        or (run_key in row['title'] and bool(FAMILY.match(row['title'])))
+    ) for row in fixture_tasks)
+    content_count = apps.get_model('core', 'KnowledgeResource').objects.filter(project=project).count()
+    milestone_count = apps.get_model('core', 'OperatingMilestone').objects.filter(project=project).count()
+    studio_data = any((studio.kpis, studio.report, studio.completions, studio.notebook, studio.updates))
+    confirmed_synthetic = bool(
+        project.pk != 21 and project.title != FINAL_QA_PROJECT and event and (historical or same_acceptance)
+        and not (ambiguous_tasks or content_count or milestone_count or studio_data)
+    )
+    return {
+        'project_id': project.pk, 'project_title': project.title, 'project_created_at': project.created_at.isoformat(),
+        'creation_audit_id': event.pk if event else None,
+        'creation_action': event.action if event else None,
+        'creation_recorded_at': event.created_at.isoformat() if event else None,
+        'creation_actor_id': event.actor_id if event else None,
+        'creation_actor_is_fixture': fixture_actor,
+        'producer_match': 'historical_staging_fixture' if historical else 'acceptance_run_key' if same_acceptance else None,
+        'task_count': len(fixture_tasks), 'unconfirmed_task_count': ambiguous_tasks,
+        'resources': content_count, 'milestones': milestone_count, 'has_studio_data': studio_data,
+        'confirmed_synthetic': confirmed_synthetic,
+    }
+
+
 def build_retirement_manifest(revision, apps, cleanup):
     from django.db import connection, transaction
-    from django.db.models import Q
-    from django.db.models.deletion import ProtectedError, RestrictedError
-    from core import cloud
 
     studio_model = apps.get_model('core', 'WorkspaceStudioProject')
     area_model = apps.get_model('core', 'OperatingProcess')
-    task_model = apps.get_model('core', 'OperatingTask')
-    meeting_details = apps.get_model('core', 'WorkspaceStudioMeetingDetails')
-    task_outbox = apps.get_model('core', 'CanonicalTaskSyncOutbox')
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         cursor.execute("SET LOCAL statement_timeout = '15s'")
-        projects = {}
-        studio_rows = studio_model.objects.filter(
-            project__title=FINAL_QA_PROJECT, project__workspace__organization__isnull=False,
-        ).exclude(project_id=21).select_related('project__owner')
-        for studio in studio_rows:
-            project = studio.project
-            if historical_owner(project.owner):
-                projects[project.pk] = {'pk': project.pk, 'sha256': cleanup.fingerprint(project)}
-        direct = []
-        for task in task_model.objects.filter(project_id__in=projects, title__in=HISTORICAL_TASKS):
-            if (task.owner_id != task.project.owner_id or task.description
-                    or task.definition_of_done != 'Evidence verified' or task.studio_duration_days != 2
-                    or task.source_key or task.workflow_state or task.workflow_position is not None
-                    or task.checklist_items.exists() or task_outbox.objects.filter(task_id=task.pk).exists()):
-                continue
-            reference = f'task:{task.pk}'
-            if meeting_details.objects.filter(
-                    Q(references__icontains=reference) | Q(followups__icontains=reference)).exists():
-                continue
-            rows = {(task_model, task.pk): task}
-            try:
-                cleanup.collect(rows, connection.alias)
-                cleanup.native_targets(rows)
-            except (ValueError, ProtectedError, RestrictedError, cloud.CloudError):
-                continue
-            direct.append({
-                'model': task._meta.label_lower, 'pk': task.pk, 'sha256': cleanup.fingerprint(task),
-                'evidence': 'Exact staging acceptance task payload in the confirmed final fixture project.',
-            })
-        areas = []
-        unconfirmed_links = 0
         matches = [area for area in area_model.objects.filter(
             name__startswith='QA staging acceptance ', workspace__platform_profile__purpose='core',
         ) if FINAL_QA_AREA.fullmatch(area.name) and area.key.startswith('studio-')]
-        if len(matches) == 1:
-            area = matches[0]
-            remaining = list(studio_model.objects.filter(process=area).exclude(project_id__in=projects)
-                             .select_related('project__owner').order_by('pk'))
-            reviewed = []
-            for studio in remaining:
-                project = studio.project
-                historical = historical_owner(project.owner) and HISTORICAL_PROJECT.fullmatch(project.title)
-                managed = (project.title == f'QA #452 · Managed performance ({project.owner_id})'
-                           and project.description == 'Synthetic staging acceptance for Task #452.')
-                known = ((project.pk == 29 and project.title == 'QA 473 · Synthetic Notes benchmark')
-                         or (project.pk == 26 and re.fullmatch(r'QA #452 · f82c2bb performance(?: [^\n]+)?', project.title)))
-                if project.pk != 21 and (historical or managed or known):
-                    reviewed.append([studio.pk, cleanup.fingerprint(studio), cleanup.fingerprint(project)])
-                else:
-                    unconfirmed_links += 1
-            if unconfirmed_links == 0:
-                areas.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area), 'studios': reviewed})
-        report = {
-            'target_project_found': studio_rows.exists(),
-            'target_project_confirmed': bool(projects),
-            'qa_area_matches': len(matches),
-            'qa_area_unconfirmed_project_links': unconfirmed_links,
-            'qa_area_eligible_after_retirement': bool(areas),
-        }
-    manifest = json.loads(serialize_manifest(revision, direct, {}, areas, projects.values()))
-    manifest['eligibility'] = report
+        if len(matches) != 1:
+            raise ValueError('Expected exactly one QA staging acceptance Work Area')
+        area = matches[0]
+        linked = list(studio_model.objects.filter(process=area).select_related('project__owner'))
+        if len(linked) != 1:
+            raise ValueError('Expected exactly one remaining linked project')
+        studio = linked[0]
+        project = studio.project
+        if project.title == FINAL_QA_PROJECT:
+            raise ValueError('Previously retired fixture unexpectedly remains linked')
+        provenance = linked_project_provenance(project, studio, area, apps)
+        planned = provenance['confirmed_synthetic']
+        project_sha = cleanup.fingerprint(project)
+        projects = [{'pk': project.pk, 'sha256': project_sha, 'area_pk': area.pk}] if planned else []
+        areas = [{'pk': area.pk, 'sha256': cleanup.fingerprint(area),
+                  'linked_project_id': project.pk, 'retirement_planned': planned,
+                  'studios': [[studio.pk, cleanup.fingerprint(studio), project_sha]]}]
+        eligibility = {'linked_project_count': len(linked),
+                       'linked_project_confirmed_synthetic': planned,
+                       'linked_project_has_creation_audit': bool(provenance['creation_audit_id'])}
+    manifest = json.loads(serialize_manifest(revision, (), {}, areas, projects))
+    manifest['eligibility'] = eligibility
+    manifest['linked_project_provenance'] = provenance
     print(json.dumps(manifest))
 
 
@@ -558,10 +579,25 @@ def main():
                 name__startswith='QA staging acceptance ', key__startswith='studio-',
                 workspace__platform_profile__purpose='core',
             ).values_list('name', flat=True))
-            print(json.dumps({'target_project_present_in_team_workspace': project_present,
-                              'qa_acceptance_area_present': area_present}))
+            entry, = applied_manifest['area_plan']
+            linked = studio_project.objects.select_related('project__workspace__owner').get(
+                project_id=entry['linked_project_id'],
+            )
+            retired = (linked.project.archived
+                       and linked.project.workspace.owner_id is not None
+                       and linked.project.workspace.owner.username == RETENTION_PRINCIPAL)
+            if not retired:
+                assert cleanup.fingerprint(linked.project) == entry['studios'][0][2], (
+                    'The preserved linked project was changed'
+                )
+            print(json.dumps({'previously_retired_project_present': project_present,
+                              'qa_acceptance_area_present': area_present,
+                              'linked_project_retired': retired,
+                              'linked_project_assignment_cleared': linked.process_id is None}))
             assert pending_notes == pending_tasks == 0, 'Obsolete queue entries remain after cleanup'
             assert not project_present and not area_present, 'A target acceptance fixture remains'
+            assert linked.process_id is None, 'The linked project still has a Work Area assignment'
+            assert not entry['retirement_planned'] or retired, 'Confirmed linked fixture remains in the workspace'
             return
 
         assert mode == 'select'
