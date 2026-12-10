@@ -33,8 +33,42 @@ env:
   BACKEND_PATH: /opt/gravitas-backend
 
 jobs:
+  classify-push:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      bootstrap_registration: ${{ steps.classify.outputs.bootstrap_registration }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify the one-time staging bootstrap registration
+        id: classify
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          bootstrap=.github/workflows/staging-operator-bootstrap.yml
+          deploy=.github/workflows/deploy.yml
+          changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$registration" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
+            echo 'bootstrap_registration=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'bootstrap_registration=false' >> "$GITHUB_OUTPUT"
+          fi
   deploy:
-    if: github.ref == 'refs/heads/main'
+    needs: classify-push
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.classify-push.result == 'success' &&
+      needs.classify-push.outputs.bootstrap_registration == 'false'))
     environment:
       name: workspace-production
       url: https://graviquest.com

@@ -1,0 +1,117 @@
+name: Install GraviQuest staging operator for PR 493
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  verify-protection:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify the approval gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-staging-bootstrap"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and
+            .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
+          ' >/dev/null
+  install:
+    needs: verify-protection
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: workspace-staging-bootstrap
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c55ea0700f4fc020fdb89b8405efa5f50be0acc3
+          persist-credentials: false
+      - name: Install and verify the pinned staging operator
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = c55ea0700f4fc020fdb89b8405efa5f50be0acc3
+          port="${SSH_PORT:-22}"
+          if [[ ! "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ||
+                ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ || "$port" != 22 || -z "$SSH_KEY" ]]; then
+            echo "::error::The original administrative host, user, key and port 22 are required."
+            exit 1
+          fi
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          ssh-keyscan -T 5 -p "$port" -t ed25519 "$SSH_HOST" > "$credentials/known_hosts" 2>/dev/null
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}' | sort -u)" \
+            = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          opts=(-F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$credentials/known_hosts"
+            -o ConnectTimeout=10)
+          remote=$(cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          unit=gravitas-workspace-staging.service
+          test "$(cat /etc/gravitas-workspace-staging/created-by)" = gravitas-workspace-staging
+          test "$(systemctl show "$unit" -p FragmentPath --value)" = "/etc/systemd/system/$unit"
+          test "$(systemctl show "$unit" -p User --value)" = gq-workspace-stage
+          systemctl is-active --quiet "$unit"
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          live=$(systemctl show "$unit" -p WorkingDirectory --value)
+          [[ "$live" =~ ^/opt/gravitas-workspace-staging/releases/([0-9a-f]{40})/source/backend$ ]]
+          expected=${BASH_REMATCH[1]}
+          test "$(git -C "$live" rev-parse HEAD)" = "$expected"
+          keyfile=/var/lib/gravitas-staging-operator/.ssh/authorized_keys
+          test -s "$keyfile"
+          grep -q '^restrict,command="/usr/local/lib/gravitas-staging/ssh-command" ' "$keyfile"
+          source=$(mktemp -d /var/tmp/gravitas-staging-operator.XXXXXX)
+          trap 'rm -rf -- "$source"' EXIT
+          tar -xf - -C "$source"
+          cp -- "$keyfile" "$source/original-authorized-keys"
+          bash "$source/install-operator.sh"
+          cmp -s "$keyfile" "$source/original-authorized-keys"
+          /usr/sbin/visudo -cf /etc/sudoers.d/gq-stage-deploy >/dev/null
+          for file in release.sh ssh-command workspace-maintenance.sh host-maintenance.sh \
+              check_target.py public_pages.py site_config.py workspace-cleanup-inventory.py \
+              workspace-cleanup-apply.py; do
+            cmp -s "$source/$file" "/usr/local/lib/gravitas-staging/$file"
+          done
+          flock -u 9
+          exec 9>&-
+          evidence=$(runuser -u gq-stage-deploy -- env \
+            SSH_ORIGINAL_COMMAND="inspect $expected $expected BOOTSTRAP_RUN_ID ops/staging-release-control" \
+            /usr/local/lib/gravitas-staging/ssh-command)
+          grep -Fxq "staging_live_revision=$expected" <<< "$evidence"
+          printf 'staging_live_revision=%s\n' "$expected"
+          REMOTE
+          )
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          remote="${remote/BOOTSTRAP_RUN_ID/$GITHUB_RUN_ID}"
+          quoted=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$remote")
+          command="bash -c"
+          if [[ "$SSH_USER" != root ]]; then
+            command="sudo -n bash -c"
+          fi
+          archive=(install-operator.sh release.sh ssh-command workspace-maintenance.sh host-maintenance.sh
+            check_target.py public_pages.py site_config.py workspace-cleanup-inventory.py workspace-cleanup-apply.py)
+          tar -c -C ops/staging "${archive[@]}" |
+            ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" "$command $quoted"
