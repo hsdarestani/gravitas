@@ -101,7 +101,16 @@ jobs:
           command -v google-chrome
           npm install --prefix "$RUNNER_TEMP/workspace-452-browser" --no-audit --no-fund playwright-core@1.55.0
           printf 'PLAYWRIGHT_MODULE=%s/workspace-452-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Recover fixture writes left by earlier performance runs
+        if: ${{ needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-saves' }}
+        timeout-minutes: 8
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
+        run: python3 ops/staging/workspace-performance-452.py --cleanup
       - name: Measure baseline browser timings before deployment
+        id: baseline_workspace_browser
         if: ${{ needs.validate.outputs.operation == 'deploy' && steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' }}
         continue-on-error: true
         env:
@@ -110,6 +119,7 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
         run: node ops/staging/workspace-performance-browser-452.mjs --baseline
       - name: Measure baseline API timings before deployment
+        id: baseline_workspace_api
         if: ${{ needs.validate.outputs.operation == 'deploy' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-area-471' || needs.validate.outputs.performance == 'workspace-startup' || needs.validate.outputs.performance == 'workspace-saves') }}
         continue-on-error: true
         env:
@@ -118,6 +128,14 @@ jobs:
           STAGE_BENCHMARK: ${{ needs.validate.outputs.performance }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
         run: python3 ops/staging/workspace-performance-452.py --baseline
+      - name: Remove task and note fixtures from the baseline revision
+        if: ${{ always() && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-saves') && ((steps.baseline_workspace_browser.outcome != '' && steps.baseline_workspace_browser.outcome != 'skipped') || (steps.baseline_workspace_api.outcome != '' && steps.baseline_workspace_api.outcome != 'skipped')) }}
+        timeout-minutes: 8
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.expected }}
+        run: python3 ops/staging/workspace-performance-452.py --cleanup
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -179,7 +197,7 @@ jobs:
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/meeting-acceptance-481.py --cleanup
       - name: Measure browser feedback and confirmed task visibility
-        if: ${{ steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
+        if: ${{ steps.workspace_smoke.outcome == 'success' && steps.workspace_browser_client.outcome == 'success' && needs.validate.outputs.performance == 'workspace-452' && !cancelled() }}
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
@@ -193,6 +211,14 @@ jobs:
           STAGE_BENCHMARK: ${{ needs.validate.outputs.performance }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/workspace-performance-452.py
+      - name: Remove task and note fixtures from the verified revision
+        if: ${{ always() && steps.workspace_smoke.outcome == 'success' && (needs.validate.outputs.performance == 'workspace-452' || needs.validate.outputs.performance == 'workspace-saves') }}
+        timeout-minutes: 8
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/workspace-performance-452.py --cleanup
       - name: Verify the Pulsar rating lifecycle and analytics on staging
         if: ${{ steps.workspace_smoke.outcome == 'success' && needs.validate.outputs.acceptance == 'pulsar-feedback' && !cancelled() }}
         env:
