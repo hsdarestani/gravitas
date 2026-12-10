@@ -10,7 +10,7 @@ import sys
 
 # Audit streams and canonical revision history are deliberately ineligible.
 CORE_TARGETS = {
-    'accessgrant', 'accessrequest', 'canonicalfile', 'canonicalstudioexport', 'canonicaltasksyncoutbox',
+    'accessgrant', 'accessrequest', 'canonicalfile', 'canonicalstudioexport',
     'collection', 'communityprofile', 'knowledgelink', 'knowledgeresource', 'operatingmeeting', 'operatingmilestone',
     'operatingprocess', 'operatingtask', 'operatingtaskchecklistitem', 'operatingtaskcomment', 'operatingtaskexternallink',
     'operatingtaskpredecessor', 'projectapplication', 'projectmembership', 'researchproject',
@@ -57,6 +57,8 @@ def load_rows(entries, mode, apps):
         if mode != 'inspect':
             query = query.select_for_update()
         obj = query.get(pk=entry['pk'])
+        if model._meta.label_lower == 'core.canonicalstudioexport' and obj.object_type != 'KnowledgeResource':
+            raise ValueError('Audit export jobs must be preserved')
         canonical_key = (type(obj), obj.pk)
         if canonical_key in rows:
             raise ValueError('Duplicate record after primary-key normalization')
