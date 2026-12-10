@@ -83,6 +83,7 @@ def report_failure(phase, log_path):
         ('protected_or_unreviewed_dependency', ('ProtectedError', 'RestrictedError', 'Unreviewed cascade', 'Would update surviving rows')),
         ('deleted_fixture_reappeared', ('A previously deleted fixture exists again',)),
         ('obsolete_queue_entries_remain', ('Obsolete queue entries remain after cleanup',)),
+        ('target_acceptance_fixture_remains', ('A target acceptance fixture remains',)),
         ('selection_schema_error', ('FieldError', 'UndefinedTable', 'UndefinedColumn', 'LookupError')),
         ('manifest_value_not_json_serializable', ('is not JSON serializable',)),
         ('selection_data_shape_error', ('AttributeError', 'TypeError', 'KeyError')),
@@ -166,7 +167,7 @@ def retire_projects(plan, apps, cleanup):
     from django.contrib.auth import get_user_model
     from django.db import transaction
     from django.db.models import Q
-    from core import cloud, nextcloud_bridge
+    from core import canonical_acl, cloud, nextcloud_bridge
     from core.canonical_journal import canonical_operation
     from core.canonical_models import CanonicalTaskSyncOutbox
     from core.canonical_projects import active, suppress
@@ -187,6 +188,7 @@ def retire_projects(plan, apps, cleanup):
     blockers = Counter()
     retired = 0
     retired_tasks = 0
+    retained_legacy_folders = 0
     principal, _ = users.objects.get_or_create(
         username=RETENTION_PRINCIPAL, defaults={'email': RETENTION_PRINCIPAL, 'is_active': False, 'password': '!'},
     )
@@ -210,6 +212,10 @@ def retire_projects(plan, apps, cleanup):
         project = None
         original_groups = {}
         native_changed = False
+        legacy_folder = None
+        legacy_acl_before = None
+        legacy_acl_target = None
+        legacy_acl_attempted = False
         try:
             with canonical_operation():
                 project = projects.objects.select_for_update().get(pk=entry['pk'])
@@ -279,18 +285,39 @@ def retire_projects(plan, apps, cleanup):
                 revisions = model('CanonicalFileRevision').objects.filter(file__project=project)
                 old_revisions = set(revisions.values_list('pk', flat=True))
                 native = active(project)
-                if native:
+                mountpoint = cloud.project_mountpoint(project)
+                folders = [folder for folder in cloud.list_team_folders()
+                           if folder.get('mount_point') == mountpoint]
+                if len(folders) > 1:
+                    raise RetirementConflict('Native Team Folder identity is ambiguous')
+                if native and not folders:
+                    raise RetirementConflict('Canonical Team Folder is missing')
+                if folders:
                     admin_name = cloud._admin_auth()[0]
                     group = cloud.project_group_id(project)
-                    writers = cloud.canonical_native_groups(project)['writers']
+                    canonical_groups = cloud.canonical_native_groups(project)
+                    writers = canonical_groups['writers']
+                    service = canonical_groups['service']
+                    groups = folders[0].get('groups')
+                    if (not isinstance(groups, dict) or group not in groups
+                            or set(groups) - {group, writers, service}):
+                        raise RetirementConflict('Native Team Folder has unreviewed group attachments')
                     scoped_users = fixture_users | {member.user_id for member in links} | {grant.user_id for grant in fixture_grants}
                     known_native = set(model('NextcloudIdentity').objects.filter(user_id__in=scoped_users)
                                        .values_list('username', flat=True))
-                    original_groups = {group: cloud.group_users(group), writers: cloud.group_users(writers)}
-                    if any(current - ({admin_name} | known_native) for current in original_groups.values()):
+                    original_groups = {gid: cloud.group_users(gid) for gid in groups}
+                    if (admin_name not in original_groups[group]
+                            or any(current - ({admin_name} | known_native) for current in original_groups.values())
+                            or service in original_groups and original_groups[service] != {admin_name}):
                         raise RetirementConflict('Native project has unreviewed group members')
-                elif any(folder.get('mount_point') == cloud.project_mountpoint(project) for folder in cloud.list_team_folders()):
-                    raise RetirementConflict('Noncanonical project still has a native Team Folder')
+                    if not native:
+                        legacy_folder = int(folders[0]['id'])
+                        legacy_acl_before = canonical_acl.read_acl(mountpoint)
+                        if any(rule['id'] not in (set(groups) if rule['type'] == 'group'
+                                                   else known_native | {admin_name})
+                               for rule in legacy_acl_before['rules']):
+                            raise RetirementConflict('Legacy Team Folder has an unreviewed direct ACL')
+                        legacy_acl_target = canonical_acl.desired_rules(group, {}, 'private', set(groups) - {group})
 
                 with transaction.atomic():
                     # Preserve every existing project/audit/revision identity.
@@ -317,14 +344,31 @@ def retire_projects(plan, apps, cleanup):
                                                                 for item in fixture_grants],
                                        deactivated_fixture_share_ids=[item.pk for item in fixture_shares])
                     queue_studio_export(event)
-                    if native:
+                    if folders:
                         native_changed = True
+                        if legacy_folder is not None and legacy_acl_before['rules'] != legacy_acl_target:
+                            legacy_acl_attempted = True
+                            if canonical_acl.write_acl(mountpoint, legacy_acl_target, legacy_acl_before) is None:
+                                legacy_acl_attempted = False
+                                raise RetirementConflict('Legacy Team Folder ACL changed during retirement')
                         for gid, current in original_groups.items():
                             for username in sorted(current - {admin_name}):
                                 cloud.remove_user_from_group(username, gid)
-                        nextcloud_bridge.ensure_project_space(project)
-                        if cloud.group_users(group) != {admin_name} or cloud.group_users(writers):
-                            raise RetirementConflict('Native project remains exposed to a user')
+                        if native:
+                            reconciled = nextcloud_bridge.ensure_project_space(project)
+                            if reconciled['folder_id'] != int(folders[0]['id']) or reconciled['warnings']:
+                                raise RetirementConflict('Canonical Team Folder reconciliation changed its identity')
+                            if cloud.group_users(group) != {admin_name} or cloud.group_users(writers):
+                                raise RetirementConflict('Native project remains exposed to a user')
+                        else:
+                            retained = [folder for folder in cloud.list_team_folders()
+                                        if folder.get('mount_point') == mountpoint]
+                            if (len(retained) != 1 or int(retained[0]['id']) != legacy_folder
+                                    or retained[0].get('groups') != groups
+                                    or canonical_acl.read_acl(mountpoint)['rules'] != legacy_acl_target
+                                    or any(cloud.group_users(gid) != (members_before & {admin_name})
+                                           for gid, members_before in original_groups.items())):
+                                raise RetirementConflict('Legacy Team Folder retention could not be verified')
                     if (not old_audits <= set(project.audit_events.values_list('pk', flat=True))
                             or old_revisions != set(revisions.values_list('pk', flat=True))):
                         raise RetirementConflict('Audit or revision identity changed during retirement')
@@ -343,15 +387,22 @@ def retire_projects(plan, apps, cleanup):
             verified_ids.append(project.pk)
             retired += 1
             retired_tasks += len(task_ids)
+            retained_legacy_folders += legacy_folder is not None
         except Exception as error:
             if native_changed:
-                restored = projects.objects.get(pk=entry['pk'])
-                nextcloud_bridge.ensure_project_space(restored)
+                if legacy_folder is None:
+                    nextcloud_bridge.ensure_project_space(projects.objects.get(pk=entry['pk']))
                 for gid, members_before in original_groups.items():
                     for username in sorted(members_before - cloud.group_users(gid)):
                         cloud.add_user_to_group(username, gid)
                     if cloud.group_users(gid) != members_before:
                         raise RetirementConflict('Native compensation could not be verified') from error
+                if legacy_acl_attempted:
+                    current_acl = canonical_acl.read_acl(mountpoint)
+                    if current_acl['rules'] != legacy_acl_before['rules']:
+                        if (current_acl['rules'] != legacy_acl_target
+                                or canonical_acl.write_acl(mountpoint, legacy_acl_before['rules'], current_acl) is None):
+                            raise RetirementConflict('Legacy Team Folder ACL compensation could not be verified') from error
             if isinstance(error, RetirementConflict):
                 blockers[str(error)] += 1
             elif isinstance(error, cloud.CloudError):
@@ -361,6 +412,7 @@ def retire_projects(plan, apps, cleanup):
     if projects.objects.filter(pk__in=verified_ids, archived=True, workspace=workspace).count() != retired:
         raise RetirementConflict('Retired project placement did not persist')
     print(json.dumps({'retired_projects': retired, 'retired_fixture_tasks': retired_tasks, 'retained_projects': dict(blockers),
+                      'legacy_team_folders_preserved': retained_legacy_folders,
                       'retired_projects_absent_from_studio_and_archived_lists': retired}))
 
 
@@ -408,20 +460,33 @@ def build_retirement_manifest(revision, apps, cleanup):
                 'evidence': 'Exact staging acceptance task payload in the confirmed final fixture project.',
             })
         areas = []
+        unconfirmed_links = 0
         matches = [area for area in area_model.objects.filter(
             name__startswith='QA staging acceptance ', workspace__platform_profile__purpose='core',
         ) if FINAL_QA_AREA.fullmatch(area.name) and area.key.startswith('studio-')]
         if len(matches) == 1:
             area = matches[0]
-            linked = set(studio_model.objects.filter(process=area).values_list('project_id', flat=True))
-            if linked <= projects.keys():
-                # Rechecked after retirement. Genuine or unconfirmed links
-                # keep the Work Area in place.
-                areas.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area), 'studios': []})
+            remaining = list(studio_model.objects.filter(process=area).exclude(project_id__in=projects)
+                             .select_related('project__owner').order_by('pk'))
+            reviewed = []
+            for studio in remaining:
+                project = studio.project
+                historical = historical_owner(project.owner) and HISTORICAL_PROJECT.fullmatch(project.title)
+                managed = (project.title == f'QA #452 · Managed performance ({project.owner_id})'
+                           and project.description == 'Synthetic staging acceptance for Task #452.')
+                known = ((project.pk == 29 and project.title == 'QA 473 · Synthetic Notes benchmark')
+                         or (project.pk == 26 and re.fullmatch(r'QA #452 · f82c2bb performance(?: [^\n]+)?', project.title)))
+                if project.pk != 21 and (historical or managed or known):
+                    reviewed.append([studio.pk, cleanup.fingerprint(studio), cleanup.fingerprint(project)])
+                else:
+                    unconfirmed_links += 1
+            if unconfirmed_links == 0:
+                areas.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area), 'studios': reviewed})
         report = {
             'target_project_found': studio_rows.exists(),
             'target_project_confirmed': bool(projects),
             'qa_area_matches': len(matches),
+            'qa_area_unconfirmed_project_links': unconfirmed_links,
             'qa_area_eligible_after_retirement': bool(areas),
         }
     manifest = json.loads(serialize_manifest(revision, direct, {}, areas, projects.values()))
@@ -486,7 +551,17 @@ def main():
             pending_notes = exports.objects.filter(object_type='KnowledgeResource', object_id__in=note_ids).count()
             pending_tasks = outbox.objects.filter(task_id__in=task_ids).count()
             print(json.dumps({'pending_deleted_note_exports': pending_notes, 'pending_deleted_task_sync_jobs': pending_tasks}))
+            project_present = project_model.objects.filter(
+                title=FINAL_QA_PROJECT, workspace__organization__isnull=False,
+            ).exists()
+            area_present = any(FINAL_QA_AREA.fullmatch(name) for name in area_model.objects.filter(
+                name__startswith='QA staging acceptance ', key__startswith='studio-',
+                workspace__platform_profile__purpose='core',
+            ).values_list('name', flat=True))
+            print(json.dumps({'target_project_present_in_team_workspace': project_present,
+                              'qa_acceptance_area_present': area_present}))
             assert pending_notes == pending_tasks == 0, 'Obsolete queue entries remain after cleanup'
+            assert not project_present and not area_present, 'A target acceptance fixture remains'
             return
 
         assert mode == 'select'

@@ -33,7 +33,7 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
 done
 # Require the preceding successful deletion receipt. This batch does not
 # replay the committed task and checklist cleanup.
-previous_runs=("$config"/maintenance/48578289522-*)
+previous_runs=("$config"/maintenance/48598953822-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
@@ -47,7 +47,8 @@ python3 - "$previous/project-retirement.json" <<'PYRECEIPT'
 import json, sys
 with open(sys.argv[1]) as source:
     result = json.load(source)
-assert result['retired_projects'] == result['retired_projects_absent_from_studio_and_archived_lists'] == 12
+assert result['retired_projects'] == 0
+assert result['retained_projects'] == {'Noncanonical project still has a native Team Folder': 1}
 PYRECEIPT
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
