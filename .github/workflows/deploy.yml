@@ -55,6 +55,12 @@ jobs:
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
           registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
+          recovery_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$recovery_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == ecfd3c1233e081779c18d13405b7e85c0c17701c ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only recovery.'
+            exit 1
+          fi
           retry_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
           if [[ "$changes" == "$retry_registration" ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7f1156141b7be0984cbca9a79646c20343a1440b ]]; then
