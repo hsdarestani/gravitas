@@ -2,6 +2,7 @@
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time
@@ -16,6 +17,10 @@ from smoke import NoRedirect, ORIGIN
 
 TASKS = '/api/workspace-v2/tasks/'
 STATE = '/api/workspace-v2/state/'
+BOARD_TASK = '/api/operating/task-board/'
+RESOURCES = '/api/platform/resources/'
+FIXTURE_MARKER = re.compile(r'QA-Workspace-(api|browser|note)-([1-9][0-9]{0,19}-[1-9][0-9]{0,3}-[0-9a-f]{7})-([1-9][0-9]?)')
+FIXTURE_LIMITS = {'api': 10, 'browser': 12, 'note': 20}
 cookies = CookieJar()
 client = build_opener(NoRedirect(), HTTPCookieProcessor(cookies))
 timings = {}
@@ -66,6 +71,82 @@ def print_timings():
         results[name] = summary
         print(json.dumps({name: summary}), flush=True)
     return results
+
+
+def fixture_client_id(label):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f'{ORIGIN}/workspace-qa/{label}'))
+
+
+def fixture_label(label, kind):
+    match = FIXTURE_MARKER.fullmatch(label)
+    return bool(match and match[1] == kind and int(match[3]) <= FIXTURE_LIMITS[kind])
+
+
+def cleanup_fixtures(expected_sha):
+    state = call(STATE)
+    actor = state['actor']['id']
+    project = next((row for row in state['projects'] if row['id'] != 21
+                    and row['title'] == f'QA #452 · Managed performance ({actor})'
+                    and row['owner_id'] == actor and row['can_edit'] and not row['archived']), None)
+    if not project:
+        return
+    area = next((row for row in state['areas'] if row['id'] == project['process_id']), None)
+    if not area or area['name'] != f'QA #452 · Managed staging ({actor})' or area['owner_id'] != actor:
+        raise RuntimeError('Fixture area and owner could not be verified')
+
+    task_candidates = [row for row in state['tasks'] if row['project_id'] == project['id']
+                       and any(fixture_label(row['title'], kind) for kind in ('api', 'browser'))]
+    note_candidates = [row for row in project['notes'] if fixture_label(row['body'], 'note')]
+    note_ids = {row['id'] for row in note_candidates}
+    if any(row['parentId'] in note_ids and row['id'] not in note_ids for row in project['notes']):
+        raise RuntimeError('A fixture note has a reply outside the test')
+    targets = []
+    for row in task_candidates:
+        detail = call(f'{BOARD_TASK}{row["id"]}/')
+        item = detail['task']
+        source = item['source_metadata']
+        linked = any(other['id'] != row['id'] and (other.get('parent_id') == row['id']
+                     or other.get('dependency_id') == row['id']
+                     or row['id'] in other.get('predecessor_ids', [])) for other in state['tasks'])
+        meeting_link = any(f'task:{row["id"]}' in (meeting.get('refs', []) + meeting.get('followups', []))
+                           for meeting in state['meetings'])
+        is_browser = fixture_label(row['title'], 'browser')
+        allowed_descriptions = ('',) if is_browser else ('', 'Persisted synthetic edit')
+        expected_done = ('Synthetic staging evidence is persisted.' if is_browser else
+                         ('Fixture persists', 'Native copy exists')[(int(row['title'].rsplit('-', 1)[1]) - 1) % 2])
+        if (item['project_id'] != project['id'] or item['title'] != row['title'] or item['owner']['id'] != actor
+                or source.get('studio_create_actor') != actor
+                or source.get('studio_create_key') != fixture_client_id(row['title'])
+                or item['description'] not in allowed_descriptions or item['definition_of_done'] != expected_done
+                or item['status'] not in ('draft', 'ready')
+                or not detail['can_delete'] or linked or meeting_link or detail['hierarchy']['children']
+                or any(item.get(field) for field in ('parent_id', 'dependency_id', 'initiative_id', 'milestone_id',
+                                                     'meeting_id', 'comment_count', 'attachment_count'))):
+            raise RuntimeError(f'Task fixture {row["id"]} could not be verified for cleanup')
+        targets.append(f'{BOARD_TASK}{row["id"]}/')
+    for row in sorted(note_candidates, key=lambda row: int(row['id']), reverse=True):
+        path = f'{RESOURCES}{int(row["id"])}/'
+        item = call(path)['item']
+        meta = item['metadata']
+        if (item['project_id'] != project['id'] or item['kind'] != 'note' or item['body'] != row['body']
+                or row['actor'] != str(actor) or not item['permissions']['can_edit'] or item['has_download']
+                or item.get('description') or item.get('source_url')
+                or meta.get('studio_note') is not True or meta.get('studio_client_id') != fixture_client_id(row['body'])):
+            raise RuntimeError(f'Note fixture {row["id"]} could not be verified for cleanup')
+        targets.append(path)
+
+    for path in targets:
+        release = call('/api/staging/release/')
+        if release.get('environment') != 'staging' or release.get('revision') != expected_sha:
+            raise RuntimeError('Staging revision changed before fixture cleanup')
+        result = call(path, method='DELETE')
+        if result.get('ok') is not True:
+            raise RuntimeError('Fixture deletion was declined')
+        if call(path, expected=404).get('error') not in ('not_found', 'task_not_found'):
+            raise RuntimeError('Fixture deletion could not be verified')
+    if targets:
+        print(json.dumps({'staging_tasks_removed': len(task_candidates), 'staging_notes_removed': len(note_candidates)}),
+              flush=True)
 
 
 def fixture(state, prepare=False):
@@ -139,7 +220,7 @@ def measure_project_notes(run):
     initial = call(STATE)
     project_id, area_id = fixture(initial)
     fixture_project = next(row for row in initial['projects'] if row['id'] == project_id)
-    prefix = f'QA483-Notes-{run}-'
+    prefix = f'QA-Workspace-note-{run}-'
     assert fixture_project['process_id'] == area_id
     assert not any(note['body'].startswith(prefix) for note in fixture_project['notes'])
     endpoint = f'/api/workspace-v2/projects/{project_id}/notes/'
@@ -148,7 +229,7 @@ def measure_project_notes(run):
     for index in range(20):
         data = {
             'body': f'{prefix}{index + 1}',
-            'client_id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{ORIGIN}/qa483/{run}/{index}')),
+            'client_id': fixture_client_id(f'{prefix}{index + 1}'),
             'parent_id': parent if index else None,
         }
         result = call(endpoint, method='POST', expected=201, metric='project_note_save', data=data)
@@ -173,6 +254,8 @@ def measure_project_notes(run):
 def main():
     prepare = '--prepare-fixture' in sys.argv
     baseline = '--baseline' in sys.argv
+    standalone = not os.environ.get('STAGE_EXPECTED_REVISION') and '--cleanup' not in sys.argv
+    standalone_verified = False
     call('/api/auth/csrf/')
     assert call('/api/auth/login/', method='POST', data={
         'email': os.environ['STAGE_OWNER_EMAIL'], 'password': os.environ['STAGE_OWNER_PASSWORD'],
@@ -182,6 +265,12 @@ def main():
         release = call('/api/staging/release/')
         expected_sha = os.environ.get('STAGE_EXPECTED_REVISION') or os.environ['EXPECTED_SHA']
         assert release['environment'] == 'staging' and release['revision'] == expected_sha
+        if '--cleanup' in sys.argv:
+            cleanup_fixtures(expected_sha)
+            return
+        if standalone:
+            cleanup_fixtures(expected_sha)
+            standalone_verified = True
         run = '-'.join((os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], expected_sha[:7]))
         if os.environ.get('STAGE_BENCHMARK') == 'workspace-startup':
             for _ in range(10):
@@ -201,8 +290,9 @@ def main():
                 env.write(f'STAGE_QA_PROJECT_ID={project}\nSTAGE_QA_AREA_ID={area}\n')
             print(json.dumps({'qa_project': project, 'qa_area': area}), flush=True)
             return
-        assert project == int(os.environ['STAGE_QA_PROJECT_ID'])
-        marker = f'QA452-API-{run}-'
+        if 'STAGE_QA_PROJECT_ID' in os.environ:
+            assert project == int(os.environ['STAGE_QA_PROJECT_ID'])
+        marker = f'QA-Workspace-api-{run}-'
         assert not any(row['title'].startswith(marker) for row in state['tasks'])
         ids = set()
         for index in range(10):
@@ -212,7 +302,7 @@ def main():
                 'priority': 'p2', 'status': 'ready', 'duration_days': index % 4 + 1,
                 'checklist': ['Verify fixture', 'Review log'][:index % 3],
                 'definition_of_done': ['Fixture persists', 'Native copy exists'][index % 2],
-                'client_create_id': str(uuid.uuid5(uuid.NAMESPACE_URL, f'{ORIGIN}/qa452/{run}/{index}')),
+                'client_create_id': fixture_client_id(marker + str(index + 1)),
             }
             data = call(TASKS, method='POST', data=payload, expected=201, metric='task_create')
             task_id = data['id']
@@ -275,7 +365,11 @@ def main():
             assert results[metric]['p95_ms'] <= 500, f'{metric} exceeds 500 ms p95'
             assert results[metric]['p99_ms'] <= 1000, f'{metric} exceeds 1 second p99'
     finally:
-        call('/api/auth/logout/', method='POST', data={})
+        try:
+            if standalone_verified:
+                cleanup_fixtures(expected_sha)
+        finally:
+            call('/api/auth/logout/', method='POST', data={})
 
 
 if __name__ == '__main__':

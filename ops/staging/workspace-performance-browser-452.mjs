@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 
 const origin = 'https://staging.graviquest.com';
 const project = Number(process.env.STAGE_QA_PROJECT_ID);
@@ -7,8 +8,17 @@ const area = Number(process.env.STAGE_QA_AREA_ID);
 assert.ok(Number.isSafeInteger(project) && project > 0 && project !== 21 && Number.isSafeInteger(area) && area > 0);
 const path = `/workspace-v2#page=area&area=area-${area}&project=${project}&view=board`;
 const revision = process.env.STAGE_EXPECTED_REVISION;
-const prefix = `QA452-Browser-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-${revision.slice(0,7)}-`;
+const prefix = `QA-Workspace-browser-${process.env.GITHUB_RUN_ID}-${process.env.GITHUB_RUN_ATTEMPT}-${revision.slice(0,7)}-`;
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE);
+
+function fixtureClientId(title) {
+  const namespace = Buffer.from('6ba7b8119dad11d180b400c04fd430c8', 'hex');
+  const bytes = createHash('sha1').update(namespace).update(`${origin}/workspace-qa/${title}`).digest().subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 80;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = bytes.toString('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 function distribution(values) {
   const sorted = values.slice().sort((a, b) => a - b);
@@ -85,6 +95,15 @@ try {
     await page.waitForFunction(() => window.__qa452.startup !== null);
     startups.push(await page.evaluate(() => window.__qa452.startup));
   }
+  const taskUrl = origin + '/api/workspace-v2/tasks/';
+  const handleTask = async route => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.continue();
+    const data = request.postDataJSON();
+    assert.ok(data.title.startsWith(prefix) && data.project_id === project, 'Unexpected fixture creation');
+    return route.continue({postData: JSON.stringify({...data, client_create_id: fixtureClientId(data.title)})});
+  };
+  await page.route(taskUrl, handleTask);
   const browserTitles = [];
   for (let index = 0; index < 12; index++) {
     const title = prefix + (index + 1);
@@ -119,6 +138,7 @@ try {
     await page.getByRole('dialog', {name: title, exact: true})
       .getByRole('button', {name: 'Close task details'}).press('Escape');
   }
+  await page.unroute(taskUrl, handleTask);
   await page.reload({waitUntil: 'domcontentloaded'});
   await board.getByRole('button', {name: 'Add to Backlog', exact: true}).waitFor();
   for (const title of browserTitles) {
