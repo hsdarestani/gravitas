@@ -1,6 +1,9 @@
 name: Install GraviQuest staging operator for PR 493
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/staging-operator-bootstrap.yml]
 permissions:
   contents: read
   actions: read
@@ -9,8 +12,10 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify-protection:
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.run_attempt == '1'
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.run_attempt == '1' && (github.event_name == 'push' || github.actor == 'hsdarestani')
     runs-on: ubuntu-latest
+    outputs:
+      cleanup: ${{ steps.registration.outputs.cleanup }}
     timeout-minutes: 3
     steps:
       - name: Verify the approval gate
@@ -29,7 +34,24 @@ jobs:
             .total_count == 1 and
             .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
           ' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the one-time registration push
+        if: github.event_name == 'push'
+        id: registration
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          test "$BEFORE" = 130a1bbcdb3cb890bccbbc0c95c7b9f9c854b895
+          expected=$(printf 'M\t.github/workflows/deploy.yml\nM\t.github/workflows/staging-operator-bootstrap.yml\nA\tops/staging/one-time-workspace-cleanup.py')
+          test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$expected"
+          echo 'cleanup=true' >> "$GITHUB_OUTPUT"
   install:
+    if: github.event_name == 'workflow_dispatch'
     needs: verify-protection
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -115,3 +137,116 @@ jobs:
             check_target.py public_pages.py site_config.py workspace-cleanup-inventory.py workspace-cleanup-apply.py)
           tar -c -C ops/staging "${archive[@]}" |
             ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" "$command $quoted"
+  cleanup:
+    needs: verify-protection
+    if: needs.verify-protection.outputs.cleanup == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: workspace-staging-bootstrap
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply the one-time staging cleanup
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          port="${SSH_PORT:-22}"
+          if [[ ! "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ||
+                ! "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ || "$port" != 22 || -z "$SSH_KEY" ]]; then
+            echo "::error::The original administrative host, user, key and port 22 are required."
+            exit 1
+          fi
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          ssh-keyscan -T 5 -p "$port" -t ed25519 "$SSH_HOST" > "$credentials/known_hosts" 2>/dev/null
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}' | sort -u)" \
+            = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          opts=(-F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$credentials/known_hosts"
+            -o ConnectTimeout=10)
+          remote=$(cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          revision=e1755b78bbdf287004d83393a27a318b5825d89c
+          run=ONETIME_RUN_ID
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          installed=/usr/local/lib/gravitas-staging
+          unit=/etc/systemd/system/$service.service
+          backend=/opt/$service/releases/$revision/source/backend
+          baseline=$config/maintenance/48542859127-uHYP5G
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
+          test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$backend"
+          test "$(git -C "$backend" rev-parse HEAD)" = "$revision"
+          systemctl is-active --quiet "$service"
+          grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          test -d "$baseline" && test ! -L "$baseline"
+          test "$(stat -c '%u:%a' "$baseline")" = 0:700
+          test -s "$baseline/before-django.json" && test -s "$baseline/before-nextcloud.txt"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          report=$config/maintenance/one-time-cleanup-495
+          mkdir -m 0700 -- "$report"
+          selector=$report/selection.json
+          manifest=$config/cleanup-manifest.json
+          marker=$config/qa-release
+          owns_manifest=false
+          owns_marker=false
+          finish() {
+            if "$owns_manifest"; then rm -f -- "$manifest"; fi
+            if "$owns_marker"; then rm -f -- "$marker"; fi
+          }
+          trap finish EXIT
+          if ! systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
+              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$backend" \
+              -p "Environment=PYTHONPATH=$backend" -p MemoryMax=384M -p CPUQuota=50% \
+              -p TimeoutStartSec=6min "$runtime/bin/python" - "$revision" > "$selector" 2>"$report/selection-errors.log"; then
+            echo "Staging fixture selection failed; protected diagnostics: $report."
+            exit 1
+          fi
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({"eligible":len(d["records"]),"ambiguous_counts":{k:len(v) for k,v in d["ambiguous"].items()}}))' "$selector"
+          if ! python3 -c 'import json,sys; sys.exit(not json.load(open(sys.argv[1]))["records"])' "$selector"; then
+            echo 'No confirmed eligible fixtures were selected.'
+            exit 0
+          fi
+          ln -- "$selector" "$manifest"
+          owns_manifest=true
+          if [[ ! -e "$marker" && ! -L "$marker" ]]; then
+            (set -o noclobber; printf '%s\n' "$revision" > "$marker")
+            owns_marker=true
+          fi
+          result=$report/operator.log
+          if ! ( "$installed/workspace-maintenance.sh" cleanup-apply "$revision" "$run" "$backend" "$runtime/bin/python" ) > "$result" 2>&1; then
+            echo "Protected staging apply failed; operator report: $report."
+            grep -E '^staging_report=' "$result" || true
+            exit 1
+          fi
+          grep -E '^staging_(report|checkpoint|live_revision)=' "$result"
+          applied=$(sed -n 's/^staging_report=//p' "$result")
+          [[ "$applied" =~ ^/etc/gravitas-workspace-staging/maintenance/[0-9]+-[A-Za-z0-9]+$ ]]
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({k:d[k] for k in ("deleted","models","verified_native_paths")}))' "$applied/deletion.json"
+          REMOTE
+          )
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          remote="${remote/ONETIME_RUN_ID/$GITHUB_RUN_ID}"
+          quoted=$(python3 -c 'import shlex, sys; print(shlex.quote(sys.argv[1]))' "$remote")
+          command="bash -c"
+          if [[ "$SSH_USER" != root ]]; then
+            command="sudo -n bash -c"
+          fi
+          ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" "$command $quoted" < ops/staging/one-time-workspace-cleanup.py
