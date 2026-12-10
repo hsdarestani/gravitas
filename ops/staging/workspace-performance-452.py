@@ -110,9 +110,15 @@ def cleanup_fixtures(expected_sha):
                      or row['id'] in other.get('predecessor_ids', [])) for other in state['tasks'])
         meeting_link = any(f'task:{row["id"]}' in (meeting.get('refs', []) + meeting.get('followups', []))
                            for meeting in state['meetings'])
+        is_browser = fixture_label(row['title'], 'browser')
+        allowed_descriptions = ('',) if is_browser else ('', 'Persisted synthetic edit')
+        expected_done = ('Synthetic staging evidence is persisted.' if is_browser else
+                         ('Fixture persists', 'Native copy exists')[(int(row['title'].rsplit('-', 1)[1]) - 1) % 2])
         if (item['project_id'] != project['id'] or item['title'] != row['title'] or item['owner']['id'] != actor
                 or source.get('studio_create_actor') != actor
                 or source.get('studio_create_key') != fixture_client_id(row['title'])
+                or item['description'] not in allowed_descriptions or item['definition_of_done'] != expected_done
+                or item['status'] not in ('draft', 'ready')
                 or not detail['can_delete'] or linked or meeting_link or detail['hierarchy']['children']
                 or any(item.get(field) for field in ('parent_id', 'dependency_id', 'initiative_id', 'milestone_id',
                                                      'meeting_id', 'comment_count', 'attachment_count'))):
@@ -124,6 +130,7 @@ def cleanup_fixtures(expected_sha):
         meta = item['metadata']
         if (item['project_id'] != project['id'] or item['kind'] != 'note' or item['body'] != row['body']
                 or row['actor'] != str(actor) or not item['permissions']['can_edit'] or item['has_download']
+                or item.get('description') or item.get('source_url')
                 or meta.get('studio_note') is not True or meta.get('studio_client_id') != fixture_client_id(row['body'])):
             raise RuntimeError(f'Note fixture {row["id"]} could not be verified for cleanup')
         targets.append(path)

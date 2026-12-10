@@ -22,6 +22,8 @@ class WorkspaceFixtureCleanupTests(TestCase):
             'tasks': [{'id': 73, 'title': self.task_title, 'project_id': 27}],
         }
         self.task = {'task': {'project_id': 27, 'title': self.task_title, 'owner': {'id': 42},
+                              'description': 'Persisted synthetic edit', 'definition_of_done': 'Fixture persists',
+                              'status': 'ready',
                               'source_metadata': {'studio_create_actor': 42,
                                                   'studio_create_key': performance.fixture_client_id(self.task_title)}},
                      'hierarchy': {'children': []}, 'can_delete': True}
@@ -53,3 +55,11 @@ class WorkspaceFixtureCleanupTests(TestCase):
             with self.assertRaisesRegex(RuntimeError, 'reply outside the test'):
                 performance.cleanup_fixtures(self.revision)
         call.assert_called_once_with(performance.STATE)
+
+    def test_preserves_fixture_task_with_team_content(self):
+        task = deepcopy(self.task)
+        task['task']['description'] = 'Team decision from QA'
+        with patch.object(performance, 'call', side_effect=[self.state, task]) as call:
+            with self.assertRaisesRegex(RuntimeError, 'could not be verified'):
+                performance.cleanup_fixtures(self.revision)
+        self.assertEqual(call.call_count, 2)
