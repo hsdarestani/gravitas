@@ -31,14 +31,14 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
-# Diagnose the first attempt from the protected host before retrying. It
-# reached selection, but an operator log would indicate a possible apply.
-previous_runs=("$config"/maintenance/remaining-48566009589-*)
+# Check the failed selector's saved trace before retrying. An operator log
+# would indicate a possible apply and require separate recovery.
+previous_runs=("$config"/maintenance/remaining-48567621671-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
 test "$(stat -c '%u:%a' "$previous")" = 0:700
-for file in "$previous/errors.log" "$previous/selection.json"; do
+for file in "$previous/selector.log" "$previous/selection.json"; do
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
@@ -46,7 +46,7 @@ test ! -e "$previous/operator.log" && test ! -L "$previous/operator.log"
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
 }
-diagnose previous_selection "$previous/errors.log"
+diagnose previous_selection "$previous/selector.log"
 cmp -s "$selection" "$prior/manifest.json"
 test "$(cat "$prior/consumed-qa-release")" = "$revision"
 python3 - "$prior/deletion.json" <<'PYRESULT'
