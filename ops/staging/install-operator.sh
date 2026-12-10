@@ -33,8 +33,8 @@ test "$(getent passwd "$identity" | cut -d: -f6-7)" = "$home_dir:/bin/sh"
 passwd -l "$identity" >/dev/null
 test "$(id -Gn "$identity")" = "$identity"
 install -d -m 0755 -o root -g root "$destination" "$home_dir" "$home_dir/.ssh"
-install -m 0755 -o root -g root "$source_dir/release.sh" "$source_dir/ssh-command" "$destination/"
-install -m 0644 -o root -g root "$source_dir/"{check_target,public_pages,site_config}.py "$destination/"
+install -m 0755 -o root -g root "$source_dir/"{release.sh,ssh-command,workspace-maintenance.sh,host-maintenance.sh} "$destination/"
+install -m 0644 -o root -g root "$source_dir/"{check_target,public_pages,site_config,workspace-cleanup-inventory,workspace-cleanup-apply}.py "$destination/"
 install -m 0440 -o root -g root "$temp/sudoers" "$sudo_rule"
 if [ -s "$temp/authorized_keys" ]; then
   install -m 0644 -o root -g root "$temp/authorized_keys" "$home_dir/.ssh/authorized_keys"

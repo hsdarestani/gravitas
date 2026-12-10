@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-mode=${1:?Expected inspect, deploy or rollback}
-case "$mode" in inspect|deploy|rollback) ;; *) exit 2 ;; esac
+mode=${1:?Expected a staging operation}
+case "$mode" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
 revision=${2:?Expected an immutable Git revision}
 expected=${3:?Expected the current staging revision}
 run_id=${4:?Expected a staging Actions run}
@@ -55,6 +55,12 @@ if [ "$mode" = inspect ]; then
   verify_health
   printf 'staging_live_revision=%s\n' "$previous_revision"
   exit 0
+fi
+
+if [[ "$mode" == cleanup-* ]]; then
+  test "$revision" = "$previous_revision"
+  test "$reference" = 'ops/staging-release-control'
+  exec /usr/local/lib/gravitas-staging/workspace-maintenance.sh "$mode" "$revision" "$run_id" "$previous/backend" "$runtime/bin/python"
 fi
 
 # An administrator grants a single release window for the live revision. The
