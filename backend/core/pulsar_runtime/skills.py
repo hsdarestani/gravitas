@@ -17,7 +17,7 @@ DEFAULT_SKILLS = (
     SkillDefinition(
         name='public',
         description='Public GraviQuest navigation and published-content assistance.',
-        surfaces=('public', 'website'),
+        surfaces=('public', 'website', 'public_v11'),
         capabilities=('answer', 'navigate', 'explain_public_content'),
         requires_auth=False,
     ),

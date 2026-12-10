@@ -1,27 +1,33 @@
+import hashlib
 import json
 import logging
 import re
 import time
 from uuid import uuid4
 
+from django.core.cache import cache
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import topic_01
-from .models import ContentItem, PublicPageSnapshot
+from .models import TopicEssayPublication
+from .pulsar_legacy_public_api import public_pulsar_ask as legacy_public_pulsar_ask
+from .topic_essay_api import TOPIC_01_PAGE
 from .topic_public_url import published_dedicated_topic, rewrite_topic_href, topic_public_path
-from .topic_essay_api import TOPIC_01_PAGE, public_essay_context, public_essay_label, published_essays
+from .topic_essay_sources import SLOTS
 from .pulsar import PulsarError, configured, run_text
 from .pulsar_runtime.errors import PulsarProviderError
+from .pulsar_runtime.observation import current, feedback_enabled, observe_view, safe_code
 from .pulsar_public_guide import PUBLIC_SYSTEM, destinations, present_answer, recent_history, progression_answer, public_thread_context
+from .pulsar_public_knowledge import published_labs, records, retrieve, topic_href, topic_inventory
+from .pulsar_public_pages import public_pages
+from .pulsar_public_routing import answer_tokens, model_operation, public_intent
 from .pulsar_public_context import (
     clean_text,
-    page_observation,
     public_page,
     public_topic_catalog,
     short_public_answer,
-    topic_rows_from_db,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,7 +47,8 @@ def _unavailable(error, started):
         'code': 'pulsar_unavailable', 'provider': 'unavailable',
         'http_status': None, 'provider_codes': [], 'retry_after': None,
     }
-    request_id = uuid4().hex
+    trace = current.get()
+    request_id = trace.row['request_id'] if trace else uuid4().hex
     logger.warning('pulsar_public_failure %s', json.dumps({
         **info, 'request_id': request_id, 'elapsed_ms': int((time.monotonic() - started) * 1000),
     }))
@@ -51,11 +58,13 @@ def _unavailable(error, started):
         'cloudflare_ai_rate_limited': 'Pulsar’s AI provider is temporarily limiting requests. Please wait before trying again.',
         'cloudflare_ai_authentication_failed': 'Pulsar’s AI connection needs attention from the site team. Please try again later.',
         'cloudflare_ai_timeout': 'Pulsar’s AI provider took too long to respond. Please try again later.',
+        'pulsar_production_budget_exhausted': 'Pulsar has reached its usage limit. Try again later.',
+        'gemini_rate_limited': 'Pulsar’s AI provider is limiting requests. Try again later.',
     }.get(code, 'Pulsar could not answer just now. Please try your question again in a moment.')
     response = JsonResponse({'ok': False, 'reply': reply, 'links': [], 'provider': 'fallback',
         'retryable': code != 'cloudflare_ai_authentication_failed', 'error': code,
         'provider_codes': info['provider_codes'], 'request_id': request_id,
-        'version': 'public-guide-v2'}, status=429 if code in (
+        'version': 'public-guide-v2'}, status=429 if info['http_status'] == 429 or code in (
             'cloudflare_ai_quota_exhausted', 'cloudflare_ai_rate_limited') else 503)
     if info.get('retry_after') is not None:
         response['Retry-After'] = str(info['retry_after'])
@@ -104,44 +113,24 @@ def _synced_page_context(snapshot, message, anchor):
     )[:4200]
 
 
-def _essay_context(page, message, snapshot, anchor='', reading=None, topic_path=TOPIC_01_PAGE):
-    if not (anchor.startswith('essay') or re.search(r'\b(essay|essays|reference|citation|citations)\b', message, re.I)):
-        return ''
-    if page not in ('/', TOPIC_01_PAGE, topic_path):
-        if not re.search(r'topic\s+0?1\b|answer that looked right', message, re.I):
-            return ''
-        snapshot = PublicPageSnapshot.objects.filter(path=TOPIC_01_PAGE).values_list('content', flat=True).first() or {}
-    essays = published_essays()
-    legacy = snapshot.get('legacy_essays', {})
-    blocks = []
-    # One text per essay: the fullest level that is published. The Researcher
-    # slots kept the names overview and deep; the simpler levels say the same
-    # thing in fewer words, so they would only crowd the context.
-    for depth, label, simpler in (('overview', 'Overview', ('e1-undergrad', 'e1-curious')),
-                                  ('deep', 'In depth', ('e2-undergrad', 'e2-curious'))):
-        number = '1' if depth == 'overview' else '2'
-        selected = str((reading or {}).get('essay') or '')
-        if not selected and re.fullmatch(r'essay-[12]', anchor):
-            selected = anchor[-1]
-        if selected in ('1', '2') and selected != number:
-            continue
-        level = (reading or {}).get('level')
-        level_slot = f'e{number}-{level}' if level in ('curious', 'undergrad') else depth
-        candidates = (level_slot, depth) + simpler
-        chosen = next((slot for slot in candidates if slot in essays), None)
-        if chosen:
-            label = public_essay_label(essays[chosen], label)
-            text = public_essay_context(essays[chosen])
-        else:
-            text = '\n'.join(legacy.get(depth, []))
-        if text:
-            blocks.append(label + ':\n' + _excerpts(text, message, limit=3600))
-    return '\n\n'.join(blocks)
-
-
 @csrf_exempt
 @require_POST
 def public_pulsar_ask(request):
+    if feedback_enabled(request.user):
+        response = public_pulsar_v11(request)
+        if response.status_code == 200:
+            dedicated = published_dedicated_topic()
+            if dedicated:
+                payload = json.loads(response.content)
+                for link in payload.get('links', []):
+                    link['href'] = rewrite_topic_href(link['href'], dedicated)
+                response.content = json.dumps(payload, ensure_ascii=False).encode()
+        return response
+    return legacy_public_pulsar_ask(request)
+
+
+@observe_view('public', feedback=True)
+def public_pulsar_v11(request):
     started = time.monotonic()
     if len(request.body) > 24000:
         return JsonResponse({'ok': False, 'error': 'request_too_large'}, status=413)
@@ -155,63 +144,110 @@ def public_pulsar_ask(request):
     if not message:
         return JsonResponse({'ok': False, 'error': 'message_required'}, status=400)
 
-    page = public_page(data.get('page')) if data.get('page') else ''
-    key = '/' if page == '/' else page
-    # One query supplies a small public inventory; only selected excerpts are
-    # transmitted. It contains no account, private research or draft records.
-    pages = dict(PublicPageSnapshot.objects.values_list('path', 'content'))
+    thread_id = clean_text(data.get('thread_id'), 160)
+    request._public_feedback = {'thread_id': thread_id, 'strategy': 'verified-navigation'}
+    trace = current.get()
+    if trace:
+        trace.private('question', data.get('message'))
+        trace.step('input', started=started, question_chars=len(message),
+                   section=safe_code(data.get('section'), None), language=safe_code(data.get('locale'), None))
+    key = public_page(data.get('page')) if data.get('page') else ''
     dedicated = published_dedicated_topic()
-    topic_path = topic_public_path(dedicated) if dedicated else TOPIC_01_PAGE
-    def canonical_links(value):
-        if isinstance(value, list):
-            return [canonical_links(part) for part in value]
-        if isinstance(value, dict):
-            return {k: rewrite_topic_href(v, dedicated) if k in ('href', 'featured_href') else canonical_links(v)
-                    for k, v in value.items()}
-        return value
-    live = topic_01.snapshot()
-    if live:
-        prior = pages.get(TOPIC_01_PAGE, {})
-        pages[TOPIC_01_PAGE] = {**prior, 'sections': live['sections'],
-            'observation': {**prior.get('observation', {}), 'heading': live['title']}}
-        pages[topic_path] = pages[TOPIC_01_PAGE]
-    pages = canonical_links(pages)
-    if key not in pages and rewrite_topic_href(key, dedicated) == topic_path:
-        key = topic_path
+    def stable_topic_href(href):
+        if not dedicated or not isinstance(href, str):
+            return href
+        canonical = topic_public_path(dedicated)
+        target = rewrite_topic_href(href, dedicated).removeprefix('https://graviquest.com')
+        if target == canonical or target.startswith((canonical + '#', canonical + '?')):
+            return TOPIC_01_PAGE + target[len(canonical):]
+        return href
+
+    key = stable_topic_href(key)
+    if trace and key in ('/education', '/education-de'):
+        trace.row['surface'] = 'education'
+    pages = public_pages()
+    topics = topic_inventory()
+    labs = published_labs()
+    snapshot = pages.get(key, {})
+    slug = ''
     if key == '/topic':
         slug = clean_text(data.get('topic_slug'), 140)
         dynamic = topic_01.snapshot(slug) if re.fullmatch(r'[a-z0-9-]+', slug) else None
         if dynamic:
-            pages[key] = {'sections': dynamic['sections'], 'observation': {'heading': dynamic['title'], 'actions': []}}
-        else:
-            pages.pop(key, None)
-    snapshot = pages.get(key, {})
-    observation = snapshot.get('observation') or page_observation(data.get('page_context') if key else {})
-    catalog = public_topic_catalog(pages.get('/topics', {}).get('topic_catalog', data.get('topic_catalog')))
-    observation = canonical_links(observation)
-    catalog = canonical_links(catalog)
-    history = canonical_links(recent_history(data.get('history')))
+            snapshot = {'sections': dynamic['sections'], 'observation': {'heading': dynamic['title']}}
+    observation = snapshot.get('observation', {})
+    authoritative_links = {topic_href(slug): title for slug, title in topics.items()}
+    static_catalog = public_topic_catalog(pages.get('/topics', {}).get('topic_catalog'))
+    catalog = ([{'title': title, 'status': 'open', 'href': href}
+                for href, title in authoritative_links.items()]
+               + [row for row in static_catalog if row['status'] == 'planned'])
+    history = recent_history(data.get('history'))
+    for turn in history:
+        for link in turn.get('links', []):
+            link['href'] = stable_topic_href(link.get('href'))
     if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
+        if trace:
+            trace.row['error_code'] = 'public_context_missing'
+            trace.step('assembly', status='missing_knowledge', page=key)
         return JsonResponse({'ok': True,
             'reply': 'I do not have verified content for this page, so I cannot summarize it. You can ask about a specific concept or choose a published Topic.',
             'links': [], 'provider': 'public_context_missing', 'version': 'public-guide-v2'})
-    db_topics = []
-    if not catalog:
-        db_topics = topic_rows_from_db(ContentItem.objects.filter(kind='topic', status='published')[:20])
     allowed = destinations(pages, catalog, key)
+    lab_links = {f'/lab?lab={lab.slug}': lab.title for lab in labs}
+    allowed.update(authoritative_links)
+    allowed.update(lab_links)
+    if lab_links:
+        allowed['/lab'] = 'Browse Labs'
     anchor = clean_text(data.get('section'), 90)
-    suggested = canonical_links(data.get('suggested')) if isinstance(data.get('suggested'), list) else []
+    intent_started = time.monotonic() if trace else None
+    route = public_intent(message, anchor, history)
+    if trace:
+        trace.step('intent', started=intent_started, intent=route, page=key, section=safe_code(anchor, ''))
+    q = message.casefold().strip(' .?!')
+    lab_availability = re.fullmatch(
+        r'(?:where (?:is|are|can i (?:find|open)) (?:the )?labs?|'
+        r'can i (?:use|open|access) (?:the )?lab(?: now)?|(?:what|which) labs are available)', q,
+    )
+    if lab_availability:
+        links = [{'href': href, 'label': title} for href, title in list(lab_links.items())[:2]]
+        if links and q.startswith('where'):
+            links = [{'href': '/lab', 'label': 'Browse Labs'}, *links[:1]]
+        return JsonResponse({'ok': True, 'reply': (
+            'Published Labs include ' + ', '.join(lab_links.values()) + '.'
+            if lab_links else 'Interactive Labs are not available in this environment right now.'
+        ), 'links': links, 'provider': 'public_navigation', 'version': 'public-guide-v2'})
+    essay_navigation = re.fullmatch(
+        r'(?:where (?:is|can i (?:find|read))|(?:open|show me)) (?:the )?'
+        r'(curious|undergrad(?:uate)?|researcher) (?:level )?essay(?: ([12]))?', q,
+    )
+    if essay_navigation and TOPIC_01_PAGE in allowed:
+        level = essay_navigation[1].removesuffix('uate')
+        number = essay_navigation[2]
+        slots = {key for key, (essay, depth) in SLOTS.items()
+                 if depth == level and (not number or str(essay) == number)}
+        published = TOPIC_01_PAGE + '#essay' in allowed and TopicEssayPublication.objects.filter(depth__in=slots).exists()
+        return JsonResponse({'ok': True, 'reply': (
+            f'Open the Essays section and choose the {level.title()} reading level.'
+            if published else 'That essay reading level is currently unavailable.'
+        ), 'links': [{'href': TOPIC_01_PAGE + '#essay', 'label': 'Read the essays'}] if published else [],
+            'provider': 'public_navigation', 'version': 'public-guide-v2'})
+    suggested = []
+    if isinstance(data.get('suggested'), list):
+        suggested = [
+            {**link, 'href': stable_topic_href(link.get('href'))}
+            for link in data['suggested'][-10:] if isinstance(link, dict)
+        ]
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
     if progression:
         reply, links = progression
-        return JsonResponse({'ok': True, 'reply': reply, 'links': canonical_links(links),
+        return JsonResponse({'ok': True, 'reply': reply, 'links': links,
             'provider': 'public_progression', 'version': 'public-guide-v2'})
     answer = short_public_answer(message, page=key, observation=observation,
-                                 catalog=catalog, db_topics=db_topics, history=history)
-    if answer is not None:
+                                 catalog=catalog, history=history)
+    if answer is not None and route not in ('deep', 'evidence', 'science', 'page_explanation', 'follow_up'):
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
-            'links': canonical_links([link for link in links if link['href'] in allowed]),
+            'links': [link for link in links if link['href'] in allowed],
             'provider': 'public_navigation', 'version': 'public-guide-v2'})
 
     reading = data.get('reading') if isinstance(data.get('reading'), dict) else {}
@@ -219,72 +255,124 @@ def public_pulsar_ask(request):
     if anchor.startswith('essay') and str(reading.get('essay')) in ('1', '2'):
         anchor = 'essay-' + str(reading['essay'])
     section_key = 'essay' if anchor.startswith('essay-') else 'video' if anchor.startswith('video-') else anchor
-    query = message + ' ' + ' '.join(turn['content'] for turn in history[-2:])
-    synced_context = _synced_page_context(snapshot, query, section_key)
-    essay_context = _essay_context(key, query, snapshot, anchor, reading, topic_path)
-    # Follow-ups from home can progress into the featured Topic's actual
-    # sections, rather than choosing a second generic site destination.
-    related = ''
-    featured_href = observation.get('featured_href', '')
-    if key in ('/', '/topics') and featured_href in pages:
-        related = _synced_page_context(pages[featured_href], query, '')[:1600]
-    elif key in ('/', '/topics') and topic_path in pages:
-        related = _synced_page_context(pages[topic_path], query, '')[:1600]
-    relevant_paths = {key, featured_href, topic_path if related else ''}
-    relevant = {href: label for href, label in allowed.items() if href.split('#')[0] in relevant_paths}
-    offered = dict(list({**relevant, **{href: label for href, label in allowed.items() if '#' not in href}}.items())[:40])
-    visible_context = '\n'.join(f'- {row["status"]}: {row["title"]}' for row in catalog)
-    prompt = json.dumps({
+    scoped_topic = topic_01.SLUG if key == TOPIC_01_PAGE else slug if snapshot else ''
+    level = reading.get('level')
+    level = level if level in ('curious', 'undergrad', 'researcher') else ''
+    language = clean_text(data.get('locale'), 12).split('-')[0] or 'en'
+    if re.search(r'[\u0600-\u06ff]', message):
+        language = 'fa'
+    peer = hashlib.sha256(request.META.get('REMOTE_ADDR', 'unknown').encode()).hexdigest()[:24]
+    bucket = f'gq:pulsar-public:{peer}:{int(time.time() // 60)}'
+    if not cache.add(bucket, 1, 120) and cache.incr(bucket) > 24:
+        return JsonResponse({'ok': False, 'error': 'rate_limited', 'links': []}, status=429)
+    retrieval_started = time.monotonic()
+    brief = route in ('simple', 'navigation')
+    recent = history[-2:] if brief else history[-4:]
+    evidence = retrieve(records(pages, topics, labs), question=message, history=recent,
+                        page=key, topic=scoped_topic, section=anchor, level=level, language=language,
+                        limit=2 if brief else 5 if route == 'deep' else 4, with_scores=bool(trace))
+    retrieval_ms = round((time.monotonic() - retrieval_started) * 1000, 2)
+    if trace:
+        trace.row['retrieval_ms'] = retrieval_ms
+        trace.step('retrieval', started=retrieval_started, page=key, section=safe_code(anchor, ''),
+                   locale=safe_code(language, None), topic=safe_code(scoped_topic, ''), level=level,
+                   evidence=[{k: row[k] for k in ('source_id', 'revision', 'section', 'score', 'checksum', 'language')}
+                             for row in evidence], status='recorded' if evidence else 'no_matches')
+    assembly_started = time.monotonic() if trace else None
+    same_page = any(row['url'].split('#')[0] == key or (
+        scoped_topic and row['topic'] == scoped_topic
+    ) for row in evidence)
+    summarize = bool(re.search(r'\bsummari[sz]e\b', message, re.I))
+    synced_context = _synced_page_context(snapshot, message, section_key) if (
+        summarize or (snapshot and not same_page)
+    ) else ''
+    relevant = {href: label for href, label in allowed.items() if href.split('#')[0] == key}
+    evidence_links = {row['url']: allowed[row['url']] for row in evidence if row['url'] in allowed}
+    route_links = {**lab_links, **authoritative_links} if route in ('navigation', 'public') else {}
+    offered = dict(list({**evidence_links, **route_links, **relevant}.items())[:12])
+    depth = {
+        'simple': 'Aim for 20–80 words.',
+        'navigation': 'Aim for 20–80 words.',
+        'public': 'Aim for 80–150 words when needed.',
+        'follow_up': 'Aim for 80–150 words when needed.',
+        'deep': 'Give the detail the question requests.',
+    }.get(route, 'Use 150–300 words only if the explanation needs that depth.')
+    context = {
         'Current page': {'route': key or '(unknown)', 'heading': observation.get('heading', ''),
-                         'section': anchor, 'reading': {k: clean_text(str(reading.get(k, '')), 30)
-                         for k in ('essay', 'level', 'mode')},
-                         'page_context_available': bool(snapshot)},
-        'Visible main-page actions:': [a['label'] for a in observation.get('actions', [])],
-        'Public website topic cards': visible_context,
-        'Synchronized public page copy': synced_context or '(Unavailable: do not invent the current page.)',
-        'Related published Topic': related,
-        'Topic essay as shown to readers': essay_context,
-        'Current public Forum thread': ((public_thread_context(data.get('forum_topic')) or '(This thread is not available as an anonymous public read.)')
-                                       if key == '/forum' and data.get('forum_topic') else ''),
-        'Recent conversation': history,
-        'Available destinations': offered,
+                         'section': anchor, 'page_context_available': bool(snapshot)},
+        'Intent': route,
+        'Reply language hint': language,
+        'Response depth': depth,
         'Visitor question': message,
-    }, ensure_ascii=False)
-    if configured():
+    }
+    if anchor.startswith('essay') or level:
+        context['Current page']['reading'] = {'level': level, 'essay': clean_text(str(reading.get('essay', '')), 2)}
+    if synced_context:
+        context['Synchronized public page copy'] = synced_context
+    if evidence:
+        context['Retrieved published evidence'] = [
+            {k: row[k] for k in ('source_id', 'revision', 'title', 'text', 'url', 'level', 'language')}
+            for row in evidence if not synced_context or row['text'] not in synced_context
+        ]
+    if route in ('navigation', 'public') or key.startswith('/lab'):
+        context['Verified availability'] = {'published_labs': [lab.slug for lab in labs],
+                                            'current_interactive_preview': key.startswith(('/lab-', '/game-'))}
+    if key == '/forum' and data.get('forum_topic'):
+        context['Current public Forum thread'] = (
+            public_thread_context(data.get('forum_topic')) or '(This thread is not available as an anonymous public read.)'
+        )
+    if recent:
+        context['Recent conversation'] = recent
+    if offered:
+        context['Available destinations'] = offered
+    prompt = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
+    if trace:
+        included = {row['source_id'] for row in context.get('Retrieved published evidence', [])}
+        trace.step('selection', included=sorted(included), excluded=[
+            {'source_id': row['source_id'], 'reason': 'duplicate_of_synchronized_page_context'}
+            for row in evidence if row['source_id'] not in included],
+            history_retained=len(recent), history_removed=len(history) - len(recent),
+            synchronized_page_context=bool(synced_context))
+        trace.step('assembly', started=assembly_started, context_chars=len(prompt), fields=list(context),
+                   page=key, section=safe_code(anchor, ''), language=safe_code(language, None))
+        if trace.capture:
+            trace.private('selected_history', json.dumps(recent, ensure_ascii=False))
+    if configured(surface='public_v11'):
         try:
             result = run_text(system=PUBLIC_SYSTEM, user=prompt,
-                max_tokens=550 if re.search(r'\b(detailed|in depth|step by step)\b', message, re.I) else 240,
-                surface='public', skill='public', operation='answer',
-                thread_id=clean_text(data.get('thread_id'), 160) or None,
+                max_tokens=answer_tokens(route),
+                surface='public_v11', skill='public', operation=model_operation(route),
+                thread_id=thread_id or None,
                 # Public continuity is the visitor's bounded local thread.
                 # Never resolve an anonymous client-supplied thread to DB memory.
                 locale=clean_text(data.get('locale'), 40) or None,
                 metadata={'page': key, 'continuity': False})
+            logger.info('pulsar_public_evidence %s', json.dumps({
+                'run_id': result.run_id, 'route': route, 'retrieval_ms': retrieval_ms,
+                'evidence': [(row['source_id'], row['revision']) for row in evidence],
+            }))
+            validation_started = time.monotonic() if trace else None
             reply, links = present_answer(result.text, offered, key)
+            if trace:
+                trace.step('tools', started=validation_started, status='validated' if reply else 'empty_response',
+                           validated_links=len(links), rule='published_link_allowlist')
             if not reply:
                 raise PulsarError('public_answer_empty')
-            # A model must not turn legacy product copy into a launch claim.
-            # The boundary is enforced for summaries as well as direct FAQs.
-            preview = next((note for prefix, note in (
-                ('/lab', 'The Lab is under construction and is not publicly available yet.'),
-                ('/education', 'This is a pre-launch preview; the learning product is not publicly available yet.'),
-                ('/learn', 'Learning courses are under construction and are not open for enrollment.'),
-                ('/path-', 'This course is planned and is not open for enrollment.'),
-                ('/game-', 'This interactive experience is a pre-launch preview, not a publicly launched product.'),
-                ('/newsletter', 'The newsletter is marked Soon; this page describes its planned format.'),
-            ) if key.startswith(prefix)), '')
-            if preview and re.search(r'\b(summari[sz]e|summary|this page|this about|what next|open|use|enroll)\b', message, re.I) and not re.search(
-                r'\b(under construction|pre-launch|not (?:yet |publicly )?(?:available|operational|open)|planned|marked Soon)\b', reply, re.I,
-            ):
-                reply = preview + ' ' + reply
-            if essay_context and not links and key in (TOPIC_01_PAGE, topic_path) and key + '#essay' in offered:
+            # The legacy simulator pages have no active Lab session or catalog entry.
+            if key.startswith(('/lab-', '/game-')) and route == 'page_explanation' and language == 'en':
+                reply = 'This preview is not publicly available as an interactive Lab. ' + reply
+            if anchor.startswith('essay') and not links and key == TOPIC_01_PAGE and key + '#essay' in offered:
                 links = [{'label': 'Read the essays', 'href': key + '#essay'}]
-            return JsonResponse({'ok': True, 'reply': reply, 'links': canonical_links(links),
+            request._public_feedback.update(result=result, strategy='public-structural-lexical',
+                                            sources=context.get('Retrieved published evidence', []))
+            return JsonResponse({'ok': True, 'reply': reply, 'links': links,
                 'provider': result.provider, 'run_id': result.run_id, 'version': 'public-guide-v2',
                 'metrics': {'latency_ms': int((time.monotonic() - started) * 1000),
                             'input_tokens': getattr(result, 'input_tokens', 0),
                             'output_tokens': getattr(result, 'output_tokens', 0),
-                            'context_chars': len(prompt),
+                            'context_chars': len(prompt), 'retrieval_ms': retrieval_ms,
+                            'provider_latency_ms': getattr(result, 'latency_ms', 0),
+                            'model': getattr(result, 'model', ''), 'model_tier': getattr(result, 'model_tier', ''),
                             'page_context_available': bool(snapshot)}})
         except PulsarError as error:
             return _unavailable(error, started)

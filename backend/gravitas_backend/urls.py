@@ -23,7 +23,9 @@ from core.oidc_provider import (
 )
 from core.operating_api_v4 import operating_dashboard, milestones, risks, tasks, work_packages
 from core.project_cockpit_v2 import project_cockpit
+from core import pulsar_control_api
 from core.pulsar_api import public_pulsar_ask
+from core.pulsar_feedback_api import response_feedback
 from core.pulsar_profile_api import pulsar_memory_profile
 from core.pulsar_runtime_api import pulsar_runtime_status
 from core.pulsar_memory_api import pulsar_memories, pulsar_memory_disable, pulsar_thread_state
@@ -122,7 +124,21 @@ urlpatterns = [
     path('api/platform/pulsar/agent/', pulsar_agent_run),
     path('api/platform/pulsar/reminders/', pulsar_reminders),
     path('api/platform/pulsar/reminders/<str:run_id>/', pulsar_reminder_detail),
+    path('api/platform/admin/pulsar/overview/', pulsar_control_api.overview),
+    path('api/platform/admin/pulsar/feedback/', pulsar_control_api.feedback),
+    path('api/platform/admin/pulsar/requests/', pulsar_control_api.requests),
+    path('api/platform/admin/pulsar/requests/<str:request_id>/', pulsar_control_api.request_detail),
+    path('api/platform/admin/pulsar/requests/<str:request_id>/content/', pulsar_control_api.request_content),
+    path('api/platform/admin/pulsar/knowledge/', pulsar_control_api.knowledge),
+    path('api/platform/admin/pulsar/knowledge/<int:entry_id>/content/', pulsar_control_api.knowledge_content),
+    path('api/platform/admin/pulsar/providers/', pulsar_control_api.providers),
+    path('api/platform/admin/pulsar/memory/', pulsar_control_api.memory),
+    path('api/platform/admin/pulsar/memory/<int:entry_id>/content/', pulsar_control_api.memory_content),
+    path('api/platform/admin/pulsar/threads/<int:thread_id>/', pulsar_control_api.thread),
+    path('api/platform/admin/pulsar/evaluation/', pulsar_control_api.evaluation),
+    path('api/platform/admin/pulsar/evaluation/run/', pulsar_control_api.run_evaluation),
     path('api/pulsar/ask/', public_pulsar_ask),
+    path('api/pulsar/feedback/', response_feedback),
     path('api/platform/ai/providers/<int:provider_id>/', ai_provider_detail),
     path('api/platform/space/tree/', require_research_or_core(space_tree)),
     path('api/platform/space/nodes/<int:node_id>/', require_research_or_core(space_node_detail)),

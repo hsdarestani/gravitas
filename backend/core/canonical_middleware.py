@@ -267,6 +267,10 @@ class CanonicalProjectMiddleware:
     def process_view(self, request, view_func, view_args, view_kwargs):
         if not request.path.startswith('/api/') or not request.user.is_authenticated:
             return None
+        # Pulsar's public budget must commit before inference, even when the
+        # provider fails. These endpoints do not write canonical files.
+        if request.path in ('/api/pulsar/ask/', '/api/pulsar/feedback/') or request.path.startswith('/api/platform/admin/pulsar/'):
+            return None
         # Do not query every project for unrelated auth/LMS/notification reads.
         relevant = any(token in request.path for token in ('projects/', 'resources/', 'mindmaps/', 'work-reports', 'notes/', 'pages/', 'tasks/', 'task-board/', 'assistant/', 'pulsar/', 'platform/share/', 'platform/folders/'))
         if not relevant:
