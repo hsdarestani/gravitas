@@ -1,14 +1,6 @@
 name: Configure Gravitas Cloudflare AI
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/configure-cloudflare-ai.yml'
-      - 'backend/core/pulsar.py'
-      - 'backend/core/pulsar_api.py'
-      - 'backend/core/assistant_api.py'
-      - 'assets/chat.js'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +8,8 @@ permissions:
 
 jobs:
   configure:
+    if: github.ref == 'refs/heads/main'
+    environment: workspace-production
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:

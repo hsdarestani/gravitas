@@ -11,6 +11,12 @@ on:
       - '.github/workflows/backend-recover.yml'
       - '.github/workflows/operational-acceptance.yml'
   workflow_dispatch:
+    inputs:
+      pulsar_release_mode:
+        description: Pulsar V1.1 activation (public only after successful Core pilot)
+        type: choice
+        options: [unchanged, pilot, public, off]
+        default: unchanged
 
 permissions:
   contents: read
@@ -28,6 +34,10 @@ env:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: workspace-production
+      url: https://graviquest.com
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -120,6 +130,8 @@ jobs:
           echo "DEPLOY_USER=$EFFECTIVE_USER" >> "$GITHUB_ENV"
 
       - name: Select safe static-only release
+        env:
+          PULSAR_RELEASE_MODE: ${{ inputs.pulsar_release_mode || 'unchanged' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -131,6 +143,7 @@ jobs:
              git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"; then
             RELEASE_SCOPE="$(git diff --name-only -z "$BASE" "$GITHUB_SHA" | python3 ops/release_scope.py --base "$BASE" --head "$GITHUB_SHA")"
           fi
+          if [ "$PULSAR_RELEASE_MODE" != unchanged ]; then RELEASE_SCOPE=stateful; fi
           STATIC_ONLY=false
           CODE_ONLY=false
           if [ "$RELEASE_SCOPE" = static ]; then STATIC_ONLY=true; fi
@@ -249,6 +262,8 @@ jobs:
 
       - name: Deploy and start backend
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        env:
+          PULSAR_RELEASE_MODE: ${{ inputs.pulsar_release_mode || 'unchanged' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -267,9 +282,10 @@ jobs:
             "$DEPLOY_USER@$HOST:$BACKEND_PATH/lab-sources/science-universe/"
 
           ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
-            bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" <<'REMOTE'
+            bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" "$PULSAR_RELEASE_MODE" <<'REMOTE'
           set -euo pipefail
           BACKEND_PATH="$1"
+          PULSAR_RELEASE_MODE="$3"
           ESSAY_VERIFY="$2/ops/verify_topic_essay_release.py"
 
           sudo chown -R gravitas:gravitas "$BACKEND_PATH"
@@ -349,13 +365,27 @@ jobs:
           # Additive, idempotent scientific sources and executed scenario atlas.
           sudo -u gravitas env "${DJANGO_ENV[@]}" \
             "$BACKEND_PATH/.venv/bin/django-admin" install_lab_scientific_context --apply
+          # Enter the Core pilot only on the first Pulsar schema rollout.
+          # Later deploys preserve the selected mode unless the operator chooses one.
+          if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             grep -Fq '[ ] 0116_pulsar_production_budget' <<< "$ESSAY_MIGRATIONS"; then
+            PULSAR_RELEASE_MODE=pilot
+          fi
+          case "$PULSAR_RELEASE_MODE" in
+            unchanged) ;;
+            pilot|public|off)
+              sudo python3 "$2/ops/set-pulsar-production-mode.py" "$PULSAR_RELEASE_MODE"
+              ;;
+            *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
+          esac
           sudo systemctl daemon-reload
           # Only the first rollout of the new worker profile needs one hard
           # restart. Subsequent deployments use Gunicorn HUP, which gracefully
           # rotates workers while keeping the Nginx upstream socket alive.
           PROFILE_VERSION='gthread-3x4-timeout60-v1'
           PROFILE_MARKER='/etc/gravitas/backend-worker-profile'
-          if sudo systemctl is-active --quiet gravitas-backend.service &&
+          if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             sudo systemctl is-active --quiet gravitas-backend.service &&
              [ "$(sudo cat "$PROFILE_MARKER" 2>/dev/null || true)" = "$PROFILE_VERSION" ]; then
             sudo systemctl reload gravitas-backend.service
             echo 'Gravitas backend workers reloaded without upstream restart.'
