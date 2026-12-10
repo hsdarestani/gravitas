@@ -1,11 +1,13 @@
 import json
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any, Dict, List
 
 from django.utils.dateparse import parse_datetime
 
 from .context import PulsarContextEngine
 from .errors import PulsarPermissionError
+from .observation import current
 from .policy import ActionPolicy
 from .tools import ToolRegistry
 
@@ -62,6 +64,20 @@ class PulsarToolExecutor:
         return tuple(names)
 
     def execute(self, actor, tool_name, args=None, *, confirmed=False):
+        trace = current.get()
+        if trace is None:
+            return self._execute(actor, tool_name, args, confirmed=confirmed)
+        started = monotonic()
+        name = tool_name if self.tools.get(tool_name) else 'unknown'
+        try:
+            result = self._execute(actor, tool_name, args, confirmed=confirmed)
+        except Exception as exc:
+            trace.step('tools', status='failed', started=started, tool=name, error=type(exc).__name__)
+            raise
+        trace.step('tools', status='completed', started=started, tool=name, confirmed=confirmed)
+        return result
+
+    def _execute(self, actor, tool_name, args, *, confirmed):
         args = dict(args or {})
         args.setdefault('_tool', tool_name)
         self.policy.decide(actor, tool_name, confirmed=confirmed)

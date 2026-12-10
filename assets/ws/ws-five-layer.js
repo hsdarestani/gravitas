@@ -59,6 +59,7 @@ const LEARNING_INDEX = [
 
 const ADMIN_INDEX = [
   ['Overview', '/workspace/core/admin', 'overview', 'The whole platform at a glance'],
+  ['Pulsar', '/workspace/core/admin/pulsar', 'activity', 'Pulsar Control Center'],
   ['Users', '/workspace/core/admin/users', 'team', 'Accounts, roles and permissions'],
   ['Topics', '/workspace/core/admin/content', 'topic', 'Write and publish site topics'],
   ['Moderation', '/workspace/core/admin/moderation', 'moderation', 'Review public comments'],
@@ -115,6 +116,7 @@ function pathKind(path = location.pathname) {
   }
 
   if (path === '/workspace/core/admin' || path === '/workspace/core/admin/') return { kind: 'admin', page: 'overview' };
+  if (/^\/workspace\/core\/admin\/pulsar\/?$/.test(path)) return { kind: 'admin', page: 'pulsar' };
   if (path === '/workspace/core/admin/users' || path === '/workspace/core/admin/users/') return { kind: 'admin', page: 'users' };
   match = path.match(/^\/workspace\/core\/admin\/users\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'user', id: match[1] };
@@ -529,9 +531,19 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
       go('/workspace/core', { replace: true });
       return true;
     }
-    renderIndex('Platform Admin', ADMIN_INDEX, 'Core owner/admin only');
+    const pulsarEnabled = P.platform.boot?.access?.pulsar_control;
+    if (route.page === 'pulsar' && !pulsarEnabled) {
+      go('/workspace/core/admin', { replace: true });
+      return true;
+    }
+    renderIndex('Platform Admin', ADMIN_INDEX.filter(([title]) => pulsarEnabled || title !== 'Pulsar'),
+      'Core owner/admin only');
     if (route.page === 'nextcloud') mirrorCrumbs();
     else setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Platform Admin', path: '/workspace/core/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
+    if (route.page === 'pulsar') {
+      await import('./ws-pulsar-control.js?v=20261016-task1');
+      if (pathKind()?.page === 'pulsar') host.replaceChildren(document.createElement('pulsar-control'));
+    }
     if (route.page === 'overview') await renderAdminOverview(host, ctx);
     if (route.page === 'users') await renderAdminUsers(host, ctx);
     if (route.page === 'user') await renderAdminUser(host, route.id, ctx);
@@ -562,7 +574,7 @@ function labelRole(value) {
 
 function adminTitle(page) {
   return {
-    users: 'Users & Access', user: 'Account', content: 'Topics', 'content-editor': 'Topic', moderation: 'Moderation',
+    pulsar: 'Pulsar', users: 'Users & Access', user: 'Account', content: 'Topics', 'content-editor': 'Topic', moderation: 'Moderation',
     newsletter: 'Newsletter', feedback: 'Pre-launch Survey', tickets: 'Support Tickets', labs: 'Interactive Lab',
     lms: 'LMS Admin', 'course-editor': 'Course', research: 'Research Admin', 'research-project': 'Project', links: 'Cross-layer Links', activity: 'Activity', deck: 'Nextcloud Deck', nextcloud: 'Nextcloud Mirror',
   }[page] || 'Admin';

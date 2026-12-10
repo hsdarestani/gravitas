@@ -7,6 +7,8 @@ import mountPulsar from "../lib/gq-pulsar";
 export default apiInitializer((api) => {
   window.GRAVITAS_CHAT = {
     endpoint: "/gq-pulsar/ask/",
+    feedbackEndpoint: "/gq-pulsar/feedback/",
+    feedbackAsset: "/gq-pulsar/feedback.js",
     publicPage: "/forum.html",
     linkBase: "https://graviquest.com/",
     storageKey: "gchat.public.forum.v1",

@@ -42,7 +42,7 @@ def public_page(value):
     path = parsed.path
     if re.match(r'^/(workspace|account|admin|login|signup)(?:[/.]|$)', path):
         return ''
-    if path in ('', '/', '/index', '/index.html'):
+    if path in ('', '/', '/site', '/index', '/index.html'):
         return '/'
     if re.fullmatch(r'/[a-z0-9-]+(?:\.html)?', path):
         return path.removesuffix('.html')
@@ -159,7 +159,6 @@ def short_public_answer(message, *, page='/', observation=None, catalog=None, db
     q = clean_text(message, 500).casefold().strip(' .?!')
     page = public_page(page)
     observation = page_observation(observation)
-    catalog = public_topic_catalog(catalog)
     rows = catalog or (db_topics or [])
     if not q:
         return None
@@ -170,14 +169,7 @@ def short_public_answer(message, *, page='/', observation=None, catalog=None, db
                 'replies are reviewed before they appear. Bring a specific question, claim or source you want to discuss.',
                 [{'label': 'Open the Forum', 'href': '/forum'}])
 
-    if re.search(r'\b(lab|workspace|lms|courses?|learning paths?)\b', q) and re.search(
-        r'\b(can i|where|open|use|available|start|access|now|join)\b', q,
-    ):
-        return ('The Lab, Workspace and learning courses are not available in the public pre-launch experience. '
-                'You can read published Topics and take part in the Forum.', [])
-
-    # A follow-up needs the conversation and the page's substance. Only the
-    # availability boundary above should bypass the model after a first turn.
+    # A follow-up needs the conversation and the page's substance.
     if history:
         return None
 

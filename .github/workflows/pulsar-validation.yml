@@ -112,6 +112,8 @@ jobs:
             core.test_pulsar_runtime \
             core.test_public_pulsar_api \
             core.test_pulsar_public_guide \
+            core.test_pulsar_control \
+            core.test_pulsar_feedback \
             core.test_pulsar_context_profile \
             core.test_pulsar_memory \
             core.test_pulsar_evalset \

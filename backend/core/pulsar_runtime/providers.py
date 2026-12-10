@@ -6,6 +6,7 @@ from urllib.parse import quote
 import requests
 from django.conf import settings
 
+from .observation import current, dispatch
 from .errors import PulsarError, PulsarProviderError
 from .types import ProviderResponse
 
@@ -203,11 +204,14 @@ class ManagedCloudflareProvider:
             'max_tokens': int(max_tokens),
             'temperature': float(temperature),
         }
+        if model == '@cf/google/gemma-4-26b-a4b-it':
+            request_body['chat_template_kwargs'] = {'enable_thinking': False}
         if response_format is not None:
             # Workers AI JSON Mode is opt-in; the caller still verifies the
             # returned structure and defaults to human review on any failure.
             request_body['response_format'] = response_format
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 f'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model}',
                 headers={
@@ -232,6 +236,12 @@ class ManagedCloudflareProvider:
         usage = payload.get('usage') if isinstance(payload.get('usage'), dict) else {}
         if isinstance(result, dict):
             answer = result.get('response') or result.get('text') or result.get('answer')
+            if not answer and isinstance(result.get('choices'), list) and result['choices']:
+                choice = result['choices'][0]
+                if isinstance(choice, dict) and isinstance(choice.get('message'), dict):
+                    if choice.get('finish_reason') == 'length':
+                        raise _cloudflare_failure(code='cloudflare_ai_truncated_response')
+                    answer = choice['message'].get('content')
             if isinstance(result.get('usage'), dict):
                 usage = result.get('usage')
         else:
@@ -273,6 +283,7 @@ class ManagedOpenAIProvider:
             raise PulsarError('openai_not_configured')
         started = time.monotonic()
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 base_url + '/chat/completions',
                 headers={
@@ -332,6 +343,7 @@ class ManagedAnthropicProvider:
             raise PulsarError('anthropic_not_configured')
         started = time.monotonic()
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 base_url + '/v1/messages',
                 headers={
@@ -374,6 +386,14 @@ class ManagedAnthropicProvider:
 class ManagedGeminiProvider:
     name = 'gemini'
 
+    def configuration(self, tier):
+        return (
+            _clean_setting('PULSAR_GEMINI_API_KEY'),
+            _managed_model('GEMINI', tier),
+            _clean_setting('PULSAR_GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com').rstrip('/'),
+            int(getattr(settings, 'PULSAR_GEMINI_TIMEOUT', 45) or 45),
+        )
+
     def configured(self):
         return bool(
             _clean_setting('PULSAR_GEMINI_API_KEY')
@@ -389,40 +409,47 @@ class ManagedGeminiProvider:
         temperature=0.2,
         tier='general',
         model_override=None,
+        public_url_context=False,
     ):
-        key = _clean_setting('PULSAR_GEMINI_API_KEY')
-        model = str(model_override or _managed_model('GEMINI', tier)).strip()
-        base_url = _clean_setting(
-            'PULSAR_GEMINI_BASE_URL',
-            'https://generativelanguage.googleapis.com',
-        ).rstrip('/')
-        timeout = int(getattr(settings, 'PULSAR_GEMINI_TIMEOUT', 45) or 45)
+        key, model, base_url, timeout = self.configuration(tier)
+        model = str(model_override or model).strip()
         if not key or not model:
             raise PulsarError('gemini_not_configured')
         started = time.monotonic()
         encoded_model = quote(model, safe='-_./')
+        envelope = {
+            'systemInstruction': {'parts': [{'text': str(system)}]},
+            'contents': [{'role': 'user', 'parts': [{'text': str(user)}]}],
+            'generationConfig': {'temperature': float(temperature), 'maxOutputTokens': int(max_tokens)},
+        }
+        if public_url_context:
+            envelope['tools'] = [{'urlContext': {}}]
         try:
+            dispatch(self.name, model, system, user, max_tokens, temperature=temperature)
             response = requests.post(
                 f'{base_url}/v1beta/models/{encoded_model}:generateContent',
-                params={'key': key},
-                headers={'Content-Type': 'application/json'},
-                json={
-                    'systemInstruction': {'parts': [{'text': str(system)}]},
-                    'contents': [{'role': 'user', 'parts': [{'text': str(user)}]}],
-                    'generationConfig': {
-                        'temperature': float(temperature),
-                        'maxOutputTokens': int(max_tokens),
-                    },
-                },
+                headers={'Content-Type': 'application/json', 'x-goog-api-key': key},
+                json=envelope,
                 timeout=(8, max(15, timeout)),
             )
             response.raise_for_status()
             payload = response.json()
-            parts = payload['candidates'][0]['content']['parts']
-            answer = ''.join(str(part.get('text') or '') for part in parts)
+            candidate = payload['candidates'][0]
+            if public_url_context and not any(
+                row.get('urlRetrievalStatus') == 'URL_RETRIEVAL_STATUS_SUCCESS'
+                for row in candidate.get('urlContextMetadata', {}).get('urlMetadata', [])
+            ):
+                raise ValueError('public_url_retrieval_failed')
+            parts = candidate['content']['parts']
+            answer = ''.join(str(part.get('text') or '') for part in parts if not part.get('thought'))
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning('Pulsar Gemini request failed: %s', exc)
-            raise PulsarError('gemini_failed') from exc
+            status = getattr(getattr(exc, 'response', None), 'status_code', None)
+            code = ('gemini_rate_limited' if status == 429 else
+                    'gemini_authentication_failed' if status in (401, 403) else
+                    'gemini_timeout' if isinstance(exc, requests.Timeout) else 'gemini_failed')
+            error = PulsarProviderError(code, provider='gemini', http_status=status)
+            logger.warning('pulsar_provider_failure %s', json.dumps(error.diagnostics()))
+            raise error from None
         return _response(
             answer,
             provider=self.name,
@@ -508,9 +535,13 @@ class ModelGateway:
         if not providers:
             raise PulsarError('pulsar_no_model_provider_configured')
 
+        trace = current.get()
         errors = []
         last_error = None
         for provider in providers:
+            attempt = time.monotonic() if trace else None
+            if trace and errors:
+                trace.row['fallback'] = True
             provider_kwargs = dict(kwargs)
             if response_format is not None and isinstance(provider, ManagedCloudflareProvider):
                 provider_kwargs['response_format'] = response_format
@@ -520,8 +551,17 @@ class ModelGateway:
                 last_error = exc
                 provider_name = _provider_name(provider)
                 errors.append(f'{provider_name}:{exc}')
+                if trace:
+                    trace.failure(exc)
+                    trace.row.setdefault('provider', provider_name)
+                    trace.step('inference', started=attempt, status='failed', provider=provider_name,
+                               error=trace.row['error_code'], http_status=getattr(exc, 'http_status', None),
+                               provider_codes=getattr(exc, 'provider_codes', ()))
                 fallback = _provider_fallback_model(provider_name)
                 if fallback:
+                    if trace:
+                        trace.row['fallback'] = True
+                    fallback_started = time.monotonic() if trace else None
                     try:
                         retry_kwargs = dict(provider_kwargs)
                         retry_kwargs['model_override'] = fallback
@@ -529,6 +569,11 @@ class ModelGateway:
                     except PulsarError as fallback_exc:
                         last_error = fallback_exc
                         errors.append(f'{provider_name}:fallback:{fallback_exc}')
+                        if trace:
+                            trace.failure(fallback_exc)
+                            trace.step('inference', started=fallback_started, status='fallback_failed',
+                                       provider=provider_name, model=fallback, error=trace.row['error_code'],
+                                       http_status=getattr(fallback_exc, 'http_status', None))
                 if provider_override:
                     break
                 logger.warning(

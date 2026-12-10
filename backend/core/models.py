@@ -1071,3 +1071,7 @@ class PrelaunchFeedback(models.Model):
 
     def __str__(self):
         return self.name or 'Anonymous response'
+
+# Register Pulsar projections for migration discovery.
+from .pulsar_observation_models import PulsarObservation, PulsarProductionBudget  # noqa: E402,F401
+from .pulsar_feedback_models import PulsarFeedback  # noqa: E402,F401
