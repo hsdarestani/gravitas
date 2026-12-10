@@ -31,22 +31,27 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
-# Check the failed selector's saved trace before retrying. An operator log
-# would indicate a possible apply and require separate recovery.
-previous_runs=("$config"/maintenance/remaining-48567621671-*)
+# Require the preceding successful deletion receipt. This batch does not
+# replay the committed task and checklist cleanup.
+previous_runs=("$config"/maintenance/48571010862-*)
 test "${#previous_runs[@]}" -eq 1
 previous=${previous_runs[0]}
 test -d "$previous" && test ! -L "$previous"
 test "$(stat -c '%u:%a' "$previous")" = 0:700
-for file in "$previous/selector.log" "$previous/selection.json"; do
+for file in "$previous/deletion.json" "$previous/consumed-qa-release"; do
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
-test ! -e "$previous/operator.log" && test ! -L "$previous/operator.log"
+test "$(cat "$previous/consumed-qa-release")" = "$revision"
+python3 - "$previous/deletion.json" <<'PYRECEIPT'
+import json, sys
+with open(sys.argv[1]) as source:
+    result = json.load(source)
+assert result['deleted'] == 57 and result['verified_native_paths'] == 38
+PYRECEIPT
 diagnose() {
   python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
 }
-diagnose previous_selection "$previous/selector.log"
 cmp -s "$selection" "$prior/manifest.json"
 test "$(cat "$prior/consumed-qa-release")" = "$revision"
 python3 - "$prior/deletion.json" <<'PYRESULT'
@@ -100,6 +105,24 @@ assert source.count(final_check) == 1
 assertion = ' "$route"' + '\n  done\n}'
 assert source.count(assertion) == 1
 source = source.replace(assertion, assertion.replace('"$route"', '"$route" || return 1'))
+validate = 'django workspace-cleanup-apply validate "$revision" < "$report/manifest.json" > "$report/validated.json"'
+apply = 'django workspace-cleanup-apply apply "$revision" < "$report/manifest.json" > "$report/deletion.json"'
+assert source.count(validate) == source.count(apply) == 1
+source = source.replace(validate, '''record_count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["records"]))' "$report/manifest.json")
+area_count=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["area_plan"]))' "$report/manifest.json")
+if (( record_count > 0 )); then
+  ''' + validate + '''
+else
+  printf '%s\n' '{"reviewed_rows":0,"verified_native_paths":0}' > "$report/validated.json"
+fi''')
+source = source.replace(apply, '''if (( record_count > 0 )); then
+  ''' + apply + '''
+else
+  printf '%s\n' '{"deleted":0,"models":{},"verified_native_paths":0}' > "$report/deletion.json"
+fi
+if (( area_count > 0 )); then
+  bash "''' + str(report / 'apply-areas.sh') + '''" > "$report/area-deletion.json"
+fi''')
 path.write_text(source.replace(final_check, '\nfor attempt in {1..20}; do\n'
     '  if health; then break; fi\n'
     '  test "$attempt" -lt 20\n'
@@ -136,7 +159,7 @@ build_and_run() {
 import json, sys
 with open(sys.argv[1]) as source:
     print('prior_manifest = ' + repr(json.load(source)))
-if sys.argv[3] == 'verify':
+if sys.argv[3] in ('verify', 'apply-areas'):
     with open(sys.argv[2]) as source:
         print('applied_manifest = ' + repr(json.load(source)))
 PYINPUT
@@ -153,8 +176,23 @@ else
   diagnose select "$report/selector.log"
   exit "$status"
 fi
-rows=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["records"]))' "$report/selection.json")
-if (( rows > 0 )); then
+read -r rows areas < <(python3 - "$report/selection.json" <<'PYPLAN'
+import json, sys
+with open(sys.argv[1]) as source:
+    plan = json.load(source)
+print(len(plan['records']), len(plan['area_plan']))
+PYPLAN
+)
+if (( rows > 0 || areas > 0 )); then
+  {
+    for name in selection source_dir report config backend runtime revision; do
+      printf '%s=%q\n' "$name" "${!name}"
+    done
+    declare -f build_and_run
+    echo 'set -euo pipefail'
+    echo 'build_and_run apply-areas'
+  } > "$report/apply-areas.sh"
+  chmod 0700 "$report/apply-areas.sh"
   ln -- "$report/selection.json" "$manifest"
   owns_manifest=true
   if [[ ! -e "$marker" && ! -L "$marker" ]]; then
@@ -182,6 +220,10 @@ PYCOUNTS
     exit "$status"
   fi
   test -s "$applied/deletion.json"
+  if (( areas > 0 )); then
+    test -s "$applied/area-deletion.json"
+    cat "$applied/area-deletion.json"
+  fi
 fi
 systemctl start "$worker.timer"
 resume_worker=false

@@ -25,6 +25,17 @@ RESERVED_TEST_EMAIL = re.compile(
 )
 CANDIDATE = re.compile(r'^(?:qa(?=$|[ #_\d-])|(?:synthetic|fixture|test|demo)(?=$|[ @_\d-]))', re.I)
 BROWSER = re.compile(r'QA452-Browser-[1-9]\d{0,19}-[1-9]\d{0,3}(?:-[0-9a-f]{7})?-([1-9]|1[0-2])')
+# Producer evidence: ops/workspace-staging/{acceptance,storage-and-scheduling,canonical-files,project-files}.sh
+# and {team-folder-qa,team-folder-final-qa}.cjs on ops/staging-parity-host-evidence.
+HISTORICAL_OWNER = 'workspace-staging-qa-owner@example.test'
+HISTORICAL_PROJECT = re.compile(
+    r'Staging (?:historical snapshot|nested project|QA(?: Team Folder| promoted idea)?) [a-f0-9]{8}'
+)
+HISTORICAL_AREA = re.compile(r'Staging QA area [a-f0-9]{8}')
+HISTORICAL_TASKS = {
+    'Staging canonical task', 'Staging canonical task edited from V1',
+    'Staging canonical task edited from V2', 'Second template revision', 'Nested handoff task',
+}
 DEFAULT_AREAS = {
     'Media & Content', 'Scientific Research', 'Commercial Scientific Projects',
     'Technology & Infrastructure', 'Operations / Management', 'Gravitas Core',
@@ -36,12 +47,13 @@ def manifest_primary_key(value):
     return value if isinstance(value, (str, int)) else str(value)
 
 
-def serialize_manifest(revision, records, exclusions):
+def serialize_manifest(revision, records, exclusions, area_plan=()):
     remaining = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
     return json.dumps({
         'revision': revision,
         'records': [{**entry, 'pk': manifest_primary_key(entry['pk'])} for entry in records],
         'remaining': dict(remaining),
+        'area_plan': list(area_plan),
         'private_findings': [{'model': label, 'pk': manifest_primary_key(pk), 'reason': reason}
                              for (label, pk), reason in exclusions.items()],
     })
@@ -96,6 +108,48 @@ def load_module(name, path):
     return module
 
 
+def historical_owner(user):
+    return bool(user and not user.is_staff and not user.is_superuser
+                and user.username.casefold() == HISTORICAL_OWNER and user.email.casefold() == HISTORICAL_OWNER)
+
+
+def apply_planned_areas(plan, area_model, studio_model, cleanup):
+    from django.db import connection, transaction
+    from django.db.models.deletion import ProtectedError, RestrictedError
+    from core.canonical_studio_exports import studio_audit
+
+    deleted = []
+    blockers = Counter()
+    for entry in plan:
+        try:
+            with transaction.atomic():
+                area = area_model._base_manager.select_for_update().get(pk=entry['pk'])
+                studios = list(studio_model._base_manager.select_for_update()
+                               .filter(process=area).select_related('project').order_by('pk'))
+                if (area.name in DEFAULT_AREAS or cleanup.fingerprint(area) != entry['sha256']
+                        or [[studio.pk, cleanup.fingerprint(studio), cleanup.fingerprint(studio.project)]
+                            for studio in studios] != entry['studios']):
+                    raise ValueError('Work Area or project links changed after selection')
+                if any(studio.project.pk == 21 for studio in studios):
+                    raise ValueError('A protected staging project is linked to the Work Area')
+                for studio in studios:
+                    # Same Studio relationship and system audit used for move_area.
+                    studio.process = None
+                    studio.revision += 1
+                    studio.save(update_fields=('process', 'revision'))
+                    studio_audit(studio.project, None, 'studio_project_move_area', studio.project)
+                cleanup.collect({(type(area), area.pk): area}, connection.alias).delete()
+                with connection.cursor() as cursor:
+                    cursor.execute('SET CONSTRAINTS ALL IMMEDIATE')
+        except (ValueError, ProtectedError, RestrictedError, area_model.DoesNotExist):
+            blockers['work_area_dependencies_or_change'] += 1
+        else:
+            deleted.append(entry['pk'])
+    if area_model._base_manager.filter(pk__in=deleted).exists():
+        raise ValueError('A selected Work Area still exists')
+    print(json.dumps({'deleted_work_areas': len(deleted), 'retained_work_areas': dict(blockers)}))
+
+
 def main():
     mode, revision = sys.argv[1:]
     guard = INSTALLED / 'check_target.py'
@@ -123,6 +177,11 @@ def main():
     area_model = model('OperatingProcess')
     meeting_details = model('WorkspaceStudioMeetingDetails')
     user_model = apps.get_model('auth', 'User')
+    if mode == 'apply-areas':
+        assert applied_manifest['revision'] == revision
+        apply_planned_areas(applied_manifest['area_plan'], area_model, studio_project, cleanup)
+        return
+
     prior_notes = [row['pk'] for row in old['records'] if row['model'] == 'core.knowledgeresource']
     prior_tasks = [row['pk'] for row in old['records'] if row['model'] == 'core.operatingtask']
     assert len(set(prior_notes)) == len(set(prior_tasks)) == 40
@@ -209,6 +268,40 @@ def main():
             if FAMILY.match(project.title) and FAMILY.match(area.name) and PRODUCER_EVIDENCE.search(project.description):
                 confirmed_containers[project.pk] = studio
 
+        # Historical roots can be unassigned in Studio and still belong to Core.
+        user = user_model._base_manager.filter(username__iexact=HISTORICAL_OWNER).first()
+        historical_ids = set()
+        if historical_owner(user):
+            for studio in studio_project.objects.filter(project__owner=user).select_related('project', 'process'):
+                if studio.project.pk != 21 and HISTORICAL_PROJECT.fullmatch(studio.project.title):
+                    historical_ids.add(studio.project_id)
+                    confirmed_containers[studio.project_id] = studio
+        area_plan = []
+        known_project_ids = set(confirmed_containers) | set(fixture_projects)
+        for studio in studio_project.objects.filter(project_id__in=historical_ids):
+            flag(studio.project, 'historical_fixture_project_audit_retention_required')
+        for area in area_model._base_manager.filter(name__istartswith='QA') | area_model._base_manager.filter(
+                owner=user, name__istartswith='Staging QA area '):
+            if area.name in DEFAULT_AREAS or not area.key.startswith('studio-'):
+                continue
+            managed = area.owner_id and area.name == f'QA #452 · Managed staging ({area.owner_id})'
+            benchmark = area.pk == 13 and area.owner_id is None and area.name == 'QA 471 · Candidate save 20'
+            historical = historical_owner(user) and area.owner_id == user.pk and HISTORICAL_AREA.fullmatch(area.name)
+            if not (managed or benchmark or historical):
+                continue
+            linked = list(studio_project._base_manager.filter(process=area).select_related('project').order_by('pk'))
+            if any(row.project_id not in known_project_ids for row in linked):
+                flag(area, 'work_area_contains_unconfirmed_project')
+                continue
+            if (managed and any(not row.project.title.startswith('QA #452 · Managed performance (') for row in linked)
+                    or benchmark and any(row.project_id != 29 for row in linked)
+                    or historical and any(row.project_id not in historical_ids for row in linked)):
+                flag(area, 'work_area_project_provenance_mismatch')
+                continue
+            area_plan.append({'pk': area.pk, 'sha256': cleanup.fingerprint(area),
+                              'studios': [[row.pk, cleanup.fingerprint(row), cleanup.fingerprint(row.project)]
+                                          for row in linked]})
+
         task_projects = {**confirmed_containers, **fixture_projects}
         for row in tasks._base_manager.filter(Q(title__startswith='QA') | Q(project_id__in=task_projects)):
             browser, api = BROWSER.fullmatch(row.title), LEGACY_API.fullmatch(row.title)
@@ -236,17 +329,28 @@ def main():
                     and row.definition_of_done == ('Fixture persists', 'Native copy exists')[slot % 2]
                     and [item.title for item in items] == ['Verify fixture', 'Review log'][:slot % 3]
                 )
+            elif row.project_id in historical_ids:
+                valid_payload = (
+                    row.title in HISTORICAL_TASKS and row.definition_of_done == 'Evidence verified'
+                    and not row.description and not items
+                    and row.studio_duration_days == 2
+                )
             else:
                 valid_payload = (
                     NUMBERED_TASK.fullmatch(row.title) and row.project_id in confirmed_containers
                     and not items and not row.description and not row.definition_of_done
                 )
+            removable_statuses = ('draft', 'ready', 'archived')
+            if row.project_id in historical_ids:
+                removable_statuses += ('active', 'done')
             if (not valid_payload
-                    or (not legacy and row.owner_id != studio.project.owner_id) or row.workspace_id != studio.process.workspace_id
-                    or row.status not in ('draft', 'ready', 'archived')
+                    or (not legacy and row.owner_id != studio.project.owner_id) or (studio.process_id is not None and row.workspace_id != studio.process.workspace_id)
+                    or (row.project_id not in historical_ids and studio.process_id is None)
+                    or row.status not in removable_statuses
                     or any((row.source_key, row.parent_id, row.dependency_id, row.meeting_id, row.milestone_id,
                             row.initiative_id, row.work_package_id, row.cycle_id, row.workflow_state,
-                            row.workflow_position is not None, row.blocked_reason, row.started_at, row.completed_at))
+                            row.workflow_position is not None, row.blocked_reason))
+                    or (row.project_id not in historical_ids and (row.started_at or row.completed_at))
                     or any(item.is_completed or (not legacy and item.created_by_id != row.owner_id) for item in items)):
                 flag(row, 'task_differs_from_fixture_producer_or_scope')
                 continue
@@ -321,7 +425,8 @@ def main():
                 flag(project, 'fixture_project_has_unreviewed_memberships')
                 continue
             project_rows = [project, studio, *memberships]
-            if area.name not in DEFAULT_AREAS and not studio_project._base_manager.filter(process=area).exclude(pk=studio.pk).exists():
+            if (area and area.name not in DEFAULT_AREAS and not any(entry['pk'] == area.pk for entry in area_plan)
+                    and not studio_project._base_manager.filter(process=area).exclude(pk=studio.pk).exists()):
                 if add([*project_rows, area], 'Documented fixture container pair and generated owner membership'):
                     continue
             add(project_rows, 'Documented fixture project and generated owner membership')
@@ -371,7 +476,9 @@ def main():
             exclusions.pop((table._meta.label_lower, pk), None)
         if records:
             cleanup.collect({(table, pk): table._base_manager.get(pk=pk) for table, pk in records}, connection.alias)
-        print(serialize_manifest(revision, records.values(), exclusions))
+        for area in area_plan:
+            exclusions.pop((area_model._meta.label_lower, area['pk']), None)
+        print(serialize_manifest(revision, records.values(), exclusions, area_plan))
 
 
 if __name__ == '__main__':

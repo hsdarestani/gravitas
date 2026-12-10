@@ -111,6 +111,13 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only serialization retry.'
             exit 1
           fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7969cc5f9d57baf3ca83a457325bdd4f40df4e21 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 8e1cf6a67f29c81c637ddd83c65e724db3cdebed ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 98936eb4ec193d5ddf075cc604a34c556b168719 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only fixture containers.'
+            exit 1
+          fi
           if [[ "$changes" == "$registration" ]] &&
             [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
