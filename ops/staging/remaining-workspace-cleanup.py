@@ -1,0 +1,327 @@
+"""Build and verify a staging manifest from fixture producer provenance."""
+from collections import Counter
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+import uuid
+
+INSTALLED = Path('/usr/local/lib/gravitas-staging')
+FAMILY = re.compile(
+    r'^(?:Staging (?:QA|historical snapshot|nested project)|QA staging acceptance|QA\s*#?\s*(?:452|471))'
+    r'(?=$|[ .·:_–—-])', re.I,
+)
+PRODUCER_EVIDENCE = re.compile(r'\b(?:synthetic|fixture|benchmark|test only|test-only)\b', re.I)
+LEGACY_API = re.compile(r'QA452-API-([1-9]\d{0,19}(?:-[1-9]\d{0,3}(?:-[0-9a-f]{7})?)?)-([1-9]|10)')
+NUMBERED_TASK = re.compile(r'QA452-0?[1-9]\d? · Confirmed task')
+NOTE_LABEL = re.compile(
+    r'(QA483-Notes|QA-Workspace-note)-([1-9]\d{0,19}(?:-[1-9]\d{0,3}-[0-9a-f]{7})?)-([1-9]|1\d|20)'
+)
+FIXTURE_MEETING = re.compile(r'QA #481 · Synthetic meeting · Actions [1-9]\d{0,19}/[1-9]\d{0,3}')
+RESERVED_TEST_EMAIL = re.compile(
+    r'^(?:qa[-_.](?:staging|452|471)|staging[-_.]qa)[-_.+a-z0-9]*@(?:example\.(?:com|net|org)|example\.test)$',
+    re.I,
+)
+CANDIDATE = re.compile(r'^(?:qa(?=$|[ #_\d-])|(?:synthetic|fixture|test|demo)(?=$|[ @_\d-]))', re.I)
+BROWSER = re.compile(r'QA452-Browser-[1-9]\d{0,19}-[1-9]\d{0,3}(?:-[0-9a-f]{7})?-([1-9]|1[0-2])')
+DEFAULT_AREAS = {
+    'Media & Content', 'Scientific Research', 'Commercial Scientific Projects',
+    'Technology & Infrastructure', 'Operations / Management', 'Gravitas Core',
+}
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def main():
+    mode, revision = sys.argv[1:]
+    guard = INSTALLED / 'check_target.py'
+    exec(compile(guard.read_bytes(), str(guard), 'exec'), {})
+    from django.apps import apps
+    from django.db import connection, transaction
+    from django.db.models import Q
+    from django.db.models.deletion import ProtectedError, RestrictedError
+
+    from core import cloud
+    from core.canonical_projects import active, dav_read
+
+    def model(name):
+        return apps.get_model('core', name)
+
+    cleanup = load_module('cleanup_apply', INSTALLED / 'workspace-cleanup-apply.py')
+    old = prior_manifest
+    assert old['revision'] == revision and len(old['records']) == 116
+    notes = model('KnowledgeResource')
+    tasks = model('OperatingTask')
+    exports = model('CanonicalStudioExport')
+    outbox = model('CanonicalTaskSyncOutbox')
+    studio_project = model('WorkspaceStudioProject')
+    project_model = model('ResearchProject')
+    area_model = model('OperatingProcess')
+    meeting_details = model('WorkspaceStudioMeetingDetails')
+    user_model = apps.get_model('auth', 'User')
+    prior_notes = [row['pk'] for row in old['records'] if row['model'] == 'core.knowledgeresource']
+    prior_tasks = [row['pk'] for row in old['records'] if row['model'] == 'core.operatingtask']
+    assert len(set(prior_notes)) == len(set(prior_tasks)) == 40
+    stale = exports.objects.filter(object_type='KnowledgeResource', object_id__in=prior_notes)
+
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        cursor.execute("SET LOCAL statement_timeout = '15s'")
+        assert not notes._base_manager.filter(pk__in=prior_notes).exists()
+        assert not tasks._base_manager.filter(pk__in=prior_tasks).exists()
+        if mode == 'verify':
+            note_ids = prior_notes + [e['pk'] for e in applied_manifest['records'] if e['model'] == notes._meta.label_lower]
+            task_ids = prior_tasks + [e['pk'] for e in applied_manifest['records'] if e['model'] == tasks._meta.label_lower]
+            for entry in applied_manifest['records']:
+                assert not apps.get_model(entry['model'])._base_manager.filter(pk=entry['pk']).exists()
+            pending_notes = exports.objects.filter(object_type='KnowledgeResource', object_id__in=note_ids).count()
+            pending_tasks = outbox.objects.filter(task_id__in=task_ids).count()
+            print(json.dumps({'pending_deleted_note_exports': pending_notes, 'pending_deleted_task_sync_jobs': pending_tasks}))
+            assert pending_notes == pending_tasks == 0
+            return
+
+        assert mode == 'select'
+        assert stale.count() <= 20, 'The previous note backlog changed unexpectedly'
+        records = {}
+        exclusions = {}
+
+        def add(group, evidence):
+            if any(not cleanup.eligible(row._meta.label_lower) for row in group):
+                for row in group:
+                    flag(row, 'model_outside_installed_operator_scope')
+                return False
+            rows = {(type(row), row.pk): row for row in group}
+            try:
+                cleanup.collect(rows, connection.alias)
+                cleanup.native_targets(rows)
+            except (ValueError, ProtectedError, RestrictedError):
+                for row in group:
+                    exclusions[row._meta.label_lower, row.pk] = 'linked_data_or_native_content'
+                return False
+            for key, row in rows.items():
+                records[key] = {'model': row._meta.label_lower, 'pk': row.pk,
+                                'sha256': cleanup.fingerprint(row), 'evidence': evidence}
+            return True
+
+        def flag(row, reason):
+            exclusions.setdefault((row._meta.label_lower, row.pk), reason)
+
+        # Select orphan note exports first using the checkpointed note identities.
+        # A note deleted before native export may have no canonical file row.
+        files = model('CanonicalFile')
+        for job in stale.order_by('pk'):
+            project = job.project
+            area = getattr(getattr(project, 'studio_project', None), 'process', None)
+            owner = project.owner_id
+            path = f'02_Working/Research/notes/KnowledgeResource-{job.object_id}/content.md'
+            mapping = files.objects.filter(project=project, object_type='KnowledgeResource',
+                                           object_id=job.object_id)
+            if (not owner or project.title != f'QA #452 · Managed performance ({owner})'
+                    or not area or area.owner_id != owner or area.name != f'QA #452 · Managed staging ({owner})'
+                    or mapping.exclude(path=path, deleted=True).exists()
+                    or (active(project) and dav_read(cloud.project_mountpoint(project) + '/' + path) is not None)):
+                flag(job, 'native_note_deletion_could_not_be_confirmed')
+                continue
+            add([job], 'Obsolete note export matches the checkpointed deleted note and its QA project')
+
+        entries = studio_project.objects.filter(process__isnull=False).select_related('project', 'process')
+        fixture_projects = {}
+        confirmed_containers = {}
+        for studio in entries:
+            project, area = studio.project, studio.process
+            if project.pk == 21:
+                continue
+            owner = project.owner_id
+            if (owner and project.title == f'QA #452 · Managed performance ({owner})'
+                    and project.description == 'Synthetic staging acceptance for Task #452.'
+                    and area.name == f'QA #452 · Managed staging ({owner})' and area.owner_id == owner):
+                fixture_projects[project.pk] = studio
+                confirmed_containers[project.pk] = studio
+                flag(project, 'confirmed_fixture_project_requires_audit_preserving_removal')
+                flag(area, 'confirmed_fixture_area_linked_to_retained_project')
+            if (project.pk == 26 and re.fullmatch(r'QA #452 · f82c2bb performance(?: [^\n]+)?', project.title)):
+                fixture_projects[project.pk] = studio
+                flag(project, 'legacy_benchmark_project_requires_dependency_review')
+            if (project.title == 'QA 473 · Synthetic Notes benchmark'
+                    and area.name == 'QA 471 · Candidate save 20' and area.owner_id is None):
+                confirmed_containers[project.pk] = studio
+                flag(project, 'confirmed_fixture_project_requires_dependency_review')
+                flag(area, 'confirmed_fixture_area_linked_to_retained_project')
+            if FAMILY.match(project.title) and FAMILY.match(area.name) and PRODUCER_EVIDENCE.search(project.description):
+                confirmed_containers[project.pk] = studio
+
+        task_projects = {**confirmed_containers, **fixture_projects}
+        for row in tasks._base_manager.filter(Q(title__startswith='QA') | Q(project_id__in=task_projects)):
+            browser, api = BROWSER.fullmatch(row.title), LEGACY_API.fullmatch(row.title)
+            if row.project_id not in task_projects:
+                flag(row, 'task_provenance_unconfirmed')
+                continue
+            studio = task_projects[row.project_id]
+            legacy = row.project_id == 26 and studio.project.title.startswith('QA #452 · f82c2bb performance')
+            source = row.source_metadata or {}
+            items = list(row.checklist_items.all())
+            if browser:
+                slot = int(browser[1]) - 1
+                valid_payload = (
+                    not row.description and row.definition_of_done == 'Synthetic staging evidence is persisted.'
+                    and row.studio_duration_days == slot % 4 + 1
+                    and [item.title for item in items] == (['Verify persistence'] if slot % 2 else [])
+                )
+            elif api:
+                slot = int(api[2]) - 1
+                key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'https://staging.graviquest.com/qa452/{api[1]}/{slot}'))
+                valid_payload = (
+                    source.get('studio_create_key') in (key, f'qa452-{api[1]}-{slot}')
+                    and source.get('studio_create_actor') == studio.project.owner_id
+                    and row.description in ('', 'Persisted synthetic edit')
+                    and row.definition_of_done == ('Fixture persists', 'Native copy exists')[slot % 2]
+                    and [item.title for item in items] == ['Verify fixture', 'Review log'][:slot % 3]
+                )
+            else:
+                valid_payload = (
+                    NUMBERED_TASK.fullmatch(row.title) and row.project_id in confirmed_containers
+                    and not items and not row.description and not row.definition_of_done
+                )
+            if (not valid_payload
+                    or (not legacy and row.owner_id != studio.project.owner_id) or row.workspace_id != studio.process.workspace_id
+                    or row.status not in ('draft', 'ready', 'archived')
+                    or any((row.source_key, row.parent_id, row.dependency_id, row.meeting_id, row.milestone_id,
+                            row.initiative_id, row.work_package_id, row.cycle_id, row.workflow_state,
+                            row.workflow_position is not None, row.blocked_reason, row.started_at, row.completed_at))
+                    or any(item.is_completed or (not legacy and item.created_by_id != row.owner_id) for item in items)):
+                flag(row, 'task_differs_from_fixture_producer_or_scope')
+                continue
+            tag = f'task:{row.pk}'
+            if meeting_details._base_manager.filter(Q(references__icontains=tag) | Q(followups__icontains=tag)).exists():
+                flag(row, 'referenced_by_meeting')
+                continue
+            for job in outbox.objects.filter(task_id=row.pk):
+                flag(job, 'fixture_task_has_pending_sync')
+            if not outbox.objects.filter(task_id=row.pk).exists():
+                add([row, *items], 'Known QA task family and verified isolated project, producer payload and checklist')
+
+        for project_id, studio in task_projects.items():
+            project_notes = list(notes._base_manager.filter(project_id=project_id, kind='note'))
+            verified_notes = {}
+            for note in project_notes:
+                match = NOTE_LABEL.fullmatch(note.body or '')
+                if not match:
+                    continue
+                suffix = (f'qa483/{match[2]}/{int(match[3]) - 1}' if match[1] == 'QA483-Notes'
+                          else f'workspace-qa/{note.body}')
+                key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'https://staging.graviquest.com/{suffix}'))
+                meta = note.metadata or {}
+                if (meta.get('studio_note') is not True or meta.get('studio_client_id') != key
+                        or note.owner_id != studio.project.owner_id
+                        or any((note.description, note.source_url, note.storage_path, note.collection_id))):
+                    flag(note, 'note_differs_from_fixture_producer')
+                    continue
+                verified_notes[str(note.pk)] = note
+            if any(str((note.metadata or {}).get('studio_parent_id')) in verified_notes
+                   for note in project_notes if str(note.pk) not in verified_notes):
+                for note in verified_notes.values():
+                    flag(note, 'fixture_note_has_surviving_reply')
+                continue
+            if verified_notes:
+                jobs = exports.objects.filter(project_id=project_id, object_type='KnowledgeResource',
+                                              object_id__in=[note.pk for note in verified_notes.values()])
+                add([*jobs, *verified_notes.values()], 'Exact stage note producer UUID and isolated fixture project')
+
+        meeting_model = model('OperatingMeeting')
+        for meeting in meeting_model._base_manager.filter(title__startswith='QA #481 · Synthetic meeting'):
+            details = getattr(meeting, 'studio_details', None)
+            series = details.series if details else None
+            if (not FIXTURE_MEETING.fullmatch(meeting.title) or not details or not series
+                    or series.first_id != meeting.pk or details.participant_ids
+                    or meeting.process_id or meeting.decisions
+                    or meeting.notes not in ('', 'Synthetic committed report')
+                    or not details.agenda
+                    or any((item.get('text') if isinstance(item, dict) else item) != 'Synthetic agenda'
+                           for item in details.agenda)
+                    or meeting_details._base_manager.filter(series=series).exclude(pk=details.pk).exists()):
+                flag(meeting, 'meeting_fixture_differs_from_producer')
+                continue
+            if model('GoogleCalendarEventLink')._base_manager.filter(meeting_id=meeting.pk).exists():
+                flag(meeting, 'meeting_has_external_calendar_link')
+                continue
+            add([meeting, details, series], 'Exact QA #481 Actions meeting title, agenda and isolated series')
+
+        # Consider confirmed containers only as a unit. The installed operator
+        # vetoes deletion when an audit row, native project root or other
+        # unreviewed relationship would be affected.
+        for studio in confirmed_containers.values():
+            project, area = studio.project, studio.process
+            if any((studio.kpis, studio.report, studio.completions, studio.notebook, studio.updates)):
+                flag(project, 'fixture_project_contains_studio_data')
+                continue
+            if active(project) or getattr(project, 'nextcloud_path', '') or project.audit_events.exists():
+                flag(project, 'confirmed_project_requires_preserved_audit_or_native_root')
+                continue
+            memberships = list(project.memberships.all())
+            if any(member.role != 'owner' or member.user_id != project.owner_id for member in memberships):
+                flag(project, 'fixture_project_has_unreviewed_memberships')
+                continue
+            project_rows = [project, studio, *memberships]
+            if area.name not in DEFAULT_AREAS and not studio_project._base_manager.filter(process=area).exclude(pk=studio.pk).exists():
+                if add([*project_rows, area], 'Documented fixture container pair and generated owner membership'):
+                    continue
+            add(project_rows, 'Documented fixture project and generated owner membership')
+
+        for user in user_model._base_manager.filter(is_staff=False, is_superuser=False):
+            if RESERVED_TEST_EMAIL.fullmatch(user.email) and user.username.casefold() == user.email.casefold():
+                add([user], 'QA identity in a reserved example domain with matching login and email')
+
+        # Include archived/private rows and models outside the previous candidate manifest.
+        for table in apps.get_models():
+            if table._meta.app_label not in ('auth', 'core') or table._meta.label_lower in cleanup.PROTECTED:
+                continue
+            labels = {field.name for field in table._meta.concrete_fields
+                      if field.get_internal_type() in ('CharField', 'TextField', 'EmailField')}
+            fields = sorted(labels & {'name', 'title', 'username', 'email', 'label', 'slug', 'key'})
+            if table is notes:
+                fields.append('body')
+            if not fields:
+                continue
+            predicate = Q()
+            for field in fields:
+                predicate |= Q(**{f'{field}__iregex': CANDIDATE.pattern}) | Q(**{f'{field}__iregex': FAMILY.pattern})
+            for row in table._base_manager.filter(predicate).iterator(chunk_size=500):
+                if (table, row.pk) in records:
+                    continue
+                is_family = any(FAMILY.match(getattr(row, field) or '') for field in fields)
+                project_id = getattr(row, 'project_id', None)
+                if (is_family and project_id in confirmed_containers
+                        and isinstance(getattr(row, 'description', None), str)
+                        and PRODUCER_EVIDENCE.search(row.description)
+                        and table not in (tasks, notes, project_model, area_model, meeting_model)):
+                    if add([row], 'Named QA family in a corroborated fixture project with explicit synthetic provenance'):
+                        continue
+                flag(row, 'fixture_marker_requires_provenance')
+        for label, pks in old['ambiguous'].items():
+            for row in apps.get_model(label)._base_manager.filter(pk__in=pks):
+                if (type(row), row.pk) not in records:
+                    flag(row, 'prior_candidate_requires_provenance')
+        default_areas = area_model._base_manager.filter(owner__isnull=True, name__in=DEFAULT_AREAS)
+        for row in default_areas:
+            flag(row, 'legacy_default_area')
+        for table, pk in records:
+            exclusions.pop((table._meta.label_lower, pk), None)
+        assert not stale.exclude(pk__in=[pk for table, pk in records if table is exports]).exists(), (
+            'An obsolete note export lacks the expected native deletion evidence')
+        if records:
+            cleanup.collect({(table, pk): table._base_manager.get(pk=pk) for table, pk in records}, connection.alias)
+        report = Counter(f'{label}:{reason}' for (label, _), reason in exclusions.items())
+        print(json.dumps({'revision': revision, 'records': list(records.values()),
+                          'remaining': dict(report),
+                          'private_findings': [{'model': label, 'pk': pk, 'reason': reason}
+                                               for (label, pk), reason in exclusions.items()]}))
+
+
+if __name__ == '__main__':
+    main()
