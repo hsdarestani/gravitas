@@ -50,8 +50,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$BEFORE" = 838dfb3b995d7b056ac96ffcc73aab89506b022e
-          expected=$(printf 'M\t.github/workflows/deploy.yml\nM\t.github/workflows/staging-operator-bootstrap.yml\nA\tops/staging/remaining-workspace-cleanup.py\nA\tops/staging/remaining-workspace-cleanup.sh')
+          test "$BEFORE" = e52f1c202e2a2298b9b47f49e6c1b996b6f52157
+          expected=$(printf 'M\t.github/workflows/deploy.yml\nM\t.github/workflows/staging-operator-bootstrap.yml\nM\tops/staging/remaining-workspace-cleanup.py\nM\tops/staging/remaining-workspace-cleanup.sh')
           test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$expected"
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" | jq -e '
             .can_admins_bypass == false and

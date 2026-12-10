@@ -31,6 +31,22 @@ for file in "$selection" "$prior/manifest.json" "$prior/deletion.json" "$prior/c
   test -f "$file" && test ! -L "$file"
   test "$(stat -c '%u:%a' "$file")" = 0:600
 done
+# Diagnose the first attempt from the protected host before retrying. It
+# reached selection, but an operator log would indicate a possible apply.
+previous_runs=("$config"/maintenance/remaining-48566009589-*)
+test "${#previous_runs[@]}" -eq 1
+previous=${previous_runs[0]}
+test -d "$previous" && test ! -L "$previous"
+test "$(stat -c '%u:%a' "$previous")" = 0:700
+for file in "$previous/errors.log" "$previous/selection.json"; do
+  test -f "$file" && test ! -L "$file"
+  test "$(stat -c '%u:%a' "$file")" = 0:600
+done
+test ! -e "$previous/operator.log" && test ! -L "$previous/operator.log"
+diagnose() {
+  python3 "$source_dir/remaining-workspace-cleanup.py" diagnose "$1" "$2"
+}
+diagnose previous_selection "$previous/errors.log"
 cmp -s "$selection" "$prior/manifest.json"
 test "$(cat "$prior/consumed-qa-release")" = "$revision"
 python3 - "$prior/deletion.json" <<'PYRESULT'
@@ -124,12 +140,19 @@ if sys.argv[3] == 'verify':
     with open(sys.argv[2]) as source:
         print('applied_manifest = ' + repr(json.load(source)))
 PYINPUT
-    cat "$source_dir/remaining-workspace-cleanup.py"
+    test -r "$source_dir/remaining-workspace-cleanup.py" &&
+      cat "$source_dir/remaining-workspace-cleanup.py"
   } | systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage     -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$backend"     -p "Environment=PYTHONPATH=$backend" -p MemoryMax=384M -p CPUQuota=50%     -p TimeoutStartSec=5min "$runtime/bin/python" - "$mode" "$revision"
 }
 exec 2>"$report/errors.log"
 echo 'Selecting fixtures from checkpointed and producer evidence.'
-build_and_run select > "$report/selection.json"
+if build_and_run select > "$report/selection.json" 2>"$report/selector.log"; then
+  echo 'Fixture selection completed.'
+else
+  status=$?
+  diagnose select "$report/selector.log"
+  exit "$status"
+fi
 rows=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["records"]))' "$report/selection.json")
 if (( rows > 0 )); then
   ln -- "$report/selection.json" "$manifest"
@@ -152,6 +175,7 @@ PYCOUNTS
   fi
   if (( status != 0 )); then
     printf 'staging_apply_exit=%s\n' "$status"
+    if [[ -f "$applied/errors.log" ]]; then diagnose apply "$applied/errors.log"; fi
     if [[ -s "$applied/checkpoint.log" ]]; then
       grep -E '^stage_snapshot_and_archive_ok$|^isolated_restore_container_started$' "$applied/checkpoint.log" || true
     fi
@@ -159,7 +183,6 @@ PYCOUNTS
   fi
   test -s "$applied/deletion.json"
 fi
-build_and_run verify
 systemctl start "$worker.timer"
 resume_worker=false
 systemctl start "$worker.service"
@@ -168,7 +191,13 @@ for route in /api/health/ /nextcloud/status.php; do
   curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1     "https://staging.graviquest.com$route" |
     python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d.get("status")==d.get("database")=="ok") if sys.argv[1]=="/api/health/" else (d.get("installed") is True and d.get("maintenance") is False)' "$route"
 done
-build_and_run verify
 echo 'staging_application_nextcloud_and_worker=healthy'
 python3 -c 'import json,sys; print(json.dumps({"remaining_candidates":json.load(open(sys.argv[1]))["remaining"]}))' "$report/selection.json"
 printf 'staging_live_revision=%s\n' "$revision"
+if build_and_run verify 2>"$report/verification.log"; then
+  echo 'Staging deletion and queue verification completed.'
+else
+  status=$?
+  diagnose verify "$report/verification.log"
+  exit "$status"
+fi
