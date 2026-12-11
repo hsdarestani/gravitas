@@ -97,12 +97,14 @@ export function applyConfirmedWorkArea(areas, row) {
   const saved = workAreaData(row);
   const existing = areas.find(area => area.id === saved.id);
   if (existing) Object.assign(existing, saved);
-  else areas.splice(areas.findIndex(area => area.id === 'core'), 0, saved);
+  else {
+    const coreIndex = areas.findIndex(area => area.id === 'core');
+    areas.splice(coreIndex < 0 ? areas.length : coreIndex, 0, saved);
+  }
 }
 
 export function workspaceData(payload) {
   const areas = payload.areas.map(workAreaData);
-  areas.push({id:'core', title:payload.workspace.name, lead:'', icon:'briefcase'});
 
   const projects = payload.projects.map(row => initializeProjectRecords({
     id:id(row.id), area:row.idea_id?ideaArea.id:areas.some(area => area.id === areaId(row.process_id)) ? areaId(row.process_id) : 'core',
@@ -122,11 +124,14 @@ export function workspaceData(payload) {
     }})),
     milestones:[], notes:row.notes||[], updates:row.updates||[], ideaId:id(row.idea_id), ideaSource:id(row.idea_source),
   }));
-  if (payload.tasks.some(task => !task.project_id) || payload.can_create_task) {
+  if (payload.tasks.some(task => !task.project_id)) {
     projects.push(initializeProjectRecords({
       id:'unassigned', area:'core', title:'Unassigned work', description:'',
       owner:'', canEdit:payload.can_create_task, edges:[], groups:[], loops:[], milestones:[], notes:[], updates:[],
     }));
+  }
+  if (projects.some(project => project.area === 'core')) {
+    areas.push({id:'core', title:payload.workspace.name, lead:'', icon:'briefcase'});
   }
   const projectsById = new Map(projects.map(project => [project.id, project]));
   const tasks = payload.tasks.map(row => taskSummaryData(row, payload.actor.id));
