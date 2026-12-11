@@ -149,3 +149,22 @@
 .check-collaboration-edit summary { cursor: pointer; font-size: .85rem; }
 .check-collaboration-edit form { display: grid; gap: .5rem; padding-block: .5rem; }
 @media (max-width: 40rem) { .studio-audit-row summary { grid-template-columns: 1fr; gap: .3rem; } }
+
+.studio-trash-plan {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--well);
+}
+.studio-trash-plan legend { padding-inline: 6px; color: var(--text); font-weight: 650; }
+.studio-trash-plan p { margin: 0 0 8px; }
+.studio-trash-dependencies { margin-block: 4px 10px; padding-inline-start: 20px; }
+.studio-trash-dependencies ul { margin-block: 4px 6px; padding-inline-start: 18px; color: var(--muted); }
+.studio-trash-actions { margin-block-start: 16px; }
+.editor-dialog .dialog-body:has(.studio-trash-actions) {
+  padding: 14px 18px 18px;
+  overflow: auto;
+}
+.studio-trash-plan [data-delete-target][hidden] { display: none; }

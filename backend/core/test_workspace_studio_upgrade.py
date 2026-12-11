@@ -1,13 +1,18 @@
 import uuid
+from datetime import date, datetime, timezone
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from .models import ResearchProject, WorkspaceMembership
-from .operating_models import OperatingProcess, OperatingTask, TaskInAppNotification, WorkStatus
+from .models import ResearchProject, WorkspaceMembership, WorkspaceStudioMeetingDetails, WorkspaceStudioMeetingSeries
+from .operating_models import (
+    OperatingMeeting, OperatingTask, OperatingTaskPredecessor, StrategicObjective, TaskInAppNotification, WorkStatus,
+)
 from .platform_access import policy_for
 from .platform_models import ObjectPolicy
 from .platform_runtime_v3 import ensure_platform_workspaces
+from .workspace_studio_projects import meeting_records, studio_meeting_record
+from .workspace_studio_trash_models import is_trashed
 from .workspace_studio_workflow_review import create_workflow_draft
 
 
@@ -112,3 +117,67 @@ class WorkspaceUpgradeTests(TestCase):
         policy.visibility = ObjectPolicy.Visibility.PRIVATE
         policy.save(update_fields=['visibility'])
         self.assertEqual(self.client.get(self.root+f"context-notes/{note['id']}/").status_code, 404)
+
+    def data_action(self, action, kind, object_id, **plan):
+        response = self.post('data-management/', {'action': action, 'items': [{'kind': kind, 'id': object_id, **plan}]})
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()['results'][0]
+
+    def test_hotfix_task_unlinks_edges_without_trashing_related_tasks_and_restores_details(self):
+        target = self.task('Target with two checklist items')
+        upstream = self.task('Upstream prerequisite')
+        downstream = self.task('Downstream task', dependency=target)
+        edge = OperatingTaskPredecessor.objects.create(task=target, predecessor=upstream)
+        for label in ('Check access', 'Check export'):
+            target.checklist_items.create(title=label, created_by=self.owner)
+        preview = self.data_action('preview', 'task', target.pk)
+        self.assertEqual(preview['choices'], ['unlink'])
+        self.assertEqual(preview['dependency_records']['additional dependency edges'][0]['title'], upstream.title)
+        self.assertEqual(preview['dependencies']['checklist items'], 2)
+        self.client.force_login(self.member)
+        self.assertFalse(self.data_action('trash', 'task', target.pk, mode='unlink')['ok'])
+        self.client.force_login(self.owner)
+        result = self.data_action('trash', 'task', target.pk, mode='unlink')
+        self.assertTrue(result['ok'], result)
+        self.assertFalse(OperatingTaskPredecessor.objects.filter(pk=edge.pk).exists())
+        downstream.refresh_from_db()
+        self.assertIsNone(downstream.dependency_id)
+        self.assertTrue(is_trashed(self.workspace, 'task', target.pk))
+        self.assertFalse(is_trashed(self.workspace, 'task', downstream.pk))
+        self.assertFalse(is_trashed(self.workspace, 'task', upstream.pk))
+        trash = self.client.get(self.root+'data-management/?trash=1&kind=task').json()['items'][0]['trash_id']
+        self.assertEqual(self.post('data-management/', {'action':'restore', 'items':[{'trash_id':trash}]}).json()['changed'], 1)
+        self.assertEqual(target.checklist_items.count(), 2)
+
+    def test_hotfix_objective_moves_key_results_to_trash(self):
+        objective = StrategicObjective.objects.create(workspace=self.workspace, owner=self.owner, title='Synthetic objective')
+        result = objective.key_results.create(owner=self.owner, title='Preserve history')
+        preview = self.data_action('preview', 'objective', objective.pk)
+        self.assertIn('retire-results', preview['choices'])
+        self.assertEqual(preview['dependency_records']['key results'][0]['title'], result.title)
+        self.assertTrue(self.data_action('trash', 'objective', objective.pk, mode='retire-results')['ok'])
+        self.assertTrue(is_trashed(self.workspace, 'result', result.pk))
+
+    def test_hotfix_recurrence_trash_excludes_deleted_slots_and_allows_orphan_deletion(self):
+        first = OperatingMeeting.objects.create(
+            workspace=self.workspace, owner=self.owner, title='QA series',
+            scheduled_for=datetime(2026, 12, 4, 9, tzinfo=timezone.utc), duration_minutes=30,
+        )
+        series = WorkspaceStudioMeetingSeries.objects.create(first=first, start=date(2026, 12, 4), defaults={
+            'title': first.title, 'time': '09:00', 'owner': str(self.owner.pk), 'duration': 30, 'agenda': [], 'refs': [],
+        })
+        WorkspaceStudioMeetingDetails.objects.create(meeting=first, series=series, slot=series.start)
+        key = f'weekly:{series.pk}:2026-12-11'
+        self.assertIn('occurrence', self.data_action('preview', 'meeting', key)['choices'])
+        result = self.data_action('trash', 'meeting', key, mode='occurrence')
+        self.assertTrue(result['ok'], result)
+        meetings, schedules = meeting_records(self.workspace, (), (), ())
+        self.assertNotIn(key, {item['id'] for item in meetings})
+        self.assertEqual(schedules[0]['excluded_dates'], ['2026-12-11'])
+        self.assertIsNone(studio_meeting_record(self.workspace, key))
+        future = f'weekly:{series.pk}:2026-12-18'
+        self.assertTrue(self.data_action('trash', 'meeting', future, mode='future')['ok'])
+        self.assertIsNone(studio_meeting_record(self.workspace, f'weekly:{series.pk}:2026-12-25'))
+        self.assertTrue(self.data_action('trash', 'series', series.pk, mode='retain')['ok'])
+        self.assertEqual(self.data_action('preview', 'meeting', first.pk)['choices'], ['retain'])
+        self.assertTrue(self.data_action('trash', 'meeting', first.pk)['ok'])

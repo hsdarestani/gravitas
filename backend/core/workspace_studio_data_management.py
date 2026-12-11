@@ -1,6 +1,14 @@
 """Reversible Studio deletion with explicit ownership and dependency rules."""
 
 from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
+from datetime import date
+import logging
+import re
+
+from django.core.exceptions import ValidationError
+from django.db.models import Q
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
@@ -10,7 +18,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from . import operating_api
-from .canonical_models import CanonicalStudioExport, CanonicalTaskSyncOutbox
+from .canonical_models import CanonicalFile, CanonicalStudioExport, CanonicalTaskSyncOutbox
 from .layer_models import ActivityEvent
 from .models import (
     KnowledgeResource, ProjectMembership, ResearchProject, Workspace, WorkspaceStudioCalendarNote,
@@ -61,6 +69,9 @@ ENTITIES = {
     'idea': Entity(WorkspaceStudioIdea, 'title', 'Ideas', owner='author_id'),
     'notebook': Entity(WorkspaceStudioNotebook, 'date', 'Personal notebook entries', owner='user_id'),
 }
+
+logger = logging.getLogger(__name__)
+
 
 BATCH_SIZE = 50
 DB_MAX_ID = 2**63 - 1
@@ -192,16 +203,20 @@ def _dependencies(workspace, kind, row):
     if kind == 'task':
         return {
             'subtasks': exclude_trashed(row.subtasks.all(), workspace, 'task'),
+            'prerequisite task': exclude_trashed(OperatingTask.objects.filter(pk=row.dependency_id), workspace, 'task'),
             'tasks using this prerequisite': exclude_trashed(row.dependants.all(), workspace, 'task'),
-            'additional dependency edges': exclude_trashed(row.additional_dependants.all(), workspace, 'dependency'),
+            'additional dependency edges': exclude_trashed(
+                OperatingTaskPredecessor.objects.filter(Q(task=row) | Q(predecessor=row)), workspace, 'dependency'),
             'checklist items': exclude_trashed(row.checklist_items.all(), workspace, 'checklist'),
             'comments': exclude_trashed(row.board_comments.all(), workspace, 'comment'),
             'attachments': exclude_trashed(row.board_attachments.all(), workspace, 'attachment'),
         }
     if kind == 'meeting':
-        return {'action items': row.action_items.all(), 'recurrence': WorkspaceStudioMeetingSeries.objects.filter(first=row)}
+        details = getattr(row, 'studio_details', None)
+        series = WorkspaceStudioMeetingSeries.objects.filter(pk=details.series_id if details and details.slot else None)
+        return {'action items': row.action_items.all(), 'recurrence': exclude_trashed(series, workspace, 'series')}
     if kind == 'series':
-        return {'materialized meetings': OperatingMeeting.objects.filter(studio_details__series=row)}
+        return {'materialized meetings': exclude_trashed(OperatingMeeting.objects.filter(studio_details__series=row), workspace, 'meeting')}
     if kind == 'objective':
         return {'key results': exclude_trashed(row.key_results.all(), workspace, 'result')}
     if kind == 'result':
@@ -223,8 +238,6 @@ def _protected(project, row, kind):
     if kind == 'project':
         if _project_external(row):
             return 'This project has native storage or pending synchronization. Its files and access require reconciliation first.'
-    if kind in ('task', 'project-note') and project and _project_external(project):
-        return 'This record has a native file or pending export. Its file and revision history require reconciliation first.'
     if kind == 'meeting' and getattr(row, 'studio_google_event', None):
         return 'This meeting is managed by Google Calendar. Its calendar event must be reconciled first.'
     if kind == 'task' and row.workflow_position is not None:
@@ -248,18 +261,17 @@ def _inspect(workspace, kind, row):
         if not any(counts[key] for key, (_, required) in AREA_LINKS.items() if required):
             choices.append('unassign')
     protected = _protected(_project(kind, row), row, kind)
-    if kind == 'task' and (counts.get('subtasks') or counts.get('tasks using this prerequisite')
+    if kind == 'task' and (row.dependency_id or counts.get('subtasks') or counts.get('tasks using this prerequisite')
                            or counts.get('additional dependency edges')):
-        protected = 'Move subtasks and remove incoming dependency edges before deleting this task.'
+        choices = ['detach', 'cascade'] if counts.get('subtasks') else ['unlink']
+        if counts.get('subtasks'):
+            choices.insert(1, 'reparent')
     if kind == 'objective' and counts.get('key results'):
-        protected = 'Move or delete the key results before deleting this objective.'
-    if kind == 'result' and any(counts.values()):
-        protected = 'Resolve existing initiative, project and check-in references before deleting this key result.'
+        choices = ['retire-results']
+    if kind == 'series':
+        choices = ['retain', 'entire-series']
     if kind == 'meeting' and counts.get('recurrence'):
-        protected = 'Delete the meeting series first to remove the recurrence.'
-    if kind == 'meeting' and (details := getattr(row, 'studio_details', None)) and details.series_id:
-        if not is_trashed(workspace, 'series', details.series_id):
-            protected = 'Delete the meeting series first to prevent this occurrence from being recreated.'
+        choices = ['occurrence', 'future', 'entire-series']
     if kind == 'area' and row.active and not OperatingProcess.objects.filter(workspace=workspace, active=True).exclude(pk=row.pk).exists():
         protected = 'Keep at least one active work area for operational planning.'
     return {'dependencies': {name: count for name, count in counts.items() if count}, 'choices': choices, 'blocked': protected}
@@ -275,11 +287,143 @@ def _destination(workspace, identity, kind, label):
     return target
 
 
+def _preview_records(request, workspace, kind, row):
+    samples = {}
+    for name, related in _dependencies(workspace, kind, row).items():
+        names = []
+        for item in related.order_by('pk')[:12]:
+            target = (item.predecessor if item.task_id == row.pk else item.task
+                      ) if isinstance(item, OperatingTaskPredecessor) else item
+            if isinstance(target, WorkspaceStudioProject):
+                target = target.project
+            if isinstance(target, WorkspaceStudioMeetingSeries):
+                target = target.first
+            if isinstance(target, OperatingMeeting) and not _visible(request, workspace, 'meeting', target):
+                continue
+            if isinstance(target, (OperatingTask, ResearchProject, KnowledgeResource, OperatingMilestone)):
+                if not can_view(request.user, target) or isinstance(target, OperatingTask) and not _visible(request, workspace, 'task', target):
+                    continue
+            task = getattr(target, 'task', None)
+            if task and not _visible(request, workspace, 'task', task):
+                continue
+            title = getattr(target, 'title', None) or getattr(target, 'name', None) or getattr(target, 'body', None)
+            if title:
+                names.append({'id': target.pk, 'title': str(title)[:180]})
+        samples[name] = names
+    return samples
+
+
+def _trash_task_links(request, workspace, row, mode, destination):
+    edges = list(OperatingTaskPredecessor.objects.filter(Q(task=row) | Q(predecessor=row)))
+    related_ids = {edge.task_id for edge in edges} | {edge.predecessor_id for edge in edges}
+    related_ids.discard(row.pk)
+    incoming = OperatingTask.objects.filter(dependency=row, workspace=workspace)
+    related_ids.update(incoming.values_list('pk', flat=True))
+    related = OperatingTask.objects.filter(pk__in=related_ids, workspace=workspace).select_related('project', 'workspace')
+    if len(related_ids) != len(related) or any(not _visible(request, workspace, 'task', task) or
+            not can_edit(request.user, task) for task in related):
+        raise DataConflict('dependency_permission_required', 'A linked task requires edit access before its dependency can be removed.', 403)
+    children = list(exclude_trashed(row.subtasks.select_for_update(), workspace, 'task'))
+    parent = None
+    if mode == 'reparent':
+        parent = _entity(request, workspace, 'task', _identity(destination), lock=True)
+        ancestry = set()
+        ancestor = parent
+        while ancestor and ancestor.pk not in ancestry:
+            ancestry.add(ancestor.pk)
+            ancestor = ancestor.parent
+        if row.pk in ancestry or parent.project_id != row.project_id or is_trashed(workspace, 'task', parent.pk):
+            raise DataConflict('invalid_destination', 'Choose an accessible task in the same project outside this task’s subtree.', 400)
+    for child in children:
+        if mode == 'cascade':
+            child = _entity(request, workspace, 'task', child.pk, lock=True)
+            _trash(request, workspace, 'task', child, {'mode': 'cascade'})
+        else:
+            if not _visible(request, workspace, 'task', child) or not can_edit(request.user, child):
+                raise DataConflict('child_permission_required', 'A subtask requires edit access before it can be moved.', 403)
+            if child.workflow_position is not None:
+                raise DataConflict('workflow_step_protected', 'A generated step must remain in its parent workflow.')
+            child.parent = parent
+            try:
+                child.clean()
+                child.validate_constraints()
+            except ValidationError as exc:
+                raise DataConflict('invalid_child_parent', 'A subtask cannot be assigned to that parent. Choose another destination.') from exc
+            from .canonical_projects import suppress
+            with suppress():
+                child.save(update_fields=['parent', 'updated_at'])
+            _queue_native_change('task', child)
+    incoming_ids = set(incoming.values_list('pk', flat=True))
+    incoming.update(dependency=None, updated_at=timezone.now())
+    for task in related:
+        if task.pk in incoming_ids:
+            _queue_native_change('task', task)
+    OperatingTask.objects.filter(pk=row.pk).update(dependency=None)
+    OperatingTaskPredecessor.objects.filter(pk__in=[edge.pk for edge in edges]).delete()
+
+
+def _trash_meeting_scope(request, workspace, row, mode):
+    details = row.studio_details
+    series = WorkspaceStudioMeetingSeries.objects.select_for_update().get(pk=details.series_id, first__workspace=workspace)
+    if mode == 'occurrence':
+        return
+    records = OperatingMeeting.objects.filter(workspace=workspace, studio_details__series=series).exclude(pk=row.pk)
+    if mode == 'future':
+        records = records.filter(studio_details__slot__gte=details.slot)
+    _trash_series_meetings(request, workspace, records)
+    if mode == 'future':
+        series.defaults = {**series.defaults, 'retired_from': details.slot.isoformat(), 'retired_anchor': row.pk}
+        series.save(update_fields=['defaults'])
+    else:
+        _trash(request, workspace, 'series', _entity(request, workspace, 'series', series.pk, lock=True), {'mode':'retain'})
+
+
+def _trash_series_meetings(request, workspace, records):
+    for meeting in exclude_trashed(records, workspace, 'meeting'):
+        record = _entity(request, workspace, 'meeting', meeting.pk, lock=True)
+        if _protected(None, record, 'meeting'):
+            raise DataConflict('external_calendar', 'A related meeting still belongs to a connected calendar.')
+        WorkspaceStudioTrash.objects.create(workspace=workspace, kind='meeting', object_id=str(record.pk), actor=request.user)
+        _audit(request, workspace, 'meeting', record, 'trashed')
+
+
+def _virtual_meeting(request, workspace, key, *, lock):
+    from .workspace_studio_projects import studio_meeting_record
+
+    match = re.fullmatch(r'weekly:([1-9][0-9]{0,18}):(\d{4}-\d{2}-\d{2})', key)
+    if not match:
+        raise DataConflict('invalid_selection', 'Select a meeting occurrence.', 400)
+    series = _entity(request, workspace, 'series', _identity(int(match[1])), lock=lock)
+    try:
+        slot = date.fromisoformat(match[2])
+    except ValueError as exc:
+        raise DataConflict('invalid_selection', 'Select a valid meeting date.', 400) from exc
+    if (is_trashed(workspace, 'series', series.pk) or slot < series.start or
+            (series.end and slot > series.end) or (slot - series.start).days % 7 or
+            (series.defaults.get('retired_from') and match[2] >= series.defaults['retired_from'])):
+        raise DataConflict('record_not_found', 'This meeting occurrence is no longer available.', 404)
+    existing = WorkspaceStudioMeetingDetails.objects.filter(series=series, slot=slot).first()
+    if existing:
+        if is_trashed(workspace, 'meeting', existing.meeting_id):
+            raise DataConflict('already_trashed', 'This meeting is already in Trash.')
+        return _entity(request, workspace, 'meeting', existing.meeting_id, lock=lock)
+    if lock:
+        return studio_meeting_record(workspace, key)
+    return {
+        'kind': 'meeting', 'id': key, 'title': series.defaults.get('title', series.first.title),
+        'choices': ['occurrence', 'future', 'entire-series'], 'blocked': '',
+        'dependencies': {'recurrence': 1},
+        'dependency_records': {'recurrence': [{'id': series.pk, 'title': series.first.title}]},
+    }
+
+
 def _trash(request, workspace, kind, row, op):
     plan = _inspect(workspace, kind, row)
     if plan['blocked']:
         raise DataConflict('record_protected', plan['blocked'])
     mode = op.get('mode', 'retain')
+    if mode == 'cascade' and kind == 'task' and 'cascade' not in plan['choices']:
+        mode = 'unlink' if 'unlink' in plan['choices'] else 'retain'
     if mode not in plan['choices']:
         raise DataConflict('dependency_action_required', 'Choose how to handle the dependent records.')
     if kind == 'area':
@@ -296,8 +440,29 @@ def _trash(request, workspace, kind, row, op):
         for rows in links.values():
             rows.update(process=target)
         OperatingProcess.objects.filter(pk=row.pk).update(active=False)
+    if kind == 'task' and mode != 'retain':
+        _trash_task_links(request, workspace, row, mode, op.get('destination'))
+    if kind == 'meeting' and mode in ('occurrence', 'future', 'entire-series'):
+        _trash_meeting_scope(request, workspace, row, mode)
+    if kind == 'series' and mode == 'entire-series':
+        records = OperatingMeeting.objects.filter(workspace=workspace, studio_details__series=row)
+        _trash_series_meetings(request, workspace, records)
+    if kind == 'objective' and mode == 'retire-results':
+        for result in exclude_trashed(row.key_results.select_for_update(), workspace, 'result'):
+            WorkspaceStudioTrash.objects.create(workspace=workspace, kind='result', object_id=str(result.pk), actor=request.user)
+            _audit(request, workspace, 'result', result, 'trashed')
     WorkspaceStudioTrash.objects.create(workspace=workspace, kind=kind, object_id=str(row.pk), actor=request.user)
+    _queue_native_change(kind, row)
     _audit(request, workspace, kind, row, 'trashed')
+
+
+def _queue_native_change(kind, row):
+    if kind == 'task' and row.project_id and _project_external(row.project):
+        from .canonical_task_outbox import queue_task_sync
+        queue_task_sync(row)
+    if kind == 'project-note':
+        from .canonical_studio_exports import queue_studio_export
+        queue_studio_export(row)
 
 
 def _audit(request, workspace, kind, row, action):
@@ -324,6 +489,16 @@ def _restore(request, workspace, entry, row):
     task_parent = row.parent_id if kind == 'task' else nontask_parent
     if task_parent and is_trashed(workspace, 'task', task_parent):
         raise DataConflict('restore_parent_first', 'Restore the parent task before restoring this record.')
+    if kind == 'result' and is_trashed(workspace, 'objective', row.objective_id):
+        raise DataConflict('restore_parent_first', 'Restore the parent objective before restoring the key result.')
+    if kind == 'meeting':
+        series_id = getattr(getattr(row, 'studio_details', None), 'series_id', None)
+        if series_id and not is_trashed(workspace, 'series', series_id):
+            series = WorkspaceStudioMeetingSeries.objects.select_for_update().get(pk=series_id)
+            if series.defaults.get('retired_anchor') == row.pk:
+                series.defaults = {key: value for key, value in series.defaults.items()
+                                   if key not in ('retired_from', 'retired_anchor')}
+                series.save(update_fields=['defaults'])
     if kind == 'area':
         existing = OperatingProcess.objects.filter(workspace=workspace, active=True, name__iexact=row.name)
         if existing.exclude(pk=row.pk).exists():
@@ -331,6 +506,14 @@ def _restore(request, workspace, entry, row):
         OperatingProcess.objects.filter(pk=row.pk).update(active=True)
     _audit(request, workspace, kind, row, 'restored')
     entry.delete()
+    _queue_native_change(kind, row)
+
+
+def _remove_uploaded_file(workspace_id, row_id, path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.exception('Could not remove retired attachment %s in workspace %s', row_id, workspace_id)
 
 
 def _purge(request, workspace, entry, row):
@@ -338,10 +521,24 @@ def _purge(request, workspace, entry, row):
     protected = _protected(_project(kind, row), row, kind)
     if protected:
         raise DataConflict('record_protected', protected)
+    project = _project(kind, row)
+    if kind in ('task', 'project-note') and project and _project_external(project):
+        if (CanonicalFile.objects.filter(project=project, object_type=type(row).__name__, object_id=row.pk, deleted=False).exists()
+                or kind == 'task' and CanonicalTaskSyncOutbox.objects.filter(project=project, task_id=row.pk).exists()
+                or kind == 'project-note' and CanonicalStudioExport.objects.filter(
+                    project=project, object_type='KnowledgeResource', object_id=row.pk,
+                ).exists()):
+            raise DataConflict('native_retirement_pending', 'File retirement is pending or requires a Nextcloud revision check. The record remains in Trash.')
+        _retire_retained(request, workspace, entry, row)
+        return
     if kind == 'area' and row.key in OperatingProcess.Key.values:
         # The operating model initializes missing built-in keys. Keeping the
         # inactive key prevents automatic recreation after irreversible removal.
         OperatingProcess.objects.filter(pk=row.pk).update(owner=None, flow=[], cadence=[], kpis=[], studio_task_presets=[])
+    elif kind in ('task', 'meeting', 'objective', 'result', 'project-note', 'comment') and any(
+            rows.exists() for rows in _dependencies(workspace, kind, row).values()):
+        _retire_retained(request, workspace, entry, row)
+        return
     elif kind == 'template' and row.past_revisions.exists():
         # Named revisions are durable history. Keep them inaccessible through
         # both the operating catalogue and Trash after permanent deletion.
@@ -354,9 +551,20 @@ def _purge(request, workspace, entry, row):
         return
     else:
         if kind == 'attachment':
-            raise DataConflict('native_storage_reconciliation_required', 'The attachment requires file cleanup before permanent deletion.')
+            root = (Path(settings.CORE_UPLOAD_ROOT) / 'tasks' / str(row.task_id)).resolve()
+            path = Path(row.storage_path).resolve()
+            if path.parent != root or row.storage_path and Path(row.storage_path).is_symlink():
+                raise DataConflict('attachment_storage_unknown', 'This file is outside the task upload directory and requires storage reconciliation.')
+            if OperatingTaskAttachment.objects.filter(storage_path=row.storage_path).exclude(pk=row.pk).exists():
+                raise DataConflict('attachment_storage_shared', 'Another attachment uses this file and must be preserved.')
+            transaction.on_commit(lambda: _remove_uploaded_file(workspace.pk, row.pk, path))
         if kind == 'meeting' and row.action_items.exists():
-            raise DataConflict('record_has_dependents', 'Move or remove the action items before permanently deleting this meeting.')
+            _retire_retained(request, workspace, entry, row)
+            return
+        if kind == 'meeting' and getattr(row, 'studio_details', None) and row.studio_details.series_id:
+            if not is_trashed(workspace, 'series', row.studio_details.series_id):
+                _retire_retained(request, workspace, entry, row)
+                return
         if kind == 'series':
             WorkspaceStudioMeetingDetails.objects.filter(series=row).update(series=None, slot=None)
         if kind == 'task':
@@ -474,15 +682,31 @@ def _action(request, workspace, payload):
                     kind = item.get('kind')
                     if not isinstance(kind, str) or kind not in ENTITIES:
                         raise DataConflict('invalid_entity_type', 'Select an entity type.', 400)
-                    identity = _identity(item.get('id'))
+                    raw_id = item.get('id')
+                    virtual = kind == 'meeting' and isinstance(raw_id, str) and raw_id.startswith('weekly:')
+                    identity = raw_id if virtual else _identity(raw_id)
                     if kind == 'area' and action == 'trash':
                         Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
-                    row = _entity(request, workspace, kind, identity, lock=action == 'trash')
-                    if is_trashed(workspace, kind, identity):
+                    row = (_virtual_meeting(request, workspace, identity, lock=action == 'trash') if virtual
+                           else _entity(request, workspace, kind, identity, lock=action == 'trash'))
+                    if isinstance(row, dict):
+                        results.append({'ok': True, **row})
+                        continue
+                    if is_trashed(workspace, kind, row.pk):
                         raise DataConflict('already_trashed', 'This record is already in Trash.')
                     details = {'kind': kind, 'id': identity, 'title': _title(kind, row)}
                     if action == 'preview':
                         details.update(_inspect(workspace, kind, row))
+                        details['dependency_records'] = _preview_records(request, workspace, kind, row)
+                        if 'reparent' in details['choices']:
+                            candidates = exclude_trashed(OperatingTask.objects.filter(
+                                workspace=workspace, project_id=row.project_id,
+                            ).exclude(Q(pk=row.pk) | Q(parent=row)).order_by('title', 'pk'), workspace, 'task')
+                            authorized = (task for task in candidates.iterator() if _visible(request, workspace, 'task', task)
+                                          and can_edit(request.user, task))
+                            details['destinations'] = [{'id': task.pk, 'title': task.title} for task in islice(authorized, 100)]
+                            if not details['destinations']:
+                                details['choices'].remove('reparent')
                     else:
                         _trash(request, workspace, kind, row, item)
                 else:

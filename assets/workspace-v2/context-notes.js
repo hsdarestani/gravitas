@@ -35,7 +35,8 @@ export function mountContextNotes({contexts,modal,icon,announce}) {
   launch.setAttribute('aria-controls','studio-notes-panel');
   launch.setAttribute('aria-expanded','false');
   const panel=document.createElement('section');
-  panel.className='panel studio-notes-panel';
+  panel.className='studio-notes-panel';
+  panel.setAttribute('role','region');
   panel.id='studio-notes-panel';
   panel.hidden=true;
   panel.setAttribute('aria-label','Contextual notes');
@@ -67,11 +68,12 @@ export function mountContextNotes({contexts,modal,icon,announce}) {
     const canCompose=!trash && (canPost||mode?.action==='edit');
     panel.innerHTML=`
       <div class="studio-notes-head">
-        <h2>Notes</h2>
+        <span class="studio-notes-mark" aria-hidden="true">${icon}</span><h2>Notes</h2>
+        <button type="button" class="btn ghost" data-notes-action="expand" aria-pressed="${panel.dataset.expanded === 'true'}">${panel.dataset.expanded === 'true' ? 'Compact' : 'Expand'}</button>
         <button type="button" class="btn ghost" data-notes-action="trash" aria-pressed="${trash}">${trash?'Back to notes':'Trash'}</button>
         <button type="button" class="icon-btn" data-notes-action="close" aria-label="Close notes">×</button>
       </div>
-      <label class="field studio-notes-context">Context<select data-notes-context>${options.map(entry=>
+      <label class="field studio-notes-context">Linked to<select data-notes-context>${options.map(entry=>
         `<option value="${esc(scopeKey(entry))}" ${scopeKey(entry)===scopeKey(context)?'selected':''}>${esc(entry.title)}</option>`).join('')}</select></label>
       <div class="studio-notes-feed" aria-busy="${loading}">
         ${message?`<p class="studio-notes-message" role="alert">${esc(message)}</p>`:''}
@@ -83,13 +85,15 @@ export function mountContextNotes({contexts,modal,icon,announce}) {
         <label class="field">${mode?.action==='edit'?'Edit note':mode?'Reply to '+esc(mode.note.author.name):'Add note'}
           <textarea name="body" data-mentions data-mention-scope="${esc(scopeKey(context))}" rows="3" maxlength="6000"
                     placeholder="Write a note or @mention someone" required>${esc(form.body)}</textarea></label>
-        ${mode?.action==='edit'?'':`<label class="studio-note-files">Attach files <input name="files" type="file" multiple
-                      aria-describedby="studio-note-file-tip"></label>
-          <small id="studio-note-file-tip" class="dim">${form.files.length?esc(form.files.map(file=>file.name).join(', ')):'Up to 3 files, 5 MB each.'}</small>`}
         <div class="studio-note-controls">
+          ${mode?.action==='edit'?'':`<label class="studio-note-files"><span>Attach files</span>
+            <input name="files" type="file" multiple aria-describedby="studio-note-file-tip"></label>`}
+
           ${mode?'<button type="button" class="btn ghost" data-notes-action="cancel">Cancel</button>':''}
           <button type="submit" class="btn primary" ${writing?'disabled':''}>${writing?'Saving…':mode?.action==='edit'?'Save changes':mode?'Post reply':'Post note'}</button>
-        </div></form>`:''}
+        </div>
+        ${mode?.action==='edit'?'':`<small id="studio-note-file-tip" class="dim">${form.files.length?esc(form.files.map(file=>file.name).join(', ')):'Up to 3 files, 5 MB each.'}</small>`}
+        </form>`:''}
     `;
   }
 
@@ -303,6 +307,15 @@ export function mountContextNotes({contexts,modal,icon,announce}) {
     const {notesAction:action,note:id}=control.dataset;
     const note=noteById(id);
     if (action==='close') return close();
+    if (action==='expand') {
+      const expanded=panel.dataset.expanded!=='true';
+      panel.dataset.expanded=String(expanded);
+      panel.style.removeProperty('width');
+      panel.style.removeProperty('height');
+      control.setAttribute('aria-pressed',String(expanded));
+      control.textContent=expanded?'Compact':'Expand';
+      return;
+    }
     if (action==='retry') return load();
     if (action==='more') return load({older:true});
     if (action==='trash') {
@@ -330,7 +343,7 @@ export function mountContextNotes({contexts,modal,icon,announce}) {
     }
   });
   panel.addEventListener('keydown',event=>{
-    if (event.key!=='Escape') return;
+    if (event.key!=='Escape' || event.defaultPrevented) return;
     event.preventDefault();
     event.stopPropagation();
     close();

@@ -13,6 +13,7 @@ from .canonical_models import CanonicalTaskSyncOutbox, CanonicalFile, CanonicalP
 from .canonical_projects import CanonicalConflict, export_object
 from . import canonical_journal
 from .operating_models import OperatingTask
+from .workspace_studio_trash_models import is_trashed
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,11 @@ def process_task_sync_outbox(*, limit=5):
                 # Never recreate a deleted task; its immutable audit rows
                 # still need mirroring before the witness can be removed.
                 if task is not None:
-                    export_object(task, reject_external_changes=True)
+                    if is_trashed(task.workspace, 'task', task.pk):
+                        from .canonical_signals import archive_object
+                        archive_object(task)
+                    else:
+                        export_object(task, reject_external_changes=True)
                 # Project task PATCH commits its immutable audit rows in the
                 # same SQL transaction. Mirror every not-yet-exported row
                 # before clearing the task's durable synchronization witness.

@@ -9,7 +9,8 @@ export const weeklyDay = date => new Intl.DateTimeFormat('en',{weekday:'long',ti
 export function seriesOccurrence(series,date) {
   if (!series || !isScheduleDate(date) || date<series.start || (series.endDate&&date>series.endDate) ||
       (dayIndex(date)-dayIndex(series.start))%7!==0) return null;
-  if (series.firstId&&date===series.start) return null;
+  if ((series.firstId&&date===series.start) || series.excluded_dates?.includes(date) ||
+      (series.retired_from&&date>=series.retired_from)) return null;
   return {
     id:prefix+series.id+':'+date, seriesId:series.id, date,
     title:series.title,time:series.time,end:series.end,owner:series.owner,

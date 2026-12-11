@@ -1419,10 +1419,22 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
             'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
         })
+    excluded_slots = {}
+    if series_ids:
+        from .models import WorkspaceStudioMeetingDetails
+        from django.db.models import CharField, Exists, OuterRef
+        from django.db.models.functions import Cast
+
+        removed = WorkspaceStudioTrash.objects.filter(
+            workspace=workspace, kind='meeting', object_id=Cast(OuterRef('meeting_id'), output_field=CharField()),
+        )
+        for series_id, slot in WorkspaceStudioMeetingDetails.objects.filter(
+                series_id__in=series_ids, slot__isnull=False).filter(Exists(removed)).values_list('series_id', 'slot'):
+            excluded_slots.setdefault(series_id, []).append(slot.isoformat())
     series = [
         {'id':str(row.pk),'firstId':f'weekly:{row.pk}:{row.start.isoformat()}','start':row.start.isoformat(),
          'endDate':row.end.isoformat() if row.end else '', **row.defaults,
-         'refs':references(row.defaults.get('refs', []))}
+         'refs':references(row.defaults.get('refs', [])), 'excluded_dates':excluded_slots.get(row.pk, [])}
         for row in live_series
     ]
     return result, series
@@ -1481,7 +1493,8 @@ def studio_meeting_record(workspace, key):
     if entry:
         return exclude_trashed(OperatingMeeting.objects.select_for_update().filter(workspace=workspace, pk=entry.meeting_id),
                                workspace, 'meeting').first()
-    if slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end):
+    if (slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end)
+            or (series.defaults.get('retired_from') and match[2] >= series.defaults['retired_from'])):
         return None
     defaults = series.defaults
     moment = datetime.fromisoformat(f"{slot.isoformat()}T{defaults['time']}").replace(tzinfo=ZoneInfo('Asia/Tehran'))
