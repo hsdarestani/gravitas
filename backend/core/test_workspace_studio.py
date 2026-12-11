@@ -622,6 +622,36 @@ class WorkspaceStudioTests(TestCase):
         self.assertNotIn('source_metadata', summary)
         self.assertEqual(self.patch(task, {'title': 'Stale title'}).status_code, 409)
 
+    def test_builder_creation_saves_position_and_dependency_atomically_and_can_retry(self):
+        from .models import WorkspaceStudioCanvas
+
+        predecessor = self.task('Predecessor', project=self.project)
+        outside = self.task('Outside this workflow')
+        position = {'x': 176, 'y': 240}
+        payload = {
+            'title': 'Following task', 'definition_of_done': 'Reviewed', 'status': 'ready',
+            'project_id': self.project.pk, 'client_create_id': str(uuid.uuid4()),
+            'canvas_position': position, 'canvas_predecessor_id': outside.pk,
+        }
+        self.assertEqual(self.post('tasks/', payload).status_code, 404)
+        self.assertFalse(WorkspaceStudioCanvas.objects.filter(project=self.project).exists())
+        self.assertFalse(OperatingTask.objects.filter(title=payload['title']).exists())
+        payload['canvas_predecessor_id'] = predecessor.pk
+        response = self.post('tasks/', payload)
+        self.assertEqual(response.status_code, 201, response.content)
+        receipt = response.json()
+        self.assertEqual(receipt['canvas_position'], position)
+        self.assertEqual(receipt['task']['predecessor_ids'], [predecessor.pk])
+        self.assertTrue(receipt['task']['blocked_by_dependency'])
+        replay = self.post('tasks/', payload).json()
+        self.assertTrue(replay['replayed'])
+        self.assertEqual(replay['id'], receipt['id'])
+        layout = WorkspaceStudioCanvas.objects.get(project=self.project)
+        self.assertEqual(layout.revision, receipt['canvas_revision'])
+        self.assertEqual(layout.canvas['positions'][str(receipt['id'])], position)
+        self.assertEqual(OperatingTaskPredecessor.objects.get(task_id=receipt['id']).predecessor_id, predecessor.pk)
+        self.assertEqual(OperatingTask.objects.filter(title=payload['title']).count(), 1)
+
     @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
     def test_sequential_task_creation_during_and_after_team_folder_adoption(self):
         from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox

@@ -30,6 +30,7 @@ from .task_notifications import enqueue_task_event, enqueue_task_mentions
 from .workspace_api import _can_manage_workspace
 from .task_dates import apply_date_patch, can_edit_dates, dates_json
 from .platform_access import access_batch, can_view, can_edit
+from .studio_checklists import RELATIONS as CHECKLIST_RELATIONS, checklist_assignee, checklist_notice, edited, reorder_item
 from .operating_models import (
     Initiative,
     OperatingCycle,
@@ -1050,6 +1051,10 @@ def _checklist_item_json(row):
         'is_completed': row.is_completed,
         'position': row.position,
         'created_by': _person(row.created_by),
+        'assigned_to': _person(row.assigned_to) if row.assigned_to_id else None,
+        'completed_by': _person(row.completed_by) if row.completed_by_id and row.is_completed else None,
+        'edited_by': _person(row.edited_by) if row.edited_by_id else None,
+        'edited_at': row.edited_at.isoformat() if row.edited_at else None,
         'completed_at': row.completed_at.isoformat() if row.completed_at else None,
         'created_at': row.created_at.isoformat(),
         'updated_at': row.updated_at.isoformat(),
@@ -1057,17 +1062,18 @@ def _checklist_item_json(row):
 
 
 @require_http_methods(['GET', 'POST'])
+@transaction.atomic
 def task_checklist(request, task_id):
     if not request.user.is_authenticated:
         return _error('authentication_required', 401)
-    workspace, task = _task_for(request, task_id)
+    workspace, task = _task_for(request, task_id, counts=False, lock=request.method == 'POST')
     if not workspace:
         return _error('core_workspace_required', 403)
     if not task:
         return _error('task_not_found', 404)
 
     if request.method == 'GET':
-        rows = OperatingTaskChecklistItem.objects.filter(task_id__in=family_ids(task.pk)).select_related('created_by').order_by('position','id')[:500]
+        rows = OperatingTaskChecklistItem.objects.filter(task_id__in=family_ids(task.pk)).select_related(*CHECKLIST_RELATIONS).order_by('position','id')[:500]
         return JsonResponse({
             'ok': True,
             'items': [_checklist_item_json(row) for row in rows],
@@ -1079,6 +1085,10 @@ def task_checklist(request, task_id):
     title = str(payload.get('title') or '').strip()
     if not title or len(title) > 500:
         return _error('invalid_checklist_title')
+    try:
+        assignee = checklist_assignee(workspace, task, payload.get('assigned_to_id'))
+    except ValueError as exc:
+        return _error(str(exc))
 
     last_position = (
         task.checklist_items.order_by('-position', '-id')
@@ -1090,19 +1100,23 @@ def task_checklist(request, task_id):
         title=title,
         position=last_position + 100,
         created_by=request.user,
+        assigned_to=assignee,
     )
     _log(request, task, 'task.checklist_item_added', {
         'checklist_item_id': row.pk,
         'checklist_item_title': row.title,
     })
+    if assignee or '@' in row.title:
+        checklist_notice(workspace, task, row, request.user, assignee=assignee)
     return JsonResponse({'ok': True, 'item': _checklist_item_json(row)}, status=201)
 
 
 @require_http_methods(['PATCH', 'DELETE'])
+@transaction.atomic
 def task_checklist_item(request, task_id, item_id):
     if not request.user.is_authenticated:
         return _error('authentication_required', 401)
-    workspace, task = _task_for(request, task_id)
+    workspace, task = _task_for(request, task_id, counts=False, lock=True)
     if not workspace:
         return _error('core_workspace_required', 403)
     if not task:
@@ -1112,7 +1126,7 @@ def task_checklist_item(request, task_id, item_id):
 
     row = (
         OperatingTaskChecklistItem.objects
-        .select_related('created_by')
+        .select_related(*CHECKLIST_RELATIONS)
         .filter(pk=item_id, task=task)
         .first()
     )
@@ -1130,8 +1144,15 @@ def task_checklist_item(request, task_id, item_id):
         return JsonResponse({'ok': True})
 
     payload = base._body(request)
+    if 'expected_updated_at' in payload and payload['expected_updated_at'] != row.updated_at.isoformat():
+        return _error('checklist_item_changed', 409)
+    direction = payload.get('direction')
+    if 'direction' in payload and direction not in ('up', 'down'):
+        return _error('invalid_checklist_order')
     update_fields = ['updated_at']
     changed = {}
+    old_title = row.title
+    new_assignee = None
 
     if 'title' in payload:
         title = str(payload.get('title') or '').strip()
@@ -1142,6 +1163,17 @@ def task_checklist_item(request, task_id, item_id):
             row.title = title
             update_fields.append('title')
 
+    if 'assigned_to_id' in payload:
+        try:
+            assignee = checklist_assignee(workspace, task, payload['assigned_to_id'])
+        except ValueError as exc:
+            return _error(str(exc))
+        assigned_to_id = assignee.pk if assignee else None
+        if assigned_to_id != row.assigned_to_id:
+            changed['assigned_to_id'] = {'from': row.assigned_to_id, 'to': assigned_to_id}
+            new_assignee = row.assigned_to = assignee
+            update_fields.append('assigned_to')
+
     if 'is_completed' in payload:
         is_completed = payload.get('is_completed')
         if not isinstance(is_completed, bool):
@@ -1150,7 +1182,15 @@ def task_checklist_item(request, task_id, item_id):
             changed['is_completed'] = {'from': row.is_completed, 'to': is_completed}
             row.is_completed = is_completed
             row.completed_at = timezone.now() if is_completed else None
-            update_fields.extend(['is_completed', 'completed_at'])
+            row.completed_by = request.user if is_completed else None
+            update_fields.extend(['is_completed', 'completed_at', 'completed_by'])
+
+    ordered = reorder_item(task, row, direction) if direction else []
+    if ordered:
+        changed['position'] = row.position
+        update_fields.append('position')
+    if {'title', 'assigned_to_id', 'position'} & changed.keys():
+        update_fields.extend(edited(row, request.user))
 
     if len(update_fields) > 1:
         row.save(update_fields=list(dict.fromkeys(update_fields)))
@@ -1165,8 +1205,10 @@ def task_checklist_item(request, task_id, item_id):
             'checklist_item_id': row.pk,
             'changes': changed,
         })
+        if new_assignee or 'title' in changed and '@' in row.title:
+            checklist_notice(workspace, task, row, request.user, old_title=old_title, assignee=new_assignee)
 
-    return JsonResponse({'ok': True, 'item': _checklist_item_json(row)})
+    return JsonResponse({'ok': True, 'item': _checklist_item_json(row), **({'ordered_ids': ordered} if ordered else {})})
 
 
 def _comment_json(row):

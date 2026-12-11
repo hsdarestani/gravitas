@@ -267,6 +267,7 @@ class OperatingTask(models.Model):
     definition_of_done = models.TextField()
     studio_contributors = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='studio_contributions')
     studio_duration_days = models.PositiveSmallIntegerField(blank=True, null=True)
+    studio_labels = models.JSONField(default=list, blank=True, db_default=models.Value([], output_field=models.JSONField()))
     dependency = models.ForeignKey('self', on_delete=models.SET_NULL, related_name='dependants', blank=True, null=True)
     parent = models.ForeignKey('self', on_delete=models.PROTECT, related_name='subtasks', blank=True, null=True)
     workflow_state = models.CharField(max_length=8, choices=WorkflowState.choices, default='', editable=False)
@@ -630,6 +631,13 @@ class OperatingTaskChecklistItem(models.Model):
         related_name='gravitas_operating_task_checklist_items',
     )
     completed_at = models.DateTimeField(blank=True, null=True)
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+')
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='+')
+    edited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='+')
+    edited_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

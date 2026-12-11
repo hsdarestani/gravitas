@@ -9,10 +9,11 @@ from .models import Workspace, WorkspaceStudioCalendarNote, WorkspaceStudioNoteb
 from .platform_access import can_edit, can_view
 from .platform_runtime_v3 import core_role
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access
+from .workspace_studio_trash_models import exclude_trashed, is_trashed
 
 
 def calendar_notes(workspace, user):
-    rows = WorkspaceStudioCalendarNote.objects.filter(workspace=workspace).filter(
+    rows = exclude_trashed(WorkspaceStudioCalendarNote.objects.filter(workspace=workspace), workspace, 'calendar-note').filter(
         Q(author=user) | Q(visibility='team'),
     ).order_by('-date', '-pk')[:730]
     return [{'id': str(row.pk), 'actor': str(row.author_id), 'date': row.date, 'visibility': row.visibility,
@@ -30,15 +31,15 @@ def studio_calendar_note(request, workspace, note_id=None):
         row = WorkspaceStudioCalendarNote.objects.select_for_update().filter(
             workspace=workspace, author=user, pk=note_id,
         ).first()
-        if not row:
+        if not row or is_trashed(workspace, 'calendar-note', row.pk):
             return error('note_not_found', 404)
         if data.get('expected_updated_at') != row.updated_at.isoformat():
             return error('note_changed_elsewhere', 409)
     else:
         return error('invalid_calendar_note', 400)
     if request.method == 'DELETE':
-        row.delete()
-        return JsonResponse({'ok': True})
+        from .workspace_studio_data_management import trash_studio_record
+        return trash_studio_record(request, workspace, 'calendar-note', row.pk)
     try:
         day = date.fromisoformat(data['date'])
     except (KeyError, TypeError, ValueError):

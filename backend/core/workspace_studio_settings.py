@@ -12,6 +12,7 @@ from .platform_runtime_v3 import core_role
 from .team_api import core_team
 from .workspace_studio_api import _body, error, studio_access, studio_save_timing
 from .workspace_studio_projects import _text
+from .workspace_studio_trash_models import exclude_trashed
 
 
 @require_http_methods(['PATCH'])
@@ -112,7 +113,7 @@ def studio_okr_owner(request, workspace, item_type, item_id):
         rows = KeyResult.objects.filter(objective__workspace=workspace)
     else:
         return error('okr_not_found', 404)
-    row = rows.select_for_update().filter(pk=item_id).exclude(status='archived').first()
+    row = exclude_trashed(rows, workspace, item_type).select_for_update().filter(pk=item_id).exclude(status='archived').first()
     if not row:
         return error('okr_not_found', 404)
     owner_id = (_body(request) or {}).get('owner_id')

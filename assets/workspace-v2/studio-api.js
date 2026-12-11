@@ -2,6 +2,15 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  invalid_activity_filter: 'Check the activity filters and date range.',
+  workflow_activation_required: 'Activate the approved workflow before starting or completing tasks.',
+  workflow_activation_requires_approval: 'This workflow needs approval before it can be activated.',
+  workflow_review_changed: 'This review was updated elsewhere. Reopen it before making a decision.',
+  workflow_review_comment_required: 'Explain what should change before sending this decision.',
+  workflow_review_material_changed: 'The workflow changed after submission. Submit the updated revision for review.',
+  workflow_review_no_reviewer: 'A reviewer must have access to the full workflow before it can be submitted.',
+  workflow_review_scope_required: 'This action requires access to the full workflow.',
+  workflow_review_tasks_required: 'Add a task before submitting this workflow.',
   area_not_found: 'This work area is no longer available. Reload the workspace to see the current list.',
   area_name_exists: 'A work area with that name already exists.',
   invalid_work_area: 'Check the work area name and select an active workspace member as its lead.',
@@ -27,6 +36,7 @@ const messages = {
   project_access_cleanup_required: 'Review and remove other project members, grants or active share links first. Protected or external access must be reviewed in the existing project controls.',
   studio_project_access_restricted: 'This permission is protected or must be managed through the native project access controls.',
   invalid_note: 'Check the note text and reply target before posting.',
+  note_revision_changed: 'Someone updated this note. Reopen it to see their changes.',
   note_not_found: 'This note or its reply target is no longer available.',
   note_retry_conflict: 'This submission was already used. Check the existing notes before posting again.',
   invalid_project_kpis: 'The project KPIs could not be saved. Check the KPI fields and existing metrics.',
@@ -55,22 +65,47 @@ const messages = {
   title_and_done_definition_required: 'Enter a task name and Definition of Done.',
   task_requires_title_owner_priority_and_done_definition: 'Check the task name, owner, priority and Definition of Done.',
   invalid_checklist: 'Check the checklist items, then try again.',
+  invalid_checklist_assignee: 'Select an active member who can open this checklist.',
+  checklist_item_changed: 'Someone updated this checklist item. Reopen the task to see their changes.',
   invalid_duration: 'Enter a valid task duration.',
+  invalid_canvas_positions: 'Choose a valid position in this workflow.',
+  canvas_changed_elsewhere: 'The canvas revision changed while you were editing.',
+  invalid_schedule_batch: 'Schedule up to 150 tasks in the same workflow at a time.',
+  invalid_schedule_date: 'Choose a valid calendar date.',
+  invalid_schedule_interval: 'Choose a valid start and a deadline on or after the start.',
+  invalid_workflow_schedule: 'Check the workflow date, duration and finish time.',
+  canvas_changed_elsewhere: 'The workflow changed elsewhere. Reload it to review the latest graph and schedule.',
+  meeting_action_requires_deadline: 'This meeting action needs a deadline.',
   invalid_task_access: 'Check the selected task access and team members.',
   invalid_creation_request_id: 'This task submission could not be identified. Reopen the form and try again.',
   creation_request_payload_mismatch: 'The original task was already saved. Check the project before creating another task.',
   task_requires_due_date: 'This task needs a planned finish date in the canonical plan.',
+  invalid_task_labels: 'Use at most 10 labels, each up to 32 characters.',
+  invalid_my_work_columns: 'Use a distinct name of 1–30 characters for each column.',
+  my_work_columns_changed: 'Your board settings changed elsewhere. Reload My Work to see them.',
+  invalid_my_work_selection: 'Select between 2 and 40 task records for a new workflow.',
+  standalone_task_unavailable: 'This standalone task is unavailable or has already been linked.',
+  standalone_task_has_links: 'This task is linked to a hierarchy or milestone. Review those links before moving it.',
+  standalone_task_has_native_file: 'This task already has a native file in another project and requires a managed move.',
 };
 
 let csrfToken;
+let csrfRequest;
+
+async function getCsrfToken(timeoutMs) {
+  if (csrfToken) return csrfToken;
+  csrfRequest ||= request('/api/workspace-v2/csrf/', 'GET', undefined, {timeoutMs})
+    .then(({csrf_token}) => {
+      if (!csrf_token) throw new Error('Workspace could not confirm the session. Reload and try again.');
+      return csrfToken = csrf_token;
+    }).finally(() => {csrfRequest = undefined;});
+  return csrfRequest;
+}
 
 export async function request(path, method = 'GET', body, {timeoutMs = 20000} = {}) {
   const headers = new Headers({Accept: 'application/json'});
   if (method !== 'GET') {
-    if (!csrfToken) {
-      csrfToken = (await request('/api/workspace-v2/csrf/', 'GET', undefined, {timeoutMs})).csrf_token;
-    }
-    headers.set('X-CSRFToken', csrfToken);
+    headers.set('X-CSRFToken', await getCsrfToken(timeoutMs));
     if (!(body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
       body = JSON.stringify(body);
@@ -87,7 +122,8 @@ export async function request(path, method = 'GET', body, {timeoutMs = 20000} = 
   if (!response.ok || payload?.ok === false) {
     const code = payload?.error || (response.status === 403 ? 'permission_denied' : 'request_failed');
     if (response.status === 403 && !payload?.error) csrfToken = undefined;
-    throw Object.assign(new Error(messages[code] || 'Workspace could not complete this request. Check your changes and try again.'), {code, status:response.status});
+    const message = code === 'meeting_import_invalid' ? payload?.message : messages[code];
+    throw Object.assign(new Error(message || 'Workspace could not complete this request. Check your changes and try again.'), {code, status:response.status});
   }
   if (!payload || typeof payload !== 'object') {
     throw Object.assign(new Error('Workspace could not confirm the response. Check whether the change appeared before retrying.'), {code:'request_unconfirmed'});
@@ -111,14 +147,18 @@ async function createTask(payload) {
 }
 
 export const workspaceApi = {
+  myWork: payload => request(studio + 'my-work/', 'POST', payload),
   load: timeoutMs => request(studio + 'state/', 'GET', undefined, {timeoutMs}),
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
   create: createTask,
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
+  taskSchedule: tasks => request(studio + 'schedule/', 'POST', {tasks}),
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
   projectAccess: id => request(studio + 'projects/' + Number(id) + '/', 'GET', undefined, {timeoutMs:15000}),
+  projectReportData: id => request(studio + `projects/${Number(id)}/report-data/`),
+  projectFeedbackReport: id => request(studio + `context-notes/?report_project=${Number(id)}`),
   changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}, {timeoutMs:45000}),
   shareProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_bulk',...fields}, {timeoutMs:45000}),
   projectVisibility: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_policy',...fields}, {timeoutMs:45000}),
@@ -130,6 +170,11 @@ export const workspaceApi = {
       throw Object.assign(new Error('The note save could not be confirmed. Retry with the same text.'), {code:'request_unconfirmed'});
     }
     return result;
+  },
+  editNote: (scope,note,body) => {
+    const [type,id] = scope.split('/');
+    const path = type==='project'?`${studio}projects/${Number(id)}/notes/`:`${taskUrl(id)}comments/`;
+    return request(path+`${Number(note.id)}/`,'PATCH',{body,expected_updated_at:note.updatedAt});
   },
   milestone: (flow,entry,fields) => request(studio+`projects/${Number(flow.id)}/milestones/`+(entry?`${Number(entry.id)}/`:''),
     entry?'PATCH':'POST',{...fields,expected_updated_at:entry?.updatedAt}),
@@ -191,10 +236,16 @@ export const workspaceApi = {
   canvas: (flow,canvas) => request(studio+`projects/${Number(flow.id)}/canvas/`, 'PATCH', {
     revision:flow.canvasRevision, canvas,
   }),
+  workflowSchedule: (flow,schedule) => request(studio+`projects/${Number(flow.id)}/canvas/`, 'PATCH', {
+    action:'schedule', revision:flow.canvasRevision, schedule,
+  }),
   dependencies: changes => request(studio + 'dependencies/', 'POST', {
     changes: changes.map(({from,to,action})=>({predecessor_id:Number(from),task_id:Number(to),action})),
   }),
   addCheck: (id, label) => request(taskUrl(id) + 'checklist/', 'POST', {title:label}),
+  editCheck: (id, entry, fields) => request(taskUrl(id) + `checklist/${Number(entry.id)}/`, 'PATCH', {
+    ...fields, expected_updated_at:entry.updatedAt,
+  }),
   check: (id, entry, done) => request(taskUrl(id) + `checklist/${Number(entry)}/`, 'PATCH', {is_completed:done}),
   removeCheck: (id, entry) => request(taskUrl(id) + `checklist/${Number(entry)}/`, 'DELETE', {}),
   note: (id, body, members, parentId) => request(taskUrl(id) + 'comments/', 'POST', {

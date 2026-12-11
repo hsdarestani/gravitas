@@ -199,6 +199,40 @@
 .workflow-schedule-details{grid-column:1/-1;border-top:1px solid var(--border);padding-top:8px}
 .workflow-schedule-details summary{cursor:pointer;color:var(--accent-text);font-size:.8rem}
 .workflow-schedule-details p{font-size:.85rem;max-width:76ch;color:var(--subtle);margin-top:6px}
+.schedule-targets{grid-column:1/-1;display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;font-size:.81rem;color:var(--subtle)}
+.schedule-targets time{color:var(--text);font-weight:650}
+.schedule-conflicts summary{color:var(--warning);display:list-item}
+.schedule-conflicts summary .ico,.schedule-targets .ico{width:14px;height:14px;vertical-align:text-bottom}
+.schedule-conflicts ul{font-size:.82rem;padding-inline-start:24px}
+.schedule-date-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.schedule-quick-dates{display:flex;flex-wrap:wrap;gap:5px}
+.schedule-quick-dates .btn{min-height:32px;padding:4px 8px;font-size:.79rem}
+.task-schedule-button{width:27px;height:27px;padding:3px;color:var(--accent-text)}
+.task-schedule-button .ico{width:15px;height:15px}
+.board-task-actions>.task-schedule-button,.reference-task-actions>.task-schedule-button{position:absolute;right:65px;top:5px;z-index:1}
+.board-task-actions:has(>.task-schedule-button)>.task-card,
+.reference-task-actions.with-meeting-action:has(>.task-schedule-button)>.reference-tile{padding-right:97px}
+.workflow-timeline{border:1px solid var(--border);border-radius:12px;background:var(--surface);text-align:left;overflow:hidden}
+.schedule-timeline-help{font-size:.82rem;color:var(--subtle);margin:10px 12px}
+.schedule-timeline-scroll{overflow:auto;max-height:58vh;overscroll-behavior:contain}
+.schedule-timeline-row{display:grid;grid-template-columns:minmax(150px,22%) minmax(420px,1fr);min-width:610px;
+  min-height:47px;border-top:1px solid var(--border);align-items:stretch}
+.schedule-timeline-heading{position:sticky;z-index:2;top:0;background:var(--raised);font-size:.76rem;min-height:43px}
+.schedule-timeline-heading>strong{align-self:center;padding:0 12px}
+.schedule-timeline-task{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;padding:4px 8px 4px 12px;gap:1px 3px}
+.schedule-timeline-task .text-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;justify-self:start;max-width:100%;text-align:left}
+.schedule-timeline-task small{grid-column:1/-1;color:var(--subtle);font-size:.72rem}
+.schedule-timeline-track{position:relative;margin-right:12px;border-left:1px solid var(--border)}
+.schedule-timeline-track time{position:absolute;left:var(--at);top:13px;font-size:.72rem;white-space:nowrap;color:var(--text)}
+.schedule-timeline-marker{position:absolute;inset:0 auto 0 var(--at);border-inline-start:1px dashed var(--accent-text);pointer-events:none}
+.schedule-timeline-marker.deadline{border-color:var(--warning)}
+.schedule-timeline-bar{position:absolute;top:50%;left:var(--at);width:var(--span);min-width:13px;height:23px;border:1px solid var(--accent-text);
+  background:color-mix(in srgb,var(--accent) 45%,var(--raised));border-radius:6px;transform:translate(var(--shift,0px),-50%)}
+button.schedule-timeline-bar{cursor:grab;touch-action:pan-y}
+button.schedule-timeline-bar:active{cursor:grabbing}
+.schedule-timeline-bar.late{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 30%,var(--raised))}
+.schedule-timeline-bar.complete{border-color:var(--good);background:color-mix(in srgb,var(--good) 30%,var(--raised))}
+.schedule-timeline-undated{position:absolute;top:50%;left:8px;transform:translateY(-50%);color:var(--subtle);font-size:.74rem}
 .duration-field{max-width:220px}
 .builder-inspector .duration-field{min-width:115px}
 .task-duration-badge{font-size:.76rem;font-weight:650;display:inline-flex;align-items:center;gap:4px;color:var(--text)}
