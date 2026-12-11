@@ -19,6 +19,8 @@ BANNER = (
 
 
 POLICY = """<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; form-action 'self'">"""
+INGRESS_HEAD = (b'<link rel="stylesheet" href="/assets/cms-public.css">'
+                b'<meta name="robots" content="noindex, nofollow"></head>')
 FORUM_NOTICE = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -73,5 +75,15 @@ def prepare(source):
     write_page(robots, 'User-agent: *\nDisallow: /\n')
 
 
+def homepage_matches(expected, served):
+    return served == expected or served == expected.replace(b'</head>', INGRESS_HEAD, 1)
+
+
 if __name__ == '__main__':
-    prepare(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == '--verify-homepage':
+        if not homepage_matches(Path(sys.argv[2]).read_bytes(), sys.stdin.buffer.read()):
+            raise SystemExit('staging public homepage content mismatch')
+    elif len(sys.argv) == 2:
+        prepare(Path(sys.argv[1]))
+    else:
+        raise SystemExit('invalid staging public page operation')
