@@ -18,7 +18,7 @@ from .canonical_studio_exports import queue_studio_export, studio_audit
 from .layer_access import module_access
 from .layer_models import ModuleGrant
 from .models import (
-    ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
+    KnowledgeResource, ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
     WorkspaceStudioCanvas, WorkspaceStudioIdea, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
 )
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
@@ -28,6 +28,7 @@ from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, 
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .studio_storage import queue_team_folder
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_save_timing
+from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
 
 
 @lru_cache(maxsize=1)
@@ -525,7 +526,7 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         item = OperatingMilestone.objects.select_for_update(of=('self',)).filter(
             workspace=workspace, project=project, pk=milestone_id,
         ).first()
-        if not item or not can_edit(user, item):
+        if not item or is_trashed(workspace, 'milestone', item.pk) or not can_edit(user, item):
             return error('milestone_not_found', 404)
         if data.get('expected_updated_at') != item.updated_at.isoformat():
             return error('milestone_changed_elsewhere', 409)
@@ -596,7 +597,7 @@ def _create_project(request, workspace, data, private=False):
     if not target:
         return error('research_workspace_required', 409)
     Workspace.objects.select_for_update().get(pk=workspace.pk)
-    if _projects_for_workspace(workspace).filter(title__iexact=title.strip()).exists():
+    if _projects_for_workspace(workspace, include_trashed=True).filter(title__iexact=title.strip()).exists():
         return error('project_name_exists', 409)
     project = ResearchProject.objects.create(workspace=target, owner=member.user, title=title.strip(), description=description.strip())
     ProjectMembership.objects.create(project=project, user=member.user, role=ProjectMembership.Role.OWNER)
@@ -607,6 +608,10 @@ def _create_project(request, workspace, data, private=False):
     ensure_project_folder_structure(project, user)
     WorkspaceStudioProject.objects.create(project=project, process=process, kpis=kpis)
     WorkspaceStudioCanvas.objects.create(project=project, canvas={'start_date': start.isoformat()})
+    if not private:
+        from .workspace_studio_workflow_review import create_workflow_draft
+
+        create_workflow_draft(project)
     if data.get('template') and not _materialize_template(workspace, project, user, data['template'], data.get('duration')):
         transaction.set_rollback(True)
         return error('invalid_workflow_template', 400)
@@ -700,6 +705,8 @@ def studio_notebook(request, workspace):
         except (KeyError, TypeError, ValueError):
             return error('invalid_notebook_date', 400)
         entry, _ = WorkspaceStudioNotebook.objects.select_for_update().get_or_create(user=user, date=day)
+        if is_trashed(workspace, 'notebook', entry.pk):
+            return error('notebook_in_trash', 409)
         actual = entry.revision
     if revision != actual:
         return error('notebook_changed_elsewhere', 409)
@@ -727,7 +734,8 @@ def studio_notebook(request, workspace):
     task_ids = reference_ids([*blocks, *previous], 'task', 'task') | {
         task_id for _, task_id in candidates if task_id.isascii() and task_id.isdecimal() and len(task_id) <= 18
     }
-    tasks = OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids).select_related('project', 'workspace')
+    tasks = exclude_trashed(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids), workspace, 'task')
+    tasks = tasks.select_related('project', 'workspace')
     if project_id:
         tasks = tasks.filter(project_id=project_id)
     with access_batch(user, tasks):
@@ -753,10 +761,10 @@ def studio_notebook(request, workspace):
     return JsonResponse({'ok': True, 'revision': actual + 1})
 
 
-@require_http_methods(['POST'])
+@require_http_methods(['POST', 'PATCH'])
 @studio_save_timing('studio_note')
 @studio_access
-def studio_project_note(request, workspace, project_id):
+def studio_project_note(request, workspace, project_id, note_id=None):
     from uuid import UUID
 
     from .canonical_models import CanonicalStudioExport
@@ -773,6 +781,10 @@ def studio_project_note(request, workspace, project_id):
     if ROLE_RANK.get(role, 0) < ROLE_RANK['comment']:
         return error('permission_denied', 403)
     data = _body(request) or {}
+    if request.method == 'PATCH' and note_id is not None:
+        return _edit_project_note(request, workspace, project, note_id, data)
+    if request.method != 'POST' or note_id is not None:
+        return error('method_not_allowed', 405)
     body, parent_id, client_id = data.get('body'), data.get('parent_id'), data.get('client_id')
     if not _text(body, 1500, True) or (parent_id is not None and (type(parent_id) is not int or parent_id < 1)):
         return error('invalid_note', 400)
@@ -784,12 +796,12 @@ def studio_project_note(request, workspace, project_id):
     body = body.strip()
     if parent_id:
         parent = project.resources.filter(pk=parent_id, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True).first()
-        if not parent or not can_view(user, parent):
+        if not parent or is_trashed(workspace, 'project-note', parent.pk) or not can_view(user, parent):
             return error('note_not_found', 404)
     notes = project.resources.filter(kind=KnowledgeResource.Kind.NOTE, owner=user, metadata__studio_note=True)
     note = notes.filter(metadata__studio_client_id=client_id).first() if client_id else None
     if note:
-        if not can_view(user, note):
+        if is_trashed(workspace, 'project-note', note.pk) or not can_view(user, note):
             return error('note_not_found', 404)
         if note.body != body or note.metadata.get('studio_parent_id') != parent_id:
             return error('note_retry_conflict', 409)
@@ -807,13 +819,60 @@ def studio_project_note(request, workspace, project_id):
         )
         policy_for(note, create=True, created_by=user, default_visibility=INHERIT_VISIBILITY)
     pending = queue_studio_export(note)
+    _update_project_note_mentions(workspace, note, user)
     studio_audit(project, user, 'studio_project_note', note)
     return _note_saved(note, parent_id, pending, status=201)
 
 
+def _update_project_note_mentions(workspace, note, user):
+    from .workspace_studio_mentions import notify_studio_members, studio_mentioned_users
+
+    previous = set(note.metadata.get('studio_mentions', []))
+    if not previous and '@' not in note.body:
+        return
+    users = studio_mentioned_users(workspace, note.body, lambda member: can_view(member, note.project) and can_view(member, note))
+    identities = [member.pk for member in users]
+    if previous != set(identities):
+        note.metadata = {**note.metadata, 'studio_mentions': identities}
+        with suppress():
+            note.save(update_fields=['metadata'])
+    notify_studio_members(workspace, user, [member for member in users if member.pk not in previous],
+                          event_key=f'project-note:{note.pk}:{note.updated_at.isoformat()}', event_type='project-note',
+                          context={'type': 'project', 'id': note.project_id}, title='Mention in a project note',
+                          target=f'/workspace-v2#page=area&project={note.project_id}&view=project-notes')
+
+
+def _edit_project_note(request, workspace, project, note_id, payload):
+    row = exclude_trashed(project.resources.select_for_update().filter(
+        pk=note_id, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
+    ), workspace, 'project-note').first()
+    user = request.user
+    if not row or not can_view(user, row):
+        return error('note_not_found', 404)
+    if row.owner_id != user.pk and not can_manage(user, project):
+        return error('permission_denied', 403)
+    if payload.get('expected_updated_at') != row.updated_at.isoformat():
+        return error('note_revision_changed', 409)
+    body = payload.get('body')
+    if not _text(body, 1500, True):
+        return error('invalid_note', 400)
+    body = body.strip()
+    pending = False
+    if body != row.body:
+        row.title = 'Project discussion · ' + body.splitlines()[0][:100]
+        row.body = body
+        with suppress():
+            row.save(update_fields=['title', 'body', 'updated_at'])
+        _update_project_note_mentions(workspace, row, user)
+        pending = queue_studio_export(row)
+        studio_audit(project, user, 'studio_project_note_updated', row)
+    return _note_saved(row, row.metadata.get('studio_parent_id'), pending, status=200)
+
+
 def _note_projection(note, parent_id):
     return {'id': str(note.pk), 'actor': str(note.owner_id), 'body': note.body, 'at': note.created_at.isoformat(),
-            'mentions': [], 'parentId': str(parent_id) if parent_id else None}
+            'updatedAt': note.updated_at.isoformat(), 'mentions': list(map(str, note.metadata.get('studio_mentions', []))),
+            'parentId': str(parent_id) if parent_id else None}
 
 
 def _note_saved(note, parent_id, pending, *, status):
@@ -821,13 +880,13 @@ def _note_saved(note, parent_id, pending, *, status):
                          **({'canonical_sync': 'pending'} if pending else {})}, status=status)
 
 
-def _project_notes(user, projects):
+def _project_notes(user, projects, *, trashed=()):
     from collections import defaultdict
     from .models import KnowledgeResource
 
     notes = list(KnowledgeResource.objects.filter(
         project_id__in=projects, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
-    ).select_related('project', 'owner').order_by('created_at', 'pk'))
+    ).exclude(pk__in=trashed).select_related('project', 'owner').order_by('created_at', 'pk'))
     result = defaultdict(list)
     with access_batch(user, notes):
         visible = {note.pk for note in notes if can_view(user, note)}
@@ -849,7 +908,7 @@ def studio_result(request, workspace, result_id):
     from .operating_models import KeyResult, OperatingMilestone
 
     result = KeyResult.objects.select_for_update().filter(pk=result_id, objective__workspace=workspace).first()
-    if not result:
+    if not result or is_trashed(workspace, 'result', result.pk) or is_trashed(workspace, 'objective', result.objective_id):
         return error('key_result_not_found', 404)
     user = request.user
     admin = core_role(user, workspace) in ('owner', 'admin')
@@ -920,7 +979,8 @@ def studio_idea(request, workspace, idea_id=None):
     entry = WorkspaceStudioIdea.objects.select_for_update(of=('self',)).select_related('project', 'process').filter(
         workspace=workspace, pk=idea_id,
     ).first()
-    if not entry or not entry.project_id or not can_view(user, entry.project):
+    if (not entry or not entry.project_id or is_trashed(workspace, 'idea', entry.pk)
+            or is_trashed(workspace, 'project', entry.project_id) or not can_view(user, entry.project)):
         return error('idea_not_found', 404)
     if action != 'note':
         Workspace.objects.select_for_update().get(pk=workspace.pk)
@@ -1046,7 +1106,7 @@ def studio_review(request, workspace, project_id):
             item.save(update_fields=['status','completed_at','updated_at'])
         if sync_pending:
             queue_task_sync(item)
-        item.checklist_items.update(is_completed=False, completed_at=None)
+        item.checklist_items.update(is_completed=False, completed_at=None, completed_by=None)
         _log(request,item,'studio_review_returned',{'review_task_id':review.pk})
     loop['count'] += 1
     layout.revision += 1
@@ -1130,7 +1190,7 @@ def studio_template_version(request, workspace, template_id, number):
     from .models import WorkspaceStudioTemplate
 
     template = WorkspaceStudioTemplate.objects.filter(workspace=workspace, author=request.user, pk=template_id).first()
-    if not template:
+    if not template or is_trashed(workspace, 'template', template.pk):
         return error('template_not_found', 404)
     version = None if number == template.revision else template.past_revisions.filter(number=number).first()
     if not version and number != template.revision:
@@ -1182,7 +1242,7 @@ def studio_template(request, workspace):
         template = WorkspaceStudioTemplate.objects.select_for_update().filter(
             workspace=workspace, author=user, pk=template_id,
         ).first()
-        if not template:
+        if not template or is_trashed(workspace, 'template', template.pk):
             return error('template_not_found', 404)
         if data['expected_revision'] != template.revision:
             return error('template_revision_conflict', 409)
@@ -1192,7 +1252,7 @@ def studio_template(request, workspace):
     project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
     if not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
-    candidates = list(OperatingTask.objects.filter(workspace=workspace,project=project).exclude(
+    candidates = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace,project=project), workspace, 'task').exclude(
         status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
             'checklist_items',
         ).order_by('board_order','pk'))
@@ -1213,10 +1273,12 @@ def studio_template(request, workspace):
     groups = [group for group in canvas.get('groups', []) if set(group['members']) <= ids]
     frames = canvas.get('frames', [])
     shapes = ids | {f"frame:{frame['id']}" for frame in frames} | {f"group:{group['id']}" for group in groups}
+    trash_checklist = {int(pk) for pk in WorkspaceStudioTrash.objects.filter(workspace=workspace, kind='checklist')
+                       .values_list('object_id', flat=True)}
     snapshot = {
         'tasks': [{'id':str(task.pk),'title':task.title,'description':task.description,'icon':'circle',
                    'durationDays':task.studio_duration_days,'dod':[task.definition_of_done],
-                   'checklist':[item.title for item in task.checklist_items.all()],
+                   'checklist':[item.title for item in task.checklist_items.all() if item.pk not in trash_checklist],
                    'importance':5,'idea':task.status==WorkStatus.DRAFT,
                    **positions.get(str(task.pk),{'x':100,'y':100})} for task in rows],
         'edges': [[str(source),str(target)] for target,sources in predecessors.items()
@@ -1273,7 +1335,7 @@ def _materialize_template(workspace, project, author, template, duration):
     if saved:
         from .models import WorkspaceStudioTemplate
         stored = WorkspaceStudioTemplate.objects.filter(pk=saved[1],workspace=workspace,author=author).first()
-        if not stored:
+        if not stored or is_trashed(workspace, 'template', stored.pk):
             return False
         number = int(saved[2]) if saved[2] else stored.revision
         if number == stored.revision:
@@ -1331,15 +1393,20 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
         allowed = {'task':task_ids, 'workflow':project_ids, 'idea':idea_ids}
         return [ref for ref in refs if int(ref.split(':')[1]) in allowed.get(ref.split(':')[0], ())]
 
-    meetings = (OperatingMeeting.objects.filter(workspace=workspace)
+    live_series = list(exclude_trashed(
+        WorkspaceStudioMeetingSeries.objects.filter(first__workspace=workspace), workspace, 'series',
+    ))
+    series_ids = {row.pk for row in live_series}
+    meetings = (exclude_trashed(OperatingMeeting.objects.filter(workspace=workspace), workspace, 'meeting')
                 .exclude(studio_google_event__sync_error='google_event_not_shared')
                 .select_related('studio_details', 'studio_google_event'))
     result = []
     for meeting in meetings:
         details = getattr(meeting, 'studio_details', None)
         external = getattr(meeting, 'studio_google_event', None)
-        studio_key = (f'weekly:{details.series_id}:{details.slot.isoformat()}'
-                      if details and details.series_id and details.slot else str(meeting.pk))
+        series_id = details.series_id if details and details.series_id in series_ids else None
+        studio_key = (f'weekly:{series_id}:{details.slot.isoformat()}'
+                      if series_id and details.slot else str(meeting.pk))
         result.append({
             'id':studio_key, 'real_id':meeting.pk, 'title':meeting.title, 'scheduled_for':meeting.scheduled_for,
             'duration_minutes':meeting.duration_minutes, 'owner':{'id':meeting.owner_id},
@@ -1347,7 +1414,8 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
             'google': {'meet_url':external.meet_url, 'cancelled':external.cancelled,
                        'all_day':external.all_day, 'recurring':external.recurring,
                        'sync_error':external.sync_error} if external else None,
-            'notes':meeting.notes, 'status':meeting.status, 'seriesId':str(details.series_id) if details and details.series_id else '',
+            'notes':meeting.notes, 'decisions':meeting.decisions, 'process_id':meeting.process_id,
+            'status':meeting.status, 'seriesId':str(series_id) if series_id else '',
             'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
         })
@@ -1355,7 +1423,7 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
         {'id':str(row.pk),'firstId':f'weekly:{row.pk}:{row.start.isoformat()}','start':row.start.isoformat(),
          'endDate':row.end.isoformat() if row.end else '', **row.defaults,
          'refs':references(row.defaults.get('refs', []))}
-        for row in WorkspaceStudioMeetingSeries.objects.filter(first__workspace=workspace)
+        for row in live_series
     ]
     return result, series
 
@@ -1367,7 +1435,7 @@ def studio_meeting_series(request, workspace, series_id):
     from .models import WorkspaceStudioMeetingSeries
 
     series = WorkspaceStudioMeetingSeries.objects.select_for_update().filter(pk=series_id,first__workspace=workspace).first()
-    if not series:
+    if not series or is_trashed(workspace, 'series', series.pk):
         return error('series_not_found', 404)
     if int(series.defaults['owner']) != request.user.pk and core_role(request.user, workspace) not in ('admin','owner'):
         return error('permission_denied',403)
@@ -1397,7 +1465,8 @@ def studio_meeting_record(workspace, key):
     from .operating_models import OperatingMeeting
 
     if str(key).isdecimal():
-        return OperatingMeeting.objects.select_for_update().filter(workspace=workspace,pk=key).first()
+        return exclude_trashed(OperatingMeeting.objects.select_for_update().filter(workspace=workspace,pk=key),
+                               workspace, 'meeting').first()
     match = re.fullmatch(r'weekly:(\d+):(\d{4}-\d{2}-\d{2})',str(key))
     if not match:
         return None
@@ -1406,11 +1475,12 @@ def studio_meeting_record(workspace, key):
     except ValueError:
         return None
     series = WorkspaceStudioMeetingSeries.objects.select_for_update().filter(pk=match[1],first__workspace=workspace).first()
-    if not series:
+    if not series or is_trashed(workspace, 'series', series.pk):
         return None
     entry = WorkspaceStudioMeetingDetails.objects.filter(series=series,slot=slot).first()
     if entry:
-        return OperatingMeeting.objects.select_for_update().get(workspace=workspace, pk=entry.meeting_id)
+        return exclude_trashed(OperatingMeeting.objects.select_for_update().filter(workspace=workspace, pk=entry.meeting_id),
+                               workspace, 'meeting').first()
     if slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end):
         return None
     defaults = series.defaults
@@ -1436,10 +1506,11 @@ def meeting_visible_reference(workspace, user, ref):
         return False
     kind, identity = match.groups()
     if kind == 'task':
-        item = OperatingTask.objects.filter(workspace=workspace,pk=identity).first()
+        item = exclude_trashed(OperatingTask.objects.filter(workspace=workspace,pk=identity), workspace, 'task').first()
         return bool(item and can_view(user,item) and (not item.project_id or can_view(user,item.project)))
     if kind == 'idea':
-        idea = WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity).select_related('project').first()
+        idea = exclude_trashed(WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity),
+                               workspace, 'idea').select_related('project').first()
         return bool(idea and idea.project and can_view(user,idea.project))
     project = _projects_for_workspace(workspace).filter(pk=identity).first()
     return bool(project and can_view(user,project))

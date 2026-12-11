@@ -15,6 +15,7 @@ from django.http import JsonResponse
 from django.shortcuts import render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
+from django.utils import timezone
 from django.utils.text import slugify
 
 from . import operating_api
@@ -27,14 +28,19 @@ from .platform_access import INHERIT_VISIBILITY, access_batch, access_flags, can
 from .platform_models import AccessGrant, ObjectPolicy, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .task_board_api import (
-    _board_read_tasks, _log, _readonly_task_workspace, _task_for, _task_json, _validated_create_key, task_board,
+    _board_read_tasks, _log, _readonly_task_workspace, _task_for as _board_task_for, _task_json, _validated_create_key, task_board,
     task_board_detail,
 )
 from .task_consolidation import canonical_id
 from .task_dependencies import validate_dependency_graph
+from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
 from .task_notifications import enqueue_studio_task_notice, task_in_app_notifications
 from .pulsar_runtime.observation import enabled as pulsar_observations_enabled
-from .studio_canvas import incomplete_project_handoff, validate_canvas, validate_links, visible_canvas
+from .studio_canvas import incomplete_project_handoff, valid_position, validate_canvas, validate_links, visible_canvas
+from .studio_scheduling import (
+    WORKFLOW_FIELDS, changes_between, date_value, save_task_date_batch, schedule_date, task_schedule,
+    validate_task_dates, validate_workflow_schedule,
+)
 
 
 def error(code, status):
@@ -93,11 +99,21 @@ def _person(user, role='member'):
     }
 
 
-def _projects_for_workspace(workspace):
+def _projects_for_workspace(workspace, *, include_trashed=False):
     research = _canonical_workspace(WorkspaceProfile.Purpose.RESEARCH, workspace.organization)
-    return ResearchProject.objects.filter(
+    projects = ResearchProject.objects.filter(
         workspace_id__in=[workspace.pk, research.pk] if research else [workspace.pk],
     ).select_related('workspace', 'platform_profile', 'owner', 'studio_layout', 'studio_project')
+    return projects if include_trashed else exclude_trashed(projects, workspace, 'project')
+
+
+def _task_for(request, task_id, **kwargs):
+    workspace, task = _board_task_for(request, task_id, **kwargs)
+    if task and is_trashed(workspace, 'task', task.pk):
+        task = None
+    if task and task.project_id and is_trashed(workspace, 'project', task.project_id):
+        task = None
+    return workspace, task
 
 
 def _studio_task_summary(user, row, board_task, board_can_edit, members):
@@ -113,6 +129,8 @@ def _studio_task_summary(user, row, board_task, board_can_edit, members):
     task['meeting_id'] = row.meeting_id
     task['milestone_id'] = row.milestone_id
     task['duration_days'] = row.studio_duration_days
+    task['labels'] = row.studio_labels
+    task['schedule_override'] = task_schedule(row)
     task['can_edit'] = bool(board_can_edit and can_edit(user, row))
     task['can_comment'] = can_comment(user, row)
     policy = policy_for(row)
@@ -132,7 +150,10 @@ def studio_state(request, workspace):
     user = request.user
     # Reuse the board's canonical consolidation and task ACLs. Studio builds
     # its own navigation and does not need V1's choice lists or JSON response.
-    rows = _board_read_tasks(user, workspace)
+    trashed = defaultdict(set)
+    for kind, object_id in WorkspaceStudioTrash.objects.filter(workspace=workspace).values_list('kind', 'object_id'):
+        trashed[kind].add(int(object_id))
+    rows = [row for row in _board_read_tasks(user, workspace) if row.pk not in trashed['task']]
     board_can_edit = operating_api._editable(request, workspace)
     role = core_role(user, workspace)
     members = {
@@ -162,6 +183,9 @@ def studio_state(request, workspace):
                     'can_manage_access': flags['can_manage'],
                 })
     project_ids = {project['id'] for project in projects}
+    from .workspace_studio_workflow_review import workflow_review_summaries
+
+    workflow_reviews = workflow_review_summaries(project_ids)
     visible_ids = {row.pk for row in rows if row.project_id is None or row.project_id in project_ids}
     prefetch_related_objects(rows, 'studio_contributors')
     tasks = []
@@ -187,11 +211,16 @@ def studio_state(request, workspace):
     for task in tasks:
         ids_by_project[task['project_id']].add(str(task['id']))
     from .workspace_studio_projects import _project_json, _project_notes
-    notes_by_project = _project_notes(user, project_ids)
-    ideas = WorkspaceStudioIdea.objects.filter(workspace=workspace, project_id__in=project_ids).order_by('-pk')
+    notes_by_project = _project_notes(user, project_ids, trashed=trashed['project-note'])
+    ideas = WorkspaceStudioIdea.objects.filter(workspace=workspace, project_id__in=project_ids).exclude(
+        pk__in=trashed['idea'],
+    ).order_by('-pk')
     ideas_by_project = {idea.project_id:idea for idea in ideas}
     for project in projects:
         row = project_by_id[project['id']]
+        project['workflow_review'] = workflow_reviews.get(row.pk, {'state': 'active', 'revision': 0, 'active': True})
+        if row.archived:
+            project['workflow_review'] = {**project['workflow_review'], 'state': 'archived', 'active': False}
         project['notes'] = notes_by_project[project['id']]
         if idea := ideas_by_project.get(row.pk):
             project['idea_source' if idea.promoted_at else 'idea_id'] = idea.pk
@@ -239,6 +268,7 @@ def studio_state(request, workspace):
     from .layer_models import ActivityEvent
     meetings, series = meeting_records(workspace, project_ids, visible_ids, {idea.pk for idea in ideas_by_project.values()})
     milestones = (OperatingMilestone.objects.filter(workspace=workspace, project_id__in=project_ids)
+                  .exclude(pk__in=trashed['milestone'])
                   .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project__workspace').prefetch_related('studio_linked_tasks'))
     with access_batch(user, milestones):
         visible_milestones = [row for row in milestones if can_view(user, row)]
@@ -273,11 +303,13 @@ def studio_state(request, workspace):
                    'project_id':idea.project_id, 'state':'brought' if idea.promoted_at else 'sent' if idea.referred_at else 'draft',
                    'notes':idea.notes} for idea in ideas_by_project.values()],
         'saved_templates': [studio_template_data(row)
-                            for row in WorkspaceStudioTemplate.objects.filter(workspace=workspace,author=user).order_by('name')],
+                            for row in WorkspaceStudioTemplate.objects.filter(workspace=workspace,author=user)
+                            .exclude(pk__in=trashed['template']).order_by('name')],
         'notebooks': [{'date': entry.date, 'blocks': entry.blocks, 'revision': entry.revision, 'updatedAt': entry.updated_at}
-                      for entry in WorkspaceStudioNotebook.objects.filter(user=user).order_by('-date')[:730]],
+                      for entry in WorkspaceStudioNotebook.objects.filter(user=user).exclude(pk__in=trashed['notebook']).order_by('-date')[:730]],
         'showroom_colors': preferences[user.pk].showroom if user.pk in preferences else {},
         'showroom_view': preferences[user.pk].showroom_view if user.pk in preferences else {},
+        'my_work_columns': preferences[user.pk].my_work_columns if user.pk in preferences else [],
         'admin_review_days': workspace.platform_profile.studio_review_days,
         'daily_reports': [{'id':r.pk, 'date':r.report_date, 'text':r.original_text,
                            'at':r.confirmed_at or r.updated_at} for r in reports],
@@ -306,15 +338,17 @@ def studio_state(request, workspace):
                                        for entry in sorted(kr.studio_checkins.all(), key=lambda entry: entry.pk)],
                           'links': [{'projectId': str(link.project_id), 'milestoneId': str(link.milestone_id or '')}
                                     for link in kr.studio_links.all() if link.project_id in project_ids]}
-                         for kr in obj.key_results.all()]}
+                         for kr in obj.key_results.all() if kr.pk not in trashed['result']]}
             for obj in StrategicObjective.objects.filter(workspace=workspace)
+            .exclude(pk__in=trashed['objective'])
             .exclude(status=WorkStatus.ARCHIVED).prefetch_related('key_results__studio_checkins','key_results__studio_links').order_by('sort_order', 'id')
         ],
         'notifications': [
-            {key: row[key] for key in (
+            {**{key: row[key] for key in (
                 'id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at',
-            )}
-            for row in notifications if row['task_id'] in visible_ids
+            )}, **({'project_id': row['payload']['project_id'], 'body': row['body'], 'url': row['payload']['url']}
+                    if row['payload'].get('studio') else {})}
+            for row in notifications if row['task_id'] in visible_ids or row['payload'].get('studio')
         ],
     })
 
@@ -327,9 +361,10 @@ def _predecessors(workspace, rows):
     for row in rows:
         if row.dependency_id:
             result[row.pk][row.dependency_id] = primary_states.get(row.dependency_id)
-    for target, previous, status in OperatingTaskPredecessor.objects.filter(
-        task_id__in=tasks, predecessor__workspace=workspace,
-    ).order_by('pk').values_list('task_id', 'predecessor_id', 'predecessor__status'):
+    edges = OperatingTaskPredecessor.objects.filter(task_id__in=tasks, predecessor__workspace=workspace)
+    for target, previous, status in exclude_trashed(edges, workspace, 'dependency').order_by('pk').values_list(
+        'task_id', 'predecessor_id', 'predecessor__status',
+    ):
         result[target][previous] = status
     return result
 
@@ -346,8 +381,20 @@ def _duration(value):
     return value is None or type(value) is int and 1 <= value <= 3650
 
 
+def _task_labels(value):
+    if not isinstance(value, list) or len(value) > 10:
+        raise ValueError('invalid_task_labels')
+    labels = {}
+    for label in value:
+        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 32:
+            raise ValueError('invalid_task_labels')
+        label = label.strip()
+        labels.setdefault(label.casefold(), label)
+    return list(labels.values())
+
+
 def _sync_checklist(request, task, titles):
-    existing = list(task.checklist_items.all())
+    existing = list(exclude_trashed(task.checklist_items.all(), task.workspace, 'checklist'))
     # Never re-create or delete historical completion records. The existing
     # checklist item endpoint handles individual changes and their audit events.
     for position, title in enumerate(titles, start=len(existing) + 1):
@@ -399,12 +446,33 @@ def studio_task(request, workspace, task_id=None):
     payload = _body(request)
     allowed = {'title', 'description', 'priority', 'status', 'definition_of_done', 'owner_id',
                'duration_days', 'checklist', 'contributor_ids', 'meeting_id', 'expected_updated_at', 'project_id', 'client_create_id',
-               'blocked_reason', 'visibility', 'allowed_members'}
+               'blocked_reason', 'visibility', 'allowed_members', 'canvas_position', 'canvas_predecessor_id',
+               'start_date', 'due_date', 'labels'}
     if payload is None or set(payload) - allowed:
         return error('invalid_payload', 400)
     create = request.method == 'POST' and task_id is None
     if not create and (request.method != 'PATCH' or task_id is None):
         return error('method_not_allowed', 405)
+    has_start = 'start_date' in payload
+    has_end = 'due_date' in payload
+    try:
+        start = schedule_date(payload.pop('start_date', None))
+        deadline = schedule_date(payload.get('due_date'))
+    except ValidationError as exc:
+        return error(exc.messages[0], 400)
+    schedule_updates = {}
+    if has_start:
+        schedule_updates['start_date'] = date_value(start)
+    if has_end:
+        schedule_updates['use_canonical_due'] = True
+    position_specified = 'canvas_position' in payload
+    position = payload.pop('canvas_position', None)
+    predecessor_id = payload.pop('canvas_predecessor_id', None)
+    if position_specified or predecessor_id is not None:
+        if not create or not payload.get('project_id') or not valid_position(position):
+            return error('invalid_canvas_positions', 400)
+        if predecessor_id is not None and (type(predecessor_id) is not int or predecessor_id < 1):
+            return error('invalid_dependency', 400)
     contributors = payload.pop('contributor_ids', None)
     visibility = payload.pop('visibility', None)
     allowed_members = payload.pop('allowed_members', [])
@@ -422,6 +490,10 @@ def studio_task(request, workspace, task_id=None):
     duration = payload.pop('duration_days', None)
     if not _duration(duration):
         return error('invalid_duration', 400)
+    try:
+        labels = _task_labels(payload.pop('labels')) if 'labels' in payload else None
+    except ValueError as exc:
+        return error(str(exc), 400)
     titles = payload.pop('checklist', [])
     if not isinstance(titles, list) or len(titles) > 100 or any(
         not isinstance(title, str) or not title.strip() or len(title) > 500 for title in titles
@@ -432,6 +504,7 @@ def studio_task(request, workspace, task_id=None):
     if not operating_api._editable(request, workspace):
         return error('permission_denied', 403)
     task = None
+    predecessor = None
     if create:
         if payload.get('status') not in (WorkStatus.DRAFT, WorkStatus.READY) or 'meeting_id' in payload:
             return error('invalid_task_create_status', 400)
@@ -449,19 +522,38 @@ def studio_task(request, workspace, task_id=None):
             return error('invalid_creation_request_id', 400)
         workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
         create_fields = [payload, duration, titles, contributors]
+        if has_start:
+            create_fields.append({'start_date': date_value(start)})
         if visibility is not None:
             create_fields.extend([visibility, allowed_members])
+        if position is not None:
+            create_fields.append({'position': position, 'predecessor_id': predecessor_id})
+        if labels is not None:
+            create_fields.append({'labels': labels})
         signature = hashlib.sha256(json.dumps(create_fields, sort_keys=True).encode()).hexdigest()
         prior = OperatingTask.objects.filter(
             workspace=workspace, source_metadata__studio_create_key=key,
             source_metadata__studio_create_actor=user.pk,
         ).first()
         if prior:
-            if not can_view(user, prior) or not _task_project_edit(user, prior):
+            if is_trashed(workspace, 'task', prior.pk) or not can_view(user, prior) or not _task_project_edit(user, prior):
                 return error('task_not_found', 404)
             if prior.source_metadata.get('studio_create_signature') != signature:
                 return error('creation_request_payload_mismatch', 409)
             return JsonResponse({'ok': True, 'id': prior.pk, 'replayed': True})
+        if position is not None:
+            project = _projects_for_workspace(workspace).select_for_update(of=('self',)).filter(
+                pk=project_id, archived=False,
+            ).first()
+            if not project or not can_edit(user, project):
+                return error('project_edit_required', 403)
+        if predecessor_id is not None:
+            predecessor = OperatingTask.objects.filter(
+                workspace=workspace, project_id=project_id, pk=predecessor_id,
+            ).exclude(status__in=(WorkStatus.DRAFT, WorkStatus.ARCHIVED)).select_related('workspace', 'project').first()
+            if (not predecessor or not can_view(user, predecessor) or
+                    canonical_id(predecessor.pk) != predecessor.pk):
+                return error('task_not_found', 404)
     else:
         if 'project_id' in payload or 'client_create_id' in payload:
             return error('invalid_payload', 400)
@@ -491,17 +583,27 @@ def studio_task(request, workspace, task_id=None):
             return error('blocked_reason_required', 400)
         if payload.get('status') in (WorkStatus.ACTIVE, WorkStatus.DONE) and payload['status'] != task.status:
             Workspace.objects.select_for_update().get(pk=workspace.pk)
+            from .workspace_studio_workflow_review import workflow_is_operational
+
+            if not workflow_is_operational(task.project_id):
+                return error('workflow_activation_required', 409)
             if any(status != WorkStatus.DONE for status in _predecessors(workspace, [task])[task.pk].values()):
                 return error('task_prerequisites_incomplete', 409)
             if task.project_id and incomplete_project_handoff(task):
                 return error('project_handoff_incomplete', 409)
             if payload['status'] == WorkStatus.DONE:
-                if task.checklist_items.filter(is_completed=False).exists():
+                if exclude_trashed(task.checklist_items.filter(is_completed=False), workspace, 'checklist').exists():
                     return error('task_checklist_incomplete', 409)
                 canvas = WorkspaceStudioCanvas.objects.filter(project_id=task.project_id).values_list('canvas', flat=True).first() or {}
                 if any(loop['from']==str(task.pk) and not loop['optional'] and loop['count'] < loop['target']
                        for loop in canvas.get('loops', [])):
                     return error('review_pass_required', 409)
+    if schedule_updates:
+        try:
+            validate_task_dates(task, start if has_start else schedule_date(task_schedule(task).get('start_date')) if task else None,
+                                deadline if has_end else task.due_date if task else None)
+        except ValidationError as exc:
+            return error(exc.messages[0], 400)
     if visibility == 'private':
         assigned = set(allowed_members) | set(contributors if contributors is not None else
                                               task.studio_contributors.values_list('pk', flat=True) if task else [])
@@ -521,12 +623,14 @@ def studio_task(request, workspace, task_id=None):
     with suppress() if create else nullcontext():
         return _persist_studio_task(request, workspace, user, payload, create, task_id,
                                     duration, contributors, visibility, allowed_members,
-                                    titles, key if create else None, signature if create else None)
+                                    titles, key if create else None, signature if create else None, position,
+                                    predecessor, schedule_updates=schedule_updates,
+                                    previous_due=date_value(task.due_date) if task else None, labels=labels)
 
 
 def _persist_studio_task(request, workspace, user, payload, create, task_id,
                          duration, contributors, visibility, allowed_members, titles,
-                         key, signature):
+                         key, signature, position, predecessor, *, schedule_updates, previous_due, labels):
     request._body = json.dumps(payload).encode()
     response = task_board(request) if create else task_board_detail(request, task_id)
     if response.status_code >= 400:
@@ -540,17 +644,31 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
     changes = {}
     if duration is not None:
         changes['studio_duration_days'] = duration
+    if labels is not None and task.studio_labels != labels:
+        changes['studio_labels'] = labels
     if create:
         changes['source_metadata'] = {
             **task.source_metadata, 'studio_create_key': key, 'studio_create_actor': user.pk,
             'studio_create_signature': signature,
         }
+    if schedule_updates:
+        previous = task_schedule(task)
+        metadata = changes.setdefault('source_metadata', {**task.source_metadata})
+        metadata['studio_schedule'] = {**previous, **schedule_updates}
+        before = {'start_date': previous.get('start_date'), 'due_date': previous_due}
+        after = {'start_date': metadata['studio_schedule'].get('start_date'), 'due_date': date_value(task.due_date)}
+        if schedule_changes := changes_between(before, after):
+            _log(request, task, 'task.schedule_changed', {'changes': schedule_changes})
     if changes:
         OperatingTask.objects.filter(pk=task_id).update(**changes)
         if duration is not None:
             task.studio_duration_days = duration
-        if create:
+        if 'source_metadata' in changes:
             task.source_metadata = changes['source_metadata']
+        if 'studio_labels' in changes:
+            task.studio_labels = labels
+            if not create:
+                _log(request, task, 'task.labels_changed')
     added_contributors = set()
     if contributors is not None:
         selected_contributors = set(contributors) - {task.owner_id}
@@ -564,6 +682,16 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
             added_contributors, 'You were added as a contributor',
         )
     _sync_checklist(request, task, titles)
+    canvas_receipt = {}
+    if position is not None:
+        layout, _ = WorkspaceStudioCanvas.objects.get_or_create(project_id=task.project_id)
+        layout.canvas.setdefault('positions', {})[str(task.pk)] = position
+        layout.revision += 1
+        layout.save(update_fields=['canvas', 'revision'])
+        canvas_receipt = {'canvas_position': position, 'canvas_revision': layout.revision}
+    if predecessor is not None:
+        OperatingTaskPredecessor.objects.create(task=task, predecessor=predecessor)
+        _log(request, task, 'task.dependencies_changed', {'action': 'add', 'predecessor_id': predecessor.pk})
     pending = False
     if create and task.project_id:
         from .canonical_models import CanonicalProject
@@ -576,12 +704,15 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
                 project_id=task.project_id, enabled=True).exists():
             queue_task_sync(task)
             pending = True
-    result = {'ok': True, 'id': task_id, **({'canonical_sync': 'pending'} if pending else {})}
+    result = {'ok': True, 'id': task_id, **canvas_receipt, **({'canonical_sync': 'pending'} if pending else {})}
     # A standalone edit has the same projection as a create. Linked records,
     # workflow steps and changes to access use the full authorized state read.
-    if ((create or (visibility is None and 'status' not in payload and 'meeting_id' not in payload))
+    local_status_change = ('status' in payload and not task.project_id
+                           and not task.dependants.exists() and not task.additional_dependants.exists())
+    if ((create or (visibility is None and ('status' not in payload or local_status_change)
+                    and 'meeting_id' not in payload))
             and not task.parent_id and not task.dependency_id and not task.workflow_position
-            and not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists()):
+            and (predecessor is not None or not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists())):
         with access_batch(user, [task]):
             if _task_project_read(user, task) and can_view(user, task):
                 if create:
@@ -593,10 +724,23 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
                 members.add(user.pk)
                 board_task['checklist_count'] = task.checklist_items.count()
                 result['task'] = _studio_task_summary(user, task, board_task, True, members)
+                if predecessor is not None:
+                    result['task']['predecessor_ids'] = [predecessor.pk]
+                    result['task']['blocked_by_dependency'] = predecessor.status != WorkStatus.DONE
     response = JsonResponse(result, status=201 if create else 200)
     if pending:
         response['X-Canonical-Sync'] = 'pending'
     return response
+
+
+@require_http_methods(['POST'])
+@studio_save_timing('studio_schedule')
+@studio_access
+def studio_task_schedule(request, workspace):
+    payload = _body(request)
+    if not payload or set(payload) != {'tasks'}:
+        return error('invalid_schedule_batch', 400)
+    return save_task_date_batch(request, workspace, payload['tasks'])
 
 
 @require_http_methods(['POST'])
@@ -631,7 +775,7 @@ def _change_dependency(request, workspace, payload):
     if not target or not _task_project_edit(request.user, target):
         return error('task_not_found', 404)
     previous = OperatingTask.objects.filter(workspace=workspace, pk=previous_id).select_related('project').first()
-    if not previous or not can_view(request.user, previous) or not _task_project_edit(request.user, previous):
+    if not previous or is_trashed(workspace, 'task', previous.pk) or not can_view(request.user, previous) or not _task_project_edit(request.user, previous):
         return error('task_not_found', 404)
     if not operating_api._editable(request, workspace) or not can_edit(request.user, target):
         return error('permission_denied', 403)
@@ -647,7 +791,8 @@ def _change_dependency(request, workspace, payload):
             validate_dependency_graph(workspace.pk, {target.pk: {*dependencies, previous_id}})
         except ValidationError:
             return error('dependency_cycle', 409)
-        OperatingTaskPredecessor.objects.create(task=target, predecessor=previous)
+        edge, _ = OperatingTaskPredecessor.objects.get_or_create(task=target, predecessor=previous)
+        WorkspaceStudioTrash.objects.filter(workspace=workspace, kind='dependency', object_id=str(edge.pk)).delete()
     elif action == 'remove' and previous_id in dependencies:
         if target.dependency_id == previous_id:
             from .canonical_task_outbox import queue_task_sync
@@ -660,7 +805,12 @@ def _change_dependency(request, workspace, payload):
             if (team_folder_pending(target.project_id)
                     or CanonicalProject.objects.filter(project_id=target.project_id, enabled=True).exists()):
                 queue_task_sync(target)
-        OperatingTaskPredecessor.objects.filter(task=target, predecessor=previous).delete()
+        from .workspace_studio_data_management import trash_studio_record
+        edge = OperatingTaskPredecessor.objects.filter(task=target, predecessor=previous).first()
+        if edge:
+            response = trash_studio_record(request, workspace, 'dependency', edge.pk)
+            if response.status_code >= 400:
+                return response
     else:
         return None
     _log(request, target, 'task.dependencies_changed', {'action': action, 'predecessor_id': previous_id})
@@ -671,6 +821,7 @@ def _change_dependency(request, workspace, payload):
 @studio_access
 def studio_task_details(request, workspace, task_id):
     from .task_board_api import _attachment_json, _checklist_item_json, _comment_json, _task_activity_events
+    from .studio_checklists import RELATIONS as checklist_relations
     from .task_workflow_api import task_workflow
 
     _, task = _task_for(request, task_id, counts=False)
@@ -681,13 +832,16 @@ def studio_task_details(request, workspace, task_id):
         response = task_workflow(request, task_id, studio=True)
         if response.status_code == 200:
             workflow = json.loads(response.content)['workflow']
+    comments = exclude_trashed(task.board_comments.select_related('author').prefetch_related('mentions'), workspace, 'comment')
+    checklist = exclude_trashed(task.checklist_items.select_related(*checklist_relations), workspace, 'checklist')
+    attachments = exclude_trashed(task.board_attachments.select_related('uploader'), workspace, 'attachment')
     return JsonResponse({
         'ok': True,
-        'comments': [_comment_json(row) for row in task.board_comments.select_related('author').prefetch_related('mentions')[:500]],
-        'checklist': [_checklist_item_json(row) for row in task.checklist_items.select_related('created_by')[:500]],
+        'comments': [_comment_json(row) for row in comments[:500]],
+        'checklist': [_checklist_item_json(row) for row in checklist[:500]],
         'attachments': [{**_attachment_json(row),
                          'download_url': f'/api/workspace-v2/tasks/{task.pk}/attachments/{row.pk}/'}
-                        for row in task.board_attachments.select_related('uploader')[:300]],
+                        for row in attachments[:300]],
         'events': [item for item in _task_activity_events(request, workspace, task) if item['origin_task_id'] == task.pk],
         'workflow': workflow,
     })
@@ -706,12 +860,16 @@ def studio_task_content(request, workspace, task_id, kind, item_id=None):
         return error('task_not_found', 404)
     if kind == 'workflow' and item_id is None:
         return task_workflow(request, task_id, studio=True)
+    if kind == 'comments' and request.method == 'PATCH' and item_id is not None:
+        return _edit_studio_task_comment(request, workspace, task, item_id)
     if kind == 'comments' and request.method == 'POST' and item_id is None:
         if not can_comment(request.user, task):
             return error('permission_denied', 403)
         payload = _body(request)
         if not payload:
             return error('invalid_payload', 400)
+        if payload.get('parent_id') is not None and is_trashed(workspace, 'comment', payload['parent_id']):
+            return error('invalid_comment_parent', 400)
         mentions = payload.get('mention_user_ids', [])
         if not isinstance(mentions, list) or any(type(pk) is not int for pk in mentions) or len(mentions) > 100:
             return error('invalid_mentions', 400)
@@ -720,6 +878,8 @@ def studio_task_content(request, workspace, task_id, kind, item_id=None):
         request._body = json.dumps(payload).encode()
         return task_comments(request, task_id)
     if kind == 'attachments' and request.method == 'GET' and item_id is not None:
+        if is_trashed(workspace, 'attachment', item_id):
+            return error('attachment_not_found', 404)
         if not downloads_allowed(task):
             return error('permission_denied', 403)
         return task_attachment_download(request, task_id, item_id)
@@ -730,10 +890,43 @@ def studio_task_content(request, workspace, task_id, kind, item_id=None):
     if kind == 'checklist' and request.method == 'POST' and item_id is None:
         return task_checklist(request, task_id)
     if kind == 'checklist' and request.method in ('PATCH', 'DELETE') and item_id is not None:
-        if not task.checklist_items.filter(pk=item_id).exists():
+        if not exclude_trashed(task.checklist_items.filter(pk=item_id), workspace, 'checklist').exists():
             return error('checklist_item_not_found', 404)
+        if request.method == 'DELETE':
+            from .workspace_studio_data_management import trash_studio_record
+            return trash_studio_record(request, workspace, 'checklist', item_id)
         return task_checklist_item(request, task_id, item_id)
     return error('method_not_allowed', 405)
+
+
+def _edit_studio_task_comment(request, workspace, task, item_id):
+    from .task_board_api import _comment_json
+    from .workspace_studio_mentions import notify_studio_members, studio_mentioned_users
+
+    row = exclude_trashed(task.board_comments.select_for_update().filter(pk=item_id), workspace, 'comment').first()
+    if not row:
+        return error('note_not_found', 404)
+    user = request.user
+    if not can_comment(user, task) or (row.author_id != user.pk and core_role(user, workspace) not in ('owner', 'admin')):
+        return error('permission_denied', 403)
+    payload = _body(request) or {}
+    body = payload.get('body')
+    if not isinstance(body, str) or not 1 <= len(body.strip()) <= 10000:
+        return error('invalid_note', 400)
+    if payload.get('expected_updated_at') != row.updated_at.isoformat():
+        return error('note_revision_changed', 409)
+    body = body.strip()
+    if body != row.body:
+        previous = set(row.mentions.values_list('pk', flat=True))
+        recipients = studio_mentioned_users(workspace, body, lambda member: can_view(member, task) and _task_project_read(member, task))
+        row.mentions.set(recipients)
+        row.body = body
+        row.save(update_fields=['body', 'updated_at'])
+        _log(request, task, 'task.comment_updated', {'comment_id': row.pk})
+        notify_studio_members(workspace, user, [member for member in recipients if member.pk not in previous],
+                              event_key=f'task-note:{row.pk}:{row.updated_at.isoformat()}', event_type='note-edited',
+                              context={'type': 'task', 'id': task.pk}, title='Mention in a task note')
+    return JsonResponse({'ok': True, 'comment': _comment_json(row)})
 
 
 @require_GET
@@ -763,7 +956,21 @@ def studio_project_canvas(request, workspace, project_id):
         return error('canvas_changed_elsewhere', 409)
     layout = layout or WorkspaceStudioCanvas(project=project)
     old = layout.canvas
-    rows = list(OperatingTask.objects.filter(workspace=workspace, project=project).select_related('workspace', 'project'))
+    if payload.get('action') == 'schedule':
+        try:
+            schedule = validate_workflow_schedule(payload.get('schedule'))
+        except ValidationError as exc:
+            return error(exc.messages[0], 400)
+        previous = {key: old.get(key) for key in WORKFLOW_FIELDS}
+        if changes := changes_between(previous, schedule):
+            layout.canvas = {**old, **schedule}
+            layout.revision += 1
+            layout.save()
+            record_activity(layer='core', action='studio.workflow_schedule_changed', actor=request.user,
+                            object_type='project', object_id=project.pk, detail={'changes': changes})
+        return JsonResponse({'ok': True, 'revision': layout.revision, 'schedule': schedule})
+    rows = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace, project=project), workspace, 'task')
+                .select_related('workspace', 'project'))
     with access_batch(request.user, rows):
         visible = {str(task.pk) for task in rows if can_view(request.user, task)}
     candidates = list(_projects_for_workspace(workspace).exclude(pk=project.pk))
@@ -801,6 +1008,11 @@ def studio_project_canvas(request, workspace, project_id):
         validate_canvas(canvas, visible, allowed_projects)
     except ValidationError as exc:
         return error(exc.messages[0], 400)
+    for key in ('deadline', 'duration_days'):
+        if key in old:
+            canvas[key] = old[key]
+        else:
+            canvas.pop(key, None)
     old_visible = visible_canvas(old, visible, allowed_projects)
     for key in ('groups', 'arrows', 'nodes', 'handoffs', 'loops'):
         hidden = [shape for shape in old.get(key, []) if shape not in old_visible.get(key, [])]
@@ -834,7 +1046,12 @@ def studio_google_calendar(request, workspace):
 
 
 def _new_meeting_agenda_item(text, user):
-    return {'text': text, 'done': False, 'author_id': user.pk, 'author_name': _person(user)['name']}
+    return {'text': text, 'done': False, 'author_id': user.pk, 'author_name': _person(user)['name'],
+            'created_at': timezone.now().isoformat()}
+
+
+def _edit_agenda_entry(entry, user):
+    entry.update(edited_by_id=user.pk, edited_by_name=_person(user)['name'], edited_at=timezone.now().isoformat())
 
 
 def _edited_meeting_agenda(payload, current, user):
@@ -865,10 +1082,92 @@ def _edited_meeting_agenda(payload, current, user):
         original = by_text.get(source)
         if original and source not in reused:
             result[text] = {**original, 'text': text}
+            if text != source:
+                _edit_agenda_entry(result[text], user)
             reused.add(source)
         else:
             result[text] = _new_meeting_agenda_item(text, user)
     return list(result.values()), '', None
+
+
+def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
+    from .layer_access import record_activity
+    from .workspace_studio_context import resolve_context
+    from .workspace_studio_mentions import notify_studio_members, studio_mentioned_users
+
+    action = payload['agenda_action']
+    if meeting.status in (WorkStatus.ARCHIVED, WorkStatus.DONE):
+        return error('meeting_closed', 409)
+    text = payload.get('agenda_text')
+    entries = details.agenda
+    if not isinstance(text, str) or not text.strip() or len(text) > 160:
+        return error('invalid_meeting_agenda', 400)
+    if action == 'add':
+        if len(entries) >= 100:
+            return error('invalid_meeting_agenda', 400)
+        if any(row['text'].casefold() == text.strip().casefold() for row in entries):
+            return error('meeting_agenda_duplicate', 409)
+        entry = _new_meeting_agenda_item(text.strip(), actor)
+        entries.append(entry)
+    else:
+        index = payload.get('agenda_index')
+        if type(index) is not int or not 0 <= index < len(entries) or entries[index]['text'] != text:
+            return error('meeting_agenda_changed', 409)
+        entry = entries[index]
+        if action != 'check' and not (admin or actor.pk in (meeting.owner_id, entry.get('author_id'))):
+            return error('permission_denied', 403)
+        if action == 'check':
+            done = payload.get('agenda_done', not entry['done'])
+            if type(done) is not bool:
+                return error('invalid_meeting_agenda', 400)
+            if done == entry['done']:
+                return JsonResponse({'ok': True, 'agenda': entries})
+            entry.update(done=done, completed_by_id=actor.pk if done else None,
+                         completed_by_name=_person(actor)['name'] if done else None,
+                         completed_at=timezone.now().isoformat() if done else None)
+        elif action == 'delete':
+            entries.pop(index)
+        elif action == 'move':
+            direction = payload.get('agenda_direction')
+            target = index + (-1 if direction == 'up' else 1)
+            if direction not in ('up', 'down') or not 0 <= target < len(entries):
+                return error('invalid_meeting_agenda', 400)
+            entries[index], entries[target] = entries[target], entries[index]
+            _edit_agenda_entry(entry, actor)
+        elif action == 'edit':
+            updated = payload.get('agenda_updated_text')
+            if not isinstance(updated, str) or not updated.strip() or len(updated) > 160:
+                return error('invalid_meeting_agenda', 400)
+            updated = updated.strip()
+            if any(row is not entry and row['text'].casefold() == updated.casefold() for row in entries):
+                return error('meeting_agenda_duplicate', 409)
+            assigned_id = payload.get('agenda_assigned_to')
+            assignee = None
+            if assigned_id is not None:
+                if type(assigned_id) is not int or not 1 <= assigned_id < 2**63:
+                    return error('invalid_checklist_assignee', 400)
+                membership = (WorkspaceMembership.objects.filter(workspace=workspace, user__is_active=True,
+                                                                 user_id=assigned_id).select_related('user').first())
+                if not membership:
+                    return error('invalid_checklist_assignee', 400)
+                assignee = membership.user
+            if updated == text and assigned_id == entry.get('assigned_to_id'):
+                return JsonResponse({'ok': True, 'agenda': entries})
+            entry.update(text=updated, assigned_to_id=assigned_id, assigned_name=_person(assignee)['name'] if assignee else None)
+            _edit_agenda_entry(entry, actor)
+    details.save(update_fields=['agenda'])
+    event = record_activity(layer='core', action=f'studio.meeting_checklist_{action}', actor=actor,
+                            object_type='operating_meeting', object_id=meeting.pk, detail={'workspace_id': workspace.pk})
+    if action in ('add', 'edit'):
+        previous = {user.pk for user in studio_mentioned_users(workspace, text)} if action == 'edit' else set()
+        recipients = [user for user in studio_mentioned_users(workspace, entry['text']) if user.pk not in previous]
+        if action == 'edit' and assignee:
+            recipients.append(assignee)
+        if recipients:
+            scope = resolve_context(workspace, 'meeting', str(meeting.pk))
+            notify_studio_members(workspace, actor, recipients, event_key=f'meeting-agenda:{event.pk}',
+                                  event_type='studio.checklist', context=scope, body=entry['text'], title='Meeting agenda update')
+    return JsonResponse({'ok': True, 'agenda': entries})
 
 
 def _meeting_schedule(values):
@@ -911,6 +1210,7 @@ def _save_studio_meeting(request, workspace, meeting_id):
     payload = _body(request)
     if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
                                           'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned',
+                                          'agenda_direction','agenda_updated_text','agenda_assigned_to',
                                           'participant_ids','append_task_reference','refs_original','followups_original','fields_original'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
@@ -923,30 +1223,12 @@ def _save_studio_meeting(request, workspace, meeting_id):
         if request.method != 'PATCH' or meeting_id is None:
             return error('method_not_allowed', 405)
         meeting = studio_meeting_record(workspace, meeting_id)
-        if not meeting:
+        if not meeting or getattr(getattr(meeting, 'studio_google_event', None), 'sync_error', '') == 'google_event_not_shared':
             return error('meeting_not_found', 404)
         details, _ = WorkspaceStudioMeetingDetails.objects.get_or_create(meeting=meeting)
         admin = core_role(request.user,workspace) in ('owner','admin')
-        if payload.get('agenda_action') in ('add','check'):
-            if meeting.status in (WorkStatus.ARCHIVED,WorkStatus.DONE):
-                return error('meeting_closed',409)
-            text = payload.get('agenda_text')
-            if not isinstance(text,str) or not text.strip() or len(text)>160 or len(details.agenda)>=100 and payload['agenda_action']=='add':
-                return error('invalid_meeting_agenda',400)
-            if payload['agenda_action']=='add':
-                if any(row['text'].casefold() == text.strip().casefold() for row in details.agenda):
-                    return error('meeting_agenda_duplicate', 409)
-                details.agenda.append(_new_meeting_agenda_item(text.strip(), request.user))
-            else:
-                index = payload.get('agenda_index')
-                if type(index) is not int or not 0<=index<len(details.agenda) or details.agenda[index]['text']!=text:
-                    return error('meeting_agenda_changed',409)
-                done = payload.get('agenda_done', not details.agenda[index]['done'])
-                if type(done) is not bool:
-                    return error('invalid_meeting_agenda', 400)
-                details.agenda[index]['done'] = done
-            details.save(update_fields=['agenda'])
-            return JsonResponse({'ok':True})
+        if payload.get('agenda_action') in ('add','check','edit','move','delete'):
+            return _meeting_agenda_action(workspace, meeting, details, payload, request.user, admin)
         if 'pinned' in payload:
             if not admin or not meeting.notes or type(payload['pinned']) is not bool:
                 return error('permission_denied',403)

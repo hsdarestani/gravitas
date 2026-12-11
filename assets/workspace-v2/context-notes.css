@@ -1,0 +1,103 @@
+.studio-context-notes {
+  position: fixed;
+  inset-inline-end: clamp(14px, 3vw, 36px);
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 99;
+}
+
+.studio-notes-launch.btn {
+  display: flex;
+  gap: 7px;
+  min-height: 42px;
+  align-items: center;
+  box-shadow: 0 8px 26px #0005;
+  background: var(--accent);
+  color: #041d28;
+  border-color: transparent;
+}
+
+.studio-notes-launch svg { width: 18px; height: 18px; }
+
+.studio-notes-panel {
+  position: absolute;
+  bottom: 52px;
+  inset-inline-end: 0;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  width: min(390px, calc(100vw - 28px));
+  max-height: min(670px, calc(100dvh - 92px));
+  padding: 14px;
+  gap: 10px;
+  overflow: visible;
+  box-shadow: 0 18px 48px #0007;
+  background: var(--panel, #052332);
+}
+
+.studio-notes-panel[hidden] { display: none; }
+.studio-notes-head, .studio-note-controls, .studio-context-note-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.studio-notes-head h2 { margin: 0 auto 0 0; font-size: 1.12rem; }
+.studio-notes-head .icon-btn { font-size: 1.2rem; }
+.studio-notes-context { margin: 0; }
+.studio-notes-feed { display: grid; overflow: auto; gap: 8px; min-height: 64px; }
+.studio-notes-feed > p { align-self: start; margin: 5px 0; }
+.studio-notes-message { color: var(--danger, #f498a5); }
+.studio-context-note { padding: 9px 5px; border-bottom: 1px solid var(--line); }
+.studio-context-reply { margin-inline-start: 14px; padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
+.studio-context-focused { outline: 1px solid var(--accent); outline-offset: -1px; border-radius: 6px; }
+.studio-context-note-meta time, .studio-context-note-meta small, .studio-note-controls { color: var(--muted); font-size: .73rem; }
+.studio-context-note-meta .studio-note-resolved { color: var(--success, #75cba9); }
+.studio-context-note-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 6px; }
+.studio-note-attachments { padding-inline-start: 21px; margin-block: 5px; }
+.studio-note-controls .btn { padding: 3px 6px; min-height: 26px; }
+.studio-note-controls a { color: var(--accent); }
+.studio-note-compose { display: grid; gap: 5px; padding-top: 5px; }
+.studio-note-compose textarea { resize: vertical; min-height: 63px; max-height: 23dvh; }
+.studio-note-compose .studio-note-controls { justify-content: flex-end; }
+.studio-note-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .78rem; }
+.studio-note-files input { width: min(100%, 235px); }
+
+.studio-mention-anchor { position: relative; }
+.studio-mention-menu {
+  z-index: 110;
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  max-height: min(235px, 38dvh);
+  overflow: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  padding: 4px;
+  background: var(--panel, #062839);
+  box-shadow: 0 8px 20px #0006;
+}
+
+.studio-note-compose .studio-mention-menu { top: auto; bottom: 100%; }
+.studio-mention-option {
+  display: grid;
+  grid-template-columns: 27px minmax(0, 1fr) minmax(0, max-content);
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+  padding: 5px;
+  border-radius: 4px;
+  text-align: start;
+  color: var(--text);
+}
+
+.studio-mention-option:hover, .studio-mention-option[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.studio-mention-option strong, .studio-mention-option small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-mention-option small { color: var(--muted); font-size: .73rem; }
+.studio-mention-handle { max-width: 90px; }
+.studio-mention-avatar { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 50%; overflow: hidden; background: var(--line); font-size: .67rem; }
+.studio-mention-avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+@media (max-width: 650px) {
+  .studio-context-notes { bottom: max(14px, env(safe-area-inset-bottom)); }
+  .studio-notes-panel { max-height: calc(100dvh - 75px); }
+}

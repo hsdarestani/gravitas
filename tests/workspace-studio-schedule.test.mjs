@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { workflowSchedule, workspaceSchedules } from '../assets/workspace-v2/workflow-schedule.js';
+import { rescheduledTasks, scheduleConflicts, workflowSchedule, workspaceSchedules } from '../assets/workspace-v2/workflow-schedule.js';
 
 const flow = (id, extra = {}) => ({id, state:'active', scheduleStart:'2026-12-01', edges:[], ...extra});
 const task = (id, project, durationDays) => ({id, project, durationDays, status:'backlog'});
@@ -41,6 +41,28 @@ test('an outer review loop reserves the nested loop again for each pass', () => 
   assert.equal(schedule.days,12);
   assert.equal(schedule.reviewDays,8);
   assert.equal(schedule.finish,'2026-12-12');
+});
+
+test('a fixed task date is retained without silently shifting other tasks', () => {
+  const project=flow('parent',{edges:[['write','review'],['review','publish']]});
+  const tasks=[{...task('write','parent',2),recordedStart:'2026-12-04',recordedDue:'2026-12-05'},
+    task('review','parent',2),task('publish','parent',1)];
+  const plan=workspaceSchedules({projects:[project],tasks}).get('parent');
+  assert.equal(plan.dates.get('review').startDate,'2026-12-03');
+  assert.deepEqual(plan.conflicts.map(({from,to})=>[from,to]),[['write','review']]);
+});
+
+test('dependent rescheduling follows the dependency branches and keeps parallel prerequisites', () => {
+  const project=flow('parent',{edges:[['write','review'],['test','review'],['review','publish']]});
+  const tasks=[task('write','parent',2),task('test','parent',4),task('review','parent',2),task('publish','parent',1)];
+  const initial=workspaceSchedules({projects:[project],tasks}).get('parent').dates;
+  const root=tasks[0];
+  const moved={startDate:'2026-12-05',dueDate:'2026-12-06',handoffDate:'2026-12-06'};
+  const changes=rescheduledTasks(project,tasks,initial,root,moved,'dependents');
+  assert.deepEqual([...changes.keys()],['write','review','publish']);
+  assert.equal(changes.get('review').startDate,'2026-12-07');
+  assert.equal(changes.get('publish').startDate,'2026-12-09');
+  assert.deepEqual(scheduleConflicts(project,new Map([...initial,...changes])),[]);
 });
 
 import { workflowMarkdown, parseWorkflowMarkdown, maxBytes } from '../assets/workspace-v2/workflow-markdown.js';

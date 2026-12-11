@@ -129,3 +129,23 @@
 .pulsar-state[data-state=fallback],.pulsar-state[data-state=waiting]{color:var(--warning)}
 @media(max-width:850px){.pulsar-pair{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:540px){.pulsar-control form label{max-width:100%;flex:1 1 43%}.pulsar-timeline summary{padding:8px}.pulsar-source dl{grid-template-columns:minmax(0,1fr);gap:3px}.pulsar-source dd{margin-bottom:5px}}
+.workflow-review-panel, .studio-audit-panel { padding: clamp(1rem, 3vw, 1.5rem); }
+.workflow-review-heading, .workflow-review-actions, .studio-audit-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+.workflow-review-heading { justify-content: space-between; }
+.workflow-review-panel + .workflow-review-panel { margin-top: 1rem; }
+.workspace-review-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; margin-block: 1rem; }
+.workspace-review-facts dt { font-size: .82rem; opacity: .8; }
+.workspace-review-facts dd { margin: .25rem 0 0; overflow-wrap: anywhere; }
+.workflow-review-tasklist article, .studio-audit-row { border-top: 1px solid var(--line); padding-block: .75rem; }
+.workflow-review-tasklist summary, .studio-audit-row summary { cursor: pointer; }
+.workflow-review-tasklist summary span { display: inline-block; margin-inline-start: .7rem; }
+.studio-audit-list { margin-block: 1rem; }
+.studio-audit-row summary { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: .75rem; align-items: start; }
+.studio-audit-row summary small { display: block; opacity: .8; }
+.studio-audit-summary { flex: 1 1 12rem; border: 1px solid var(--line); border-radius: .6rem; padding: .65rem; }
+.studio-audit-summary li { display: flex; justify-content: space-between; gap: .75rem; }
+.check-attribution { display: block; overflow-wrap: anywhere; }
+.check-collaboration-row { display: grid; gap: .35rem; }
+.check-collaboration-edit summary { cursor: pointer; font-size: .85rem; }
+.check-collaboration-edit form { display: grid; gap: .5rem; padding-block: .5rem; }
+@media (max-width: 40rem) { .studio-audit-row summary { grid-template-columns: 1fr; gap: .3rem; } }
