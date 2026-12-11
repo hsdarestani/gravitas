@@ -10,6 +10,8 @@ on:
       - '.github/workflows/readonly-diagnostics.yml'
       - '.github/workflows/backend-recover.yml'
       - '.github/workflows/operational-acceptance.yml'
+      - '.github/workflows/readly-infrastructure.yml'
+      - 'ops/readly/**'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:
@@ -45,7 +47,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Identify the one-time staging bootstrap registration
+      - name: Identify infrastructure-only registrations
         id: classify
         env:
           BEFORE: ${{ github.event.before }}
@@ -54,6 +56,16 @@ jobs:
           bootstrap=.github/workflows/staging-operator-bootstrap.yml
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          readly=.github/workflows/readly-infrastructure.yml
+          readly_preflight=ops/readly/preflight.py
+          readly_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$readly" "$readly_preflight")
+          if [[ "$changes" == "$readly_registration" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$deploy")" == 2b043a55583e7f4ca9294a899cea949c9e163200 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$readly")" == 2bf624f2a5abf0362a0844d789b62b55f3a4b581 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$readly_preflight")" == 01d5506adc41fdd329d8ac6299d9194f30ca0af7 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for Readly assessment registration.'
+            exit 1
+          fi
           registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
           recovery_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
           if [[ "$changes" == "$recovery_registration" ]] &&

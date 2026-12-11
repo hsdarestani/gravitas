@@ -1,0 +1,68 @@
+name: Readly infrastructure
+run-name: Readly production capacity assessment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assess:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main'
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate the assessment
+        run: python3 -m py_compile ops/readly/preflight.py
+      - name: Inspect authoritative DNS
+        shell: bash
+        run: |
+          set -euo pipefail
+          nameservers=$(dig +time=3 +tries=2 +short NS graviquest.com)
+          test -n "$nameservers"
+          while IFS= read -r nameserver; do
+            for type in A AAAA CNAME; do
+              dig +time=3 +tries=2 +norecurse +noall +comments +answer \
+                @"$nameserver" readly.graviquest.com "$type"
+            done
+          done <<< "$nameservers"
+      - name: Sample the production host
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SSH_KEY" && test -n "$SSH_HOST"
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
+          ssh_files=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_files"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_files/key"
+          unset SSH_KEY
+          ssh-keyscan -T 8 -p "$port" -t ed25519 -H "$SSH_HOST" > "$ssh_files/hosts" 2>/dev/null
+          fingerprint=$(ssh-keygen -l -E sha256 -f "$ssh_files/hosts" | awk '{print $2}' | sort -u)
+          [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+          if [[ -n "$SSH_HOST_FINGERPRINT" ]]; then
+            [[ "$fingerprint" == "$SSH_HOST_FINGERPRINT" ]]
+            echo 'SSH host key matched the configured fingerprint.'
+          else
+            echo "::warning::SSH host key observed via existing deploy discovery: $fingerprint. Verify it independently before using this assessment to authorize provisioning."
+          fi
+          ssh -F /dev/null -i "$ssh_files/key" -p "$port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_files/hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=10 -o ClearAllForwardings=yes -T \
+            "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py
