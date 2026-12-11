@@ -168,3 +168,5 @@
   overflow: auto;
 }
 .studio-trash-plan [data-delete-target][hidden] { display: none; }
+.studio-trash-plan [data-delete-selection][hidden] { display: none; }
+.studio-trash-plan details > summary { cursor: pointer; margin-block: 8px; }

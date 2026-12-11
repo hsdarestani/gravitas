@@ -517,6 +517,9 @@ def adopt_project(project, actor):
         raise ValueError('canonical_adoption_pending_operational_validation')
     state, _ = CanonicalProject.objects.get_or_create(project=project)
     state = CanonicalProject.objects.select_for_update().get(pk=state.pk)
+    from .workspace_studio_trash_models import project_is_trashed
+    if project_is_trashed(project.pk):
+        return state
     if state.enabled:
         refresh_project(project, actor)
         return state

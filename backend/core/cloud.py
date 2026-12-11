@@ -690,3 +690,26 @@ def create_app_password(identity):
     if not password:
         raise CloudError('Nextcloud did not return an app password')
     return str(password)
+
+
+def set_existing_team_folder_group_permission(folder_id, group_id, permissions):
+    """Update an existing ceiling without implicitly adding a group or creating a folder."""
+    endpoint = (f'{settings.NEXTCLOUD_INTERNAL_URL}/index.php/apps/groupfolders/folders/'
+                f'{int(folder_id)}/groups/{quote(group_id, safe="")}')
+    response = _request('POST', endpoint, auth=_admin_auth(), expected={200},
+                        headers={'OCS-APIRequest': 'true', 'Accept': 'application/json'},
+                        data={'permissions': permissions})
+    _ocs_data(response, 'Could not change the retired Team Folder permissions')
+    folder = next((row for row in list_team_folders() if int(row['id']) == int(folder_id)), None)
+    actual = (folder.get('groups') or {}).get(group_id) if folder else None
+    if isinstance(actual, dict):
+        actual = actual.get('permissions')
+    if actual is None or int(actual) != permissions:
+        raise CloudError('Retired Team Folder permission readback differs')
+
+
+def delete_team_folder(folder_id):
+    response = _request('DELETE',
+        f'{settings.NEXTCLOUD_INTERNAL_URL}/index.php/apps/groupfolders/folders/{int(folder_id)}',
+        auth=_admin_auth(), expected={200}, headers={'OCS-APIRequest': 'true', 'Accept': 'application/json'})
+    _ocs_data(response, 'Could not permanently remove the retired Team Folder')

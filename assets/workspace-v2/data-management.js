@@ -11,6 +11,10 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
   let pending = false;
   let selected = new Set();
   let preview = [];
+  const operationText = {trash:'Suspend Nextcloud access', restore:'Restore Nextcloud access', purge:'Remove Team Folder'};
+  const stateText = {queued:'queued', working:'in progress', failed:'requires retry', complete:'verified'};
+  const awaitingNative = row => row.native_state && row.native_state !== 'complete';
+
   let confirmationId = 0;
 
   const command = (action, items, confirm) => request(endpoint, 'POST', {action, items, confirm});
@@ -26,13 +30,14 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
       action + '" ' + (disabled ? 'disabled ' : '') + details + '>' + esc(text) + '</button>';
     host.innerHTML = `<header class="panel-head"><h2>${current.trash ? 'Trash' : 'Data Management'}</h2>
       <div class="tools">${managed ? button('switch', current.trash ? 'Browse records' : 'Open Trash', pending) : ''}
+      ${current.trash ? button('refresh','Refresh status',pending) : ''}
       ${current.trash && managed && current.items.length ? button('empty', 'Empty Trash', pending) : ''}</div></header>
       <form class="admin-filter-bar" data-data-filters><div>
-        <label class="field">Record type<select name="kind">
+        <label class="field">Record type<select name="kind" ${pending ? 'disabled' : ''}>
           ${current.trash ? '<option value="">All record types</option>' : ''}
           ${kinds.map(({id, label: name}) => `<option value="${esc(id)}" ${id === current.kind ? 'selected' : ''}>${esc(name)}</option>`).join('')}
         </select></label>
-        ${current.trash ? '' : `<label class="field">Search<input name="query" type="search" value="${esc(current.query)}" maxlength="100"></label>`}
+        ${current.trash ? '' : `<label class="field">Search<input name="query" type="search" value="${esc(current.query)}" maxlength="100" ${pending ? 'disabled' : ''}></label>`}
         <button type="submit" class="btn ghost" ${pending ? 'disabled' : ''}>Filter</button>
       </div></form>
       <div class="admin-filter-bar"><div>
@@ -47,9 +52,11 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
           <label><input type="checkbox" data-record-id="${idOf(row)}" ${selected.has(idOf(row)) ? 'checked' : ''}>
             <strong>${esc(row.title)}</strong></label>
           <small>${esc(label(row.kind))} · #${row.id}${row.removed_at ? ' · ' + esc(stamp(row.removed_at)) : ''}</small>
-          <div class="tools">${rowActions.map(action => button(action, {
+          ${row.native_state ? `<small role="status">${esc(operationText[row.native_operation])} · ${esc(stateText[row.native_state])}</small>` : ''}
+          <div class="tools">${row.native_state === 'failed' ? button('retry','Retry Nextcloud operation',pending,'data-row-id="' + idOf(row) + '"') : ''}
+          ${rowActions.map(action => button(action, {
             trash:'Move to Trash', restore:'Restore', purge:'Permanently delete',
-          }[action], pending, 'data-row-id="' + idOf(row) + '"')).join('')}</div>
+          }[action], pending || awaitingNative(row), 'data-row-id="' + idOf(row) + '"')).join('')}</div>
         </div>`).join('') || (!status && !pending ? `<p class="detail-empty">${emptyResult}</p>` : '')}
       </div>
       ${current.next ? `<div class="admin-more">${button('next','Next page',pending)}</div>` : ''}`;
@@ -86,10 +93,20 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
     cascade:'Include subtasks in Trash and keep related tasks', 'retire-results':'Include key results in Trash',
     occurrence:'Delete this occurrence', future:'Delete this and future occurrences',
     'entire-series':'Delete the entire series',
+    'tree-all':'Delete all owned records', 'tree-selected':'Delete selected owned records',
   };
   const cancel = '<button class="btn ghost" type="button" data-action="close-dialog">Cancel</button>';
   const footer = primary => '<div class="form-actions studio-trash-actions">'+cancel+(primary || '')+'</div>';
   const previewKey = row => row.kind + ':' + row.id;
+
+  function dependencyTree(nodes, selectable = false) {
+    return `<ul class="studio-trash-dependencies">${nodes.map(node => {
+      const title = esc(node.title) + ' · ' + esc(label(node.kind));
+      const key = esc(node.kind + ':' + node.id);
+      return `<li>${selectable ? `<label><input type="checkbox" data-delete-dependent value="${key}"> ${title}</label>` : title}
+        ${node.children.length ? dependencyTree(node.children) : ''}</li>`;
+    }).join('')}</ul>`;
+  }
 
   function previewDetails(row) {
     const choicesNeeded = row.choices.length > 1;
@@ -111,13 +128,18 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
           ${records.length ? `<ul>${records.map(record => `<li>${esc(record.title)}</li>`).join('')}</ul>` : ''}
           ${records.length && count > records.length ? `<small>Showing ${records.length} of ${count}</small>` : ''}</li>`;
       }).join('')}</ul>` : '<p>No dependent records were found.</p>'}
+      ${row.tree?.length ? `<details open><summary>Owned record hierarchy</summary>${dependencyTree(row.tree)}</details>` : ''}
+      ${row.native ? '<p>Nextcloud reconciliation runs in the background. Open Trash to check its status or retry.</p>' : ''}
       ${row.kind === 'project' && dependencies.length ? '<p>Project records will be hidden with the project until it is restored.</p>' : ''}
       ${row.kind === 'series' ? '<p>Future recurring sessions will be removed. Existing sessions will remain available.</p>' : ''}
       ${row.kind === 'task' && ['checklist items','comments','attachments'].some(name => row.dependencies[name])
         ? '<p>Task details will be hidden with the task and available if it is restored.</p>' : ''}
       ${row.blocked ? '' : `${choicesNeeded ? `<label class="field">${row.kind === 'meeting' ? 'Recurring meeting' : 'Dependent records'}
         <select data-delete-mode>${row.choices.map(mode => `<option value="${mode}">${mode === 'retain' && row.kind === 'series' ? 'Stop recurrence and keep existing meetings' : choices[mode]}</option>`).join('')}</select>
-        </label>` : row.choices[0] !== 'retain' ? `<p>${choices[row.choices[0]]}</p>` : ''}${destination}`}
+        </label>` : row.choices[0] !== 'retain' ? `<p>${choices[row.choices[0]]}</p>` : ''}${destination}
+        ${row.choices.includes('tree-selected') ? `<div data-delete-selection hidden>
+          <p>Unselected initiatives or cycles need a destination. Other links can be unassigned.</p>
+          ${dependencyTree(row.tree || [], true)}</div>` : ''}`}
     </fieldset>`;
   }
 
@@ -137,7 +159,9 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
       dialog?.querySelectorAll('[data-delete-mode]').forEach(control => {
         control.addEventListener('change', () => {
           const target = control.closest('fieldset').querySelector('[data-delete-target]');
-          if (target) target.hidden = !['move', 'reparent'].includes(control.value);
+          if (target) target.hidden = !['move', 'reparent', 'tree-selected'].includes(control.value);
+          const selection = control.closest('fieldset').querySelector('[data-delete-selection]');
+          if (selection) selection.hidden = control.value !== 'tree-selected';
         });
       });
     } catch (error) {
@@ -150,17 +174,19 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
     try {
       const result = await command(action, items, confirm);
       const failures = result.results.filter(row => !row.ok);
-      const past = {trash:'moved to Trash', restore:'restored', purge:'permanently deleted', empty:'permanently deleted'}[action];
+      const past = {trash:'moved to Trash', restore:'restored', purge:'permanently deleted', empty:'permanently deleted', retry:'queued for retry'}[action];
       const messages = [...new Set(failures.map(row => row.message))];
-      const summary = `${result.changed} ${past}.${messages.length ? ' ' + messages.join(' ') : ''}`;
+      const queued = action === 'retry' ? 0 : result.results.filter(row => row.ok && row.queued).length;
+      const summary = `${result.changed - queued} ${past}.${queued ? ' ' + queued + ' waiting for Nextcloud reconciliation.' : ''}${messages.length ? ' ' + messages.join(' ') : ''}`;
       if (id === confirmationId && (!failures.length || result.changed || !errorBox)) closeDialog();
       else if (id === confirmationId && errorBox) {
         errorBox.textContent = messages.join(' ');
         errorBox.hidden = false;
       }
       announce(summary, failures.length ? 'danger' : 'success');
+      const previousHost = host;
       if (result.changed) await refreshWorkspace();
-      if (host?.isConnected) await load(null, summary);
+      if (host === previousHost && host?.isConnected) await load(null, summary);
     } catch (error) {
       if (id === confirmationId && errorBox) {
         errorBox.textContent = error.message;
@@ -177,7 +203,8 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
       const field = [...dialog.querySelectorAll('[data-delete-plan]')].find(item => item.dataset.deletePlan === previewKey(row));
       const mode = field?.querySelector('[data-delete-mode]')?.value ?? row.choices[0];
       const rawDestination = field?.querySelector('[data-delete-destination]')?.value;
-      return {id:row.id, kind:row.kind, mode, ...(rawDestination ? {destination:Number(rawDestination)} : {})};
+      const dependents = [...(field?.querySelectorAll('[data-delete-dependent]:checked') || [])].map(input => input.value);
+      return {id:row.id, kind:row.kind, mode, dependents, tree_receipt:row.tree_receipt, ...(rawDestination ? {destination:Number(rawDestination)} : {})};
     });
     if (items.some(row => !row.mode || (['move', 'reparent'].includes(row.mode) && !row.destination))) {
       error.textContent = 'Select a destination for the records you want to move.';
@@ -228,14 +255,15 @@ export function dataManagement({esc, showDialog, closeDialog, areas, isAdmin, an
       return;
     }
     if (action === 'next') { void load(current.next); return; }
+    if (action === 'refresh') { void load(); return; }
     const rowId = Number(control.dataset.rowId);
     const rows = current.items.filter(row => rowId ? idOf(row) === rowId : selected.has(idOf(row)));
     if (!rows.length && action !== 'empty') return;
     if (action === 'trash') { void openPreview(rows.map(({kind,id}) => ({kind,id}))); return; }
     const items = rows.map(row => ({trash_id:row.trash_id}));
-    if (action === 'restore') {
+    if (action === 'restore' || action === 'retry') {
       control.disabled = true;
-      void commit('restore', items).finally(() => { control.disabled = false; });
+      void commit(action, items).finally(() => { control.disabled = false; });
       return;
     }
     if (action === 'purge' || (action === 'empty' && isAdmin())) confirmPermanent(action, items);

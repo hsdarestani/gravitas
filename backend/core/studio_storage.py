@@ -12,6 +12,7 @@ from django.utils import timezone
 from .canonical_journal import RecoveryRequired
 from .canonical_projects import active, adopt_project
 from .models import WorkspaceStudioProject
+from .workspace_studio_trash_models import exclude_retired_projects, project_is_trashed
 
 logger = logging.getLogger(__name__)
 pending_task_write = ContextVar('studio_pending_task_write', default=None)
@@ -42,7 +43,8 @@ def require_team_folder_ready(project):
 
 @transaction.atomic
 def _claim_provision(due):
-    studio = WorkspaceStudioProject.objects.select_for_update(skip_locked=True, of=('self',)).select_related(
+    eligible = exclude_retired_projects(WorkspaceStudioProject.objects.all())
+    studio = eligible.select_for_update(skip_locked=True, of=('self',)).select_related(
         'project__owner',
     ).filter(nextcloud_provision_at__lte=due).order_by('nextcloud_provision_at', 'pk').first()
     if studio:
@@ -74,6 +76,8 @@ def _provision(due):
             minutes=10 if isinstance(exc, RecoveryRequired) else 2,
         ))
         logger.warning('Studio Team Folder setup deferred: project=%s reason=%s', studio.project_id, reason)
+        return 'deferred'
+    if project_is_trashed(studio.project_id):
         return 'deferred'
     claim.update(nextcloud_provision_at=None)
     return 'ready'

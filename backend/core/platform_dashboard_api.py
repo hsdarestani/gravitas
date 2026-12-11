@@ -2,6 +2,8 @@ from django.db.models import Q
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
+from .workspace_studio_trash_models import exclude_workspace_retirements
+
 from .models import KnowledgeResource, ResearchProject
 from .operating_models import Initiative, OperatingTask
 from .platform_access import can_view
@@ -30,7 +32,7 @@ def platform_dashboard(request):
 
     if purpose == 'core':
         task_qs = OperatingTask.objects.filter(workspace=workspace).exclude(status='archived')
-        initiative_qs = Initiative.objects.filter(workspace=workspace).exclude(status='archived')
+        initiative_qs = exclude_workspace_retirements(Initiative.objects.filter(workspace=workspace), 'initiative').exclude(status='archived')
         content_qs = ContentWorkItem.objects.filter(workspace=workspace).exclude(status='archived')
         request_qs = ResearchRequest.objects.filter(
             Q(workspace=workspace) | Q(content_work_item__workspace=workspace)

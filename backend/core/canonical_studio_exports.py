@@ -13,6 +13,9 @@ from .platform_models import ProjectAuditEvent
 from .studio_storage import team_folder_pending
 from .workspace_studio_trash_models import WorkspaceStudioTrash
 
+from .workspace_studio_trash_models import exclude_retired_projects
+from .workspace_studio_trash_models import project_is_trashed
+
 logger = logging.getLogger(__name__)
 EXPORT_MODELS = {'KnowledgeResource': KnowledgeResource, 'ProjectAuditEvent': ProjectAuditEvent}
 
@@ -40,9 +43,9 @@ def studio_audit(project, user, action, obj):
 
 
 def process_studio_exports(*, limit):
-    due = CanonicalStudioExport.objects.filter(
+    due = exclude_retired_projects(CanonicalStudioExport.objects.filter(
         state='pending', next_attempt_at__lte=timezone.now(), project__canonical_storage__enabled=True,
-    )
+    ))
     totals = {'synced': 0, 'deferred': 0, 'conflict': 0, 'skipped': 0}
     for job in list(due.order_by('next_attempt_at', 'pk')[:max(1, min(limit, 10))]):
         attempt = job.attempts + 1
@@ -59,13 +62,13 @@ def process_studio_exports(*, limit):
                 state = CanonicalProject.objects.select_for_update(no_key=True).get(
                     project_id=job.project_id, enabled=True,
                 )
-                if not lease.exists():
+                if not lease.exists() or project_is_trashed(job.project_id):
                     continue
                 obj = EXPORT_MODELS[job.object_type].objects.filter(pk=job.object_id, project_id=job.project_id).first()
                 if obj:
                     recover_project(state.project)
                     if job.object_type == 'KnowledgeResource' and WorkspaceStudioTrash.objects.filter(
-                            kind='project-note', object_id=str(obj.pk)).exists():
+                            kind__in=('project-note', 'resource'), object_id=str(obj.pk)).exists():
                         from .canonical_signals import archive_object
                         archive_object(obj)
                     else:
