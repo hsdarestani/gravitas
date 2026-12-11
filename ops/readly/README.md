@@ -30,3 +30,35 @@ The reviewed v0.3.0 has strict Host validation, secure/persistent/revocable sess
 Use a separately capped PostgreSQL instance rather than changing shared application/database access controls. Backups must snapshot PostgreSQL and document state together while the Readly writer is stopped, encrypt to an independently approved recipient, confirm delivery, and rehearse a restore before exposing the service. The existing Smarbiz backup repository supports off-host encrypted delivery but has not yet enrolled the GraviQuest host; never copy other projects' credential files or change their configurations. Do not claim an encrypted-archive restore from a plaintext-only check.
 
 Status: release verified; host inspection/configuration and production provisioning remain separately gated.
+
+## Protected operations in order
+
+All dispatches must use main and owner approval in workspace-production. The same concurrency group as the existing production deployment prevents simultaneous changes.
+
+| Operation | Purpose |
+|---|---|
+| inspect | Confirm software, route, port, storage and backup prerequisites, using the trusted host pin. |
+| verify-release | Download the one pinned artifact privately, verify SHA-256 and exact manifest/config/source identity. |
+| provision | Disposable production-limit smoke test, then provision an unpublished app and database on a Readly-only isolated network and 10 GiB dedicated filesystem. It refuses pre-existing paths/names. |
+| configure-backup | Set up independent encrypted captures, confirmed off-host delivery and independent host health monitoring. Capture immediately. |
+| backup-verify | Verify a fresh local ciphertext hash and destination receipts. |
+| activate | Require a delivered encrypted backup checksum that has been independently restored, explicit pilot CIDRs, and a valid renewable HTTPS certificate. Only then enable the separate vhost. |
+| health | Inspect liveness/readiness, resource limits, DB connectivity, free disk, swap, TLS and backup freshness. |
+| rollback | Disable only Readly ingress and application/database/monitor timers, retaining persistent data and backups. Do not delete anything. |
+
+Required settings in [workspace-production](https://github.com/hsdarestani/gravitas/settings/environments/30256744517/edit):
+
+- Secret READLY_ADMIN_PASSWORD: dedicated owner-generated URL-safe random secret, 24–128 characters. Only the owner/operator library is available without a separate OIDC client.
+- Variable READLY_BACKUP_RECIPIENT: independently approved age public recipient. The corresponding private recovery identity stays offline.
+- Secrets READLY_BACKUP_TELEGRAM_TOKEN and READLY_BACKUP_TELEGRAM_CHAT_ID: specifically authorized private destination. Do not use unrelated bot credentials without approval. Configure separate Readly delivery; no other backup configuration is changed.
+- Variable READLY_PILOT_CIDRS: comma/newline separated explicitly authorized public IPv4/IPv6 CIDRs, no universal or private networks. Initial access limited to the owner; authenticate with the operator password. No public registration, OIDC, or integration.
+- Variable READLY_RESTORE_CONFIRMED_SHA256: exact ciphertext digest verified after an actual independent restore with the owner-held age identity. Never set from receipt alone.
+- Repository variable READLY_MONITOR_ENABLED=true **only after activation**, for off-host checks every 30 minutes. No secret or SSH access in this scheduled job. The health timer independently monitors five-minute internal checks and alerts to the approved destination.
+
+The reviewed release is immutable, and the workflow pins run 48886522323, artifact 16574434596, and its exact ZIP digest. The official PostgreSQL 18 image is resolved in disposable CI and its immutable digest is persisted on the dedicated host.
+
+### Restore evidence
+
+Download all numbered parts and the delivered manifest from the authorized private channel; verify each part hash, concatenate in part order, and verify the complete ciphertext SHA-256 against the manifest. On the established trusted offline recovery computer with encrypted scratch space, age 1.4.0+, Python 3.12+ and a local Docker engine with the exact recorded PostgreSQL image, run `restore-drill.py --archive <ciphertext> --sha256 <confirmed-digest> --identity <offline-key-path> --scratch <encrypted-private-scratch>`. It checks authenticated decryption, manifest hashes, restored filesystem, disposable PostgreSQL restoration, and catalog-to-file consistency. Recover only in the isolated container, no production connections and no published ports. The test logs aggregate counts and digest only. Owner records the actual successful restoration and configures READLY_RESTORE_CONFIRMED_SHA256; never transmit the private key or plaintext backup through GitHub, chat, or Telegram.
+
+The pilot requires real runner/host acceptance before exposure; local syntax and synthetic archive checks do not prove runtime provisioning, off-host delivery, HTTPS, or restoration.

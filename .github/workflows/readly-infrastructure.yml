@@ -4,12 +4,14 @@ run-name: Readly ${{ inputs.operation || 'validation' }}
 on:
   pull_request:
     paths: ['.github/workflows/readly-infrastructure.yml', 'ops/readly/**']
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       operation:
         description: Fixed Readly infrastructure operation
         type: choice
-        options: [inspect, assess, verify-release]
+        options: [inspect, assess, verify-release, provision, configure-backup, activate, health, backup-verify, rollback]
         default: inspect
       release_run_id:
         description: Successful reviewed Readly Web packaging run
@@ -22,6 +24,7 @@ permissions:
 
 jobs:
   validate:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -64,7 +67,7 @@ jobs:
       group: gravitas-production
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -85,3 +88,51 @@ jobs:
           SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
           READLY_OPERATION: ${{ inputs.operation }}
         run: bash ops/readly/ssh-control.sh "$READLY_OPERATION"
+
+      - name: Prepare and verify the private Readly release in disposable CI
+        if: inputs.operation == 'provision'
+        env:
+          GH_TOKEN: ${{ secrets.READLY_ARTIFACT_TOKEN }}
+          RUN_ID: ${{ inputs.release_run_id }}
+          READLY_ADMIN_PASSWORD: ${{ secrets.READLY_ADMIN_PASSWORD }}
+        run: bash ops/readly/prepare-bundle.sh provision "$RUNNER_TEMP/readly-bundle"
+      - name: Prepare independent backup enrollment
+        if: inputs.operation == 'configure-backup'
+        env:
+          READLY_BACKUP_RECIPIENT: ${{ vars.READLY_BACKUP_RECIPIENT }}
+          READLY_BACKUP_TELEGRAM_TOKEN: ${{ secrets.READLY_BACKUP_TELEGRAM_TOKEN }}
+          READLY_BACKUP_TELEGRAM_CHAT_ID: ${{ secrets.READLY_BACKUP_TELEGRAM_CHAT_ID }}
+        run: bash ops/readly/prepare-bundle.sh configure-backup "$RUNNER_TEMP/readly-bundle"
+      - name: Prepare restricted ingress activation
+        if: inputs.operation == 'activate'
+        env:
+          READLY_PILOT_CIDRS: ${{ vars.READLY_PILOT_CIDRS }}
+          READLY_RESTORE_CONFIRMED_SHA256: ${{ vars.READLY_RESTORE_CONFIRMED_SHA256 }}
+        run: bash ops/readly/prepare-bundle.sh activate "$RUNNER_TEMP/readly-bundle"
+      - name: Apply only the approved Readly operation
+        if: contains(fromJSON('["provision","configure-backup","activate","health","backup-verify","rollback"]'), inputs.operation)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
+          READLY_OPERATION: ${{ inputs.operation }}
+          RUN_ID: ${{ inputs.release_run_id }}
+        run: bash ops/readly/ssh-control.sh "$READLY_OPERATION" "$RUNNER_TEMP/readly-bundle" "$RUN_ID"
+      - name: Remove private runner bundle
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/readly-bundle" "$RUNNER_TEMP/readly-release"
+
+  external-monitor:
+    if: github.event_name == 'schedule' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && vars.READLY_MONITOR_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: External HTTPS and liveness verification
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 10 https://readly.graviquest.com/healthz | jq -e '.status=="ok" and .version=="0.3.0"'
+          timeout 15 openssl s_client -connect readly.graviquest.com:443 -servername readly.graviquest.com -verify_return_error </dev/null 2>/dev/null |
+            openssl x509 -noout -checkend 1209600

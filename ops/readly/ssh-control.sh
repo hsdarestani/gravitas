@@ -28,5 +28,32 @@ opts=(-F /dev/null -i "$ssh_files/key" -p "$port" -o BatchMode=yes
 case "$op" in
   assess) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py ;;
   inspect) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/inspect-dependencies.py ;;
+  provision|configure-backup|activate)
+    bundle="$2"
+    [[ -d "$bundle" ]]
+    case "$op" in
+      provision)
+        run_id="$3"; [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
+        files=(provision.sh verify-release.py release postgres-image operator-password)
+        command='bash "$work/provision.sh" "$work" '"$run_id"
+        ;;
+      configure-backup)
+        files=(configure-backup.sh age.tar.gz backup.py health.sh backup-recipient delivery.json)
+        command='bash "$work/configure-backup.sh" "$work"'
+        ;;
+      activate)
+        files=(activate.sh pilot-cidrs restore-confirmed-sha256)
+        command='bash "$work/activate.sh" "$work"'
+        ;;
+    esac
+    # All remote command fragments are checked-in fixed operations. Only a numeric
+    # release run ID is interpolated. Production credentials cannot select commands.
+    boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/readly-pilot.XXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; '
+    quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$boot$command")
+    tar -c -C "$bundle" "${files[@]}" | ssh "${opts[@]}" "$login@$SSH_HOST" "sudo -n /bin/bash -c $quoted"
+    ;;
+  health) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /bin/bash /opt/readly-pilot/health.sh' ;;
+  backup-verify) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 /opt/readly-pilot/backup.py verify' ;;
+  rollback) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /bin/bash -s' < ops/readly/rollback.sh ;;
   *) echo "Unknown Readly operation" >&2; exit 2 ;;
 esac

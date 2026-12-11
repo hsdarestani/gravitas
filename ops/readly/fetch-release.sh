@@ -5,7 +5,7 @@ umask 077
 : "${GH_TOKEN:?Configure READLY_ARTIFACT_TOKEN in workspace-production}"
 run_id="$1"
 dest="$2"
-[[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
+[[ "$run_id" == 48886522323 ]]
 repo=hsdarestani/readly-web
 tag=readly-web-v0.3.0
 commit=98e808fb80ce140c8ff1566099920c808bba960c
@@ -22,6 +22,7 @@ id=$(jq -er .id <<< "$artifact")
 size=$(jq -er .size_in_bytes <<< "$artifact")
 hash=$(jq -er .digest <<< "$artifact")
 [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ && "$hash" =~ ^sha256:[0-9a-f]{64}$ ]]
+[[ "$id" == 16574434596 && "$hash" == sha256:482163fc62c24bf81ab56375eceb9b54a313f20af3e38b790f22c19508682189 ]]
 (( size > 0 && size <= 1073741824 ))
 archive=$(mktemp)
 trap 'rm -f -- "$archive"' EXIT
