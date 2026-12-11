@@ -132,10 +132,11 @@ def _meeting_scope(workspace, identity):
         meeting = OperatingMeeting.objects.filter(workspace=workspace, pk=pk).exclude(
             studio_google_event__sync_error='google_event_not_shared',
         ).select_related('workspace', 'studio_details').first()
-        if not meeting:
+        if not meeting or is_trashed(workspace, 'meeting', pk):
             return None
         details = getattr(meeting, 'studio_details', None)
-        if details and details.series_id and details.slot:
+        if (details and details.series_id and details.slot and
+                not is_trashed(workspace, 'series', details.series_id)):
             identity = f'weekly:{details.series_id}:{details.slot.isoformat()}'
         return StudioContext(workspace, 'meeting', identity, meeting.title, subject=meeting,
                              area_id=meeting.process_id, owner_ids=(meeting.owner_id,))
@@ -149,11 +150,16 @@ def _meeting_scope(workspace, identity):
     series = WorkspaceStudioMeetingSeries.objects.filter(pk=match[1], first__workspace=workspace).select_related(
         'first__workspace',
     ).first()
-    if not series or slot < series.start or (series.end and slot > series.end) or (slot - series.start).days % 7:
+    if (not series or is_trashed(workspace, 'series', series.pk) or slot < series.start
+            or (series.end and slot > series.end) or (slot - series.start).days % 7):
         return None
     details = WorkspaceStudioMeetingDetails.objects.filter(series=series, slot=slot).select_related(
         'meeting__workspace', 'meeting__studio_google_event',
     ).first()
+    if details and is_trashed(workspace, 'meeting', details.meeting_id):
+        return None
+    if not details and series.defaults.get('retired_from') and match[2] >= series.defaults['retired_from']:
+        return None
     meeting = details.meeting if details else series.first
     if getattr(getattr(meeting, 'studio_google_event', None), 'sync_error', '') == 'google_event_not_shared':
         return None

@@ -2641,6 +2641,7 @@ function renderTaskDialog() {
   const taskScroll=taskDialog.querySelector('.task-scroll')?.scrollTop;
   taskDialog.innerHTML=taskModal(item);
   if (!taskDialog.open) taskDialog.showModal();
+  studioContextNotes.syncHost();
   const scroll=taskDialog.querySelector('.task-scroll');
   if (scroll&&taskScroll) scroll.scrollTop=taskScroll;
   markUnsupported(taskDialog);
@@ -3076,6 +3077,7 @@ function showDialog(title,content,editorIcon='') {
     <h2 id="dialog-title">${esc(title)}</h2></div>${iconButton('close-dialog','Close dialog','close')}</div><div class="dialog-body">${content}</div>`;
   markUnsupported(dialog);
   if (!dialog.open) dialog.showModal();
+  studioContextNotes.syncHost();
   dialog.querySelector('[autofocus],input[type="text"],input[type="search"],select')?.focus();
 }
 dialog.addEventListener('close',()=>{
@@ -6091,7 +6093,7 @@ function meetingsPanel(archived=false) {
           meetingOwnerCanEdit(selected)?iconButton('edit-meeting','Edit meeting','edit',selected.id):''}
         ${series&&!archived&&(isAdmin()||series.owner===ui.actor)?button('meeting-series-window','Manage repeat','loop','ghost',selected.id):''}
         ${series&&(isAdmin()||series.owner===ui.actor)?trashButton('series',series.id,'Delete meeting series'):''}
-        ${selected.realId&&!selected.google&&(isAdmin()||selected.owner===ui.actor)?trashButton('meeting',selected.realId,'Delete meeting'):''}
+        ${(selected.realId||series)&&!selected.google&&(isAdmin()||selected.owner===ui.actor)?trashButton('meeting',selected.realId||selected.id,'Delete meeting'):''}
         ${!selected.google?.cancelled&&(isAdmin()||selected.owner===ui.actor)?
           button('meeting-done',archived?'Reopen meeting':'Mark meeting done',archived?'loop':'check','ghost',selected.id):''}
       </div></header>
@@ -6356,8 +6358,9 @@ function refreshAdminActivity() {
 }
 let adminUI;
 function trashButton(kind,id,label) {
-  const identity=Number(id);
-  return Number.isSafeInteger(identity)&&identity>0?
+  const virtualMeeting=kind==='meeting' && /^weekly:\d+:\d{4}-\d{2}-\d{2}$/.test(id);
+  const identity=virtualMeeting?id:Number(id);
+  return virtualMeeting||Number.isSafeInteger(identity)&&identity>0?
     iconButton('studio-trash-record',label,'trash',JSON.stringify({kind,id:identity})):'';
 }
 const dataManager=dataManagement({

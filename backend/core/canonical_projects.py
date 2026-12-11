@@ -397,6 +397,9 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
     etag = remote['etag'] if remote else None
     if remote and not etag:
         raise cloud.CloudError('canonical_revision_missing')
+    if file.deleted and remote:
+        # A new file at a retired path belongs to its current author until reviewed.
+        raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
     if created and remote and remote['content'] != mine:
         raise CanonicalConflict(path, '', mine, remote['content'], etag)
     if not created and remote and etag != file.etag:
@@ -413,7 +416,7 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
                 raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
             decode(obj, merged)  # Validate before touching remote content.
             mine = merged
-    elif not created and not remote:
+    elif not created and not remote and not file.deleted:
         # External deletes are an explicit conflict, never recreation from DB.
         raise CanonicalConflict(path, file.base_content, mine, '', '')
     if not remote or remote['content'] != mine:
@@ -425,6 +428,7 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
         if remote is None:
             latest = dav_read(full) or {'content': '', 'etag': ''}
             raise CanonicalConflict(path, file.base_content, mine, latest['content'], latest['etag'])
+    file.deleted = False
     cache(file, remote, actor)
     # Any merged remote change must also be reflected in the database cache.
     if encode(obj) != mine:

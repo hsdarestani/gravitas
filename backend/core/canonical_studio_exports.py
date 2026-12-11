@@ -2,7 +2,6 @@
 import logging
 from datetime import timedelta
 
-from django.db.models import F
 from django.utils import timezone
 
 from .canonical_journal import canonical_operation, recover_project
@@ -12,6 +11,7 @@ from .models import KnowledgeResource
 from .platform_api import _audit
 from .platform_models import ProjectAuditEvent
 from .studio_storage import team_folder_pending
+from .workspace_studio_trash_models import WorkspaceStudioTrash
 
 logger = logging.getLogger(__name__)
 EXPORT_MODELS = {'KnowledgeResource': KnowledgeResource, 'ProjectAuditEvent': ProjectAuditEvent}
@@ -22,10 +22,14 @@ def queue_studio_export(obj):
     # enabled canonical project is observable. Both cases warrant a job.
     if not (team_folder_pending(obj.project_id) or active(obj.project)):
         return False
-    CanonicalStudioExport.objects.get_or_create(
+    job, created = CanonicalStudioExport.objects.get_or_create(
         project_id=obj.project_id, object_type=obj.__class__.__name__, object_id=obj.pk,
         defaults={'next_attempt_at': timezone.now()},
     )
+    if not created:
+        CanonicalStudioExport.objects.filter(pk=job.pk).update(
+            attempts=0, state='pending', last_error='', next_attempt_at=timezone.now(),
+        )
     return True
 
 
@@ -41,12 +45,15 @@ def process_studio_exports(*, limit):
     )
     totals = {'synced': 0, 'deferred': 0, 'conflict': 0, 'skipped': 0}
     for job in list(due.order_by('next_attempt_at', 'pk')[:max(1, min(limit, 10))]):
-        if not due.filter(pk=job.pk, attempts=job.attempts).update(
-            attempts=F('attempts') + 1, next_attempt_at=timezone.now() + timedelta(minutes=8),
+        attempt = job.attempts + 1
+        leased_until = timezone.now() + timedelta(minutes=8)
+        if not due.filter(pk=job.pk, attempts=job.attempts, next_attempt_at=job.next_attempt_at).update(
+            attempts=attempt, next_attempt_at=leased_until,
         ):
             continue
-        attempt = job.attempts + 1
-        lease = CanonicalStudioExport.objects.filter(pk=job.pk, attempts=attempt)
+        lease = CanonicalStudioExport.objects.filter(
+            pk=job.pk, attempts=attempt, next_attempt_at=leased_until,
+        )
         try:
             with canonical_operation():
                 state = CanonicalProject.objects.select_for_update(no_key=True).get(
@@ -57,7 +64,12 @@ def process_studio_exports(*, limit):
                 obj = EXPORT_MODELS[job.object_type].objects.filter(pk=job.object_id, project_id=job.project_id).first()
                 if obj:
                     recover_project(state.project)
-                    export_object(obj, reject_external_changes=True)
+                    if job.object_type == 'KnowledgeResource' and WorkspaceStudioTrash.objects.filter(
+                            kind='project-note', object_id=str(obj.pk)).exists():
+                        from .canonical_signals import archive_object
+                        archive_object(obj)
+                    else:
+                        export_object(obj, reject_external_changes=True)
             lease.delete()
             totals['synced' if obj else 'skipped'] += 1
         except CanonicalConflict:

@@ -240,6 +240,37 @@ class CanonicalProjectTests(TestCase):
         self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(task_id=task.pk).exists())
         self.assertIn('Edited task', self.dav.files[native_path]['content'])
 
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_studio_trash_archives_native_task_and_restore_republishes_without_dav_in_request(self):
+        from .canonical_task_outbox import process_task_sync_outbox
+        from .operating_models import OperatingTask
+
+        task = OperatingTask.objects.create(
+            workspace=ensure_platform_workspaces(self.owner)['core'], project=self.project,
+            owner=self.owner, title='Retired native task', definition_of_done='Confirmed',
+        )
+        self.adopt()
+        path = self.full(relative_path(task))
+        untouched = self.full(relative_path(self.note))
+        url = '/api/workspace-v2/data-management/'
+        result = self.client.post(url, {
+            'action': 'trash', 'items': [{'kind': 'task', 'id': task.pk}],
+        }, content_type='application/json')
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()['changed'], 1, result.content)
+        self.assertIn(path, self.dav.files)
+        self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertNotIn(path, self.dav.files)
+        self.assertIn(untouched, self.dav.files)
+        entry = self.client.get(url + '?trash=1&kind=task').json()['items'][0]['trash_id']
+        restored = self.client.post(url, {
+            'action': 'restore', 'items': [{'trash_id': entry}],
+        }, content_type='application/json')
+        self.assertEqual(restored.json()['changed'], 1, restored.content)
+        self.assertNotIn(path, self.dav.files)
+        self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertIn('Retired native task', self.dav.files[path]['content'])
+
     def test_first_project_attachment_commits_without_native_io_then_exports(self):
         from .operating_models import OperatingTask
         from .canonical_task_outbox import process_task_sync_outbox
