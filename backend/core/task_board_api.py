@@ -94,10 +94,12 @@ def _readonly_task_workspace(request):
     return core
 
 def _task_for(request, task_id, *, counts=True, lock=False):
+    from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
+
     workspace = _readonly_task_workspace(request) if request.method == 'GET' else base._workspace(request)
     if not workspace:
         return None, None
-    queryset = OperatingTask.objects
+    queryset = exclude_retired_projects(exclude_trashed(OperatingTask.objects.all(), workspace, 'task'))
     if lock:
         queryset = queryset.select_for_update(of=('self',))
     task = (
@@ -466,8 +468,11 @@ def _create_board_task(request, workspace):
 
 
 def _board_read_tasks(user, workspace):
+    from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
+
+    active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
     tasks = list(
-        OperatingTask.objects.filter(workspace=workspace).exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
+        active.exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
         .select_related(
             'owner', 'initiative__process', 'initiative__key_result__objective',
             'milestone', 'work_package', 'cycle', 'workspace', 'project__workspace', 'meeting', 'dependency',

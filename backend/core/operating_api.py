@@ -9,6 +9,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.http import require_http_methods
 
+from .workspace_studio_trash_models import exclude_workspace_retirements
+
 from .models import ResearchProject, WorkspaceMembership
 from .operating_models import (
     Health,
@@ -295,7 +297,7 @@ def operating_dashboard(request):
     _ensure_processes(workspace)
     objectives = StrategicObjective.objects.filter(workspace=workspace, status=WorkStatus.ACTIVE)
     krs = KeyResult.objects.filter(objective__workspace=workspace, status=WorkStatus.ACTIVE)
-    initiatives = Initiative.objects.filter(workspace=workspace, status=WorkStatus.ACTIVE)
+    initiatives = exclude_workspace_retirements(Initiative.objects.filter(workspace=workspace, status=WorkStatus.ACTIVE), 'initiative')
     tasks = OperatingTask.objects.filter(workspace=workspace).exclude(status__in=[WorkStatus.DONE, WorkStatus.ARCHIVED])
     milestones = OperatingMilestone.objects.filter(workspace=workspace).exclude(status__in=[WorkStatus.DONE, WorkStatus.ARCHIVED])
     owner_load = list(tasks.filter(priority__in=[Priority.P0, Priority.P1]).values('owner_id', 'owner__first_name', 'owner__email').annotate(count=Count('id')).filter(count__gt=3))
@@ -477,7 +479,7 @@ def initiatives(request):
     if not workspace: return _error('workspace_not_found', 404)
     _ensure_processes(workspace)
     if request.method == 'GET':
-        qs = Initiative.objects.filter(workspace=workspace).select_related('owner', 'process', 'key_result__objective').annotate(task_count=Count('tasks'))
+        qs = exclude_workspace_retirements(Initiative.objects.filter(workspace=workspace), 'initiative').select_related('owner', 'process', 'key_result__objective').annotate(task_count=Count('tasks'))
         if request.GET.get('process_id'): qs = qs.filter(process_id=request.GET['process_id'])
         if request.GET.get('kr_id'): qs = qs.filter(key_result_id=request.GET['kr_id'])
         return JsonResponse({'ok': True, 'initiatives': [_initiative_json(x) for x in qs]})
@@ -518,7 +520,7 @@ def cycles(request):
     workspace = _workspace(request, p)
     if not workspace: return _error('workspace_not_found', 404)
     if request.method == 'GET':
-        qs = OperatingCycle.objects.filter(workspace=workspace).select_related('process', 'owner')
+        qs = exclude_workspace_retirements(OperatingCycle.objects.filter(workspace=workspace), 'cycle').select_related('process', 'owner')
         return JsonResponse({'ok': True, 'cycles': [_cycle_json(x) for x in qs]})
     if not _editable(request, workspace): return _error('permission_denied', 403)
     process = OperatingProcess.objects.filter(pk=p.get('process_id'), workspace=workspace).first()

@@ -1,17 +1,18 @@
 """Reversible Studio deletion with explicit ownership and dependency rules."""
 
-from dataclasses import dataclass
-from itertools import islice
-from pathlib import Path
-from datetime import date
+import json
 import logging
 import re
-
-from django.core.exceptions import ValidationError
-from django.db.models import Q
+from dataclasses import dataclass
+from datetime import date
+from hashlib import sha256
+from itertools import islice
+from pathlib import Path
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import F, Q
 from django.db.models.deletion import Collector, ProtectedError, RestrictedError
 from django.http import JsonResponse
 from django.utils import timezone
@@ -55,6 +56,10 @@ ENTITIES = {
     'task': Entity(OperatingTask, 'title', 'Tasks and subtasks'),
     'meeting': Entity(OperatingMeeting, 'title', 'Meetings'),
     'series': Entity(WorkspaceStudioMeetingSeries, 'first__title', 'Meeting series', 'first__workspace'),
+    'initiative': Entity(Initiative, 'title', 'Initiatives'),
+    'cycle': Entity(OperatingCycle, 'name', 'Operating cycles'),
+    'resource': Entity(KnowledgeResource, 'title', 'Project resources', 'project'),
+    'project-membership': Entity(ProjectMembership, 'user__username', 'Project memberships', 'project'),
     'project-note': Entity(KnowledgeResource, 'title', 'Project notes', 'project'),
     'calendar-note': Entity(WorkspaceStudioCalendarNote, 'text', 'Calendar notes', owner='author_id'),
     'checklist': Entity(OperatingTaskChecklistItem, 'title', 'Checklist items', 'task__workspace', 'created_by_id'),
@@ -101,6 +106,14 @@ def _rows(request, workspace, kind):
     if kind == 'notebook':
         # Personal notebooks are account-scoped, including for Core admins.
         return entity.model.objects.filter(user=request.user)
+    if kind == 'project-membership':
+        return entity.model.objects.filter(project__in=projects).exclude(user_id=F('project__owner_id')).select_related(
+            'project', 'user',
+        )
+    if kind == 'resource':
+        return entity.model.objects.filter(project__in=projects).exclude(
+            kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
+        ).select_related('workspace', 'project', 'owner')
     if kind == 'project-note':
         return entity.model.objects.filter(
             project__in=projects, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
@@ -123,7 +136,9 @@ def _visible(request, workspace, kind, row):
         return False
     if kind == 'dependency':
         return row.predecessor.workspace_id == workspace.pk and can_view(request.user, row.predecessor)
-    if kind in ('project', 'project-note', 'milestone'):
+    if kind == 'project-membership':
+        return can_manage(request.user, row.project)
+    if kind in ('project', 'project-note', 'resource', 'milestone'):
         return can_view(request.user, row)
     if kind == 'idea' and row.project_id:
         return can_view(request.user, row.project)
@@ -144,12 +159,14 @@ def _manageable(request, workspace, kind, row):
         return can_manage(user, row)
     if kind == 'task':
         return _can_delete_task(request, workspace, row) and canonical_id(row.pk) == row.pk
-    if kind in ('objective', 'result'):
+    if kind in ('objective', 'result', 'initiative', 'cycle'):
         return admin
-    if kind == 'project-note':
+    if kind == 'project-membership':
+        return False  # Memberships are included only with a retired project; its ACL is suspended atomically.
+    if kind in ('project-note', 'resource'):
         return row.owner_id == user.pk or can_manage(user, row.project)
     if kind == 'milestone':
-        return row.project_id and (user.pk == row.project.owner_id or admin)
+        return admin or (row.project_id and user.pk == row.project.owner_id) or row.owner_id == user.pk
     if kind == 'series':
         return row.first.owner_id == user.pk or admin
     if kind == 'dependency':
@@ -219,8 +236,12 @@ def _dependencies(workspace, kind, row):
         return {'materialized meetings': exclude_trashed(OperatingMeeting.objects.filter(studio_details__series=row), workspace, 'meeting')}
     if kind == 'objective':
         return {'key results': exclude_trashed(row.key_results.all(), workspace, 'result')}
+    if kind == 'initiative':
+        return {'tasks': row.tasks.all(), 'milestones': row.milestones.all()}
+    if kind == 'cycle':
+        return {'tasks using this cycle': row.tasks.all(), 'milestones using this cycle': row.milestones.all()}
     if kind == 'result':
-        return {'initiatives': row.initiatives.all(), 'check-ins': row.studio_checkins.all(), 'linked projects': row.studio_links.all()}
+        return {'initiatives': exclude_trashed(row.initiatives.all(), workspace, 'initiative'), 'check-ins': row.studio_checkins.all(), 'linked projects': row.studio_links.all()}
     if kind == 'milestone':
         return {'tasks': row.tasks.all(), 'linked tasks': row.studio_linked_tasks.all()}
     if kind == 'comment':
@@ -235,9 +256,6 @@ def _dependencies(workspace, kind, row):
 
 
 def _protected(project, row, kind):
-    if kind == 'project':
-        if _project_external(row):
-            return 'This project has native storage or pending synchronization. Its files and access require reconciliation first.'
     if kind == 'meeting' and getattr(row, 'studio_google_event', None):
         return 'This meeting is managed by Google Calendar. Its calendar event must be reconciled first.'
     if kind == 'task' and row.workflow_position is not None:
@@ -257,7 +275,7 @@ def _inspect(workspace, kind, row):
     counts = {name: rows.count() for name, rows in _dependencies(workspace, kind, row).items()}
     choices = ['retain']
     if kind == 'area' and any(counts.values()):
-        choices = ['move']
+        choices = ['tree-all', 'tree-selected', 'move']
         if not any(counts[key] for key, (_, required) in AREA_LINKS.items() if required):
             choices.append('unassign')
     protected = _protected(_project(kind, row), row, kind)
@@ -266,8 +284,16 @@ def _inspect(workspace, kind, row):
         choices = ['detach', 'cascade'] if counts.get('subtasks') else ['unlink']
         if counts.get('subtasks'):
             choices.insert(1, 'reparent')
+    if kind == 'task' and any(counts.get(name) for name in ('subtasks', 'checklist items', 'comments', 'attachments')):
+        choices.append('tree-all')
     if kind == 'objective' and counts.get('key results'):
-        choices = ['retire-results']
+        choices = ['tree-all', 'retire-results']
+    if kind == 'result' and counts.get('initiatives'):
+        choices = ['tree-all', 'retain']
+    if kind in ('project', 'initiative') and any(counts.values()):
+        choices = ['tree-all']
+    if kind == 'area' and counts.get('initiatives', 0) + counts.get('cycles', 0) == 0:
+        choices = [mode for mode in choices if mode not in ('tree-all', 'tree-selected')]
     if kind == 'series':
         choices = ['retain', 'entire-series']
     if kind == 'meeting' and counts.get('recurrence'):
@@ -417,6 +443,83 @@ def _virtual_meeting(request, workspace, key, *, lock):
     }
 
 
+def _owned_children(workspace, kind, row):
+    """Only explicit ownership can expand the operation; shared edges cannot."""
+    children = {
+        'area': lambda: {'initiative': row.initiatives.all(), 'cycle': row.cycles.all()},
+        'project': lambda: {
+            'task': OperatingTask.objects.filter(project=row, workspace=workspace, parent__isnull=True),
+            'project-note': row.resources.filter(kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True),
+            'resource': row.resources.exclude(kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True),
+            'milestone': row.operating_milestones.filter(workspace=workspace),
+            'project-membership': row.memberships.exclude(user_id=row.owner_id),
+        },
+        'initiative': lambda: {
+            'task': row.tasks.filter(project__isnull=True, parent__isnull=True),
+            'milestone': row.milestones.filter(project__isnull=True),
+        },
+        'task': lambda: {
+            'task': row.subtasks.filter(workspace=workspace, project_id=row.project_id),
+            'checklist': row.checklist_items.all(),
+            'comment': row.board_comments.filter(parent__isnull=True),
+            'attachment': row.board_attachments.all(),
+            'external-link': row.external_links.all(),
+        },
+        'objective': lambda: {'result': row.key_results.all()},
+        'result': lambda: {'initiative': row.initiatives.all()},
+        'comment': lambda: {'comment': row.replies.all()},
+    }.get(kind)
+    if not children:
+        return []
+    return [(related_kind, item) for related_kind, rows in children().items()
+            for item in exclude_trashed(rows, workspace, related_kind).order_by('pk')]
+
+
+def _walk_owned(request, workspace, kind, row, *, lock=False):
+    """Check permissions for every descendant before returning a plan."""
+    visited = {(kind, row.pk)}
+
+    def visit(parent_kind, parent, depth):
+        nodes = []
+        if depth > 80:
+            raise DataConflict('tree_too_deep', 'This hierarchy exceeds the supported depth.')
+        for child_kind, child in _owned_children(workspace, parent_kind, parent):
+            key = (child_kind, child.pk)
+            if key in visited:
+                continue
+            visited.add(key)
+            if child_kind == 'project-membership':
+                # Memberships are scoped by the authorized project and never touch user accounts.
+                if lock:
+                    child = ProjectMembership.objects.select_for_update().get(pk=child.pk)
+            else:
+                child = _entity(request, workspace, child_kind, child.pk, lock=lock)
+            nodes.append((child_kind, child, visit(child_kind, child, depth + 1)))
+        return nodes
+
+    return visit(kind, row, 0)
+
+
+def _tree_json(nodes):
+    return [{'id': row.pk, 'kind': kind, 'title': _title(kind, row), 'children': _tree_json(children)}
+            for kind, row, children in nodes]
+
+
+def _tree_receipt(nodes):
+    identity = [(kind, row.pk, _tree_receipt(children)) for kind, row, children in nodes]
+    return sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+
+
+def _record_owned(request, workspace, root, nodes):
+    for kind, child, descendants in nodes:
+        WorkspaceStudioTrash.objects.create(workspace=workspace, kind=kind, object_id=str(child.pk),
+                                            actor=request.user, cascade_root=root)
+        if root.kind != 'project':
+            _queue_native_change(kind, child)
+        _audit(request, workspace, kind, child, 'trashed')
+        _record_owned(request, workspace, root, descendants)
+
+
 def _trash(request, workspace, kind, row, op):
     plan = _inspect(workspace, kind, row)
     if plan['blocked']:
@@ -426,8 +529,26 @@ def _trash(request, workspace, kind, row, op):
         mode = 'unlink' if 'unlink' in plan['choices'] else 'retain'
     if mode not in plan['choices']:
         raise DataConflict('dependency_action_required', 'Choose how to handle the dependent records.')
+    tree = []
+    if mode in ('tree-all', 'tree-selected'):
+        selection = None
+        if mode == 'tree-selected':
+            values = op.get('dependents')
+            if not isinstance(values, list) or not values or any(not isinstance(value, str) for value in values):
+                raise DataConflict('select_dependents', 'Select at least one owned record to move to Trash.', 400)
+            selection = set(values)
+        tree = _walk_owned(request, workspace, kind, row, lock=True)
+        if op.get('tree_receipt') != _tree_receipt(tree):
+            raise DataConflict('selection_changed', 'Owned records changed. Open the preview and review the hierarchy again.')
+        if selection is not None:
+            tree = [(child_kind, child, descendants) for child_kind, child, descendants in tree
+                    if f'{child_kind}:{child.pk}' in selection]
+        if selection is not None and selection != {f'{child_kind}:{child.pk}' for child_kind, child, _ in tree}:
+            raise DataConflict('selection_changed', 'Owned records changed. Open the preview and select them again.')
     if kind == 'area':
-        target = _destination(workspace, op.get('destination'), kind, 'destination work area') if mode == 'move' else None
+        target = _destination(workspace, op.get('destination'), kind, 'destination work area') if op.get('destination') and mode in ('move', 'tree-selected') else None
+        if mode == 'move' and not target:
+            raise DataConflict('invalid_destination', 'Select a destination work area.', 400)
         if target and target.pk == row.pk:
             raise DataConflict('invalid_destination', 'Select a different work area.', 400)
         links = _area_links(row)
@@ -437,10 +558,18 @@ def _trash(request, workspace, kind, row, op):
         with access_batch(request.user, projects):
             if any(not can_manage(request.user, project) for project in projects) or projects.count() != links['projects'].count():
                 raise DataConflict('area_has_restricted_projects', 'The area has linked projects you cannot move.')
-        for rows in links.values():
+        for name, rows in links.items():
+            dependent_kind = {'initiatives': 'initiative', 'cycles': 'cycle'}.get(name)
+            if dependent_kind:
+                rows = exclude_trashed(rows, workspace, dependent_kind)
+                rows = rows.exclude(pk__in=[child.pk for child_kind, child, _ in tree if child_kind == dependent_kind])
+                if not target:
+                    if rows.exists():
+                        raise DataConflict('remaining_required_children', 'Select all remaining initiatives and cycles or choose a destination.')
+                    continue
             rows.update(process=target)
         OperatingProcess.objects.filter(pk=row.pk).update(active=False)
-    if kind == 'task' and mode != 'retain':
+    if kind == 'task' and mode not in ('retain', 'tree-all'):
         _trash_task_links(request, workspace, row, mode, op.get('destination'))
     if kind == 'meeting' and mode in ('occurrence', 'future', 'entire-series'):
         _trash_meeting_scope(request, workspace, row, mode)
@@ -451,16 +580,21 @@ def _trash(request, workspace, kind, row, op):
         for result in exclude_trashed(row.key_results.select_for_update(), workspace, 'result'):
             WorkspaceStudioTrash.objects.create(workspace=workspace, kind='result', object_id=str(result.pk), actor=request.user)
             _audit(request, workspace, 'result', result, 'trashed')
-    WorkspaceStudioTrash.objects.create(workspace=workspace, kind=kind, object_id=str(row.pk), actor=request.user)
+    root = WorkspaceStudioTrash.objects.create(workspace=workspace, kind=kind, object_id=str(row.pk), actor=request.user)
+    _record_owned(request, workspace, root, tree)
+    if kind == 'project' and _project_external(row):
+        from .studio_native_retirement import queue
+        queue(root, 'trash')
     _queue_native_change(kind, row)
     _audit(request, workspace, kind, row, 'trashed')
+    return root
 
 
 def _queue_native_change(kind, row):
     if kind == 'task' and row.project_id and _project_external(row.project):
         from .canonical_task_outbox import queue_task_sync
         queue_task_sync(row)
-    if kind == 'project-note':
+    if kind in ('project-note', 'resource'):
         from .canonical_studio_exports import queue_studio_export
         queue_studio_export(row)
 
@@ -482,6 +616,13 @@ def _audit(request, workspace, kind, row, action):
 
 def _restore(request, workspace, entry, row):
     kind = entry.kind
+    if entry.native_operation:
+        if entry.native_operation != 'trash' or entry.native_state != 'complete':
+            raise DataConflict('native_retirement_pending', 'Finish the native Trash operation before restoring the hierarchy.')
+        from .studio_native_retirement import queue
+        queue(entry, 'restore')
+        _audit(request, workspace, kind, row, 'restore_requested')
+        return
     project = _project(kind, row)
     if project and kind != 'project' and is_trashed(workspace, 'project', project.pk):
         raise DataConflict('restore_parent_first', 'Restore the parent project before restoring this record.')
@@ -505,6 +646,10 @@ def _restore(request, workspace, entry, row):
             raise DataConflict('area_name_exists', 'An active work area now uses this name.')
         OperatingProcess.objects.filter(pk=row.pk).update(active=True)
     _audit(request, workspace, kind, row, 'restored')
+    for child in entry.cascade_members.all():
+        if child.kind in ('task', 'project-note', 'resource'):
+            _queue_native_change(child.kind, ENTITIES[child.kind].model.objects.get(pk=child.object_id))
+    entry.cascade_members.all().delete()
     entry.delete()
     _queue_native_change(kind, row)
 
@@ -518,14 +663,25 @@ def _remove_uploaded_file(workspace_id, row_id, path):
 
 def _purge(request, workspace, entry, row):
     kind = entry.kind
+    if entry.native_operation:
+        if entry.native_operation != 'trash' or entry.native_state != 'complete':
+            raise DataConflict('native_retirement_pending', 'Finish the native Trash operation before permanently deleting the hierarchy.')
+        from .studio_native_retirement import queue
+        queue(entry, 'purge')
+        _audit(request, workspace, kind, row, 'purge_requested')
+        return
+    if entry.cascade_members.exists() or kind in ('cycle', 'initiative'):
+        entry.cascade_members.update(purged_at=timezone.now())
+        _retire_retained(request, workspace, entry, row)
+        return
     protected = _protected(_project(kind, row), row, kind)
     if protected:
         raise DataConflict('record_protected', protected)
     project = _project(kind, row)
-    if kind in ('task', 'project-note') and project and _project_external(project):
+    if kind in ('task', 'project-note', 'resource') and project and _project_external(project):
         if (CanonicalFile.objects.filter(project=project, object_type=type(row).__name__, object_id=row.pk, deleted=False).exists()
                 or kind == 'task' and CanonicalTaskSyncOutbox.objects.filter(project=project, task_id=row.pk).exists()
-                or kind == 'project-note' and CanonicalStudioExport.objects.filter(
+                or kind in ('project-note', 'resource') and CanonicalStudioExport.objects.filter(
                     project=project, object_type='KnowledgeResource', object_id=row.pk,
                 ).exists()):
             raise DataConflict('native_retirement_pending', 'File retirement is pending or requires a Nextcloud revision check. The record remains in Trash.')
@@ -589,7 +745,7 @@ def _purge(request, workspace, entry, row):
         if changes_other_rows or any(model is not type(row) and model not in technical
                                      and not model._meta.auto_created for model in cascades):
             raise DataConflict('record_has_dependents', 'Linked records or retained history still require this record.')
-        if kind == 'project-note':
+        if kind in ('project-note', 'resource'):
             CanonicalStudioExport.objects.filter(
                 project=row.project, object_type='KnowledgeResource', object_id=row.pk,
             ).delete()
@@ -624,7 +780,7 @@ def _page(request, workspace, *, trash=False):
     if kind and kind not in ENTITIES:
         raise DataConflict('invalid_entity_type', 'Select an entity type.', 400)
     if trash:
-        entries = WorkspaceStudioTrash.objects.filter(workspace=workspace, pk__gt=cursor, purged_at__isnull=True)
+        entries = WorkspaceStudioTrash.objects.filter(workspace=workspace, pk__gt=cursor, purged_at__isnull=True, cascade_root__isnull=True)
         if kind:
             entries = entries.filter(kind=kind)
         if not _admin(request, workspace):
@@ -637,7 +793,8 @@ def _page(request, workspace, *, trash=False):
             except DataConflict:
                 continue
             results.append({'id': row.pk, 'kind': entry.kind, 'title': _title(entry.kind, row),
-                            'removed_at': entry.removed_at.isoformat(), 'trash_id': entry.pk})
+                            'removed_at': entry.removed_at.isoformat(), 'trash_id': entry.pk,
+                            'native_state': entry.native_state, 'native_operation': entry.native_operation})
     else:
         if not _admin(request, workspace):
             raise DataConflict('permission_denied', 'Data Management is available to Core administrators.', 403)
@@ -656,14 +813,14 @@ def _page(request, workspace, *, trash=False):
 
 def _action(request, workspace, payload):
     action = payload.get('action')
-    if action not in ('preview', 'trash', 'restore', 'purge', 'empty'):
+    if action not in ('preview', 'trash', 'restore', 'purge', 'empty', 'retry'):
         raise DataConflict('invalid_action', 'This data management action is unavailable.', 400)
     if action == 'empty':
         if not _admin(request, workspace):
             raise DataConflict('permission_denied', 'Only Core administrators may empty the Trash.', 403)
         if payload.get('confirm') != 'EMPTY':
             raise DataConflict('confirmation_required', 'Confirm emptying the Trash first.', 400)
-        ids = WorkspaceStudioTrash.objects.filter(workspace=workspace, purged_at__isnull=True).order_by('pk').values_list('pk', flat=True)
+        ids = WorkspaceStudioTrash.objects.filter(workspace=workspace, purged_at__isnull=True, cascade_root__isnull=True).order_by('pk').values_list('pk', flat=True)
         if ids.count() > BATCH_SIZE:
             raise DataConflict('batch_size_exceeded', 'Select up to 50 records at a time for permanent deletion.')
         targets = [{'trash_id': pk} for pk in ids[:BATCH_SIZE]]
@@ -698,6 +855,11 @@ def _action(request, workspace, payload):
                     if action == 'preview':
                         details.update(_inspect(workspace, kind, row))
                         details['dependency_records'] = _preview_records(request, workspace, kind, row)
+                        if 'tree-all' in details['choices']:
+                            tree = _walk_owned(request, workspace, kind, row)
+                            details['tree'] = _tree_json(tree)
+                            details['tree_receipt'] = _tree_receipt(tree)
+                        details['native'] = kind == 'project' and _project_external(row)
                         if 'reparent' in details['choices']:
                             candidates = exclude_trashed(OperatingTask.objects.filter(
                                 workspace=workspace, project_id=row.project_id,
@@ -708,17 +870,25 @@ def _action(request, workspace, payload):
                             if not details['destinations']:
                                 details['choices'].remove('reparent')
                     else:
-                        _trash(request, workspace, kind, row, item)
+                        entry = _trash(request, workspace, kind, row, item)
+                        details['queued'] = entry.native_state == 'queued'
                 else:
                     identity = _identity(item.get('trash_id'))
                     entry = WorkspaceStudioTrash.objects.select_for_update().filter(
-                        workspace=workspace, pk=identity, purged_at__isnull=True,
+                        workspace=workspace, pk=identity, purged_at__isnull=True, cascade_root__isnull=True,
                     ).first()
                     if not entry or (not _admin(request, workspace) and entry.actor_id != request.user.pk):
                         raise DataConflict('trash_entry_not_found', 'This Trash entry is unavailable.', 404)
                     row = _entity(request, workspace, entry.kind, int(entry.object_id), lock=True)
                     details = {'kind': entry.kind, 'id': row.pk, 'trash_id': entry.pk}
-                    (_restore if action == 'restore' else _purge)(request, workspace, entry, row)
+                    if action == 'retry':
+                        if entry.native_state != 'failed' or not entry.native_operation:
+                            raise DataConflict('native_retry_unavailable', 'This record is not waiting for a retry.')
+                        from .studio_native_retirement import queue
+                        queue(entry, entry.native_operation)
+                    else:
+                        (_restore if action == 'restore' else _purge)(request, workspace, entry, row)
+                    details['queued'] = entry.native_state == 'queued'
                 results.append({'ok': True, **details})
         except DataConflict as exc:
             results.append({'ok': False, 'item': item, 'error': exc.code, 'message': exc.message, 'status': exc.status})
@@ -740,7 +910,8 @@ def studio_data_management(request, workspace):
     try:
         if request.method == 'GET':
             response = _page(request, workspace, trash=request.GET.get('trash') == '1')
-            response['kinds'] = [{'id': kind, 'label': value.label} for kind, value in ENTITIES.items()]
+            response['kinds'] = [{'id': kind, 'label': value.label} for kind, value in ENTITIES.items()
+                                 if kind != 'project-membership']
         else:
             response = _action(request, workspace, _body(request) or {})
         return JsonResponse({'ok': True, **response})

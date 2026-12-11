@@ -4,6 +4,8 @@ from django.db.models import Count
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
+from .workspace_studio_trash_models import exclude_workspace_retirements
+
 from . import operating_api as base
 from .models import ResearchProject
 from .operating_models import (
@@ -130,7 +132,7 @@ def initiatives(request):
         return base._error('workspace_not_found', 404)
     base._ensure_processes(workspace)
     if request.method == 'GET':
-        qs = Initiative.objects.filter(workspace=workspace).select_related(
+        qs = exclude_workspace_retirements(Initiative.objects.filter(workspace=workspace), 'initiative').select_related(
             'owner', 'process', 'key_result__objective'
         ).annotate(task_count=Count('tasks'))
         if request.GET.get('process_id'):

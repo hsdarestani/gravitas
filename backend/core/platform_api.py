@@ -13,6 +13,8 @@ from django.utils import timezone
 from django.utils.text import slugify
 from django.views.decorators.http import require_http_methods
 
+from .workspace_studio_trash_models import exclude_retired_projects, exclude_workspace_retirements
+
 from .models import (
     Collection,
     KnowledgeResource,
@@ -407,11 +409,11 @@ def platform_bootstrap(request):
     core = spaces['core']
     research = spaces['research']
     my_tasks = OperatingTask.objects.filter(owner=request.user).exclude(status__in=['done', 'archived']).select_related('initiative')[:8]
-    my_research = ResearchProject.objects.filter(
+    my_research = exclude_retired_projects(ResearchProject.objects.filter(
         Q(owner=request.user) | Q(memberships__user=request.user),
         workspace=research,
         archived=False,
-    ).distinct()[:8]
+    ), field='pk').distinct()[:8]
     return JsonResponse({
         'ok': True,
         'workspaces': {key: _workspace_json(value) for key, value in spaces.items()},
@@ -446,7 +448,7 @@ def platform_dashboard(request):
     workspace = spaces.get(purpose)
     if purpose == 'core':
         tasks = OperatingTask.objects.filter(workspace=workspace).select_related('owner', 'initiative', 'project').exclude(status='archived')[:12]
-        initiatives = Initiative.objects.filter(workspace=workspace).select_related('owner', 'key_result', 'process').exclude(status='archived')[:8]
+        initiatives = exclude_workspace_retirements(Initiative.objects.filter(workspace=workspace), 'initiative').select_related('owner', 'key_result', 'process').exclude(status='archived')[:8]
         content = ContentWorkItem.objects.filter(workspace=workspace).select_related('owner', 'research_project')[:20]
         requests = ResearchRequest.objects.filter(Q(workspace=workspace) | Q(content_work_item__workspace=workspace)).select_related('project', 'content_work_item', 'assignee')[:12]
         return JsonResponse({
@@ -480,7 +482,7 @@ def platform_dashboard(request):
             'research_requests': [_request_json(item) for item in requests],
         })
 
-    projects = ResearchProject.objects.filter(workspace=workspace, archived=False).select_related('owner', 'workspace')
+    projects = exclude_retired_projects(ResearchProject.objects.filter(workspace=workspace, archived=False), field='pk').select_related('owner', 'workspace')
     visible_projects = [item for item in projects if can_view(request.user, item)]
     requests = ResearchRequest.objects.filter(project__workspace=workspace).select_related('project', 'assignee')[:12]
     recent_resources = KnowledgeResource.objects.filter(workspace=workspace).select_related('project', 'owner')[:40]
@@ -513,7 +515,7 @@ def platform_projects(request):
     spaces = ensure_dual_workspaces(request.user)
     research = spaces['research']
     if request.method == 'GET':
-        qs = ResearchProject.objects.filter(workspace=research, archived=False).select_related('owner', 'workspace')
+        qs = exclude_retired_projects(ResearchProject.objects.filter(workspace=research, archived=False), field='pk').select_related('owner', 'workspace')
         category = request.GET.get('category', '').strip()
         if category:
             qs = qs.filter(platform_profile__category=category)
@@ -1079,11 +1081,11 @@ def shared_with_me(request):
 @require_http_methods(['GET', 'POST'])
 def community_projects(request):
     if request.method == 'GET':
-        profiles = ResearchProjectProfile.objects.filter(
+        profiles = exclude_retired_projects(ResearchProjectProfile.objects.filter(
             visibility__in=['community', 'public'],
             application_open=True,
             project__archived=False,
-        ).select_related('project', 'project__owner')
+        )).select_related('project', 'project__owner')
         return JsonResponse({'ok': True, 'projects': [{
             'id': profile.project_id,
             'slug': profile.public_slug,

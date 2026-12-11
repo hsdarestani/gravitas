@@ -399,6 +399,10 @@ class CanonicalProjectMiddleware:
                 'access', 'access_bulk', 'access_policy', 'edit', 'done', 'failed', 'reopen',
             )
         project_ids = project_scope | project_scope_for(request, view_kwargs)
+        if project_ids:
+            from .workspace_studio_trash_models import WorkspaceStudioTrash
+            if WorkspaceStudioTrash.objects.filter(kind='project', object_id__in=map(str, project_ids)).exists():
+                return JsonResponse({'ok': False, 'error': 'project_not_found'}, status=404)
         if not project_ids and request.method in ('GET', 'HEAD', 'OPTIONS'):
             # A global list is a database snapshot, not an implicit full
             # Nextcloud crawl.

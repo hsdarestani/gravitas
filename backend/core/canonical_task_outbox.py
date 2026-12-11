@@ -15,6 +15,9 @@ from . import canonical_journal
 from .operating_models import OperatingTask
 from .workspace_studio_trash_models import is_trashed
 
+from .workspace_studio_trash_models import exclude_retired_projects
+from .workspace_studio_trash_models import project_is_trashed
+
 logger = logging.getLogger(__name__)
 
 
@@ -35,9 +38,9 @@ def process_task_sync_outbox(*, limit=5):
     now = timezone.now()
     # Adoption may have captured an earlier task snapshot. Keep the durable
     # edit queued until the native folder and its initial export have committed.
-    due = CanonicalTaskSyncOutbox.objects.filter(
+    due = exclude_retired_projects(CanonicalTaskSyncOutbox.objects.filter(
         next_attempt_at__lte=now, state='pending', project__canonical_storage__enabled=True,
-    )
+    ))
     jobs = list(due.order_by('next_attempt_at', 'pk')[:max(1, min(limit, 10))])
     totals = {'synced': 0, 'deferred': 0, 'conflict': 0, 'skipped': 0}
     for job in jobs:
@@ -55,7 +58,7 @@ def process_task_sync_outbox(*, limit=5):
                 storage = CanonicalProject.objects.select_for_update(no_key=True).get(
                     project_id=job.project_id, enabled=True,
                 )
-                if not lease.exists():
+                if not lease.exists() or project_is_trashed(job.project_id):
                     continue
                 canonical_journal.recover_project(storage.project)
                 task = OperatingTask.objects.filter(pk=job.task_id, project_id=job.project_id).first()

@@ -1,4 +1,5 @@
 import uuid
+from unittest.mock import patch
 from datetime import date, datetime, timezone
 
 from django.contrib.auth import get_user_model
@@ -6,13 +7,13 @@ from django.test import TestCase, override_settings
 
 from .models import ResearchProject, WorkspaceMembership, WorkspaceStudioMeetingDetails, WorkspaceStudioMeetingSeries
 from .operating_models import (
-    OperatingMeeting, OperatingTask, OperatingTaskPredecessor, StrategicObjective, TaskInAppNotification, WorkStatus,
+    Initiative, OperatingMeeting, OperatingProcess, OperatingTask, OperatingTaskPredecessor, StrategicObjective, TaskInAppNotification, WorkStatus,
 )
 from .platform_access import policy_for
 from .platform_models import ObjectPolicy
 from .platform_runtime_v3 import ensure_platform_workspaces
 from .workspace_studio_projects import meeting_records, studio_meeting_record
-from .workspace_studio_trash_models import is_trashed
+from .workspace_studio_trash_models import WorkspaceStudioTrash, is_trashed
 from .workspace_studio_workflow_review import create_workflow_draft
 
 
@@ -131,7 +132,7 @@ class WorkspaceUpgradeTests(TestCase):
         for label in ('Check access', 'Check export'):
             target.checklist_items.create(title=label, created_by=self.owner)
         preview = self.data_action('preview', 'task', target.pk)
-        self.assertEqual(preview['choices'], ['unlink'])
+        self.assertIn('unlink', preview['choices'])
         self.assertEqual(preview['dependency_records']['additional dependency edges'][0]['title'], upstream.title)
         self.assertEqual(preview['dependencies']['checklist items'], 2)
         self.client.force_login(self.member)
@@ -181,3 +182,99 @@ class WorkspaceUpgradeTests(TestCase):
         self.assertTrue(self.data_action('trash', 'series', series.pk, mode='retain')['ok'])
         self.assertEqual(self.data_action('preview', 'meeting', first.pk)['choices'], ['retain'])
         self.assertTrue(self.data_action('trash', 'meeting', first.pk)['ok'])
+
+    def test_area_retires_owned_initiatives_and_restores_without_moving_shared_projects(self):
+        area = OperatingProcess.objects.create(workspace=self.workspace, name='Synthetic area', key='fixture-area', owner=self.owner)
+        OperatingProcess.objects.create(workspace=self.workspace, name='Keep area', key='preserved-area', owner=self.owner)
+        objective = StrategicObjective.objects.create(workspace=self.workspace, title='Shared objective', owner=self.owner)
+        result = objective.key_results.create(title='Shared key result', owner=self.owner)
+        project = ResearchProject.objects.create(workspace=self.spaces['research'], owner=self.owner, title='Unrelated project')
+        first, second = [Initiative.objects.create(
+            workspace=self.workspace, process=area, owner=self.owner, key_result=result, title=title,
+        ) for title in ('Notes benchmark', 'Staging acceptance')]
+        shared = self.task('Shared project task', project=project, initiative=first, due_date=date(2026, 12, 12))
+        owned = self.task('Initiative deliverable', initiative=second, due_date=date(2026, 12, 12))
+        preview = self.data_action('preview', 'area', area.pk)
+        self.assertIn('tree-all', preview['choices'])
+        self.assertEqual({row['title'] for row in preview['tree']}, {first.title, second.title})
+        self.assertFalse(self.data_action('trash', 'area', area.pk, mode='tree-selected',
+                                          dependents=[f'initiative:{first.pk}'], tree_receipt=preview['tree_receipt'])['ok'])
+        response = self.data_action('trash', 'area', area.pk, mode='tree-all', tree_receipt=preview['tree_receipt'])
+        self.assertTrue(response['ok'], response)
+        for kind, pk in [('initiative', first.pk), ('initiative', second.pk), ('task', owned.pk)]:
+            self.assertTrue(is_trashed(self.workspace, kind, pk))
+        self.assertFalse(is_trashed(self.workspace, 'task', shared.pk))
+        self.assertFalse(is_trashed(self.workspace, 'result', result.pk))
+        root = WorkspaceStudioTrash.objects.get(workspace=self.workspace, kind='area', object_id=area.pk)
+        restored = self.post('data-management/', {'action': 'restore', 'items': [{'trash_id': root.pk}]})
+        self.assertEqual(restored.json()['changed'], 1, restored.content)
+        self.assertFalse(is_trashed(self.workspace, 'initiative', first.pk))
+        self.assertFalse(is_trashed(self.workspace, 'task', owned.pk))
+
+    @override_settings(NEXTCLOUD_ADMIN_USER='fake-service')
+    def test_project_hierarchy_native_access_retry_restore_and_purge(self):
+        from . import cloud
+        from .canonical_models import CanonicalTaskSyncOutbox
+        from .platform_models import ResearchProjectProfile
+        from .studio_native_retirement import process_next
+        from django.utils import timezone
+
+        project = ResearchProject.objects.create(workspace=self.spaces['research'], owner=self.owner, title='Native QA fixture')
+        ResearchProjectProfile.objects.create(project=project, nextcloud_root=cloud.project_mountpoint(project))
+        tasks = [self.task(f'Owned task {index}', project=project) for index in range(10)]
+        from .models import ProjectMembership
+        ProjectMembership.objects.create(project=project, user=self.member, role='viewer')
+        keep = self.task('Unrelated task')
+        group = cloud.project_group_id(project)
+        groups = {group: 1, cloud.canonical_native_groups(project)['writers']: 15}
+        unrelated = {'id': 59, 'mount_point': 'unrelated', 'groups': {'unrelated': 7}}
+        folder = {'id': 27, 'mount_point': cloud.project_mountpoint(project), 'groups': groups}
+        folders = [folder, unrelated]
+
+        def set_group(folder_id, name, permissions):
+            self.assertEqual(folder_id, 27)
+            groups[name] = permissions
+
+        def delete_folder(folder_id):
+            self.assertEqual(folder_id, 27)
+            folders.remove(folder)
+
+        def action(name, root, **fields):
+            return self.post('data-management/', {'action': name, 'items': [{'trash_id': root.pk}], **fields}).json()
+
+        def move_to_trash():
+            receipt = self.data_action('preview', 'project', project.pk)['tree_receipt']
+            response = self.data_action('trash', 'project', project.pk, mode='tree-all', tree_receipt=receipt)
+            self.assertTrue(response['ok'], response)
+            self.assertTrue(response['queued'])
+            return WorkspaceStudioTrash.objects.get(workspace=self.workspace, kind='project', object_id=project.pk)
+
+        preview = self.data_action('preview', 'project', project.pk)
+        self.assertEqual(sum(row['kind'] == 'task' for row in preview['tree']), 10)
+        self.assertTrue(preview['native'])
+        CanonicalTaskSyncOutbox.objects.create(project=project, task_id=tasks[0].pk, next_attempt_at=timezone.now())
+        with patch.object(cloud, 'list_team_folders', return_value=folders), \
+                patch.object(cloud, 'delete_team_folder', side_effect=delete_folder):
+            root = move_to_trash()
+            self.assertTrue(all(is_trashed(self.workspace, 'task', task.pk) for task in tasks))
+            with patch.object(cloud, 'set_existing_team_folder_group_permission', side_effect=cloud.CloudError()):
+                self.assertTrue(process_next())
+            root.refresh_from_db()
+            self.assertEqual(root.native_state, 'failed')
+            self.assertEqual(action('retry', root)['changed'], 1)
+            with patch.object(cloud, 'set_existing_team_folder_group_permission', side_effect=set_group):
+                self.assertTrue(process_next())
+                self.assertTrue(all(value == 0 for value in groups.values()))
+                self.assertEqual(action('restore', root)['changed'], 1)
+                self.assertTrue(process_next())
+                self.assertEqual(groups[group], 1)
+                self.assertFalse(is_trashed(self.workspace, 'task', tasks[0].pk))
+                root = move_to_trash()
+                self.assertTrue(process_next())
+                self.assertEqual(action('purge', root, confirm='DELETE')['changed'], 1)
+                self.assertTrue(process_next())
+                root.refresh_from_db()
+                self.assertIsNotNone(root.purged_at)
+        self.assertEqual(folders, [unrelated])
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=project).exists())
+        self.assertFalse(is_trashed(self.workspace, 'task', keep.pk))

@@ -197,7 +197,7 @@ def studio_state(request, workspace):
             task = _studio_task_summary(user, row, _task_json(row), board_can_edit, members)
             if row.parent_id in visible_ids:
                 task['parent_id'] = row.parent_id
-            if row.initiative_id and (process_id := row.initiative.process_id):
+            if row.initiative_id and row.initiative_id not in trashed['initiative'] and (process_id := row.initiative.process_id):
                 by_project[row.project_id].add(process_id)
             tasks.append(task)
     tasks.sort(key=lambda task: (task['board_order'], task['id']))
@@ -355,13 +355,16 @@ def studio_state(request, workspace):
 
 def _predecessors(workspace, rows):
     tasks = {row.pk: row for row in rows}
+    from .workspace_studio_trash_models import exclude_retired_projects
+
     primary = {task.dependency_id for task in rows if task.dependency_id}
-    primary_states = dict(OperatingTask.objects.filter(workspace=workspace, pk__in=primary).values_list('pk', 'status'))
+    active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
+    primary_states = dict(active.filter(pk__in=primary).values_list('pk', 'status'))
     result = defaultdict(dict)
     for row in rows:
-        if row.dependency_id:
+        if row.dependency_id in primary_states:
             result[row.pk][row.dependency_id] = primary_states.get(row.dependency_id)
-    edges = OperatingTaskPredecessor.objects.filter(task_id__in=tasks, predecessor__workspace=workspace)
+    edges = OperatingTaskPredecessor.objects.filter(task_id__in=tasks, predecessor__in=active)
     for target, previous, status in exclude_trashed(edges, workspace, 'dependency').order_by('pk').values_list(
         'task_id', 'predecessor_id', 'predecessor__status',
     ):
