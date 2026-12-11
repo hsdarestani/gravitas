@@ -1,4 +1,4 @@
-name: Workspace V2 protected hierarchy and Nextcloud retirement
+name: Workspace V2 protected empty-container UI rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=29fa08834363f506952a82e32e3b8ecf5c1594ba
-          current=36237438f67de8c4821e3e033145e691e834ebdd
-          ci=48837889807
+          revision=5e4b8b7c7b37a462dacf5fa6c3008d29c3c13b0d
+          current=29fa08834363f506952a82e32e3b8ecf5c1594ba
+          ci=48840350209
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
@@ -66,12 +66,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Apply the additive Trash migration and renew the one-use QA marker
+      - name: Renew the one-use QA marker for this hotfix
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '36237438f67de8c4821e3e033145e691e834ebdd' &&
-          needs.validate.outputs.revision == '29fa08834363f506952a82e32e3b8ecf5c1594ba'
+          needs.validate.outputs.expected == '29fa08834363f506952a82e32e3b8ecf5c1594ba' &&
+          needs.validate.outputs.revision == '5e4b8b7c7b37a462dacf5fa6c3008d29c3c13b0d'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -99,9 +99,8 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=36237438f67de8c4821e3e033145e691e834ebdd
-          base=/opt/$service
-          source=$base/releases/$expected/source
+          expected=29fa08834363f506952a82e32e3b8ecf5c1594ba
+          source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -110,91 +109,6 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=29fa08834363f506952a82e32e3b8ecf5c1594ba
-          target="$base/releases/$candidate/source"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          test -x "$runtime/bin/python"
-          test "$(stat -c '%u' "$runtime")" = 0
-          install -d -m 0755 -o root -g root "$base/releases/$candidate"
-          test ! -L "$base/releases/$candidate"
-          test ! -L "$target"
-          (
-            umask 022
-            if [ ! -d "$target/.git" ]; then git init -q "$target"; fi
-            if [ "$(git -C "$target" rev-parse -q --verify HEAD || true)" != "$candidate" ]; then
-              git -C "$target" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-              git -C "$target" checkout --detach -q FETCH_HEAD
-            fi
-          )
-          test "$(git -C "$target" rev-parse HEAD)" = "$candidate"
-          test -z "$(git -C "$target" status --porcelain --untracked-files=no)"
-          cmp "$source/backend/requirements.txt" "$target/backend/requirements.txt"
-          if git -C "$target" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 { bad = 1 } END { exit !bad }'; then
-            exit 1
-          fi
-          migration_dir=$(mktemp -d /var/tmp/gravitas-stage-migration.XXXXXX)
-          trap 'rm -rf -- "$migration_dir"' EXIT
-          chmod 0755 "$migration_dir"
-          cat > "$migration_dir/migrate.py" <<'PYTHON'
-          import sys
-
-          import django
-          from django.db import connections, migrations
-          from django.db.migrations.executor import MigrationExecutor
-
-          django.setup()
-          connection = connections['default']
-          executor = MigrationExecutor(connection)
-          target = ('core', '0142_studio_recursive_retirement')
-          plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
-          expected = {'cascade_root', 'native_due_at', 'native_operation', 'native_snapshot', 'native_state'}
-          if not plan:
-              if target not in executor.loader.applied_migrations:
-                  raise SystemExit('Expected staging migration is absent')
-              print('staging_recursive_retirement=already_applied')
-          else:
-              if len(plan) != 1 or plan[0][1] or (plan[0][0].app_label, plan[0][0].name) != target:
-                  raise SystemExit('Unexpected staging migration plan')
-              operations = plan[0][0].operations
-              if len(operations) != len(expected) or any(
-                  type(op) is not migrations.AddField or op.model_name != 'workspacestudiotrash'
-                  for op in operations
-              ) or {op.name for op in operations} != expected:
-                  raise SystemExit('Unexpected changes to the Trash model')
-              if sys.argv[1] == 'apply':
-                  with connection.cursor() as cursor:
-                      cursor.execute("SET lock_timeout = '5s'")
-                  executor.migrate([target], plan=plan)
-              print('staging_recursive_retirement=' + ('applied' if sys.argv[1] == 'apply' else 'pending'))
-          PYTHON
-          chmod 0644 "$migration_dir/migrate.py"
-          schema() {
-            systemd-run --quiet --wait --pipe --collect -p 'User=gq-workspace-stage' \
-              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$target/backend" \
-              -p MemoryMax=512M -p CPUQuota=75% /bin/bash -eu -c '
-                export PYTHONPATH="$PWD"
-                "$1" /usr/local/lib/gravitas-staging/check_target.py
-                "$1" "$2" "$3"
-              ' staging "$runtime/bin/python" "$migration_dir/migrate.py" "$1"
-          }
-          state=$(schema plan)
-          case "$state" in
-            staging_recursive_retirement=pending)
-              backup_root=/var/backups/$service
-              install -d -m 0700 -o root -g root "$backup_root"
-              backup=$(mktemp -d "$backup_root/recursive-retirement-$1.XXXXXX")
-              docker exec "$service-postgres" nice -n 15 pg_dump --lock-wait-timeout=5000 -U postgres -Fc gravitas_workspace_staging > "$backup/database.dump"
-              test -s "$backup/database.dump"
-              docker exec -i "$service-postgres" pg_restore --list < "$backup/database.dump" > "$backup/database.contents"
-              grep -q 'TABLE public django_migrations' "$backup/database.contents"
-              sha256sum "$backup/database.dump" > "$backup/SHA256SUMS"
-              schema apply
-              ;;
-            staging_recursive_retirement=already_applied) ;;
-            *) exit 1 ;;
-          esac
-          test "$(schema plan)" = 'staging_recursive_retirement=already_applied'
           test ! -L "$marker"
           if test -e "$marker"; then
             test "$(stat -c '%u:%a' "$marker")" = 0:600
