@@ -1,4 +1,4 @@
-name: Workspace V2 protected staging homepage verifier repair
+name: Workspace V2 protected Notes and deletion hotfix
 on:
   push:
     branches: [ops/staging-release-control]
@@ -13,44 +13,65 @@ jobs:
   validate:
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    outputs:
+      operation: ${{ steps.check.outputs.operation }}
+      revision: ${{ steps.check.outputs.revision }}
+      expected: ${{ steps.check.outputs.expected }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify the original run, exact candidate CI and protected staging environment
+      - id: check
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48818459886" | jq -e '
-            .name == "GraviQuest Managed Staging" and
-            .head_sha == "e2af720bc73a61f996436180a0f91201826c527a" and
-            .head_branch == "ops/staging-release-control" and .conclusion == "failure"
-          ' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48811357362" > ci.json
-          python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" 7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b
+          action=deploy
+          revision=36237438f67de8c4821e3e033145e691e834ebdd
+          current=7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b
+          ci=48831632013
+          test "$revision" != "$current"
+          python3 ops/staging/audit-workflows.py | tail -1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
+          python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
+          jq -e '
+            .enforcement == "active" and .target == "branch" and
+            .conditions.ref_name.include == ["refs/heads/ops/staging-release-control"] and
+            .conditions.ref_name.exclude == []
+          ' staging-ruleset.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
           python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
-          jq -e '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["hsdarestani"]' environment.json >/dev/null
-          bash -n ops/staging/repair-workspace-v2-homepage.sh
-          bash -n ops/staging/release.sh
-          python3 ops/staging/audit-workflows.py | tail -1
-  repair:
+          jq -e '
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
+            any(.protection_rules[];
+              .type == "required_reviewers" and .prevent_self_review == false and
+              [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
+              (.reviewers | length) == 1)
+          ' environment.json >/dev/null
+          printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
+          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+  staging:
     needs: validate
+    if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     environment:
       name: workspace-staging
-      url: https://staging.graviquest.com/workspace-v2
+      url: https://staging.graviquest.com/
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify the response and install the staging-only homepage verifier
+      - name: Renew the one-use QA marker for this hotfix
+        if: >-
+          github.run_attempt == 1 &&
+          needs.validate.outputs.operation == 'deploy' &&
+          needs.validate.outputs.expected == '7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b' &&
+          needs.validate.outputs.revision == '36237438f67de8c4821e3e033145e691e834ebdd'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -68,22 +89,79 @@ jobs:
           unset ADMIN_KEY
           printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
-          transport=(-F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
-            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts"
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
-          root_command='bash -c'
-          if [[ "$ADMIN_USER" != root ]]; then root_command='sudo -n bash -c'; fi
-          remote=$(cat <<'REMOTE'
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
+            "$remote_command $GITHUB_RUN_ID" <<'STAGING'
           set -euo pipefail
           umask 077
-          test "$(cat /etc/gravitas-workspace-staging/created-by)" = gravitas-workspace-staging
-          bundle=$(mktemp -d /var/tmp/gravitas-staging-preparation.XXXXXX)
-          trap 'rm -rf -- "$bundle"' EXIT
-          tar --extract --file=- --directory="$bundle" --no-same-owner --no-same-permissions
-          bash "$bundle/repair-workspace-v2-homepage.sh" PREPARATION_RUN_ID "$bundle"
-          REMOTE
-          )
-          remote="${remote/PREPARATION_RUN_ID/$GITHUB_RUN_ID}"
-          quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$remote")
-          tar -c -C ops/staging repair-workspace-v2-homepage.sh public_pages.py release.sh |
-            ssh "${transport[@]}" "$ADMIN_USER@$ADMIN_HOST" "$root_command $quoted"
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          expected=7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b
+          source=/opt/$service/releases/$expected/source
+          marker=$config/qa-release
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
+          test ! -L "$marker"
+          if test -e "$marker"; then
+            test "$(stat -c '%u:%a' "$marker")" = 0:600
+            test "$(cat "$marker")" = "$expected"
+          else
+            temporary=$(mktemp "$config/.qa-release.XXXXXX")
+            trap 'rm -f -- "$temporary"' EXIT
+            printf '%s\n' "$expected" > "$temporary"
+            mv -T -- "$temporary" "$marker"
+          fi
+          echo "Staging QA marker renewed for $expected."
+          STAGING
+      - name: Execute the verified stage-only server command
+        env:
+          OPERATION: ${{ needs.validate.outputs.operation }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${SSH_PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
+          unset PRIVATE_KEY
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
+          if [ "$OPERATION" = deploy ]; then
+            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
+              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
+              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
+              exit 1
+            fi
+          fi
+          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
+            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
+            echo "::error::The installed staging command exited without confirming the requested revision."
+            exit 1
+          fi
+      - name: Verify HTTPS, stage data services, and the owner session
+        id: workspace_smoke
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/smoke.py --owner --platform
