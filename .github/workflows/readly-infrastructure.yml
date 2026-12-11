@@ -1,68 +1,87 @@
 name: Readly infrastructure
-run-name: Readly production capacity assessment
+run-name: Readly ${{ inputs.operation || 'validation' }}
 
 on:
+  pull_request:
+    paths: ['.github/workflows/readly-infrastructure.yml', 'ops/readly/**']
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Fixed Readly infrastructure operation
+        type: choice
+        options: [inspect, assess, verify-release]
+        default: inspect
+      release_run_id:
+        description: Successful reviewed Readly Web packaging run
+        type: string
+        default: '48886522323'
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  assess:
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main'
-    environment: workspace-production
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Validate the assessment
-        run: python3 -m py_compile ops/readly/preflight.py
-      - name: Inspect authoritative DNS
-        shell: bash
+      - name: Validate only Readly infrastructure
         run: |
           set -euo pipefail
-          nameservers=$(dig +time=3 +tries=2 +short NS graviquest.com)
-          test -n "$nameservers"
-          while IFS= read -r nameserver; do
-            for type in A AAAA CNAME; do
-              dig +time=3 +tries=2 +norecurse +noall +comments +answer \
-                @"$nameserver" readly.graviquest.com "$type"
-            done
-          done <<< "$nameservers"
-      - name: Sample the production host
+          python3 -m py_compile ops/readly/*.py
+          python3 -m unittest discover -s ops/readly -p 'test_*.py'
+          for script in ops/readly/*.sh; do bash -n "$script"; done
+  verify-protection:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Confirm required owner approval and main-only protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and
+            .branch_policies[0].type == "branch"
+          ' >/dev/null
+  protected:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    needs: verify-protection
+    environment: workspace-production
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify private reviewed release artifact
+        if: inputs.operation == 'verify-release'
+        env:
+          GH_TOKEN: ${{ secrets.READLY_ARTIFACT_TOKEN }}
+          RUN_ID: ${{ inputs.release_run_id }}
+        run: bash ops/readly/fetch-release.sh "$RUN_ID" "$RUNNER_TEMP/readly-release"
+      - name: Read-only trusted production inspection
+        if: inputs.operation == 'inspect' || inputs.operation == 'assess'
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
           SSH_USER: ${{ secrets.DEPLOY_USER }}
           SSH_PORT: ${{ secrets.DEPLOY_PORT }}
           SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          test -n "$SSH_KEY" && test -n "$SSH_HOST"
-          port=${SSH_PORT:-22}
-          login=${SSH_USER:-deploy}
-          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
-          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
-          ssh_files=$(mktemp -d)
-          trap 'rm -rf -- "$ssh_files"' EXIT
-          printf '%s\n' "$SSH_KEY" > "$ssh_files/key"
-          unset SSH_KEY
-          ssh-keyscan -T 8 -p "$port" -t ed25519 -H "$SSH_HOST" > "$ssh_files/hosts" 2>/dev/null
-          fingerprint=$(ssh-keygen -l -E sha256 -f "$ssh_files/hosts" | awk '{print $2}' | sort -u)
-          [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
-          if [[ -n "$SSH_HOST_FINGERPRINT" ]]; then
-            [[ "$fingerprint" == "$SSH_HOST_FINGERPRINT" ]]
-            echo 'SSH host key matched the configured fingerprint.'
-          else
-            echo "::warning::SSH host key observed via existing deploy discovery: $fingerprint. Verify it independently before using this assessment to authorize provisioning."
-          fi
-          ssh -F /dev/null -i "$ssh_files/key" -p "$port" \
-            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$ssh_files/hosts" -o GlobalKnownHostsFile=/dev/null \
-            -o ConnectTimeout=10 -o ClearAllForwardings=yes -T \
-            "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py
+          READLY_OPERATION: ${{ inputs.operation }}
+        run: bash ops/readly/ssh-control.sh "$READLY_OPERATION"
