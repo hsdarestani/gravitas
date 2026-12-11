@@ -106,7 +106,7 @@ if ! cmp -s "$previous/backend/requirements.txt" "$release/source/backend/requir
 fi
 test -f "$release/source/backend/gravitas_backend/workspace_staging_settings.py"
 python3 /usr/local/lib/gravitas-staging/public_pages.py "$release/source"
-chmod -R a+rX "$release"
+chmod -R a+rX "$release/source"
 install -d -m 0755 -o "$identity" -g "$identity" "$release/source/backend/staticfiles"
 
 systemd-run --quiet --wait --pipe --collect --unit "$service-release-prepare" \

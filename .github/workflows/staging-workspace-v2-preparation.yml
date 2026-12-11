@@ -18,11 +18,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify the exact candidate CI and protected staging environment
+      - name: Verify the original run, exact candidate CI and protected staging environment
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48814763051" | jq -e '
+            .name == "Workspace V2 protected staging preparation" and
+            .head_sha == "a911ac6717aac4b76a2a89c8a1bc11854bd542ae" and
+            .head_branch == "ops/staging-release-control" and .conclusion == "failure"
+          ' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/48811357362" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" 7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
@@ -33,6 +38,7 @@ jobs:
           jq -e '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["hsdarestani"]' environment.json >/dev/null
           bash -n ops/staging/prepare-workspace-v2.sh
           bash -n ops/staging/release.sh
+          python3 ops/staging/audit-workflows.py | tail -1
   prepare:
     needs: validate
     runs-on: ubuntu-latest
@@ -44,7 +50,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare the verified candidate on the staging host
+      - name: Repair and verify the candidate runtime, then finish staging preparation
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}

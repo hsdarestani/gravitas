@@ -68,18 +68,46 @@ if git -C "$source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid
 fi
 chmod -R a+rX "$source"
 install -m 0644 -o root -g root "$bundle/workspace-v2-schema.py" "$prepared/verify-schema.py"
-if [ ! -x "$runtime/bin/python" ]; then
-  install -d -m 0755 -o "$identity" -g "$identity" "$runtime"
-  runuser -u "$identity" -- "$old_runtime/bin/python" -m venv --copies "$runtime"
+runtime_group=$(id -gn "$identity")
+if [ ! -e "$runtime" ]; then
+  install -d -m 0750 -o "$identity" -g "$runtime_group" "$runtime"
 fi
-if [ "$(stat -c %u "$runtime")" != 0 ]; then
-  runuser -u "$identity" -- "$runtime/bin/python" -m pip --disable-pip-version-check --quiet install \
-    --only-binary=:all: -r "$source/backend/requirements.txt"
-  chown -hR root:root "$runtime"
-  chmod -R go-w "$runtime"
+test -d "$runtime" && test "$(realpath -e "$runtime")" = "$runtime"
+mount_targets=$(findmnt -rn -o TARGET)
+if awk -v path="$runtime" '$0 == path || index($0, path "/") == 1 { found = 1 } END { exit !found }' <<< "$mount_targets"; then
+  echo 'Unexpected mount inside the candidate runtime' >&2
+  exit 1
 fi
+runtime_owner=$(stat -c %u "$runtime")
+[[ "$runtime_owner" == 0 || "$runtime_owner" == "$(id -u "$identity")" ]]
+if [ "$runtime_owner" != 0 ]; then
+  # Apply a runtime-specific umask in this subprocess. The operator's private
+  # backup, receipt and credential permissions are inherited elsewhere.
+  runuser -u "$identity" -- /bin/bash -eu -c '
+    umask 027
+    if [ ! -x "$1/bin/python" ]; then
+      "$2" -m venv --copies "$1"
+    fi
+    "$1/bin/python" -m pip --disable-pip-version-check --quiet install --only-binary=:all: -r "$3"
+  ' staging "$runtime" "$old_runtime/bin/python" "$source/backend/requirements.txt"
+fi
+
+# Also normalize a root-owned venv from an interrupted preparation. Do not
+# follow venv symlinks or change anything outside this one candidate directory.
+test -f "$runtime/bin/python" && test ! -L "$runtime/bin/python"
+find -P "$runtime" -xdev -exec chown -h -- "root:$runtime_group" {} +
+find -P "$runtime" -xdev -type d -exec chmod 0750 {} +
+find -P "$runtime" -xdev -type f -exec chmod u+rw,u-s,g+rX,g-w,g-s,o-rwx {} +
+
+namei -l "$runtime/bin/python"
+test -z "$(find -P "$runtime" -xdev \( -type d -o -type f \) \( ! -user root -o -perm /6022 \) -print -quit)"
+for path in "$runtime" "$runtime/bin" "$runtime/bin/python" "$runtime/bin/gunicorn"; do
+  runuser -u "$identity" -- test -x "$path"
+  runuser -u "$identity" -- test ! -w "$path"
+done
 runuser -u "$identity" -- "$runtime/bin/python" -m pip --disable-pip-version-check check
 runuser -u "$identity" -- "$runtime/bin/python" -c 'import icalendar, openpyxl, gunicorn'
+printf 'staging_runtime_permissions=owner_root_service_read_execute\n'
 
 # Reuse Django's stage target guard for every schema operation. No production service is queried.
 schema() {
@@ -91,18 +119,21 @@ schema() {
       "$1" "$3" "$4"
     ' staging "$runtime/bin/python" "$operator/check_target.py" "$prepared/verify-schema.py" "$1"
 }
-schema plan
+schema_state=$(schema plan)
+printf '%s\n' "$schema_state"
 backup_root=/var/backups/$service
 install -d -m 0700 -o root -g root "$backup_root"
 backup=$(mktemp -d "$backup_root/workspace-v2-$run_id.XXXXXX")
-docker exec "$postgres" nice -n 15 pg_dump --lock-wait-timeout=5000 -U postgres -Fc gravitas_workspace_staging > "$backup/database.dump"
-test -s "$backup/database.dump"
-docker exec -i "$postgres" pg_restore --list < "$backup/database.dump" > "$backup/database.contents"
-grep -q 'TABLE public django_migrations' "$backup/database.contents"
-sha256sum "$backup/database.dump" > "$backup/SHA256SUMS"
-printf 'staging_schema_backup=verified\n'
-schema apply
-schema plan
+if ! grep -Fxq 'staging_reviewed_migration_plan=already_applied' <<< "$schema_state"; then
+  docker exec "$postgres" nice -n 15 pg_dump --lock-wait-timeout=5000 -U postgres -Fc gravitas_workspace_staging > "$backup/database.dump"
+  test -s "$backup/database.dump"
+  docker exec -i "$postgres" pg_restore --list < "$backup/database.dump" > "$backup/database.contents"
+  grep -q 'TABLE public django_migrations' "$backup/database.contents"
+  sha256sum "$backup/database.dump" > "$backup/SHA256SUMS"
+  printf 'staging_schema_backup=verified\n'
+  schema apply
+  schema plan
+fi
 
 root_receipt() {
   local target=$1 requirement=$2 python_home=$3 pending

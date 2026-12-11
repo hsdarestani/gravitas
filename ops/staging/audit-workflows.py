@@ -12,10 +12,10 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: '5724121c70dd481460e1817549c0eee93bd0cbffb7d16ca2cea7391f11a95d78',
-    'ops/staging/prepare-workspace-v2.sh': '03fe2d8d55960ddd1b7d55147c12c6e0b5d132257a7686b0576577885479ad39',
+    PREPARATION: '585e2e563acffe118efa80da91ad39197828f5bb744a1e39096e4ddb00b7f531',
+    'ops/staging/prepare-workspace-v2.sh': '31be9b4c1a1c70f18e086ab414f4eec0ab78f7b1fad65846ddd38ade84f0f650',
     'ops/staging/workspace-v2-schema.py': '3155a8e67270e1762c5ab5648829c14a43808ddd3440804c877071cdb184a880',
-    'ops/staging/release.sh': '90ce0022183cb955ce0c716343358e29fdf7dc0b25adc8d4211b98280e67104f',
+    'ops/staging/release.sh': 'df63da7fff9a3a2be5d75b5fee1cc42704cfb00e505eb4fb828b879677ac75df',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
