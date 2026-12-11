@@ -9,7 +9,7 @@ db="$id-db"
 web="$id-web"
 scratch=$(mktemp -d)
 cleanup() {
-  docker rm -f "$web" "$db" >/dev/null 2>&1 || true
+  docker rm -v -f "$web" "$db" >/dev/null 2>&1 || true
   docker network rm "$net" >/dev/null 2>&1 || true
   sudo rm -rf "$scratch"
 }
@@ -41,6 +41,7 @@ for i in {1..45}; do curl -fsS -H 'Host: readly.graviquest.com' http://127.0.0.1
 curl -fsS -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/api/v1/library)" = 401
 test "$(curl -sS -o /dev/null -w '%{http_code}' -H 'Host: wrong.invalid' http://127.0.0.1:18081/readyz)" = 400
+SYNTHETIC_OPERATOR_PASSWORD="$operator" python3 ops/readly/runtime-api-smoke.py "$web"
 docker restart "$web" >/dev/null
 for i in {1..45}; do curl -fsS -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz >/dev/null 2>&1 && break; sleep 2; done
 curl -fsS -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz
