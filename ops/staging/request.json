@@ -1,6 +1,6 @@
 {
-  "operation": "cleanup-inventory",
-  "revision": "e1755b78bbdf287004d83393a27a318b5825d89c",
+  "operation": "deploy",
+  "revision": "7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b",
   "expected_current_sha": "e1755b78bbdf287004d83393a27a318b5825d89c",
-  "ci_run": 48314899827
+  "ci_run": 48811357362
 }
