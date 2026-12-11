@@ -1,0 +1,83 @@
+name: Workspace V2 protected staging preparation
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-workspace-v2-preparation.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the exact candidate CI and protected staging environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48811357362" > ci.json
+          python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" 7ee9aa05efc2e73f197fc8cdcefe6bf074a1c58b
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
+          jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
+          python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
+          jq -e '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["hsdarestani"]' environment.json >/dev/null
+          bash -n ops/staging/prepare-workspace-v2.sh
+          bash -n ops/staging/release.sh
+  prepare:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/workspace-v2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare the verified candidate on the staging host
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          transport=(-F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          root_command='bash -c'
+          if [[ "$ADMIN_USER" != root ]]; then root_command='sudo -n bash -c'; fi
+          remote=$(cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(cat /etc/gravitas-workspace-staging/created-by)" = gravitas-workspace-staging
+          bundle=$(mktemp -d /var/tmp/gravitas-staging-preparation.XXXXXX)
+          trap 'rm -rf -- "$bundle"' EXIT
+          tar --extract --file=- --directory="$bundle" --no-same-owner --no-same-permissions
+          bash "$bundle/prepare-workspace-v2.sh" PREPARATION_RUN_ID "$bundle"
+          REMOTE
+          )
+          remote="${remote/PREPARATION_RUN_ID/$GITHUB_RUN_ID}"
+          quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$remote")
+          tar -c -C ops/staging prepare-workspace-v2.sh workspace-v2-schema.py release.sh |
+            ssh "${transport[@]}" "$ADMIN_USER@$ADMIN_HOST" "$root_command $quoted"
