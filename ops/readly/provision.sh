@@ -108,8 +108,9 @@ admin = secrets.token_hex(32)
     "GRANT CONNECT ON DATABASE readly TO readly_app;\n"
     "ALTER ROLE readly_app SET statement_timeout TO '40s';\n")
 PY
-# The private network has no external egress and no published database port.
-docker network create --internal --label "$label" readly-pilot
+# Dedicated bridge; no other services attach and no database port is published.
+# Readly application ingress is published only on host loopback.
+docker network create --driver bridge --label "$label" readly-pilot
 docker create --name readly-pilot-db --label "$label" --network readly-pilot \
   --user "$pg_uid:$pg_gid" --cap-drop ALL --security-opt no-new-privileges \
   --memory 384m --memory-swap 384m --cpus .5 --pids-limit 96 \

@@ -53,7 +53,6 @@ nginx -t
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
 done
-install -d -m 0755 "$root/acme" # root parent remains inaccessible; ACME webroot below is separately exposed.
 install -d -m 0755 /var/www/readly-pilot-acme
 rollback_route() {
   code=$?
@@ -148,6 +147,7 @@ case " ${RENEWED_DOMAINS:-} " in
 esac
 HOOK
 chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/readly-pilot
+certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
 printf '%s\n' "$digest" > "$etc/restore-confirmed-sha256"
 touch "$etc/active"
 trap - ERR
