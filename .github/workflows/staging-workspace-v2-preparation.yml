@@ -1,4 +1,4 @@
-name: Workspace V2 protected staging preparation
+name: Workspace V2 protected staging homepage verifier repair
 on:
   push:
     branches: [ops/staging-release-control]
@@ -23,9 +23,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48814763051" | jq -e '
-            .name == "Workspace V2 protected staging preparation" and
-            .head_sha == "a911ac6717aac4b76a2a89c8a1bc11854bd542ae" and
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48818459886" | jq -e '
+            .name == "GraviQuest Managed Staging" and
+            .head_sha == "e2af720bc73a61f996436180a0f91201826c527a" and
             .head_branch == "ops/staging-release-control" and .conclusion == "failure"
           ' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/48811357362" > ci.json
@@ -36,10 +36,10 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
           python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
           jq -e '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["hsdarestani"]' environment.json >/dev/null
-          bash -n ops/staging/prepare-workspace-v2.sh
+          bash -n ops/staging/repair-workspace-v2-homepage.sh
           bash -n ops/staging/release.sh
           python3 ops/staging/audit-workflows.py | tail -1
-  prepare:
+  repair:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -50,7 +50,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Repair and verify the candidate runtime, then finish staging preparation
+      - name: Verify the response and install the staging-only homepage verifier
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -80,10 +80,10 @@ jobs:
           bundle=$(mktemp -d /var/tmp/gravitas-staging-preparation.XXXXXX)
           trap 'rm -rf -- "$bundle"' EXIT
           tar --extract --file=- --directory="$bundle" --no-same-owner --no-same-permissions
-          bash "$bundle/prepare-workspace-v2.sh" PREPARATION_RUN_ID "$bundle"
+          bash "$bundle/repair-workspace-v2-homepage.sh" PREPARATION_RUN_ID "$bundle"
           REMOTE
           )
           remote="${remote/PREPARATION_RUN_ID/$GITHUB_RUN_ID}"
           quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$remote")
-          tar -c -C ops/staging prepare-workspace-v2.sh workspace-v2-schema.py release.sh |
+          tar -c -C ops/staging repair-workspace-v2-homepage.sh public_pages.py release.sh |
             ssh "${transport[@]}" "$ADMIN_USER@$ADMIN_HOST" "$root_command $quoted"

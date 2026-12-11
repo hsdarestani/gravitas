@@ -49,6 +49,10 @@ verify_health() {
   public /api/health/ | python3 -c 'import sys,json; d=json.load(sys.stdin); assert (d["status"],d["database"]) == ("ok","ok")'
   public /nextcloud/status.php | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["installed"] and not d["maintenance"]'
 }
+verify_homepage() {
+  public /site | python3 /usr/local/lib/gravitas-staging/public_pages.py \
+    --verify-homepage "$release/source/.staging-public/index.html"
+}
 
 if [ "$mode" = inspect ]; then
   test "$revision" = "$previous_revision"
@@ -198,13 +202,13 @@ systemctl daemon-reload
 systemctl restart "$service"
 systemctl reload nginx
 for attempt in {1..20}; do
-  if verify_health >/dev/null 2>&1 && public /site | cmp -s - "$release/source/.staging-public/index.html"; then
+  if verify_health >/dev/null 2>&1 && verify_homepage >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
 verify_health
-public /site | cmp -s - "$release/source/.staging-public/index.html"
+verify_homepage
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
 install -d -m 0750 -o root -g "$identity" "$config/deployments"
