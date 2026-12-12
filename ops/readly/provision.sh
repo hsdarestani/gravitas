@@ -46,6 +46,8 @@ for url in https://graviquest.com/ https://graviquest.com/api/health/ https://fo
 done
 # Only create owned paths after all admission checks.
 install -d -m 0700 "$root" "$etc"
+install -d -o root -g 10001 -m 0750 "$etc/access"
+install -o root -g 10001 -m 0640 "$bundle/github-users" "$etc/access/github-users"
 printf 'readly-pilot-v1\n' > "$root/created-by"
 printf 'readly-pilot-v1\n' > "$etc/created-by"
 # Fail visibly and stop only our own services on any error. Never erase files.
@@ -111,7 +113,7 @@ admin = secrets.token_hex(32)
     "READLY_MAX_UPLOAD_BYTES=16777216\nREADLY_MAX_DOCUMENT_BYTES=2097152\n"
     f"READLY_SECRET_KEY={secrets.token_hex(32)}\nREADLY_ADMIN_PASSWORD={password}\n"
     f"READLY_DATABASE_URL=postgresql+psycopg://readly_app:{conn}@readly-pilot-db/readly\n"
-    + (bundle/"oidc.env").read_text())
+    + (bundle/"github.env").read_text())
 (etc/"db.env").write_text(f"POSTGRES_USER=readly_admin\nPOSTGRES_PASSWORD={admin}\nPOSTGRES_DB=postgres\n")
 (etc/"init.sql").write_text(
     "CREATE ROLE readly_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
@@ -135,9 +137,9 @@ docker create --name readly-pilot-db --label "$label" --network readly-pilot \
   --env PGDATA=/var/lib/postgresql/18/docker \
   "$pg_image" -c max_connections=12 -c shared_buffers=48MB -c work_mem=2MB -c maintenance_work_mem=32MB
 docker load -i "$bundle/release/readly-web-image.tar"
-image=readly-web:readly-web-v0.3.0
+image=readly-web:readly-web-v0.3.1
 cfg=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["config_digest"])' "$bundle/release/readly-web-release.json")
-docker image inspect "$image" --format '{{json .Config.Labels}}' | python3 -c 'import json,sys; assert json.load(sys.stdin)["org.opencontainers.image.revision"]=="98e808fb80ce140c8ff1566099920c808bba960c"'
+docker image inspect "$image" --format '{{json .Config.Labels}}' | python3 -c 'import json,sys; assert json.load(sys.stdin)["org.opencontainers.image.revision"]=="2eb9ab0b37e9aa59718a8af2bd56fe22c8f363d7"'
 loaded=$(mktemp --suffix=.tar "$root/loaded.XXXXXX")
 docker save -o "$loaded" "$image"
 python3 - "$loaded" "$cfg" <<'PY'
@@ -155,6 +157,7 @@ docker create --name readly-pilot-web --label "$label" --network readly-pilot \
   --restart=no --init --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
   --env-file "$etc/web.env" --publish "127.0.0.1:$port:8080" \
   --mount "type=bind,src=$root/data/documents,dst=/var/lib/readly" \
+  --mount "type=bind,src=$etc/access,dst=/etc/readly-access,readonly" \
   "$image"
 for role in db web; do
   service="readly-pilot-$role"
@@ -219,25 +222,9 @@ curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/
 curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: unexpected.invalid' "http://127.0.0.1:$port/readyz")" = 400
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/api/v1/library")" = 401
-# Check the actual container can reach compatible discovery without printing its settings.
-docker exec -i readly-pilot-web python - <<'PYTHON'
-from readly.webapp.oidc import OpenID
-from readly.webapp.settings import Settings
-
-settings = Settings.from_env()
-provider = OpenID(settings.oidc_issuer, settings.oidc_client_id, settings.oidc_client_secret,
-                  settings.origin + "/login/oidc/callback")
-try:
-    metadata = provider.discovery()
-    compatible = ("S256" in metadata.get("code_challenge_methods_supported", [])
-                  and "RS256" in metadata.get("id_token_signing_alg_values_supported", [])
-                  and "client_secret_post" in metadata.get("token_endpoint_auth_methods_supported", []))
-except Exception:
-    compatible = False
-if not compatible:
-    raise SystemExit("Readly's issuer discovery is unavailable or missing a required OIDC capability")
-print("READLY_OIDC_DISCOVERY_VERIFIED")
-PYTHON
+# Verify the private app is exposing the configured GitHub sign-in route.
+login_page=$(curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/login")
+grep -Fq 'action="/login/github/start"' <<< "$login_page"
 [[ "$(docker exec readly-pilot-db psql -XqAt -U readly_admin -d postgres -c "SELECT rolconnlimit=5 AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles WHERE rolname='readly_app'")" == t ]]
 # Persist identifiers for rollback and signed-off activation, not credentials.
 cp "$bundle/release/readly-web-release.json" "$etc/release.json"

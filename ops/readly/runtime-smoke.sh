@@ -21,7 +21,7 @@ cleanup() {
   sudo rm -rf "$scratch"
 }
 trap cleanup EXIT
-image=readly-web:readly-web-v0.3.0
+image=readly-web:readly-web-v0.3.1
 docker load -i "$bundle/release/readly-web-image.tar"
 pg_image=$(cat "$bundle/postgres-image")
 [[ "$pg_image" =~ ^postgres@sha256:[a-f0-9]{64}$ ]]

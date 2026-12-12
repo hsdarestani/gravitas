@@ -4,12 +4,12 @@ This directory is excluded from the Gravitas application deployment. No staging 
 
 ## Reviewed release
 
-- Application: hsdarestani/readly-web, commit 98e808fb80ce140c8ff1566099920c808bba960c.
-- Tag: readly-web-v0.3.0 (verified against the commit).
-- Packaging run: 48886522323; artifact 16574434596.
-- Image manifest: sha256:7e154363dfcb2ec4bd53c921793b74366415b54964614bd65b99e814e176c309.
-- Configuration: sha256:1cefde3bee664bc6d495f5bab562a21bd29a28c2644dc984bb2cda64c61a60d8.
-- Original artifact ZIP SHA-256: 482163fc62c24bf81ab56375eceb9b54a313f20af3e38b790f22c19508682189.
+- Application: hsdarestani/readly-web, commit 2eb9ab0b37e9aa59718a8af2bd56fe22c8f363d7.
+- Tag: readly-web-v0.3.1 (verified against the commit).
+- Packaging run: 48976937515; artifact 16617867454.
+- Image manifest: sha256:785e489fdea1afc6e7985c80bbcb097054126f7ca9f9290238c9cc173f8f3d09.
+- Configuration: sha256:a9db083a374fc61cef7f74b4e33588a536a1b12fb891e983f7fd39765012f1a1.
+- Original artifact ZIP SHA-256: 9cf34a41b3b87cfbbc01e62f85e9dd28d0cfd1d5db57a143e2dfc1e3a5f6b242.
 
 The independent verifier checked the downloaded ZIP against the Actions digest, both file checksums, the git archive's exact source-commit comment, all image blobs, labels, platform, and Docker compatibility manifest. The private source/image are never committed or uploaded to the public infrastructure repository.
 
@@ -25,7 +25,7 @@ The inspect operation checks only required software and Readly route/port/storag
 
 ## Remaining deployment gates
 
-The reviewed v0.3.0 has strict Host validation, secure/persistent/revocable sessions, scoped identities and exports, file-type and request-size restrictions, and a 1,000-document count cap. Source inspection found no aggregate byte quota. The dedicated filesystem enforces the pilot-wide 10 GiB storage limit. Separate per-library byte quotas require a future release. Public registration and project integration stay disabled.
+The reviewed v0.3.1 has strict Host validation, secure/persistent/revocable sessions, scoped identities and exports, file-type and request-size restrictions, and a 1,000-document count cap. Source inspection found no aggregate byte quota. The dedicated filesystem enforces the pilot-wide 10 GiB storage limit. Separate per-library byte quotas require a future release. Public registration and project integration stay disabled.
 
 The pilot uses a dedicated PostgreSQL instance and a persistent 10 GiB filesystem shared only by its database and document data. Automated backups and restore verification are deferred by the owner for this pilot. A host or disk failure can permanently lose pilot data. Rollback disables the Readly route and services and retains the pilot filesystem.
 
@@ -40,6 +40,7 @@ Run operations on `main` and obtain owner approval in `workspace-production`. Th
 | inspect | Confirm software, route, port and storage prerequisites against the trusted host pin. |
 | verify-release | Download the pinned artifact privately and verify its ZIP, image, config and source identities. Provision repeats this verification before use. |
 | provision | Run the disposable runtime check, then start the unpublished Readly application, isolated PostgreSQL and five-minute host health checks. |
+| sync-testers | Apply the current approved GitHub ID list and restart only Readly Web. Removed IDs immediately lose their Readly sessions and their libraries are retained. |
 | activate | Verify the persisted Docker loopback binding, readiness and host monitor before enabling authenticated HTTPS with a renewable certificate. |
 | health | Verify liveness, loopback-only readiness, database connectivity, resource limits, free disk and swap. After activation also check TLS and recent HTTP errors. Host failures appear in the Readly systemd unit and journal. |
 | rollback | Disable the Readly ingress, health timer and services while retaining persistent data. |
@@ -47,10 +48,10 @@ Run operations on `main` and obtain owner approval in `workspace-production`. Th
 Required settings in [workspace-production](https://github.com/hsdarestani/gravitas/settings/environments/30256744517/edit):
 
 - Secret READLY_ADMIN_PASSWORD: dedicated owner-generated URL-safe random secret, 24–128 characters. The operator password is separate from tester access.
-- Variables READLY_OIDC_ISSUER and READLY_OIDC_CLIENT_ID, plus secret READLY_OIDC_CLIENT_SECRET: a dedicated Readly client at an approved HTTPS identity provider. It must support the app's same-origin issuer discovery, RS256, S256 PKCE and client_secret_post. Register `https://readly.graviquest.com/login/oidc/callback` at that provider.
-- Restrict client assignments at the provider to named, approved testers. Record successful sign-in with an approved test identity and denied sign-in with an unassigned identity. Readly creates isolated libraries from verified issuer and subject. There is no public registration; testers use single sign-on and the operator credential stays with the owner.
+- Variables READLY_GITHUB_CLIENT_ID and READLY_GITHUB_USER_IDS, plus secret READLY_GITHUB_CLIENT_SECRET: a dedicated GitHub OAuth application and the list of approved immutable numeric GitHub user IDs. Set the OAuth callback to `https://readly.graviquest.com/login/github/callback` and leave device flow disabled. Initial approved user IDs are `45485005` (hsdarestani) and `82913908` (SajadAghapour), confirmed against GitHub's user API.
+- Testers use their own GitHub accounts from any network. Readly requests no scopes, checks its ID allowlist before issuing a session, and keeps personal libraries separate. The operator credential stays with the owner. Public registration and GraviQuest integration are disabled for the pilot.
 - Repository variable READLY_MONITOR_ENABLED=true after activation to enable public HTTPS liveness and certificate checks every 30 minutes. Review failures in the Actions run history.
 
-The workflow pins run 48886522323, artifact 16574434596 and its exact ZIP digest. The official PostgreSQL 18 image is resolved in disposable CI and its immutable digest is persisted on the dedicated host.
+The workflow pins run 48976937515, artifact 16617867454 and its exact ZIP digest. The official PostgreSQL 18 image is resolved in disposable CI and its immutable digest is persisted on the dedicated host.
 
 The pilot requires real runner/host acceptance before exposure; local syntax and synthetic archive checks do not prove runtime provisioning, HTTPS, or live browser behavior.

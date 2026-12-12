@@ -29,7 +29,7 @@ def fixture(root):
     layer = b"fixture image layer"
     config = b({"os": "linux", "architecture": "amd64", "config": {"Labels": {
         "org.opencontainers.image.revision": v.COMMIT,
-        "org.opencontainers.image.version": "0.3.0"}}})
+        "org.opencontainers.image.version": "0.3.1"}}})
     manifest = b({"config": {"digest": tagged(config)}, "layers": [{"digest": tagged(layer)}]})
     data = {contents(tagged(config)): config, contents(tagged(manifest)): manifest,
             contents(tagged(layer)): layer, "index.json": b({"manifests": [{"digest": tagged(manifest)}]}),
@@ -46,7 +46,7 @@ def fixture(root):
         z.writestr("readly/Dockerfile", "FROM scratch")
     (root / "SHA256SUMS").write_text("".join(
         f"{v.file_hash(root / name)}  {name}\n" for name in sorted(v.FILES) if name.endswith((".tar", ".zip"))))
-    (root / "readly-web-release.json").write_bytes(b({"version": "0.3.0", "commit": v.COMMIT,
+    (root / "readly-web-release.json").write_bytes(b({"version": "0.3.1", "commit": v.COMMIT,
         "run_id": "123", "tag": v.TAG, "platform": "linux/amd64", "image_digest": tagged(manifest),
         "config_digest": tagged(config)}))
 
