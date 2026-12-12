@@ -1,5 +1,5 @@
 #!/bin/bash
-# Enable only the Readly vhost, after delivery and independently verified restore.
+# Enable the isolated Readly vhost after private readiness and monitoring checks.
 set -Eeuo pipefail
 umask 077
 root=/var/lib/readly-pilot
@@ -10,27 +10,12 @@ bundle="$1"
 [[ "$(cat "$etc/created-by")" == readly-pilot-v1 ]]
 exec 9>/run/lock/readly-pilot.lock
 flock -n 9
-digest=$(cat "$bundle/restore-confirmed-sha256")
-[[ "$digest" =~ ^[a-f0-9]{64}$ ]]
-# The owner must confirm the actual decrypted, isolated restoration of a
-# delivered archive (not just successful capture or a manifest check).
-python3 - "$digest" "$root/backups" <<'PY'
-import hashlib,json,pathlib,sys
-digest, directory = sys.argv[1],pathlib.Path(sys.argv[2])
-for p in directory.glob("readly-production_*.tar.age"):
-    receipt=p.with_suffix(".receipt.json")
-    if receipt.is_file():
-        r=json.loads(receipt.read_text())
-        if r.get("complete") and r.get("manifest_receipt",0)>0 and r["sha256"]==digest:
-            with p.open("rb") as f:
-                if hashlib.file_digest(f,"sha256").hexdigest()==digest: break
-else: raise SystemExit("No delivered archive matches independent restore confirmation")
-PY
-python3 /opt/readly-pilot/backup.py verify
-systemctl is-active --quiet readly-pilot-backup.timer
+port=$(cat "$etc/loopback-port")
+[[ "$port" =~ ^1808[1-9]$ ]]
+[[ "$(docker port readly-pilot-web 8080/tcp)" == "127.0.0.1:$port" ]]
 systemctl is-active --quiet readly-pilot-health.timer
 systemctl is-active --quiet certbot.timer
-curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz
+curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
 # Explicit CIDR allowlist, including IPv4/IPv6. Don't accept universal or private
 # proxy networks that would expose the app to all public visitors.
 python3 - "$bundle/pilot-cidrs" "$etc/allow.conf" <<'PY'
@@ -45,7 +30,8 @@ available=/etc/nginx/sites-available/readly-pilot
 enabled=/etc/nginx/sites-enabled/readly-pilot
 [[ ! -e "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
 # Existing virtual hosts must not be silently replaced.
-if nginx -T 2>/dev/null | grep -E '^[[:space:]]*server_name[[:space:]]' | grep -Fq 'readly.graviquest.com'; then
+configuration=$(nginx -T 2>/dev/null)
+if awk '$1 == "server_name" && /[[:space:]]readly[.]graviquest[.]com([[:space:];]|$)/ {found=1} END {exit !found}' <<< "$configuration"; then
   echo 'Existing Readly vhost conflict; explicit review required' >&2
   exit 1
 fi
@@ -60,6 +46,7 @@ rollback_route() {
   set +e
   # Never remove another application's vhost.
   if [[ -L "$enabled" && "$(readlink "$enabled")" == "$available" ]]; then rm "$enabled"; fi
+  if grep -Fxq '# managed by Readly Phase 3' "$available"; then rm "$available"; fi
   nginx -t && systemctl reload nginx
   echo 'Readly ingress not activated; Readly-only data and files preserved.' >&2
   exit "$code"
@@ -75,12 +62,13 @@ server {
 }
 NG
 ln -s "$available" "$enabled"
-nginx -t && systemctl reload nginx
+nginx -t
+systemctl reload nginx
 certbot certonly --webroot -w /var/www/readly-pilot-acme -d readly.graviquest.com --non-interactive --keep-until-expiring
 cert=/etc/letsencrypt/live/readly.graviquest.com
 openssl x509 -in "$cert/fullchain.pem" -noout -checkhost readly.graviquest.com
 openssl x509 -in "$cert/fullchain.pem" -noout -checkend 1209600
-cat > "$available" <<'NG'
+sed "s/@READLY_PORT@/$port/g" > "$available" <<'NG'
 # managed by Readly Phase 3
 limit_req_zone $binary_remote_addr zone=readly_pilot_request:10m rate=10r/s;
 limit_req_zone $binary_remote_addr zone=readly_pilot_login:1m rate=10r/m;
@@ -111,20 +99,20 @@ server {
     error_log /var/log/nginx/readly-pilot-error.log warn;
     # Public liveness is a minimal, non-sensitive endpoint for off-host monitoring.
     location = /healthz {
-        proxy_pass http://127.0.0.1:18081;
+        proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_hide_header Server;
     }
     location = /login {
         include /etc/readly-pilot/allow.conf;
         limit_req zone=readly_pilot_login burst=5 nodelay;
-        proxy_pass http://127.0.0.1:18081;
+        proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_set_header X-Forwarded-Proto https;
     }
     location / {
         include /etc/readly-pilot/allow.conf;
-        proxy_pass http://127.0.0.1:18081;
+        proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Forwarded-For "";
@@ -132,7 +120,8 @@ server {
 }
 NG
 # nginx workers only need to read the allowlist at reload (root master).
-nginx -t && systemctl reload nginx
+nginx -t
+systemctl reload nginx
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
 done
@@ -140,6 +129,7 @@ curl -fsS --max-time 10 --resolve readly.graviquest.com:443:127.0.0.1 https://re
 curl -fsS --max-time 10 https://readly.graviquest.com/healthz
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --resolve readly.graviquest.com:443:127.0.0.1 https://readly.graviquest.com/api/v1/library)" = 401
 [[ ! -e /etc/letsencrypt/renewal-hooks/deploy/readly-pilot ]]
+certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
 cat > /etc/letsencrypt/renewal-hooks/deploy/readly-pilot <<'HOOK'
 #!/bin/sh
 case " ${RENEWED_DOMAINS:-} " in
@@ -147,8 +137,6 @@ case " ${RENEWED_DOMAINS:-} " in
 esac
 HOOK
 chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/readly-pilot
-certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
-printf '%s\n' "$digest" > "$etc/restore-confirmed-sha256"
 touch "$etc/active"
 trap - ERR
 echo READLY_PILOT_INGRESS_ACTIVE

@@ -16,7 +16,10 @@ if [[ -L "$enabled" ]]; then
   systemctl reload nginx
 fi
 rm -f /etc/readly-pilot/active
-systemctl disable --now readly-pilot-health.timer readly-pilot-backup.timer
+systemctl disable --now readly-pilot-health.timer
+if [[ -f /etc/systemd/system/readly-pilot-backup.timer ]]; then
+  systemctl disable --now readly-pilot-backup.timer
+fi
 systemctl disable --now readly-pilot-web.service readly-pilot-db.service
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
