@@ -110,7 +110,8 @@ admin = secrets.token_hex(32)
     "READLY_VENDOR_DIR=/opt/readly/vendor\nREADLY_WORKERS=1\n"
     "READLY_MAX_UPLOAD_BYTES=16777216\nREADLY_MAX_DOCUMENT_BYTES=2097152\n"
     f"READLY_SECRET_KEY={secrets.token_hex(32)}\nREADLY_ADMIN_PASSWORD={password}\n"
-    f"READLY_DATABASE_URL=postgresql+psycopg://readly_app:{conn}@readly-pilot-db/readly\n")
+    f"READLY_DATABASE_URL=postgresql+psycopg://readly_app:{conn}@readly-pilot-db/readly\n"
+    + (bundle/"oidc.env").read_text())
 (etc/"db.env").write_text(f"POSTGRES_USER=readly_admin\nPOSTGRES_PASSWORD={admin}\nPOSTGRES_DB=postgres\n")
 (etc/"init.sql").write_text(
     "CREATE ROLE readly_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
@@ -218,6 +219,25 @@ curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/
 curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: unexpected.invalid' "http://127.0.0.1:$port/readyz")" = 400
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/api/v1/library")" = 401
+# Check the actual container can reach compatible discovery without printing its settings.
+docker exec -i readly-pilot-web python - <<'PYTHON'
+from readly.webapp.oidc import OpenID
+from readly.webapp.settings import Settings
+
+settings = Settings.from_env()
+provider = OpenID(settings.oidc_issuer, settings.oidc_client_id, settings.oidc_client_secret,
+                  settings.origin + "/login/oidc/callback")
+try:
+    metadata = provider.discovery()
+    compatible = ("S256" in metadata.get("code_challenge_methods_supported", [])
+                  and "RS256" in metadata.get("id_token_signing_alg_values_supported", [])
+                  and "client_secret_post" in metadata.get("token_endpoint_auth_methods_supported", []))
+except Exception:
+    compatible = False
+if not compatible:
+    raise SystemExit("Readly's issuer discovery is unavailable or missing a required OIDC capability")
+print("READLY_OIDC_DISCOVERY_VERIFIED")
+PYTHON
 [[ "$(docker exec readly-pilot-db psql -XqAt -U readly_admin -d postgres -c "SELECT rolconnlimit=5 AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles WHERE rolname='readly_app'")" == t ]]
 # Persist identifiers for rollback and signed-off activation, not credentials.
 cp "$bundle/release/readly-web-release.json" "$etc/release.json"
