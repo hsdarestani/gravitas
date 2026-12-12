@@ -28,7 +28,7 @@ opts=(-F /dev/null -i "$ssh_files/key" -p "$port" -o BatchMode=yes
 case "$op" in
   assess) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py ;;
   inspect) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/inspect-dependencies.py ;;
-  provision|sync-testers|activate)
+  provision|sync-testers|activate|refresh-ingress)
     bundle="$2"
     [[ -d "$bundle" ]]
     case "$op" in
@@ -44,6 +44,10 @@ case "$op" in
       activate)
         files=(activate.sh)
         command='bash "$work/activate.sh"'
+        ;;
+      refresh-ingress)
+        files=(activate.sh ingress-report.sh health.sh)
+        command='bash "$work/activate.sh" --refresh && bash "$work/health.sh"'
         ;;
     esac
     # All remote command fragments are checked-in fixed operations. Only a numeric

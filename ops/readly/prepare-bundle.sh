@@ -56,8 +56,11 @@ PYTHON
   sync-testers)
     cp ops/readly/sync-testers.sh "$bundle/"
     ;;
-  activate)
+  activate|refresh-ingress)
     cp ops/readly/activate.sh "$bundle/"
+    if [[ "$op" == refresh-ingress ]]; then
+      cp ops/readly/ingress-report.sh ops/readly/health.sh "$bundle/"
+    fi
     ;;
   *) exit 2 ;;
 esac

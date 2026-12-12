@@ -11,7 +11,7 @@ on:
       operation:
         description: Fixed Readly infrastructure operation
         type: choice
-        options: [inspect, assess, verify-release, provision, sync-testers, activate, health, rollback]
+        options: [inspect, assess, verify-release, provision, sync-testers, activate, refresh-ingress, health, rollback, external-monitor]
         default: inspect
       release_run_id:
         description: Successful reviewed Readly Web packaging run
@@ -34,11 +34,15 @@ jobs:
       - name: Validate only Readly infrastructure
         run: |
           set -euo pipefail
+          if ! command -v nginx >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends nginx
+          fi
           python3 -m py_compile ops/readly/*.py
           python3 -m unittest discover -s ops/readly -p 'test_*.py'
           for script in ops/readly/*.sh; do bash -n "$script"; done
   verify-protection:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    if: github.event_name == 'workflow_dispatch' && inputs.operation != 'external-monitor' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 3
@@ -104,11 +108,13 @@ jobs:
         env:
           READLY_GITHUB_USER_IDS: ${{ vars.READLY_GITHUB_USER_IDS }}
         run: bash ops/readly/prepare-bundle.sh sync-testers "$RUNNER_TEMP/readly-bundle"
-      - name: Prepare restricted ingress activation
-        if: inputs.operation == 'activate'
-        run: bash ops/readly/prepare-bundle.sh activate "$RUNNER_TEMP/readly-bundle"
+      - name: Prepare restricted Readly ingress
+        if: inputs.operation == 'activate' || inputs.operation == 'refresh-ingress'
+        env:
+          READLY_OPERATION: ${{ inputs.operation }}
+        run: bash ops/readly/prepare-bundle.sh "$READLY_OPERATION" "$RUNNER_TEMP/readly-bundle"
       - name: Apply only the approved Readly operation
-        if: contains(fromJSON('["provision","sync-testers","activate","health","rollback"]'), inputs.operation)
+        if: contains(fromJSON('["provision","sync-testers","activate","refresh-ingress","health","rollback"]'), inputs.operation)
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -123,7 +129,7 @@ jobs:
         run: rm -rf -- "$RUNNER_TEMP/readly-bundle" "$RUNNER_TEMP/readly-release"
 
   external-monitor:
-    if: github.event_name == 'schedule' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && vars.READLY_MONITOR_ENABLED == 'true'
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && ((github.event_name == 'schedule' && vars.READLY_MONITOR_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.operation == 'external-monitor'))
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -132,5 +138,5 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --max-time 10 https://readly.graviquest.com/healthz | jq -e '.status=="ok" and .version=="0.3.1"'
-          timeout 15 openssl s_client -connect readly.graviquest.com:443 -servername readly.graviquest.com -verify_return_error </dev/null 2>/dev/null |
+          timeout 15 openssl s_client -connect readly.graviquest.com:443 -servername readly.graviquest.com -verify_hostname readly.graviquest.com -verify_return_error </dev/null 2>/dev/null |
             openssl x509 -noout -checkend 1209600

@@ -42,6 +42,7 @@ Run operations on `main` and obtain owner approval in `workspace-production`. Th
 | provision | Run the disposable runtime check, then start the unpublished Readly application, isolated PostgreSQL and five-minute host health checks. |
 | sync-testers | Apply the current approved GitHub ID list and restart only Readly Web. Removed IDs immediately lose their Readly sessions and their libraries are retained. |
 | activate | Verify the persisted Docker loopback binding, readiness and host monitor before enabling authenticated HTTPS with a renewable certificate. |
+| refresh-ingress | Report recent Readly HTTP rejections, update the active Readly vhost and verify TLS, access controls and sibling service baselines. A failed ingress verification restores the previous vhost. |
 | health | Verify liveness, loopback-only readiness, database connectivity, resource limits, free disk and swap. After activation also check TLS and recent HTTP errors. Host failures appear in the Readly systemd unit and journal. |
 | rollback | Disable the Readly ingress, health timer and services while retaining persistent data. |
 
@@ -50,7 +51,7 @@ Required settings in [workspace-production](https://github.com/hsdarestani/gravi
 - Secret READLY_ADMIN_PASSWORD: dedicated owner-generated URL-safe random secret, 24–128 characters. The operator password is separate from tester access.
 - Variables READLY_GITHUB_CLIENT_ID and READLY_GITHUB_USER_IDS, plus secret READLY_GITHUB_CLIENT_SECRET: a dedicated GitHub OAuth application and the list of approved immutable numeric GitHub user IDs. Set the OAuth callback to `https://readly.graviquest.com/login/github/callback` and leave device flow disabled. Initial approved user IDs are `45485005` (hsdarestani) and `82913908` (SajadAghapour), confirmed against GitHub's user API.
 - Testers use their own GitHub accounts from any network. Readly requests no scopes, checks its ID allowlist before issuing a session, and keeps personal libraries separate. The operator credential stays with the owner. Public registration and GraviQuest integration are disabled for the pilot.
-- Repository variable READLY_MONITOR_ENABLED=true after activation to enable public HTTPS liveness and certificate checks every 30 minutes. Review failures in the Actions run history.
+- The production workflow checks public HTTPS liveness and certificate validity every 30 minutes. Set `READLY_MONITOR_ENABLED=false` to pause the schedule. The `external-monitor` dispatch option runs the same check without production secrets or an environment approval. Review failures in the Actions run history.
 
 The workflow pins run 48976937515, artifact 16617867454 and its exact ZIP digest. The official PostgreSQL 18 image is resolved in disposable CI and its immutable digest is persisted on the dedicated host.
 
