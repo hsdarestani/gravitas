@@ -28,14 +28,18 @@ opts=(-F /dev/null -i "$ssh_files/key" -p "$port" -o BatchMode=yes
 case "$op" in
   assess) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py ;;
   inspect) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/inspect-dependencies.py ;;
-  provision|activate)
+  provision|sync-testers|activate)
     bundle="$2"
     [[ -d "$bundle" ]]
     case "$op" in
       provision)
         run_id="$3"; [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
-        files=(provision.sh verify-release.py health.sh release postgres-image operator-password oidc.env)
+        files=(provision.sh verify-release.py health.sh release postgres-image operator-password github.env github-users)
         command='bash "$work/provision.sh" "$work" '"$run_id"
+        ;;
+      sync-testers)
+        files=(sync-testers.sh github-users)
+        command='bash "$work/sync-testers.sh" "$work"'
         ;;
       activate)
         files=(activate.sh)

@@ -9,8 +9,8 @@ import sys
 import tarfile
 import zipfile
 
-COMMIT = "98e808fb80ce140c8ff1566099920c808bba960c"
-TAG = "readly-web-v0.3.0"
+COMMIT = "2eb9ab0b37e9aa59718a8af2bd56fe22c8f363d7"
+TAG = "readly-web-v0.3.1"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 FILES = {"readly-web-image.tar", "readly-web-source.zip", "SHA256SUMS", "readly-web-release.json"}
 MAX_BYTES = 1024**3
@@ -51,7 +51,7 @@ def verify(root, run_id):
     for name in FILES:
         require((root / name).is_file() and not (root / name).is_symlink(), "missing or unsafe file")
     meta = json.loads((root / "readly-web-release.json").read_text())
-    require(meta["version"] == "0.3.0" and meta["commit"] == COMMIT
+    require(meta["version"] == "0.3.1" and meta["commit"] == COMMIT
             and meta["tag"] == TAG and meta["platform"] == "linux/amd64"
             and meta["run_id"] == str(run_id), "wrong release identity")
     for key in ("image_digest", "config_digest"):
@@ -88,7 +88,7 @@ def verify(root, run_id):
         require(config["architecture"] == "amd64" and config["os"] == "linux", "platform mismatch")
         labels = config["config"]["Labels"]
         require(labels["org.opencontainers.image.revision"] == COMMIT
-                and labels["org.opencontainers.image.version"] == "0.3.0", "image label mismatch")
+                and labels["org.opencontainers.image.version"] == "0.3.1", "image label mismatch")
         for layer in manifest["layers"]:
             blob(layer["digest"]).close()
         compat = json.load(image.extractfile("manifest.json"))

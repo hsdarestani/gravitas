@@ -4,35 +4,46 @@ umask 077
 op="$1"
 bundle="$2"
 mkdir -m 0700 "$bundle"
+if [[ "$op" == provision || "$op" == sync-testers ]]; then
+  python3 - "$bundle/github-users" <<'PYTHON'
+import os
+import pathlib
+import re
+import sys
+
+ids = list(dict.fromkeys(os.environ.get("READLY_GITHUB_USER_IDS", "").replace(",", " ").split()))
+if not 1 <= len(ids) <= 100 or any(not re.fullmatch(r"[1-9][0-9]{0,18}", account) for account in ids):
+    raise SystemExit("Configure the approved numeric GitHub user IDs")
+pathlib.Path(sys.argv[1]).write_text(",".join(ids) + "\n")
+PYTHON
+  unset READLY_GITHUB_USER_IDS
+fi
 case "$op" in
   provision)
     : "${READLY_ADMIN_PASSWORD:?Missing dedicated Readly operator password}"
     [[ "$READLY_ADMIN_PASSWORD" =~ ^[a-zA-Z0-9_-]{24,128}$ ]]
     printf '%s' "$READLY_ADMIN_PASSWORD" > "$bundle/operator-password"
     unset READLY_ADMIN_PASSWORD
-    python3 - "$bundle/oidc.env" <<'PYTHON'
+    python3 - "$bundle/github.env" <<'PYTHON'
 import os
 import pathlib
+import re
 import sys
-from urllib.parse import urlsplit
 
-names = ("READLY_OIDC_ISSUER", "READLY_OIDC_CLIENT_ID", "READLY_OIDC_CLIENT_SECRET")
-issuer, client, secret = (os.environ[name] for name in names)
-try:
-    url = urlsplit(issuer)
-    valid = (url.scheme == "https" and url.hostname and not url.username
-             and not url.password and not url.query and not url.fragment
-             and not issuer.endswith("/") and len(issuer) <= 768)
-except ValueError:
-    valid = False
-if not valid or not all(0 < len(value) <= 4096 and value.isascii()
-                        and all(33 <= ord(char) <= 126 for char in value)
-                        and "\\" not in value for value in (issuer, client, secret)):
-    raise SystemExit("Configure the dedicated HTTPS Readly OIDC issuer, client ID and client secret")
-pathlib.Path(sys.argv[1]).write_text("".join(
-    f"{key}={value}\n" for key, value in zip(names, (issuer, client, secret))))
+client = os.environ.get("READLY_GITHUB_CLIENT_ID", "")
+secret = os.environ.get("READLY_GITHUB_CLIENT_SECRET", "")
+if (
+    not re.fullmatch(r"[A-Za-z0-9_]{8,128}", client)
+    or not re.fullmatch(r"[A-Za-z0-9_]{16,256}", secret)
+):
+    raise SystemExit("Configure the dedicated Readly GitHub OAuth client and approved numeric user IDs")
+pathlib.Path(sys.argv[1]).write_text(
+    f"READLY_GITHUB_CLIENT_ID={client}\n"
+    f"READLY_GITHUB_CLIENT_SECRET={secret}\n"
+    "READLY_GITHUB_USER_IDS_FILE=/etc/readly-access/github-users\n"
+)
 PYTHON
-    unset READLY_OIDC_ISSUER READLY_OIDC_CLIENT_ID READLY_OIDC_CLIENT_SECRET
+    unset READLY_GITHUB_CLIENT_ID READLY_GITHUB_CLIENT_SECRET
     cp ops/readly/provision.sh ops/readly/verify-release.py ops/readly/health.sh "$bundle/"
     bash ops/readly/fetch-release.sh "$RUN_ID" "$bundle/release"
     unset GH_TOKEN
@@ -41,6 +52,9 @@ PYTHON
       [.[] | select(test("^postgres@sha256:[0-9a-f]{64}$"))] | if length == 1 then .[0] else error("unexpected digest") end
     ' > "$bundle/postgres-image"
     bash ops/readly/runtime-smoke.sh "$bundle"
+    ;;
+  sync-testers)
+    cp ops/readly/sync-testers.sh "$bundle/"
     ;;
   activate)
     cp ops/readly/activate.sh "$bundle/"

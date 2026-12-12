@@ -17,7 +17,7 @@ systemctl is-active --quiet certbot.timer
 curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
 # Only activate a provisioned application with sign-in for named testers.
 login_page=$(curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/login")
-grep -Fq 'action="/login/oidc/start"' <<< "$login_page"
+grep -Fq 'action="/login/github/start"' <<< "$login_page"
 available=/etc/nginx/sites-available/readly-pilot
 enabled=/etc/nginx/sites-enabled/readly-pilot
 [[ ! -e "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
@@ -104,7 +104,7 @@ server {
         proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
     }
-    location ~ ^/login(?:/oidc/(?:start|callback))?$ {
+    location ~ ^/login(?:/(?:github|oidc)/(?:start|callback))?$ {
         # Nginx error messages may include the raw callback query.
         error_log /dev/null crit;
         limit_req zone=readly_pilot_login burst=5 nodelay;

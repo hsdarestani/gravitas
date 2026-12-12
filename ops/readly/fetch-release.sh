@@ -5,10 +5,10 @@ umask 077
 : "${GH_TOKEN:?Configure READLY_ARTIFACT_TOKEN in workspace-production}"
 run_id="$1"
 dest="$2"
-[[ "$run_id" == 48886522323 ]]
+[[ "$run_id" == 48976937515 ]]
 repo=hsdarestani/readly-web
-tag=readly-web-v0.3.0
-commit=98e808fb80ce140c8ff1566099920c808bba960c
+tag=readly-web-v0.3.1
+commit=2eb9ab0b37e9aa59718a8af2bd56fe22c8f363d7
 workflow=$(gh api "repos/$repo/actions/workflows/readly-web.yml" --jq .id)
 gh api "repos/$repo/actions/runs/$run_id" | jq -e --argjson workflow "$workflow" '
  .workflow_id == $workflow and .event == "workflow_dispatch" and .head_branch == "main" and
@@ -22,7 +22,7 @@ id=$(jq -er .id <<< "$artifact")
 size=$(jq -er .size_in_bytes <<< "$artifact")
 hash=$(jq -er .digest <<< "$artifact")
 [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ && "$hash" =~ ^sha256:[0-9a-f]{64}$ ]]
-[[ "$id" == 16574434596 && "$hash" == sha256:482163fc62c24bf81ab56375eceb9b54a313f20af3e38b790f22c19508682189 ]]
+[[ "$id" == 16617867454 && "$hash" == sha256:9cf34a41b3b87cfbbc01e62f85e9dd28d0cfd1d5db57a143e2dfc1e3a5f6b242 ]]
 (( size > 0 && size <= 1073741824 ))
 archive=$(mktemp)
 trap 'rm -f -- "$archive"' EXIT
