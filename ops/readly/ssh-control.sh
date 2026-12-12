@@ -34,12 +34,12 @@ case "$op" in
     case "$op" in
       provision)
         run_id="$3"; [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
-        files=(provision.sh verify-release.py health.sh release postgres-image operator-password)
+        files=(provision.sh verify-release.py health.sh release postgres-image operator-password oidc.env)
         command='bash "$work/provision.sh" "$work" '"$run_id"
         ;;
       activate)
-        files=(activate.sh pilot-cidrs)
-        command='bash "$work/activate.sh" "$work"'
+        files=(activate.sh)
+        command='bash "$work/activate.sh"'
         ;;
     esac
     # All remote command fragments are checked-in fixed operations. Only a numeric

@@ -95,11 +95,12 @@ jobs:
           GH_TOKEN: ${{ secrets.READLY_ARTIFACT_TOKEN }}
           RUN_ID: ${{ inputs.release_run_id }}
           READLY_ADMIN_PASSWORD: ${{ secrets.READLY_ADMIN_PASSWORD }}
+          READLY_OIDC_ISSUER: ${{ vars.READLY_OIDC_ISSUER }}
+          READLY_OIDC_CLIENT_ID: ${{ vars.READLY_OIDC_CLIENT_ID }}
+          READLY_OIDC_CLIENT_SECRET: ${{ secrets.READLY_OIDC_CLIENT_SECRET }}
         run: bash ops/readly/prepare-bundle.sh provision "$RUNNER_TEMP/readly-bundle"
       - name: Prepare restricted ingress activation
         if: inputs.operation == 'activate'
-        env:
-          READLY_PILOT_CIDRS: ${{ vars.READLY_PILOT_CIDRS }}
         run: bash ops/readly/prepare-bundle.sh activate "$RUNNER_TEMP/readly-bundle"
       - name: Apply only the approved Readly operation
         if: contains(fromJSON('["provision","activate","health","rollback"]'), inputs.operation)

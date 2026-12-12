@@ -25,7 +25,7 @@ The inspect operation checks only required software and Readly route/port/storag
 
 ## Remaining deployment gates
 
-The reviewed v0.3.0 has strict Host validation, secure/persistent/revocable sessions, scoped identities and exports, file-type and request-size restrictions, and a 1,000-document count cap. Source inspection found no aggregate byte quota. A dedicated capped filesystem is necessary for an owner/operator-only pilot, with no OIDC or integration settings; multi-user per-library byte policies require a separately reviewed release. Do not enable public registration.
+The reviewed v0.3.0 has strict Host validation, secure/persistent/revocable sessions, scoped identities and exports, file-type and request-size restrictions, and a 1,000-document count cap. Source inspection found no aggregate byte quota. The dedicated filesystem enforces the pilot-wide 10 GiB storage limit. Separate per-library byte quotas require a future release. Public registration and project integration stay disabled.
 
 The pilot uses a dedicated PostgreSQL instance and a persistent 10 GiB filesystem shared only by its database and document data. Automated backups and restore verification are deferred by the owner for this pilot. A host or disk failure can permanently lose pilot data. Rollback disables the Readly route and services and retains the pilot filesystem.
 
@@ -40,14 +40,15 @@ Run operations on `main` and obtain owner approval in `workspace-production`. Th
 | inspect | Confirm software, route, port and storage prerequisites against the trusted host pin. |
 | verify-release | Download the pinned artifact privately and verify its ZIP, image, config and source identities. Provision repeats this verification before use. |
 | provision | Run the disposable runtime check, then start the unpublished Readly application, isolated PostgreSQL and five-minute host health checks. |
-| activate | Verify the persisted Docker loopback binding, readiness and host monitor before enabling restricted HTTPS with a renewable certificate. |
-| health | Verify liveness, readiness, database connectivity, resource limits, free disk and swap. After activation also check TLS and recent HTTP errors. Host failures appear in the Readly systemd unit and journal. |
+| activate | Verify the persisted Docker loopback binding, readiness and host monitor before enabling authenticated HTTPS with a renewable certificate. |
+| health | Verify liveness, loopback-only readiness, database connectivity, resource limits, free disk and swap. After activation also check TLS and recent HTTP errors. Host failures appear in the Readly systemd unit and journal. |
 | rollback | Disable the Readly ingress, health timer and services while retaining persistent data. |
 
 Required settings in [workspace-production](https://github.com/hsdarestani/gravitas/settings/environments/30256744517/edit):
 
-- Secret READLY_ADMIN_PASSWORD: dedicated owner-generated URL-safe random secret, 24–128 characters. The pilot uses the operator library with public registration disabled.
-- Variable READLY_PILOT_CIDRS: approved public IPv4/IPv6 CIDRs, comma or newline separated. Pilot browser access requires an approved address and the operator password.
+- Secret READLY_ADMIN_PASSWORD: dedicated owner-generated URL-safe random secret, 24–128 characters. The operator password is separate from tester access.
+- Variables READLY_OIDC_ISSUER and READLY_OIDC_CLIENT_ID, plus secret READLY_OIDC_CLIENT_SECRET: a dedicated Readly client at an approved HTTPS identity provider. It must support the app's same-origin issuer discovery, RS256, S256 PKCE and client_secret_post. Register `https://readly.graviquest.com/login/oidc/callback` at that provider.
+- Restrict client assignments at the provider to named, approved testers. Record successful sign-in with an approved test identity and denied sign-in with an unassigned identity. Readly creates isolated libraries from verified issuer and subject. There is no public registration; testers use single sign-on and the operator credential stays with the owner.
 - Repository variable READLY_MONITOR_ENABLED=true after activation to enable public HTTPS liveness and certificate checks every 30 minutes. Review failures in the Actions run history.
 
 The workflow pins run 48886522323, artifact 16574434596 and its exact ZIP digest. The official PostgreSQL 18 image is resolved in disposable CI and its immutable digest is persisted on the dedicated host.

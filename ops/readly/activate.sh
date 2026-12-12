@@ -4,7 +4,6 @@ set -Eeuo pipefail
 umask 077
 root=/var/lib/readly-pilot
 etc=/etc/readly-pilot
-bundle="$1"
 [[ "$(id -u)" == 0 ]]
 [[ "$(cat "$root/created-by")" == readly-pilot-v1 ]]
 [[ "$(cat "$etc/created-by")" == readly-pilot-v1 ]]
@@ -16,16 +15,9 @@ port=$(cat "$etc/loopback-port")
 systemctl is-active --quiet readly-pilot-health.timer
 systemctl is-active --quiet certbot.timer
 curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
-# Explicit CIDR allowlist, including IPv4/IPv6. Don't accept universal or private
-# proxy networks that would expose the app to all public visitors.
-python3 - "$bundle/pilot-cidrs" "$etc/allow.conf" <<'PY'
-import ipaddress,pathlib,sys
-infile,out=map(pathlib.Path,sys.argv[1:])
-networks=[ipaddress.ip_network(x.strip(),strict=True) for x in infile.read_text().replace(",","\n").splitlines() if x.strip()]
-if not 1 <= len(networks) <= 20 or any(not n.is_global or n.prefixlen < (24 if n.version==4 else 56) for n in networks):
-    raise SystemExit("Configure explicit authorized public pilot CIDRs (at most /24 or /56)")
-out.write_text("allow 127.0.0.1;\nallow ::1;\n"+"".join(f"allow {n};\n" for n in networks)+"deny all;\n")
-PY
+# Only activate a provisioned application with sign-in for named testers.
+login_page=$(curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/login")
+grep -Fq 'action="/login/oidc/start"' <<< "$login_page"
 available=/etc/nginx/sites-available/readly-pilot
 enabled=/etc/nginx/sites-enabled/readly-pilot
 [[ ! -e "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
@@ -73,6 +65,8 @@ sed "s/@READLY_PORT@/$port/g" > "$available" <<'NG'
 limit_req_zone $binary_remote_addr zone=readly_pilot_request:10m rate=10r/s;
 limit_req_zone $binary_remote_addr zone=readly_pilot_login:1m rate=10r/m;
 limit_conn_zone $binary_remote_addr zone=readly_pilot_conn:1m;
+# Keep request paths and status codes for monitoring without OAuth query parameters.
+log_format readly_pilot '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent';
 server {
     listen 80;
     server_name readly.graviquest.com;
@@ -95,7 +89,7 @@ server {
     limit_req zone=readly_pilot_request burst=30 nodelay;
     limit_req_status 429;
     limit_conn readly_pilot_conn 8;
-    access_log /var/log/nginx/readly-pilot-access.log combined;
+    access_log /var/log/nginx/readly-pilot-access.log readly_pilot;
     error_log /var/log/nginx/readly-pilot-error.log warn;
     # Public liveness is a minimal, non-sensitive endpoint for off-host monitoring.
     location = /healthz {
@@ -103,15 +97,22 @@ server {
         proxy_set_header Host readly.graviquest.com;
         proxy_hide_header Server;
     }
-    location = /login {
-        include /etc/readly-pilot/allow.conf;
+    location = /readyz {
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+        proxy_pass http://127.0.0.1:@READLY_PORT@;
+        proxy_set_header Host readly.graviquest.com;
+    }
+    location ~ ^/login(?:/oidc/(?:start|callback))?$ {
+        # Nginx error messages may include the raw callback query.
+        error_log /dev/null crit;
         limit_req zone=readly_pilot_login burst=5 nodelay;
         proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_set_header X-Forwarded-Proto https;
     }
     location / {
-        include /etc/readly-pilot/allow.conf;
         proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_set_header X-Forwarded-Proto https;
@@ -128,6 +129,13 @@ done
 curl -fsS --max-time 10 --resolve readly.graviquest.com:443:127.0.0.1 https://readly.graviquest.com/readyz
 curl -fsS --max-time 10 https://readly.graviquest.com/healthz
 test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --resolve readly.graviquest.com:443:127.0.0.1 https://readly.graviquest.com/api/v1/library)" = 401
+# Verify the session attributes without writing cookie values to logs.
+curl -fsS --max-time 10 --resolve readly.graviquest.com:443:127.0.0.1 -D - -o /dev/null https://readly.graviquest.com/login |
+  awk 'tolower($0) ~ /^set-cookie: __host-readly=/ {
+    cookie=tolower($0)
+    if (cookie ~ /; secure/ && cookie ~ /; httponly/ && cookie ~ /; samesite=strict/ &&
+        cookie ~ /; path=\/([;[:space:]]|$)/ && cookie !~ /; domain=/) verified=1
+  } END { exit !verified }'
 [[ ! -e /etc/letsencrypt/renewal-hooks/deploy/readly-pilot ]]
 certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
 cat > /etc/letsencrypt/renewal-hooks/deploy/readly-pilot <<'HOOK'
