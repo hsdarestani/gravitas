@@ -1,7 +1,9 @@
 #!/bin/bash
-# Enable the isolated Readly vhost after private readiness and monitoring checks.
+# Enable or refresh the isolated Readly vhost.
 set -Eeuo pipefail
 umask 077
+mode=${1:-activate}
+[[ $# -le 1 && ( "$mode" == activate || "$mode" == --refresh ) ]]
 root=/var/lib/readly-pilot
 etc=/etc/readly-pilot
 [[ "$(id -u)" == 0 ]]
@@ -20,7 +22,15 @@ login_page=$(curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127
 grep -Fq 'action="/login/github/start"' <<< "$login_page"
 available=/etc/nginx/sites-available/readly-pilot
 enabled=/etc/nginx/sites-enabled/readly-pilot
-[[ ! -e "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
+if [[ "$mode" == --refresh ]]; then
+  [[ -f "$etc/active" && -f "$available" && ! -L "$available" ]]
+  [[ -L "$enabled" && "$(readlink "$enabled")" == "$available" ]]
+  grep -Fxq '# managed by Readly Phase 3' "$available"
+  # Capture the previous traffic sample before the verification requests.
+  bash "$(dirname "$0")/ingress-report.sh"
+else
+  [[ ! -e "$available" && ! -L "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
+fi
 domain=readly.graviquest.com
 cert=/etc/letsencrypt/live/$domain
 # Keep the already issued lineage. Validate the leaf, chain and hostname before
@@ -30,9 +40,14 @@ openssl x509 -in "$cert/cert.pem" -noout -checkend 1209600
 expected_cert=$(openssl x509 -in "$cert/cert.pem" -noout -sha256 -fingerprint)
 echo "Readly issued leaf: $expected_cert"
 
-# Only read effective Nginx directives. Never change another vhost or default.
-configuration=$(nginx -T 2>/dev/null)
-if awk -v domain="$domain" '
+if [[ "$mode" == --refresh ]]; then
+  # Retain exactly the active Readly listener topology.
+  listen_directives=$(awk '/^    listen .* ssl;$/ {print}' "$available")
+  grep -Fxq '    listen 443 ssl;' <<< "$listen_directives"
+else
+  # Only read effective directives. Leave other vhosts and defaults alone.
+  configuration=$(nginx -T 2>/dev/null)
+  if awk -v domain="$domain" '
   /^[[:space:]]*#/ {next}
   {sub(/#.*/, "")}
   $1 == "server_name" {in_names=1}
@@ -46,8 +61,9 @@ if awk -v domain="$domain" '
   }
   END {exit !found}
 ' <<< "$configuration"; then
-  echo 'Existing Readly vhost conflict; explicit review required' >&2
-  exit 1
+    echo 'Existing Readly vhost conflict; explicit review required' >&2
+    exit 1
+  fi
 fi
 
 mapfile -t public_v4 < <(getent ahostsv4 "$domain" | awk '{print $1}' | sort -u)
@@ -61,7 +77,8 @@ done
 
 # An address-specific listener takes precedence over a wildcard listener. Join
 # existing TCP SSL groups for loopback and the public DNS addresses if present.
-declared_tls=$(awk '
+if [[ "$mode" == activate ]]; then
+  declared_tls=$(awk '
   /^[[:space:]]*#/ {next}
   $1=="listen" {
     sub(/#.*/, "")
@@ -71,30 +88,30 @@ declared_tls=$(awk '
     print address
   }
 ' <<< "$configuration")
-listen_directives='    listen 443 ssl;'
-declare -A readly_listens=()
-add_existing_listener() {
-  local socket=$1
-  if grep -Fqx -- "$socket" <<< "$declared_tls" && [[ -z "${readly_listens[$socket]:-}" ]]; then
-    listen_directives+=$'\n'"    listen $socket ssl;"
-    readly_listens[$socket]=1
+  listen_directives='    listen 443 ssl;'
+  declare -A readly_listens=()
+  add_existing_listener() {
+    local socket=$1
+    if grep -Fqx -- "$socket" <<< "$declared_tls" && [[ -z "${readly_listens[$socket]:-}" ]]; then
+      listen_directives+=$'\n'"    listen $socket ssl;"
+      readly_listens[$socket]=1
+    fi
+  }
+  for address in 127.0.0.1 "${public_v4[@]}"; do
+    # The wildcard IPv4 group is already in the template.
+    [[ "$address" != 0.0.0.0 ]] || continue
+    add_existing_listener "$address:443"
+  done
+  if ((${#public_v6[@]})); then
+    listen_directives+=$'\n''    listen [::]:443 ssl;'
+    readly_listens['[::]:443']=1
   fi
-}
-for address in 127.0.0.1 "${public_v4[@]}"; do
-  # The wildcard IPv4 group is already in the template.
-  [[ "$address" != 0.0.0.0 ]] || continue
-  add_existing_listener "$address:443"
-done
-if ((${#public_v6[@]})); then
-  # Do not publish a name on fewer address families than DNS advertises.
-  listen_directives+=$'\n''    listen [::]:443 ssl;'
-  readly_listens['[::]:443']=1
+  add_existing_listener '[::]:443'
+  add_existing_listener '[::1]:443'
+  for address in "${public_v6[@]}"; do
+    add_existing_listener "[$address]:443"
+  done
 fi
-add_existing_listener '[::]:443'
-add_existing_listener '[::1]:443'
-for address in "${public_v6[@]}"; do
-  add_existing_listener "[$address]:443"
-done
 printf 'Readly HTTPS listeners:\n%s\n' "$listen_directives"
 
 # Capture the pre-change loopback SNI result without trusting a mismatched peer.
@@ -103,20 +120,37 @@ old_sni=$(timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$domain
 printf 'Loopback SNI before activation:\n'
 awk '/depth=0 |subject=|Peer certificate:|Verification:|verify error:|connect:errno=/ {print}' <<< "$old_sni"
 nginx -t
-for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
-  curl -fsS --max-time 10 -o /dev/null "$url"
-done
-install -d -m 0755 /var/www/readly-pilot-acme
+service_urls=(https://graviquest.com/ https://graviquest.com/api/health/
+  https://graviquest.com/workspace/ https://cloud.graviquest.com/status.php
+  https://forum.graviquest.com/srv/status)
+service_status() {
+  for url in "${service_urls[@]}"; do
+    status=$(curl -fsSL --max-redirs 5 --max-time 10 -o /dev/null -w '%{http_code}' "$url") || return
+    printf '%s %s\n' "$url" "$status"
+  done
+}
+baseline=$(service_status)
+printf 'Public service baseline:\n%s\n' "$baseline"
+if [[ "$mode" == activate ]]; then install -d -m 0755 /var/www/readly-pilot-acme; fi
+work=$(mktemp -d /etc/nginx/sites-available/.readly-route.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+if [[ "$mode" == --refresh ]]; then cp -p "$available" "$work/previous"; fi
 rollback_route() {
   code=$?
   [[ "$BASHPID" == "$$" ]] || return "$code"
   trap - ERR
   set +e
-  # Never remove another application's vhost.
-  if [[ -L "$enabled" && "$(readlink "$enabled")" == "$available" ]]; then rm "$enabled"; fi
-  if grep -Fxq '# managed by Readly Phase 3' "$available"; then rm "$available"; fi
-  nginx -t && systemctl reload nginx
-  echo 'Readly ingress not activated; Readly-only data and files preserved.' >&2
+  if [[ "$mode" == --refresh ]]; then
+    mv -f -- "$work/previous" "$available"
+  else
+    if [[ -L "$enabled" && "$(readlink "$enabled")" == "$available" ]]; then rm "$enabled"; fi
+    if grep -Fxq '# managed by Readly Phase 3' "$available"; then rm "$available"; fi
+  fi
+  if nginx -t && systemctl reload nginx; then
+    echo 'Restored the Readly ingress state from before this operation.' >&2
+  else
+    echo 'Readly ingress rollback needs operator attention.' >&2
+  fi
   exit "$code"
 }
 trap rollback_route ERR
@@ -124,13 +158,16 @@ trap rollback_route ERR
 awk -v port="$port" -v listeners="$listen_directives" '
   /^    @READLY_TLS_LISTENERS@$/ {print listeners; next}
   {gsub(/@READLY_PORT@/, port); print}
-' > "$available" <<'NG'
+' > "$work/next" <<'NG'
 # managed by Readly Phase 3
 limit_req_zone $binary_remote_addr zone=readly_pilot_request:10m rate=10r/s;
 limit_req_zone $binary_remote_addr zone=readly_pilot_login:1m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=readly_pilot_assets:2m rate=40r/s;
 limit_conn_zone $binary_remote_addr zone=readly_pilot_conn:1m;
+limit_conn_zone $binary_remote_addr zone=readly_pilot_asset_conn:1m;
 # Keep request paths and status codes for monitoring without OAuth query parameters.
-log_format readly_pilot '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent';
+log_format readly_pilot '$remote_addr - - [$time_local] "$request_method $uri $server_protocol" $status $body_bytes_sent'
+                       ' upstream=$upstream_status rate=$limit_req_status connections=$limit_conn_status';
 server {
     listen 80;
     server_name readly.graviquest.com;
@@ -150,11 +187,29 @@ server {
     proxy_connect_timeout 5s;
     proxy_send_timeout 45s;
     proxy_read_timeout 50s;
-    limit_req zone=readly_pilot_request burst=30 nodelay;
+    limit_req zone=readly_pilot_request burst=30 delay=15;
     limit_req_status 429;
-    limit_conn readly_pilot_conn 8;
+    limit_conn readly_pilot_conn 16;
+    limit_conn_status 429;
+    error_page 429 = @readly_busy;
     access_log /var/log/nginx/readly-pilot-access.log readly_pilot;
     error_log /var/log/nginx/readly-pilot-error.log warn;
+    location @readly_busy {
+        default_type application/json;
+        add_header Cache-Control no-store always;
+        add_header Strict-Transport-Security max-age=31536000 always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Retry-After 2 always;
+        return 429 '{"error":"Readly is busy. Wait a moment and try again."}';
+    }
+    location @readly_login_busy {
+        default_type application/json;
+        add_header Cache-Control no-store always;
+        add_header Strict-Transport-Security max-age=31536000 always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Retry-After 6 always;
+        return 429 '{"error":"Too many sign-in requests. Wait a moment and try again."}';
+    }
     # Public liveness is a minimal, non-sensitive endpoint for off-host monitoring.
     location = /healthz {
         proxy_pass http://127.0.0.1:@READLY_PORT@;
@@ -172,9 +227,19 @@ server {
         # Nginx error messages may include the raw callback query.
         error_log /dev/null crit;
         limit_req zone=readly_pilot_login burst=5 nodelay;
+        limit_conn readly_pilot_conn 8;
+        error_page 429 = @readly_login_busy;
         proxy_pass http://127.0.0.1:@READLY_PORT@;
         proxy_set_header Host readly.graviquest.com;
         proxy_set_header X-Forwarded-Proto https;
+    }
+    location ~ ^/(?:static/|vendor/katex/dist/|editor/editor\.js$) {
+        limit_req zone=readly_pilot_assets burst=120 nodelay;
+        limit_conn readly_pilot_asset_conn 32;
+        proxy_pass http://127.0.0.1:@READLY_PORT@;
+        proxy_set_header Host readly.graviquest.com;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For "";
     }
     location / {
         proxy_pass http://127.0.0.1:@READLY_PORT@;
@@ -184,7 +249,8 @@ server {
     }
 }
 NG
-ln -s "$available" "$enabled"
+mv -f -- "$work/next" "$available"
+if [[ "$mode" == activate ]]; then ln -s "$available" "$enabled"; fi
 if nginx_result=$(nginx -t 2>&1); then
   printf '%s\n' "$nginx_result"
 else
@@ -226,9 +292,9 @@ fi
 if ((${#public_v6[@]})); then
   wait_verified_https 'Readly public IPv6 HTTPS' '"status":"ok"' -6 "https://$domain/healthz"
 fi
-for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
-  curl -fsS --max-time 10 -o /dev/null "$url"
-done
+after=$(service_status)
+printf 'Public services after Readly reload:\n%s\n' "$after"
+[[ "$after" == "$baseline" ]]
 test "$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
   --resolve "$domain:443:127.0.0.1" "https://$domain/api/v1/library")" = 401
 # Verify the session attributes without writing cookie values to logs.
@@ -238,15 +304,19 @@ curl -fsS --noproxy '*' --max-time 10 --resolve "$domain:443:127.0.0.1" -D - -o 
     if (cookie ~ /; secure/ && cookie ~ /; httponly/ && cookie ~ /; samesite=strict/ &&
         cookie ~ /; path=\/([;[:space:]]|$)/ && cookie !~ /; domain=/) verified=1
   } END { exit !verified }'
-[[ ! -e /etc/letsencrypt/renewal-hooks/deploy/readly-pilot ]]
-certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
-cat > /etc/letsencrypt/renewal-hooks/deploy/readly-pilot <<'HOOK'
+if [[ "$mode" == activate ]]; then
+  [[ ! -e /etc/letsencrypt/renewal-hooks/deploy/readly-pilot ]]
+  certbot renew --dry-run --cert-name readly.graviquest.com --non-interactive
+  cat > /etc/letsencrypt/renewal-hooks/deploy/readly-pilot <<'HOOK'
 #!/bin/sh
 case " ${RENEWED_DOMAINS:-} " in
   *" readly.graviquest.com "*) nginx -t && systemctl reload nginx ;;
 esac
 HOOK
-chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/readly-pilot
-touch "$etc/active"
+  chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/readly-pilot
+  touch "$etc/active"
+else
+  bash "$(dirname "$0")/ingress-report.sh"
+fi
 trap - ERR
-echo READLY_PILOT_INGRESS_ACTIVE
+printf 'READLY_PILOT_INGRESS_ACTIVE mode=%s\n' "$mode"
