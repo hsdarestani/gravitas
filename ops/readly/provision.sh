@@ -5,6 +5,7 @@ set -Eeuo pipefail
 umask 077
 root=/var/lib/readly-pilot
 etc=/etc/readly-pilot
+bin=/opt/readly-pilot
 label=io.graviquest.owner=readly-pilot
 bundle="$1"
 run_id="$2"
@@ -18,14 +19,24 @@ awk '/^SwapFree:/ { if ($2 < 1048576) exit 1; found=1 } END {if (!found) exit 1}
 awk '/^full / {split($2,x,"="); if (x[2] > 0.1) exit 1; found=1} END{if(!found) exit 1}' /proc/pressure/memory
 (( $(df --output=avail -B1 /var/lib | tail -1) > 45 * 1024**3 ))
 # Refuse to adopt or overwrite any existing storage, container, service or route.
-for p in "$root" "$etc" /etc/systemd/system/readly-pilot-db.service /etc/systemd/system/readly-pilot-web.service /etc/nginx/sites-available/readly-pilot /etc/nginx/sites-enabled/readly-pilot /etc/systemd/system/readly-pilot-backup.timer; do
+for p in "$root" "$etc" "$bin" /etc/systemd/system/readly-pilot-health.service /etc/systemd/system/readly-pilot-health.timer /etc/systemd/system/readly-pilot-db.service /etc/systemd/system/readly-pilot-web.service /etc/nginx/sites-available/readly-pilot /etc/nginx/sites-enabled/readly-pilot /etc/systemd/system/readly-pilot-backup.timer; do
   [[ ! -e "$p" && ! -L "$p" ]]
 done
 for n in readly-pilot-web readly-pilot-db; do
   if docker container inspect "$n" >/dev/null 2>&1; then echo "container collision" >&2; exit 1; fi
 done
 if docker network inspect readly-pilot >/dev/null 2>&1; then echo "network collision" >&2; exit 1; fi
-if ss -H -ltn | awk '{print $4}' | grep -Eq ':18081$'; then echo "port collision" >&2; exit 1; fi
+# Select a private port solely from the Readly candidate range. Leave existing
+# listeners alone and fail before creating storage if the range is exhausted.
+listeners=$(ss -H -ltn | awk '{print $4}')
+port=
+for candidate in {18081..18089}; do
+  if ! grep -Eq ":${candidate}$" <<< "$listeners"; then
+    port=$candidate
+    break
+  fi
+done
+[[ -n "$port" ]] || { echo "No Readly loopback port available" >&2; exit 1; }
 # Inspect baseline without logging unrelated service configuration.
 baseline=$(mktemp)
 trap 'rm -f "$baseline"' EXIT
@@ -42,11 +53,14 @@ cleanup_failed() {
   failure=$?
   trap - ERR
   set +e
-  systemctl disable --now readly-pilot-web.service readly-pilot-db.service >/dev/null 2>&1
+  systemctl disable --now readly-pilot-health.timer readly-pilot-web.service readly-pilot-db.service >/dev/null 2>&1
   echo "Readly provisioning failed; Readly data retained for review; no existing service changed." >&2
   exit "$failure"
 }
 trap cleanup_failed ERR
+install -d -m 0700 "$bin"
+install -m 0700 "$bundle/health.sh" "$bin/health.sh"
+printf '%s\n' "$port" > "$etc/loopback-port"
 # Hard byte ceiling on both documents and database, including sidecars, drafts,
 # archives and generated exports. No expansion of another service's filesystem.
 fallocate -l 10G "$root/storage.ext4"
@@ -138,7 +152,7 @@ docker create --name readly-pilot-web --label "$label" --network readly-pilot \
   --memory 512m --memory-swap 512m --cpus 1 --pids-limit 128 \
   --log-driver json-file --log-opt max-size=5m --log-opt max-file=3 \
   --restart=no --init --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
-  --env-file "$etc/web.env" --publish 127.0.0.1:18081:8080 \
+  --env-file "$etc/web.env" --publish "127.0.0.1:$port:8080" \
   --mount "type=bind,src=$root/data/documents,dst=/var/lib/readly" \
   "$image"
 for role in db web; do
@@ -166,6 +180,26 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
 done
+# Five-minute host monitoring needs no backup credentials or delivery service.
+cat > /etc/systemd/system/readly-pilot-health.service <<'EOF'
+[Unit]
+Description=Readly pilot health checks
+After=readly-pilot-db.service readly-pilot-web.service
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/readly-pilot/health.sh
+TimeoutStartSec=60
+Nice=10
+EOF
+cat > /etc/systemd/system/readly-pilot-health.timer <<'EOF'
+[Unit]
+Description=Readly pilot health schedule
+[Timer]
+OnActiveSec=1min
+OnUnitActiveSec=5min
+[Install]
+WantedBy=timers.target
+EOF
 systemctl daemon-reload
 systemctl enable --now readly-pilot-db.service
 for try in {1..60}; do
@@ -177,13 +211,13 @@ docker exec -i readly-pilot-db psql -X -q -v ON_ERROR_STOP=1 -U readly_admin -d 
 rm "$etc/init.sql"
 systemctl enable --now readly-pilot-web.service
 for try in {1..45}; do
-  if curl -fsS --max-time 3 -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz >/dev/null; then break; fi
+  if curl -fsS --max-time 3 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz" >/dev/null; then break; fi
   sleep 2
 done
-curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/healthz
-curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/readyz
-test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: unexpected.invalid' http://127.0.0.1:18081/readyz)" = 400
-test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: readly.graviquest.com' http://127.0.0.1:18081/api/v1/library)" = 401
+curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/healthz"
+curl -fsS --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz"
+test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: unexpected.invalid' "http://127.0.0.1:$port/readyz")" = 400
+test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/api/v1/library")" = 401
 [[ "$(docker exec readly-pilot-db psql -XqAt -U readly_admin -d postgres -c "SELECT rolconnlimit=5 AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole FROM pg_roles WHERE rolname='readly_app'")" == t ]]
 # Persist identifiers for rollback and signed-off activation, not credentials.
 cp "$bundle/release/readly-web-release.json" "$etc/release.json"
@@ -195,5 +229,9 @@ rm -f "$baseline.after"
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
 done
+systemctl enable --now readly-pilot-health.timer
+systemctl is-active --quiet readly-pilot-health.timer
+flock -u 9
+systemctl start readly-pilot-health.service
 trap - ERR
 echo 'READLY_PROVISIONED_PRIVATE_ONLY'

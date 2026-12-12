@@ -11,7 +11,7 @@ on:
       operation:
         description: Fixed Readly infrastructure operation
         type: choice
-        options: [inspect, assess, verify-release, provision, configure-backup, activate, health, backup-verify, rollback]
+        options: [inspect, assess, verify-release, provision, activate, health, rollback]
         default: inspect
       release_run_id:
         description: Successful reviewed Readly Web packaging run
@@ -96,21 +96,13 @@ jobs:
           RUN_ID: ${{ inputs.release_run_id }}
           READLY_ADMIN_PASSWORD: ${{ secrets.READLY_ADMIN_PASSWORD }}
         run: bash ops/readly/prepare-bundle.sh provision "$RUNNER_TEMP/readly-bundle"
-      - name: Prepare independent backup enrollment
-        if: inputs.operation == 'configure-backup'
-        env:
-          READLY_BACKUP_RECIPIENT: ${{ vars.READLY_BACKUP_RECIPIENT }}
-          READLY_BACKUP_TELEGRAM_TOKEN: ${{ secrets.READLY_BACKUP_TELEGRAM_TOKEN }}
-          READLY_BACKUP_TELEGRAM_CHAT_ID: ${{ secrets.READLY_BACKUP_TELEGRAM_CHAT_ID }}
-        run: bash ops/readly/prepare-bundle.sh configure-backup "$RUNNER_TEMP/readly-bundle"
       - name: Prepare restricted ingress activation
         if: inputs.operation == 'activate'
         env:
           READLY_PILOT_CIDRS: ${{ vars.READLY_PILOT_CIDRS }}
-          READLY_RESTORE_CONFIRMED_SHA256: ${{ vars.READLY_RESTORE_CONFIRMED_SHA256 }}
         run: bash ops/readly/prepare-bundle.sh activate "$RUNNER_TEMP/readly-bundle"
       - name: Apply only the approved Readly operation
-        if: contains(fromJSON('["provision","configure-backup","activate","health","backup-verify","rollback"]'), inputs.operation)
+        if: contains(fromJSON('["provision","activate","health","rollback"]'), inputs.operation)
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
