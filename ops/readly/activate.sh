@@ -21,12 +21,87 @@ grep -Fq 'action="/login/github/start"' <<< "$login_page"
 available=/etc/nginx/sites-available/readly-pilot
 enabled=/etc/nginx/sites-enabled/readly-pilot
 [[ ! -e "$available" && ! -L "$enabled" && ! -e "$enabled" ]]
-# Existing virtual hosts must not be silently replaced.
+domain=readly.graviquest.com
+cert=/etc/letsencrypt/live/$domain
+# Keep the already issued lineage. Validate the leaf, chain and hostname before
+# publishing a route, without requesting or replacing a certificate.
+openssl verify -verify_hostname "$domain" -untrusted "$cert/chain.pem" "$cert/cert.pem"
+openssl x509 -in "$cert/cert.pem" -noout -checkend 1209600
+expected_cert=$(openssl x509 -in "$cert/cert.pem" -noout -sha256 -fingerprint)
+echo "Readly issued leaf: $expected_cert"
+
+# Only read effective Nginx directives. Never change another vhost or default.
 configuration=$(nginx -T 2>/dev/null)
-if awk '$1 == "server_name" && /[[:space:]]readly[.]graviquest[.]com([[:space:];]|$)/ {found=1} END {exit !found}' <<< "$configuration"; then
+if awk -v domain="$domain" '
+  /^[[:space:]]*#/ {next}
+  {sub(/#.*/, "")}
+  $1 == "server_name" {in_names=1}
+  in_names {
+    for (i=1; i<=NF; i++) {
+      name=$i
+      gsub(/["\047;]/, "", name)
+      if (tolower(name)==domain) found=1
+    }
+    if ($0 ~ /;/) in_names=0
+  }
+  END {exit !found}
+' <<< "$configuration"; then
   echo 'Existing Readly vhost conflict; explicit review required' >&2
   exit 1
 fi
+
+mapfile -t public_v4 < <(getent ahostsv4 "$domain" | awk '{print $1}' | sort -u)
+mapfile -t public_v6 < <(getent -s dns hosts "$domain" | awk '$1 ~ /:/ && $1 !~ /^::ffff:/ {print $1}' | sort -u)
+printf 'Readly DNS addresses: %d IPv4, %d IPv6\n' "${#public_v4[@]}" "${#public_v6[@]}"
+[[ ${#public_v4[@]} -gt 0 || ${#public_v6[@]} -gt 0 ]]
+for family in -4 -6; do
+  printf 'Existing TCP 443 socket addresses (%s):\n' "$family"
+  ss "$family" -H -ltn '( sport = :443 )' | awk '{print $4}'
+done
+
+# An address-specific listener takes precedence over a wildcard listener. Join
+# existing TCP SSL groups for loopback and the public DNS addresses if present.
+declared_tls=$(awk '
+  /^[[:space:]]*#/ {next}
+  $1=="listen" {
+    sub(/#.*/, "")
+    if ($0 !~ /[[:space:]]ssl([[:space:];]|$)/ || $0 ~ /[[:space:]]quic([[:space:];]|$)/) next
+    address=$2
+    sub(/;$/, "", address)
+    print address
+  }
+' <<< "$configuration")
+listen_directives='    listen 443 ssl;'
+declare -A readly_listens=()
+add_existing_listener() {
+  local socket=$1
+  if grep -Fqx -- "$socket" <<< "$declared_tls" && [[ -z "${readly_listens[$socket]:-}" ]]; then
+    listen_directives+=$'\n'"    listen $socket ssl;"
+    readly_listens[$socket]=1
+  fi
+}
+for address in 127.0.0.1 "${public_v4[@]}"; do
+  # The wildcard IPv4 group is already in the template.
+  [[ "$address" != 0.0.0.0 ]] || continue
+  add_existing_listener "$address:443"
+done
+if ((${#public_v6[@]})); then
+  # Do not publish a name on fewer address families than DNS advertises.
+  listen_directives+=$'\n''    listen [::]:443 ssl;'
+  readly_listens['[::]:443']=1
+fi
+add_existing_listener '[::]:443'
+add_existing_listener '[::1]:443'
+for address in "${public_v6[@]}"; do
+  add_existing_listener "[$address]:443"
+done
+printf 'Readly HTTPS listeners:\n%s\n' "$listen_directives"
+
+# Capture the pre-change loopback SNI result without trusting a mismatched peer.
+old_sni=$(timeout 6 openssl s_client -connect 127.0.0.1:443 -servername "$domain" \
+  -verify_hostname "$domain" -verify_return_error -brief </dev/null 2>&1 || :)
+printf 'Loopback SNI before activation:\n'
+awk '/depth=0 |subject=|Peer certificate:|Verification:|verify error:|connect:errno=/ {print}' <<< "$old_sni"
 nginx -t
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
@@ -34,6 +109,7 @@ done
 install -d -m 0755 /var/www/readly-pilot-acme
 rollback_route() {
   code=$?
+  [[ "$BASHPID" == "$$" ]] || return "$code"
   trap - ERR
   set +e
   # Never remove another application's vhost.
@@ -44,23 +120,11 @@ rollback_route() {
   exit "$code"
 }
 trap rollback_route ERR
-cat > "$available" <<'NG'
-# managed by Readly Phase 3
-server {
-    listen 80;
-    server_name readly.graviquest.com;
-    location ^~ /.well-known/acme-challenge/ { root /var/www/readly-pilot-acme; }
-    location / { return 404; }
-}
-NG
-ln -s "$available" "$enabled"
-nginx -t
-systemctl reload nginx
-certbot certonly --webroot -w /var/www/readly-pilot-acme -d readly.graviquest.com --non-interactive --keep-until-expiring
-cert=/etc/letsencrypt/live/readly.graviquest.com
-openssl x509 -in "$cert/fullchain.pem" -noout -checkhost readly.graviquest.com
-openssl x509 -in "$cert/fullchain.pem" -noout -checkend 1209600
-sed "s/@READLY_PORT@/$port/g" > "$available" <<'NG'
+# Install just the final Readly vhost and reload once. Keep the existing ACME webroot.
+awk -v port="$port" -v listeners="$listen_directives" '
+  /^    @READLY_TLS_LISTENERS@$/ {print listeners; next}
+  {gsub(/@READLY_PORT@/, port); print}
+' > "$available" <<'NG'
 # managed by Readly Phase 3
 limit_req_zone $binary_remote_addr zone=readly_pilot_request:10m rate=10r/s;
 limit_req_zone $binary_remote_addr zone=readly_pilot_login:1m rate=10r/m;
@@ -74,7 +138,7 @@ server {
     location / { return 301 https://readly.graviquest.com$request_uri; }
 }
 server {
-    listen 443 ssl;
+    @READLY_TLS_LISTENERS@
     server_name readly.graviquest.com;
     ssl_certificate /etc/letsencrypt/live/readly.graviquest.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/readly.graviquest.com/privkey.pem;
@@ -120,17 +184,55 @@ server {
     }
 }
 NG
-# nginx workers only need to read the allowlist at reload (root master).
-nginx -t
+ln -s "$available" "$enabled"
+if nginx_result=$(nginx -t 2>&1); then
+  printf '%s\n' "$nginx_result"
+else
+  printf '%s\n' "$nginx_result" >&2
+  false
+fi
+if grep -Fq "conflicting server name \"$domain\"" <<< "$nginx_result"; then
+  echo 'Nginx ignored the Readly server name because it conflicts with another vhost.' >&2
+  false
+fi
 systemctl reload nginx
+
+# A reload requests new workers asynchronously. Do not send an unverified
+# request or declare failure only because the old worker is still serving.
+wait_verified_https() {
+  local label=$1 expected=$2 detail attempt
+  shift 2
+  for attempt in {1..12}; do
+    if detail=$(curl -fsS --noproxy '*' --connect-timeout 2 --max-time 4 "$@" 2>&1) &&
+      grep -Fq -- "$expected" <<< "$detail"; then
+      printf '%s: %s\n' "$label" "$detail"
+      return 0
+    fi
+    sleep 1
+  done
+  printf '%s failed: %s\n' "$label" "$detail" >&2
+  return 1
+}
+wait_verified_https 'Readly verified loopback SNI and readiness' '"status":"ready"' \
+  --resolve "$domain:443:127.0.0.1" "https://$domain/readyz"
+peer_certificate=$(timeout 8 openssl s_client -connect 127.0.0.1:443 -servername "$domain" \
+  -verify_hostname "$domain" -verify_return_error -showcerts </dev/null)
+served_cert=$(openssl x509 -noout -sha256 -fingerprint <<< "$peer_certificate")
+[[ "$served_cert" == "$expected_cert" ]]
+printf 'Readly leaf actually served on loopback: %s\n' "$served_cert"
+if ((${#public_v4[@]})); then
+  wait_verified_https 'Readly public IPv4 HTTPS' '"status":"ok"' -4 "https://$domain/healthz"
+fi
+if ((${#public_v6[@]})); then
+  wait_verified_https 'Readly public IPv6 HTTPS' '"status":"ok"' -6 "https://$domain/healthz"
+fi
 for url in https://graviquest.com/ https://graviquest.com/api/health/ https://forum.graviquest.com/srv/status; do
   curl -fsS --max-time 10 -o /dev/null "$url"
 done
-curl -fsS --max-time 10 --resolve readly.graviquest.com:443:127.0.0.1 https://readly.graviquest.com/readyz
-curl -fsS --max-time 10 https://readly.graviquest.com/healthz
-test "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --resolve readly.graviquest.com:443:127.0.0.1 https://readly.graviquest.com/api/v1/library)" = 401
+test "$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 \
+  --resolve "$domain:443:127.0.0.1" "https://$domain/api/v1/library")" = 401
 # Verify the session attributes without writing cookie values to logs.
-curl -fsS --max-time 10 --resolve readly.graviquest.com:443:127.0.0.1 -D - -o /dev/null https://readly.graviquest.com/login |
+curl -fsS --noproxy '*' --max-time 10 --resolve "$domain:443:127.0.0.1" -D - -o /dev/null "https://$domain/login" |
   awk 'tolower($0) ~ /^set-cookie: __host-readly=/ {
     cookie=tolower($0)
     if (cookie ~ /; secure/ && cookie ~ /; httponly/ && cookie ~ /; samesite=strict/ &&
