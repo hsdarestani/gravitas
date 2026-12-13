@@ -165,11 +165,13 @@ async function testDesktop(browser) {
   assert.equal(await page.evaluate(() => window.clipboardValue),
     "https://graviquest.com/topic-is-ai-reliable-in-research#essay-1");
 
-  await page.goto(topicUrl + "#essay-2-second-section-4");
-  await assertAnchor(page, "essay-2-second-section-4");
-  assert.equal(await page.locator('#video .tq-pick__item[aria-disabled=true]').count(), 1);
-  await page.getByRole("link", { name: /Videos Watch the story/ }).click();
-  assert.match(await page.locator('#video .tq-pick__item[aria-disabled=true]').innerText(), /Planned for a future release/i);
+  const direct = await context.newPage();
+  direct.on("pageerror", error => errors.push(error.message));
+  await direct.goto(topicUrl + "#essay-2-second-section-4");
+  await assertAnchor(direct, "essay-2-second-section-4");
+  assert.equal(await direct.locator('#video .tq-pick__item[aria-disabled=true]').count(), 1);
+  await direct.getByRole("link", { name: /Videos Watch the story/ }).click();
+  assert.match(await direct.locator('#video .tq-pick__item[aria-disabled=true]').innerText(), /Planned for a future release/i);
   assert.equal(calls.forum, 3, "The Timeline and Forum room share one main thread request per document");
   assert.deepEqual(errors, []);
   await context.close();

@@ -209,7 +209,10 @@
 .tq-amark svg { width: .85rem; height: .85rem; }
 .tq-amark:hover { color: var(--g-accent); border-color: color-mix(in srgb, var(--g-accent) 50%, transparent); }
 .tq-amark:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 2px; }
-.tq-reader h4[id] { scroll-margin-top: calc(var(--g-header-h) + 5rem); }
+.tq-reader h4[id] { scroll-margin-top: calc(var(--g-header-h) + 1rem); }
+@media (max-width: 1000px) {
+  .tq-reader h4[id] { scroll-margin-top: calc(var(--g-header-h) + 6.75rem); }
+}
 .tq-reader .is-flash, .tq-reader p.is-flash, .tq-reader li.is-flash { border-radius: 4px; background: color-mix(in srgb, var(--g-accent) 12%, transparent); }
 
 /* ---- Annotations (topic-annotations.js) ----------------------------------- */

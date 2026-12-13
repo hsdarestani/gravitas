@@ -1089,24 +1089,42 @@
         const header = document.querySelector('.g-header, header');
         const railHeight = matchMedia('(max-width: 1000px)').matches ? (topicNav?.offsetHeight || 0) : 0;
         const offset = (header?.offsetHeight || 0) + railHeight + 16;
-        heading.style.scrollMarginBlockStart = offset + 'px';
-        heading.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+        heading.style.scrollMarginTop = offset + 'px';
+        const movement = heading.getBoundingClientRect().top - offset;
+        if (Math.abs(movement) > 1) window.scrollBy({ top: movement, behavior: 'instant' });
       }
       scrollToHeading();
       if (initial) {
-        // A fresh deep link can render before reading fonts and the Topic layout settle.
+        // Reading fonts and async controls can reflow after the initial fragment jump.
         const interaction = new AbortController();
+        document.documentElement.classList.add('tq-aligning-essay');
         const options = { passive: true, signal: interaction.signal };
-        const release = () => interaction.abort();
-        for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
+        let frame = 0;
+        const align = () => {
+          cancelAnimationFrame(frame);
+          frame = requestAnimationFrame(() => {
+            if (heading.isConnected && location.hash === '#' + id) scrollToHeading();
+          });
+        };
+        const layout = new ResizeObserver(align);
+        layout.observe(host);
+        if (topicNav) layout.observe(topicNav);
+        const header = document.querySelector('.tq-head');
+        if (header) layout.observe(header);
+        const release = () => {
+          layout.disconnect();
+          document.documentElement.classList.remove('tq-aligning-essay');
+          cancelAnimationFrame(frame);
+          interaction.abort();
+          clearTimeout(timeout);
+        };
+        const timeout = setTimeout(release, 3000);
+        document.fonts?.addEventListener('loadingdone', align, options);
+        window.addEventListener('load', align, options);
+        window.addEventListener('scroll', align, options);
+        for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown', 'pagehide']) {
           window.addEventListener(event, release, options);
         }
-        const loaded = document.readyState === 'complete' ? Promise.resolve() :
-          new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
-        Promise.all([loaded, document.fonts?.ready]).then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
-          if (!interaction.signal.aborted && heading.isConnected && location.hash === '#' + id) scrollToHeading();
-          release();
-        })));
       }
       return true;
     }
