@@ -1,4 +1,4 @@
-name: Workspace protected staging fixture storage diagnosis
+name: Workspace protected final security and ACL reconciliation
 on:
   push:
     branches: [ops/staging-release-control]
@@ -12,12 +12,15 @@ jobs:
   inspect:
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/workspace-v2
     steps:
-      - name: Inspect the exact staging fixture and provisioning worker
+      - name: Revoke the exact exposed test session and verify staging access
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -60,95 +63,117 @@ jobs:
             awk 'match($0, /Studio Team Folder setup deferred: project=32 reason=[a-zA-Z_:]+/) {print substr($0,RSTART,RLENGTH)}' |
             sort | uniq -c
           probe=$(cat <<'PYTHON'
+          import hashlib
           import json
           import re
-          import uuid
           from collections import Counter
           from urllib.parse import unquote
           from xml.etree import ElementTree
-          
           import django
           django.setup()
+          from django.conf import settings
           from django.contrib.auth import get_user_model
+          from django.contrib.sessions.models import Session
+          from django.db import transaction
           from django.utils import timezone
           from core import cloud
           from core.canonical_projects import dav_read
-          from core.canonical_models import CanonicalProject, CanonicalFile, CanonicalTaskSyncOutbox, CanonicalWriteCommit
+          from core.canonical_models import CanonicalProject, CanonicalFile, CanonicalTaskSyncOutbox
           from core.models import NextcloudIdentity, ProjectMembership, WorkspaceMembership, WorkspaceStudioProject
+          from core.nextcloud_bridge import project_users
           from core.operating_models import OperatingTask
-          
-          studio = WorkspaceStudioProject.objects.select_related('project').get(project_id=32)
-          project = studio.project
-          assert project.title == 'QA #452 · Managed performance (4)' and project.owner_id == 4 and studio.process_id == 20
-          title = 'QA-Workspace-browser-49144652734-1-355626b-1'
-          fixture_key = str(uuid.uuid5(uuid.NAMESPACE_URL, 'https://staging.graviquest.com/workspace-qa/' + title))
-          task = OperatingTask.objects.filter(pk=189).first()
-          if task:
-              assert task.project_id == project.pk and task.title == title and task.source_metadata.get('studio_create_key') == fixture_key
-          canonical = CanonicalProject.objects.filter(project=project).first()
-          due = studio.nextcloud_provision_at
-          mount = cloud.project_mountpoint(project)
-          assert mount == 'GRV-000032'
+
+          assert settings.SESSION_ENGINE == 'django.contrib.sessions.backends.db'
+          assert settings.SESSION_COOKIE_NAME == 'gravitas_staging_sessionid'
+          digest = '2b1c7b0926ec86565538ccdc78b1a677c35d940997c04cd0568e8c657cc154f4'
+          with transaction.atomic():
+              keys = [key for key in Session.objects.values_list('session_key', flat=True).iterator()
+                      if hashlib.sha256(key.encode()).hexdigest() == digest]
+              assert len(keys) <= 1
+              if keys:
+                  row = Session.objects.select_for_update().get(session_key=keys[0])
+                  assert str(row.get_decoded().get('_auth_user_id')) == '4'
+                  row.delete()
+              assert not any(hashlib.sha256(key.encode()).hexdigest() == digest
+                             for key in Session.objects.values_list('session_key', flat=True).iterator())
+          print(json.dumps({'exposed_test_session_revoked_or_absent': True, 'session_deleted_count': len(keys)}))
           def propfind(path, identity=None, depth='0'):
               url = cloud._dav_url(identity, path) if identity else cloud._admin_dav_url(path)
               auth = cloud._auth(identity) if identity else cloud._admin_auth()
               return cloud._request('PROPFIND', url, auth=auth, expected={207, 401, 403, 404}, headers={'Depth': depth})
-          journal_counts = Counter()
-          folder = mount + '/06_Archive/CanonicalTransactions'
-          journal_dav = propfind(folder, depth='1')
-          if journal_dav.status_code == 207:
-              items = ElementTree.fromstring(journal_dav.content).findall('{DAV:}response')
-              for item in items:
-                  name = unquote(item.findtext('{DAV:}href') or '').rstrip('/').rsplit('/', 1)[-1]
-                  if not re.fullmatch(r'[a-f0-9-]{36}\.json', name):
-                      continue
-                  row = dav_read(folder + '/' + name)
-                  body = json.loads(row['content'])
-                  assert body.get('project_id') == project.pk
-                  state = body.get('state')
-                  kind = 'other'
-                  if state in {'pending', 'committed', 'rolled_back'}:
-                      kind = state
-                  journal_counts[kind] += 1
-                  if state == 'pending':
-                      journal_counts['pending_acl_operations'] += sum(o.get('kind') == 'acl' for o in body.get('operations', []))
-                      journal_counts['pending_commit_witnesses'] += CanonicalWriteCommit.objects.filter(pk=uuid.UUID(body['batch_id'])).exists()
-          owner_identity = NextcloudIdentity.objects.filter(user_id=project.owner_id).first()
-          reserved = get_user_model().objects.filter(email__in=(
-              'workspace-staging-qa-owner@example.test',
-              'workspace-staging-qa-member@example.test',
-              'workspace-staging-qa-outsider@example.test',
-          )).order_by('pk')
+          reserved = list(get_user_model().objects.filter(email__iregex=r'^workspace-staging-qa-[^@]+@example\.test$').order_by('pk'))
           accounts = []
           for user in reserved:
               identity = NextcloudIdentity.objects.filter(user=user).first()
-              accounts.append({
-                  'fixture_kind': user.email.split('@', 1)[0].rsplit('-', 1)[-1],
-                  'active': user.is_active, 'native_identity_present': bool(identity),
-                  'native_fixture_root_status': propfind(mount, identity).status_code if identity else None,
-                  'workspace_memberships': WorkspaceMembership.objects.filter(user=user).count(),
-                  'project_memberships': ProjectMembership.objects.filter(user=user).count(),
-                  'owned_tasks': OperatingTask.objects.filter(owner=user).count(),
-                  'contributed_tasks': OperatingTask.objects.filter(studio_contributors=user).count(),
-              })
-          task_mapping = CanonicalFile.objects.filter(project=project, object_type='OperatingTask', object_id=189, deleted=False).first()
-          print(json.dumps({
-              'project': 32, 'fixture': 189, 'fixture_present': bool(task),
-              'canonical_enabled': bool(canonical and canonical.enabled),
-              'provision_at': due.isoformat() if due else None,
-              'provision_due': bool(due and due <= timezone.now()),
-              'nextcloud_service_root_status': propfind(mount).status_code,
-              'nextcloud_owner_root_status': propfind(mount, owner_identity).status_code if owner_identity else None,
-              'journal_dav_status': journal_dav.status_code, 'journal_counts': journal_counts,
-              'task_native_mapping_present': bool(task_mapping),
-              'outbox': list(CanonicalTaskSyncOutbox.objects.filter(project=project).values('task_id', 'state', 'attempts', 'generation', 'next_attempt_at')),
-              'reserved_accounts': accounts,
-          }, default=str))
+              accounts.append({'id':user.pk,'active':user.is_active,'native_identity_present':bool(identity),
+                               'workspace_memberships':WorkspaceMembership.objects.filter(user=user).count(),
+                               'project_memberships':ProjectMembership.objects.filter(user=user).count(),
+                               'owned_tasks':OperatingTask.objects.filter(owner=user).count(),
+                               'contributed_tasks':OperatingTask.objects.filter(studio_contributors=user).count()})
+          print(json.dumps({'reserved_accounts':accounts}))
+          for pk in (31,32):
+              studio = WorkspaceStudioProject.objects.select_related('project').get(project_id=pk)
+              project = studio.project
+              if pk == 31:
+                  assert project.title == 'Donation'
+              else:
+                  assert project.title == 'QA #452 · Managed performance (4)' and project.owner_id == 4 and studio.process_id == 20
+              mount = cloud.project_mountpoint(project)
+              assert mount == 'GRV-' + str(pk).zfill(6)
+              canonical = CanonicalProject.objects.filter(project=project).first()
+              eligible = {user.pk for user in project_users(project)}
+              identities = list(NextcloudIdentity.objects.filter(user_id__in=eligible | {u.pk for u in reserved}).select_related('user'))
+              checks = []
+              for identity in identities:
+                  expected = identity.user_id in eligible
+                  code = propfind(mount,identity).status_code
+                  checks.append({'user_id':identity.user_id,'expected_access':expected,'dav_status':code,
+                                 'matches': code == 207 if expected else code in (403,404)})
+              journal_counts = Counter()
+              folder = mount + '/06_Archive/CanonicalTransactions'
+              journal_dav = propfind(folder,depth='1')
+              if journal_dav.status_code == 207:
+                  for item in ElementTree.fromstring(journal_dav.content).findall('{DAV:}response'):
+                      name = unquote(item.findtext('{DAV:}href') or '').rstrip('/').rsplit('/',1)[-1]
+                      if not re.fullmatch(r'[a-f0-9-]{36}\.json',name): continue
+                      row = dav_read(folder + '/' + name)
+                      body = json.loads(row['content'])
+                      assert body.get('project_id') == pk
+                      state = body.get('state')
+                      journal_counts[state if state in {'pending','committed','rolled_back'} else 'other'] += 1
+                      if state == 'pending':
+                          journal_counts['pending_acl_operations'] += sum(o.get('kind') == 'acl' for o in body.get('operations',[]))
+              result = {'project':pk,'canonical_enabled':bool(canonical and canonical.enabled),
+                        'provision_at':studio.nextcloud_provision_at,'native_service_status':propfind(mount).status_code,
+                        'journal_dav_status':journal_dav.status_code,'journal_counts':journal_counts,
+                        'outbox_count':CanonicalTaskSyncOutbox.objects.filter(project=project).count(),
+                        'eligible_users_without_identity':len(eligible-{i.user_id for i in identities}),
+                        'access_checks':checks}
+              if pk == 32:
+                  ids = [189,190,193,194]
+                  result['remaining_fixture_tasks'] = OperatingTask.objects.filter(pk__in=ids).count()
+                  result['remaining_native_mappings'] = CanonicalFile.objects.filter(project=project,object_type='OperatingTask',object_id__in=ids,deleted=False).count()
+              print(json.dumps(result,default=str))
           PYTHON
           )
           systemd-run --quiet --wait --pipe --collect --unit "$service-fixture-inspect-$1" \
             -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-            -p "WorkingDirectory=$base/source/backend" -p RuntimeMaxSec=75 \
+            -p "WorkingDirectory=$base/source/backend" -p RuntimeMaxSec=480 \
             /bin/bash -eu -c 'PYTHONPATH="$PWD" "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" -c "$2"' \
             staging "$runtime/bin/python" "$probe"
           STAGING
+      - name: Remove only the exposed run logs and artifact after verified revocation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = hsdarestani/gravitas
+          test "$GITHUB_REF" = refs/heads/ops/staging-release-control
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          old_run=49150077099
+          old_artifact=16691528145
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" | jq -e --arg sha 733b46c32afe5904afb8029bbb0e9e17e7fdacc3 '.id == 49150077099 and .head_sha == $sha and .head_branch == "ops/staging-release-control" and .status == "completed" and .conclusion == "failure" and .run_attempt == 1' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" | jq -e '.id == 16691528145 and .name == "workspace-owner-staging-acceptance" and .workflow_run.id == 49150077099' >/dev/null
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" --silent
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$old_run/logs" --silent
+          echo 'exposed_artifact_and_run_logs_deleted=true'
