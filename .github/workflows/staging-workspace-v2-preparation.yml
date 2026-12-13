@@ -1,4 +1,4 @@
-name: Workspace V2 protected empty-container UI rollout
+name: GraviQuest protected Support rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=5e4b8b7c7b37a462dacf5fa6c3008d29c3c13b0d
-          current=29fa08834363f506952a82e32e3b8ecf5c1594ba
-          ci=48840350209
+          revision=8a1ce71522fabcd56d40384122567faf3c3a111e
+          current=5e4b8b7c7b37a462dacf5fa6c3008d29c3c13b0d
+          ci=49099963462
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
@@ -53,6 +53,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
+          printf 'Approval confirms the QA owner has released the current shared staging slot.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -66,61 +67,45 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Renew the one-use QA marker for this hotfix
-        if: >-
-          github.run_attempt == 1 &&
-          needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '29fa08834363f506952a82e32e3b8ecf5c1594ba' &&
-          needs.validate.outputs.revision == '5e4b8b7c7b37a462dacf5fa6c3008d29c3c13b0d'
+      - name: Install the Support route generator and renew the one-use QA marker
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
           ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
           ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$REVISION" =~ ^[a-f0-9]{40}$ ]]
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
           unset ADMIN_KEY
           printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          for sha in "$EXPECTED" "$REVISION"; do
+            gh api -H 'Accept: application/vnd.github.raw+json' \
+              "repos/$GITHUB_REPOSITORY/contents/ops/staging/site_config.py?ref=$sha" > "$credentials/$sha"
+          done
+          diff -u "$credentials/$EXPECTED" "$credentials/$REVISION" > "$credentials/route.diff" || test "$?" -eq 1
+          test -s "$credentials/route.diff"
+          test "$(grep -c '^+' "$credentials/route.diff")" -eq 10
+          test "$(grep -c '^-' "$credentials/route.diff")" -eq 1
+          base_digest=$(sha256sum "$credentials/$EXPECTED" | cut -d ' ' -f1)
+          new_digest=$(sha256sum "$credentials/$REVISION" | cut -d ' ' -f1)
+          patch=$(base64 -w0 "$credentials/route.diff")
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command $GITHUB_RUN_ID" <<'STAGING'
-          set -euo pipefail
-          umask 077
-          service=gravitas-workspace-staging
-          config=/etc/$service
-          expected=29fa08834363f506952a82e32e3b8ecf5c1594ba
-          source=/opt/$service/releases/$expected/source
-          marker=$config/qa-release
-          test "$(id -u)" -eq 0
-          test "$(cat "$config/created-by")" = "$service"
-          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          test ! -L "$marker"
-          if test -e "$marker"; then
-            test "$(stat -c '%u:%a' "$marker")" = 0:600
-            test "$(cat "$marker")" = "$expected"
-          else
-            temporary=$(mktemp "$config/.qa-release.XXXXXX")
-            trap 'rm -f -- "$temporary"' EXIT
-            printf '%s\n' "$expected" > "$temporary"
-            mv -T -- "$temporary" "$marker"
-          fi
-          echo "Staging QA marker renewed for $expected."
-          STAGING
+            "$remote_command $EXPECTED $GITHUB_RUN_ID $base_digest $new_digest $patch" < ops/staging/prepare-support-route.sh
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -165,3 +150,31 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
+      - name: Check the staged Support page in Chromium
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          SUPPORT_QA_REVISION: ${{ needs.validate.outputs.revision }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/support-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/test-support-browser.cjs?ref=$SUPPORT_QA_REVISION" \
+            > "$RUNNER_TEMP/test-support-browser.cjs"
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/support-browser/node_modules/playwright-core/index.js"
+          export CHROMIUM="$(command -v google-chrome)"
+          export SUPPORT_QA_OUTPUT="$RUNNER_TEMP/support-acceptance"
+          node "$RUNNER_TEMP/test-support-browser.cjs"
+      - name: Attach Support browser acceptance
+        if: always() && steps.workspace_smoke.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: support-staging-browser-acceptance
+          path: |
+            ${{ runner.temp }}/support-acceptance/acceptance.json
+            ${{ runner.temp }}/support-acceptance/support-desktop-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-mock-checkout.png
+          if-no-files-found: warn
+          retention-days: 14
