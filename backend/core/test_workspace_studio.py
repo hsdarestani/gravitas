@@ -499,6 +499,87 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.client.get(BOARD + f'{task.pk}/').json()['task']['title'], 'V2 edited')
 
     @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_linked_owner_changes_commit_without_native_io_and_preserve_dependencies(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .cloud import CloudError
+        from .models import WorkspaceStudioProject
+
+        previous = self.task('Predecessor', project=self.project)
+        task = self.task('Linked assignment', project=self.project, dependency=previous, studio_duration_days=3)
+        studio = WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        with patch('core.cloud._request', side_effect=CloudError('Nextcloud unavailable')) as remote:
+            for index in range(30):
+                if index == 15:
+                    CanonicalProject.objects.create(project=self.project, enabled=True)
+                    studio.nextcloud_provision_at = None
+                    studio.save(update_fields=['nextcloud_provision_at'])
+                owner = self.member if index % 2 == 0 else self.admin
+                old_revision = task.updated_at
+                response = self.patch(task, {'owner_id': owner.pk})
+                self.assertEqual(response.status_code, 200, response.content)
+                receipt = response.json()
+                self.assertEqual(receipt['canonical_sync'], 'pending')
+                self.assertEqual(receipt['task_projection'], 'metadata')
+                self.assertEqual(receipt['task']['owner_id'], owner.pk)
+                self.assertNotIn('predecessor_ids', receipt['task'])
+                if index == 0:
+                    duplicate = self.patch(task, {'owner_id': owner.pk})
+                    self.assertEqual(duplicate.status_code, 409)
+                task.refresh_from_db()
+                self.assertNotEqual(task.updated_at, old_revision)
+                self.assertEqual(task.owner_id, owner.pk)
+                self.assertEqual(task.dependency_id, previous.pk)
+                self.assertEqual(task.studio_duration_days, 3)
+            for change in ({'title': 'Renamed'}, {'duration_days': 4},
+                           {'contributor_ids': [self.member.pk]}, {'checklist': ['Verify outcome']}):
+                response = self.patch(task, change)
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(response.json()['canonical_sync'], 'pending')
+                task.refresh_from_db()
+            remote.assert_not_called()
+        self.assertEqual(task.title, 'Renamed')
+        self.assertEqual(task.studio_duration_days, 4)
+        self.assertEqual(list(task.studio_contributors.values_list('pk', flat=True)), [self.member.pk])
+        self.assertEqual(list(task.checklist_items.values_list('title', flat=True)), ['Verify outcome'])
+        job = CanonicalTaskSyncOutbox.objects.get(project=self.project, task_id=task.pk)
+        self.assertEqual(job.generation, 34)
+        self.assertEqual(job.state, 'pending')
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_restricted_owner_change_cannot_acknowledge_unverified_acl_revocation(self):
+        from .canonical_models import CanonicalProject, CanonicalTaskSyncOutbox
+        from .cloud import CloudError
+
+        task = self.task('Restricted assignment', project=self.project)
+        policy_for(task, create=True, created_by=self.admin,
+                   default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        with patch('core.canonical_middleware.refresh_project') as project_refresh, \
+             patch('core.canonical_middleware.refresh_task_scope', side_effect=CloudError('native unavailable')) as scope:
+            response = self.patch(task, {'owner_id': self.member.pk})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()['error'], 'canonical_storage_unavailable')
+        self.assertEqual(scope.call_args.args[2], task.pk)
+        project_refresh.assert_not_called()
+        task.refresh_from_db()
+        self.assertEqual(task.owner_id, self.admin.pk)
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(task_id=task.pk).exists())
+
+    def test_workspace_marks_reserved_assignment_fixtures_without_removing_members(self):
+        users = get_user_model().objects
+        fixture = users.create_user('workspace-staging-qa-owner@example.test',
+                                    email='workspace-staging-qa-owner@example.test')
+        ordinary = users.create_user('workspace-staging-qa@example.org',
+                                     email='workspace-staging-qa@example.org')
+        WorkspaceMembership.objects.bulk_create([
+            WorkspaceMembership(workspace=self.workspace, user=user) for user in (fixture, ordinary)
+        ])
+        people = {row['id']: row for row in self.state()['members']}
+        self.assertTrue(people[fixture.pk]['qa_assignment_identity'])
+        self.assertFalse(people[ordinary.pk]['qa_assignment_identity'])
+        self.assertFalse(people[self.admin.pk]['qa_assignment_identity'])
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
     def test_provisioning_recovery_conflict_does_not_hold_other_projects(self):
         from .canonical_journal import RecoveryRequired
         from .canonical_models import CanonicalProject

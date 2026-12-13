@@ -102,6 +102,11 @@ def permission_object(instance):
 def permission_writing(sender, instance, **kwargs):
     obj = permission_object(instance)
     if obj:
+        # Owner metadata classification and any policy change for a task
+        # must observe the same row lock before computing native permissions.
+        if (obj.__class__.__name__ == 'OperatingTask' and not _suppressed.get()
+                and _pending.get() is not None and active(project_for(obj))):
+            type(obj).objects.select_for_update().only('id').get(pk=obj.pk)
         writing(sender, obj, **kwargs)
 
 

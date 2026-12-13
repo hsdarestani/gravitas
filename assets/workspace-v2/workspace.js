@@ -695,14 +695,20 @@ function builderDraftForm() {
     <p class="form-error" role="alert" ${placement.error?'':'hidden'}>${esc(placement.error)}</p></form>`;
 }
 
+function taskAssignmentPeople(current) {
+  const qaActor = person(ui.actor)?.qa_assignment_identity;
+  return data.team.filter(member => qaActor || !member.qa_assignment_identity || current.includes(member.id));
+}
+
 function builderTaskProperties(flow, item) {
   const draft=builderEdits.get(builderKey('task/'+item.id));
   const allowed=canChange(item);
   const saving=builderSavingTasks.has(item.id);
   const fields=draft?.fields||{};
   const owner=fields.owner??item.owners[0];
-  const choices=(person(owner)?'':option(owner||'',owner?'Former member':'Choose an owner',owner||''))+
-    data.team.map(member=>option(member.id,member.name,owner)).join('');
+  const candidates=taskAssignmentPeople([item.owners[0]]);
+  const choices=(candidates.some(member=>member.id===owner)?'':option(owner||'',owner?'Former member':'Choose an owner',owner||''))+
+    candidates.map(member=>option(member.id,member.name,owner)).join('');
   const prerequisites=flow.edges.filter(([,destination])=>destination===item.id).map(([source])=>workflowShape(flow,source)).filter(Boolean);
   const known=new Set(prerequisites.map(entry=>entry.id));
   const alternatives=projectTasks(flow.id).filter(entry=>entry.id!==item.id&&!known.has(entry.id)&&entry.status!=='idea');
@@ -3121,7 +3127,8 @@ function editorDialog(title,formId,icon,fields,submit,{navigation='',kickoff=fal
   updateEditorPreview(dialog.querySelector('form'));
 }
 function personTiles(name,label,selected,single=false) {
-  const members=single?[...data.team,{id:'',name:'Unassigned'}]:data.team;
+  const eligible=['owners','contributors'].includes(name) ? taskAssignmentPeople(selected) : data.team;
+  const members=single?[...eligible,{id:'',name:'Unassigned'}]:eligible;
   return `<fieldset class="editor-people"><legend>${label}</legend><div class="person-tiles">
     ${members.map(member=>`<label class="person-tile">
       <input type="${single?'radio':'checkbox'}" name="${name}" value="${esc(member.id)}" ${selected.includes(member.id)?'checked':''}>
@@ -3972,6 +3979,7 @@ function saveBuilderTaskProperties(form, fields, flow) {
   return runWrite(()=>workspaceApi.patch({id:item.id, updatedAt:form.dataset.revision},changes),done,form,{
     scope:'task:'+item.id,
     apply:result=>updateConfirmedTask(data,result),
+    reconcile:'fallback',
     onFailure:message=>{
       const draft=builderEdits.get(key);
       if (draft) draft.error=message;
@@ -4261,6 +4269,7 @@ function saveTask(form,fields) {
     ui.detail='details';
   },form,{
     scope:item ? 'task:'+item.id : 'create:'+createId,
+    reconcile:item ? 'fallback' : true,
     apply:item ? result=>{
       if (!updateConfirmedTask(data,result)) return false;
       availableDetails.delete(item.id);

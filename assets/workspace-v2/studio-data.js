@@ -78,8 +78,19 @@ export function insertConfirmedTask(data, result) {
 export function updateConfirmedTask(data, result) {
   const row = result?.task;
   const item = data.tasks.find(task => task.id === id(result?.id));
-  if (!item || !row || row.id !== result.id || projectId(row.project_id) !== item.project ||
-      !Array.isArray(row.predecessor_ids) || row.predecessor_ids.length ||
+  if (!item || !row || row.id !== result.id || projectId(row.project_id) !== item.project) return false;
+  if (result.task_projection === 'metadata') {
+    // The response confirms only the edited record. Preserve graph structure,
+    // resolved schedule dates, workflow, and the task's open detail state.
+    const summary = taskSummaryData({...row, predecessor_ids:[]}, data.actor);
+    for (const key of ['title','description','owners','collaboratorIds','visibility','allowedMembers',
+      'canEditAccess','canEdit','canComment','priority','labels','checklistCount','importance','dod','updatedAt']) {
+      item[key] = summary[key];
+    }
+    if (row.duration_days != null) item.durationDays = summary.durationDays;
+    return true;
+  }
+  if (!Array.isArray(row.predecessor_ids) || row.predecessor_ids.length ||
       row.parent_id || item.parentId || item.predecessorIds.length) return false;
   const {x, y, notes, checklist, attachments, history, ...summary} = taskSummaryData(row, data.actor);
   Object.assign(item, summary);

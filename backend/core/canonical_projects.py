@@ -483,7 +483,7 @@ def refresh_project(project, user=None):
 
 
 @transaction.atomic
-def refresh_task_scope(project, user=None, task_id=None):
+def refresh_task_scope(project, user=None, task_id=None, *, require_task_file=True):
     """Refresh the addressed Core task, without crawling unrelated history."""
     if not active(project):
         return
@@ -494,7 +494,8 @@ def refresh_task_scope(project, user=None, task_id=None):
     wanted=Q(object_type='ResearchProject',object_id=project.pk)
     if task_id is not None:
         wanted |= Q(object_type='OperatingTask',object_id=task_id)
-        if not CanonicalFile.objects.filter(project=project,object_type='OperatingTask',object_id=task_id,deleted=False).exists():
+        if require_task_file and not CanonicalFile.objects.filter(
+                project=project, object_type='OperatingTask', object_id=task_id, deleted=False).exists():
             raise cloud.CloudError('canonical_task_projection_file_missing')
     for file in CanonicalFile.objects.filter(wanted,project=project,deleted=False).select_related('project'):
         refresh_file(file,user)
