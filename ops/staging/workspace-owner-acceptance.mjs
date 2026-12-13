@@ -61,6 +61,10 @@ const rows = [];
 const created = [];
 let evidence = {};
 let cleanupDone = false;
+let benchmarkError = null;
+const cleanupErrors = [];
+let phase = 'login';
+let actorId;
 async function api(method, url, data, status = 200) {
   const csrf = (await context.cookies(origin)).find(cookie => cookie.name === 'gravitas_staging_csrftoken');
   const response = await context.request.fetch(origin + url, {
@@ -84,14 +88,42 @@ async function createFixture(state, index) {
   return item;
 }
 const boardTask = id => '/api/operating/task-board/' + id + '/';
+async function cleanupFixture(task, actorId) {
+  const live = await api('GET', '/api/staging/release/');
+  assert.equal(live.environment, 'staging');
+  assert.equal(live.revision, revision);
+  const detail = await api('GET', boardTask(task.id));
+  assert.equal(detail.task.title, task.title);
+  assert.equal(detail.task.project_id, project);
+  assert.equal(detail.task.source_metadata?.studio_create_key, task.key);
+  assert.equal(detail.task.source_metadata?.studio_create_actor, actorId);
+  assert.ok(!detail.task.parent_id && !detail.task.dependency_id && !detail.task.meeting_id &&
+    !detail.task.comment_count && !detail.task.attachment_count);
+  const removed = await api('DELETE', boardTask(task.id));
+  assert.equal(removed.ok, true);
+  await api('GET', boardTask(task.id), undefined, 404);
+}
 try {
   assert.match(revision, /^[a-f0-9]{40}$/);
   const state = await login(context);
+  actorId = state.actor.id;
   const scopedArea = state.areas.find(x => x.id === area);
   assert.equal(scopedArea?.name, 'QA #452 · Managed staging (' + state.actor.id + ')');
   assert.equal(scopedArea.owner_id, state.actor.id);
-  // Alternate only within the synthetic task, with no assignments to other people.
-  const alternate = null;
+  const alternate = state.members.find(member => member.qa_assignment_identity && member.id !== state.actor.id)?.id;
+  assert.ok(Number.isInteger(alternate), 'A reserved staging assignment identity is required');
+  phase = 'verify provisioned fixture storage';
+  const storage = await api('GET', '/api/platform/projects/' + project + '/structure/');
+  assert.equal(storage.enabled, true, 'The fixture needs an active canonical Team Folder before any writes');
+  assert.equal(storage.root, 'GRV-' + String(project).padStart(6, '0'));
+  phase = 'reconcile prior synthetic fixture';
+  const oldFixture = state.tasks.find(item => item.id === 189 && item.project_id === project);
+  if (oldFixture) {
+    const title = 'QA-Workspace-browser-49144652734-1-355626b-1';
+    assert.equal(project, 32);
+    assert.equal(oldFixture.title, title);
+    await cleanupFixture({id: 189, title, key: fixtureClientId(title)}, state.actor.id);
+  }
   const page = await context.newPage();
   await page.addInitScript(() => {
     let timing = {started: null, confirmed: null};
@@ -111,6 +143,7 @@ try {
     }).observe(document, {subtree:true, childList:true, characterData:true, attributes:true});
   });
   for (const [mode, index] of [['graph', 1], ['modal', 2]]) {
+    phase = mode + ' create synthetic fixture';
     const task = await createFixture(state, index);
     const patchUrl = origin + '/api/workspace-v2/tasks/' + task.id + '/';
     let writes = 0;
@@ -124,24 +157,26 @@ try {
     await page.goto(origin + route);
     const form = page.locator(mode === 'graph' ? '#builder-task-properties' : '#task-form');
     for (let i = 0; i < 30; i++) {
+      phase = mode + ' sample ' + (i + 1) + ' prepare a distinct test owner';
+      const current = await api('GET', boardTask(task.id));
+      const reset = await api('PATCH', '/api/workspace-v2/tasks/' + task.id + '/', {
+        owner_id: alternate, expected_updated_at: current.task.updated_at,
+      });
+      assert.equal(reset.task?.owner_id, alternate);
+      await page.goto(origin + route);
       if (mode === 'graph') {
-        // The graph infers project ownership for some unassigned tasks and
-        // does not show a clear-owner choice once a person is selected.
-        const current = await api('GET', boardTask(task.id));
-        await api('PATCH', '/api/workspace-v2/tasks/' + task.id + '/', {
-          owner_id: null, expected_updated_at: current.task.updated_at,
-        });
-        await page.reload();
         await page.locator('[data-action="editor"]').first().click();
         await page.locator('.canvas .node[data-value="' + task.id + '"]').click();
-      }
-      if (mode === 'modal') {
+        assert.equal(await form.locator('[name=owner]').inputValue(), String(alternate));
+        await form.locator('[name=owner]').selectOption(String(state.actor.id));
+      } else {
         await page.waitForFunction(() => !document.body.innerText.includes('Loading task details…'));
         await page.locator('[data-action="edit-task"][data-value="' + task.id + '"]').click();
+        assert.equal(await form.locator('input[name=owners]:checked').inputValue(), String(alternate));
+        await form.locator('label:has(input[name=owners][value="' + state.actor.id + '"])').click();
       }
-      const owner = mode === 'graph' || i % 2 ? state.actor.id : alternate;
-      if (mode === 'graph') await form.locator('[name=owner]').selectOption(String(owner ?? ''));
-      else await form.locator('label:has(input[name=owners][value="' + (owner ?? '') + '"])').click();
+      const owner = state.actor.id;
+      phase = mode + ' sample ' + (i + 1) + ' measured save';
       const priorWrites = writes;
       const priorRefreshes = refreshes;
       const wait = page.waitForResponse(r => r.url() === patchUrl && r.request().method() === 'PATCH');
@@ -154,7 +189,7 @@ try {
       const visible = await page.evaluate(() => window.__ownerQa().confirmed);
       assert.equal(writes - priorWrites, 1);
       const persisted = await api('GET', boardTask(task.id));
-      assert.equal(persisted.task.owner_id, owner);
+      assert.equal(persisted.task.owner?.id, owner);
       assert.equal(persisted.task.project_id, project);
       const apiMs = response.request().timing().responseEnd;
       assert.ok(apiMs >= 0);
@@ -181,25 +216,23 @@ try {
   }));
   assert.ok(Object.values(evidence).every(result => result.api.n === 30 && result.api.p95_ms < 500 && result.visible.p95_ms < 1000),
     'Live staging P95 did not meet the release criteria');
+} catch (error) {
+  benchmarkError = {phase, type: error.name, message: error.message};
 } finally {
-  try {
-    for (const task of created) {
-      const live = await api('GET', '/api/staging/release/');
-      assert.equal(live.environment, 'staging');
-      assert.equal(live.revision, revision);
-      const detail = await api('GET', boardTask(task.id));
-      assert.equal(detail.task.title, task.title);
-      assert.equal(detail.task.project_id, project);
-      assert.equal(detail.task.source_metadata?.studio_create_key, task.key);
-      const removed = await api('DELETE', boardTask(task.id));
-      assert.equal(removed.ok, true);
-      await api('GET', boardTask(task.id), undefined, 404);
+  for (const task of created) {
+    try {
+      await cleanupFixture(task, actorId);
+    } catch (error) {
+      cleanupErrors.push({fixture: task.id, type: error.name, message: error.message});
     }
-    cleanupDone = true;
-  } finally {
-    const result = {revision, browser: browser.version(), evidence, rows, fixture_cleanup_verified: cleanupDone};
-    console.log(JSON.stringify(result));
-    writeFileSync(process.env.QA_RESULTS, JSON.stringify(result, null, 2));
-    await browser.close();
   }
+  cleanupDone = cleanupErrors.length === 0;
+  const result = {
+    revision, browser: browser.version(), evidence, rows, benchmark_error: benchmarkError,
+    cleanup_errors: cleanupErrors, fixture_cleanup_verified: cleanupDone && !benchmarkError,
+  };
+  console.log(JSON.stringify(result));
+  writeFileSync(process.env.QA_RESULTS, JSON.stringify(result, null, 2));
+  await browser.close();
 }
+if (benchmarkError || cleanupErrors.length) process.exitCode = 1;
