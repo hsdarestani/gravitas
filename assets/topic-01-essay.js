@@ -1088,8 +1088,9 @@
       function scrollToHeading() {
         const header = document.querySelector('.g-header, header');
         const railHeight = matchMedia('(max-width: 1000px)').matches ? (topicNav?.offsetHeight || 0) : 0;
-        const top = heading.getBoundingClientRect().top + window.scrollY - (header?.offsetHeight || 0) - railHeight - 16;
-        window.scrollTo({ top, behavior: 'instant' });
+        const offset = (header?.offsetHeight || 0) + railHeight + 16;
+        heading.style.scrollMarginBlockStart = offset + 'px';
+        heading.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
       }
       scrollToHeading();
       if (initial) {
@@ -1102,10 +1103,10 @@
         }
         const loaded = document.readyState === 'complete' ? Promise.resolve() :
           new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
-        Promise.all([loaded, document.fonts?.ready]).then(() => requestAnimationFrame(() => {
+        Promise.all([loaded, document.fonts?.ready]).then(() => requestAnimationFrame(() => requestAnimationFrame(() => {
           if (!interaction.signal.aborted && heading.isConnected && location.hash === '#' + id) scrollToHeading();
           release();
-        }));
+        })));
       }
       return true;
     }

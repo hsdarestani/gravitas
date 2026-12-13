@@ -25,6 +25,7 @@ body:has([data-topic-01-shell]) { --g-chrome-h: calc(var(--g-header-h) + 1px); }
 }
 [data-essays][aria-busy="true"] { min-block-size: 80vh; min-block-size: 80svh; }
 .tq-sec, .tq-essay__head, .tq-src, .tq-room { scroll-margin-top: calc(var(--g-header-h) + 1.5rem); }
+.tq-reader h4[id] { scroll-margin-block-start: calc(var(--g-header-h) + 1rem); }
 
 /* ---- Head ------------------------------------------------------------------ */
 .tq-head .g-eyebrow { margin-top: var(--g-space-sm); }
