@@ -38,6 +38,7 @@ function button(label, handler, primary = false) {
 
 function field(label, input) {
   const el = node('label', label, {class: 'gq-release-field'});
+  input.setAttribute('aria-label', label);
   el.append(input);
   return el;
 }
@@ -102,6 +103,7 @@ function compare(change, section) {
   section.append(table, link('Open draft preview', `/api${API}visual/${change.page}/preview/?change=${change.id}`));
   if (change.state === 'released' || change.state === 'rolled_back') {
     section.append(link('Open isolated publication', `/api${API}visual/${change.page}/preview/?target=rehearsal`));
+    if (change.page === 'support') section.append(link('Open staging Support page', '/support'));
   }
 }
 
@@ -142,7 +144,7 @@ async function details(id, holder, capabilities, userId, refresh) {
       controls.append(control);
     }
     if (controls.children.length) holder.append(field('Review or validation note', note), controls, message);
-    if (actorIsAuthor && capabilities.author && change.kind === 'visual' &&
+    if (actorIsAuthor && capabilities.author && change.kind === 'visual' && !change.restore_of &&
         !['released', 'rolled_back', 'scheduled', 'releasing'].includes(change.state)) {
       holder.append(link('Revise in Visual Editor', `${EDITOR}?change=${change.id}`));
     }
@@ -232,7 +234,8 @@ export async function renderReleaseCenter(host) {
         await details(selected || data.changes[0].id, inspector, data.capabilities, data.user_id, refresh);
       } else inspector.replaceChildren(status('Select a change to inspect its revision.'));
     }
-    await refresh();
+    const selected = new URLSearchParams(location.search).get('change');
+    await refresh(/^\d+$/.test(selected || '') ? selected : undefined);
     const operational = status('Checking environment health…');
     main.insertBefore(operational, changes.parentElement);
     try {
@@ -297,15 +300,21 @@ export async function renderVisualEditor(host) {
       for (const [id, baseline] of originals) {
         const target = doc.querySelector(`[data-visual-field="${id}"]`);
         if (!target) continue;
-        if (id === 'description') target.content = edits[id] ?? baseline.value;
+        const attribute = target.dataset.visualAttribute;
+        if (attribute) target.setAttribute(attribute, edits[id] ?? baseline.value);
+        else if (id === 'description') target.content = edits[id] ?? baseline.value;
         else if (id === 'cta_link') target.setAttribute('href', edits[id] ?? baseline.value);
         else if (id === 'hero_spacing') target.dataset.visualSpacing = edits[id] ?? baseline.value;
         else if (id in edits) target.textContent = edits[id];
         else target.replaceChildren(...baseline.children.map(el => el.cloneNode(true)));
       }
+      for (const reference of doc.querySelectorAll('[data-visual-ref]')) {
+        const id = reference.dataset.visualRef;
+        reference.textContent = edits[id] ?? originals.get(id)?.value ?? '';
+      }
     }
 
-    function inspect(id) {
+    function inspect(id, reveal = false, selectedTarget) {
       const data = catalog.pages.find(page => page.id === pageSelect.value);
       const spec = data?.fields.find(field => field.id === id);
       if (!spec || !originals.has(id)) return;
@@ -313,7 +322,23 @@ export async function renderVisualEditor(host) {
       hierarchy.value = id;
       const doc = frame.contentDocument;
       doc.querySelectorAll('[data-visual-selected]').forEach(el => el.removeAttribute('data-visual-selected'));
-      doc.querySelector(`[data-visual-field="${id}"]`)?.setAttribute('data-visual-selected', '');
+      const target = selectedTarget || doc.querySelector(`[data-visual-field="${id}"]`);
+      target?.setAttribute('data-visual-selected', '');
+      if (reveal && loadedPage === 'support') {
+        const dialog = doc.querySelector('#checkout');
+        dialog.open = Boolean(target.closest('dialog'));
+        const details = target.closest('details');
+        if (details && !target.closest('summary')) details.open = true;
+        const root = doc.documentElement;
+        const frequency = target.closest('[data-support-show-frequency]')?.dataset.supportShowFrequency;
+        if (frequency) {
+          root.dataset.supportFrequency = frequency;
+          doc.querySelector('#monthly').setAttribute('aria-pressed', String(frequency === 'monthly'));
+          doc.querySelector('#once').setAttribute('aria-pressed', String(frequency === 'once'));
+        }
+        root.dataset.supportAmountState = target.closest('[data-support-show-amount="invalid"]') ? 'invalid' : 'valid';
+        target.scrollIntoView({block: 'nearest'});
+      }
       const baseline = originals.get(id).value;
       const previous = change?.before?.[id] ?? baseline;
       const options = spec.type === 'link' ? catalog.links : spec.type === 'spacing' ? ['standard','compact','roomy'] : null;
@@ -324,9 +349,8 @@ export async function renderVisualEditor(host) {
       input.addEventListener('input', () => {
         undo.push({...edits});
         redo = [];
-        if (input.value === baseline) {
-          delete edits[id];
-        } else edits = {...edits, [id]:input.value};
+        edits = {...edits, [id]:input.value};
+        if (input.value === baseline) delete edits[id];
         draw();
       });
       property.replaceChildren(node('p', `Current value: ${previous}`), field('Proposed value', input));
@@ -335,6 +359,9 @@ export async function renderVisualEditor(host) {
     function loadPage() {
       loadedPage = pageSelect.value;
       const page = catalog.pages.find(row => row.id === loadedPage);
+      originals = new Map();
+      hierarchy.disabled = true;
+      property.replaceChildren();
       hierarchy.replaceChildren(...page.fields.map(spec => node('option', spec.label, {value:spec.id})));
       active = page.fields.find(spec => spec.id === 'heading').id;
       const url = `/api${API}visual/${page.id}/preview/?target=rehearsal`;
@@ -350,16 +377,19 @@ export async function renderVisualEditor(host) {
       }
       originals = new Map([...doc.querySelectorAll('[data-visual-field]')].map(el => {
         const id = el.dataset.visualField;
-        const value = id === 'description' ? el.content : id === 'cta_link' ? el.getAttribute('href') :
+        const attribute = el.dataset.visualAttribute;
+        const value = attribute ? el.getAttribute(attribute) : id === 'description' ? el.content : id === 'cta_link' ? el.getAttribute('href') :
           id === 'hero_spacing' ? (el.dataset.visualSpacing || 'standard') : el.textContent.trim().replace(/\s+/g, ' ');
         return [id, {value, children:[...el.childNodes].map(child => child.cloneNode(true))}];
       }));
+      hierarchy.disabled = false;
       doc.documentElement.dataset.theme = theme.value;
       doc.documentElement.dataset.visualPreview = '';
       doc.addEventListener('click', event => {
-        event.preventDefault();
-        const id = event.target.closest('[data-visual-field]')?.dataset.visualField;
-        if (id) inspect(id);
+        if (!event.target.closest('summary')) event.preventDefault();
+        const target = event.target.closest('[data-visual-field], [data-visual-ref]');
+        const id = target?.dataset.visualField || target?.dataset.visualRef;
+        if (id) inspect(id, false, target);
         else message.textContent = 'This element needs a development change. Use Release Center to register the request.';
       });
       draw();
@@ -369,7 +399,7 @@ export async function renderVisualEditor(host) {
     resize();
     widths.addEventListener('change', resize);
     theme.addEventListener('change', () => { frame.contentDocument.documentElement.dataset.theme = theme.value; });
-    hierarchy.addEventListener('change', () => inspect(hierarchy.value));
+    hierarchy.addEventListener('change', () => inspect(hierarchy.value, true));
     pageSelect.addEventListener('change', () => {
       if (Object.keys(edits).length && !window.confirm('Discard unsaved edits and open another page?')) {
         pageSelect.value = loadedPage;
@@ -390,7 +420,7 @@ export async function renderVisualEditor(host) {
           if (submit) await call(`${API}changes/${response.change.id}/`, {
             method:'POST', body:{sequence:response.change.sequence, action:'submit'},
           });
-          location.assign(CENTER);
+          location.assign(`${CENTER}?change=${response.change.id}`);
         }), submit);
         panel.append(control);
       }

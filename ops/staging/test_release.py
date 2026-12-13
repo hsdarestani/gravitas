@@ -74,6 +74,17 @@ class StagingPublicRoutes(unittest.TestCase):
         with self.assertRaises(ValueError):
             render('server_name staging.graviquest.com;\n    root /previous;', '/previous', '/new')
 
+    def test_support_uses_staging_django_and_route_disappears_on_rollback(self):
+        stub = ('server {\n    server_name staging.graviquest.com;\n    root /previous;\n'
+                '    location / { return 404; }\n}\n')
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'support.html').touch()
+            deployed = render(stub, '/previous', folder)
+            self.assertIn('location = /support {\n        proxy_set_header Host $host;', deployed)
+            self.assertIn('location = /support/ { return 308 /support; }', deployed)
+            self.assertNotIn('location = /support.html', deployed)
+            self.assertEqual(render(deployed, folder, '/previous'), render(stub, '/previous', '/previous'))
+
 
 class ReleaseEvidence(unittest.TestCase):
     sha = 'a' * 40

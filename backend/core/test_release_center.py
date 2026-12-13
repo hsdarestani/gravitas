@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
+from lxml import html
 
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision
 from .visual_registry import PAGES, fields_for, values_for
@@ -71,6 +72,49 @@ class ReleaseCenterTest(TestCase):
     def test_every_registry_entry_matches_exactly_one_source_element(self):
         for page in PAGES:
             self.assertEqual(set(values_for(page)), set(fields_for(page)))
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_support_copy_is_reviewed_and_publication_restores_the_original(self):
+        baseline = values_for('support')
+        edits = {
+            'heading_accent': 'space to explore.',
+            'supporter_name': 'Science Supporter',
+            'custom_placeholder': 'Amount',
+            'faq_once_answer': 'Choose a preset or enter an amount for a simulated contribution.',
+        }
+        public = Client()
+        self.assertEqual(public.post('/support').status_code, 405)
+        draft = self.post(self.author, BASE, {
+            'kind': 'visual', 'page': 'support', 'title': 'Support copy QA', 'edits': edits,
+        }, 201)['change']
+        self.assertNotContains(public.get('/support'), edits['heading_accent'])
+        draft_url = f"/api/release-center/visual/support/preview/?change={draft['id']}"
+        self.assertEqual(public.get(draft_url).status_code, 401)
+        self.assertContains(self.clients[self.author.pk].get(draft_url), 'placeholder="Amount"')
+        self.assertNotContains(self.clients[self.author.pk].get(draft_url), '<script')
+
+        published = self.step(self.approve(draft), self.manager, 'rehearse')
+        response = public.get('/support')
+        self.assertEqual(response['X-Robots-Tag'], 'noindex, nofollow')
+        self.assertIn("form-action 'none'", response['Content-Security-Policy'])
+        self.assertContains(response, edits['faq_once_answer'])
+        self.assertContains(response, edits['supporter_name'], count=2)
+        self.assertContains(response, 'placeholder="Amount"')
+        document = html.fromstring(response.content.decode())
+        self.assertEqual(document.xpath('//*[@data-amount]/@data-amount'), ['5', '10', '25', '50'])
+        with self.settings(GRAVIQUEST_STAGING=False):
+            self.assertEqual(public.get('/support').status_code, 404)
+
+        restoration = self.step(published, self.author, 'restore', 201)
+        self.step(self.approve(restoration), self.manager, 'rehearse')
+        self.assertContains(public.get('/support'), baseline['faq_once_answer'])
+        self.assertNotContains(public.get('/support'), edits['faq_once_answer'])
+
+    def test_support_financial_settings_are_outside_the_visual_schema(self):
+        for field in ('currency', 'amount', 'stripe_key', 'checkout_url'):
+            self.post(self.author, BASE, {
+                'kind': 'visual', 'page': 'support', 'title': 'Unsupported setting', 'edits': {field: '10'},
+            }, 400)
 
     def test_roles_preview_draft_approval_publication_and_versioned_restore(self):
         self.assertEqual(Client().get(BASE).status_code, 401)
