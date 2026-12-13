@@ -189,7 +189,7 @@ try {
       const visible = await page.evaluate(() => window.__ownerQa().confirmed);
       assert.equal(writes - priorWrites, 1);
       const persisted = await api('GET', boardTask(task.id));
-      assert.equal(persisted.task.owner_id, owner);
+      assert.equal(persisted.task.owner?.id, owner);
       assert.equal(persisted.task.project_id, project);
       const apiMs = response.request().timing().responseEnd;
       assert.ok(apiMs >= 0);
