@@ -1,0 +1,48 @@
+name: Workspace protected owner-save browser acceptance
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-workspace-owner-acceptance.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  acceptance:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/workspace-v2
+    env:
+      STAGE_EXPECTED_REVISION: 355626b587422ab45f8983d08b9de5fdba16f1cc
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare the dedicated staging fixture
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: python3 ops/staging/workspace-performance-452.py --prepare-fixture
+      - name: Prepare the existing browser measurement client
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/workspace-owner-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
+          printf 'PLAYWRIGHT_MODULE=%s/workspace-owner-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Measure both task editors and confirm persistence
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          QA_RESULTS: ${{ runner.temp }}/workspace-owner-acceptance.json
+        run: node ops/staging/workspace-owner-acceptance.mjs
+      - name: Attach the structured acceptance results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: workspace-owner-staging-acceptance
+          path: ${{ runner.temp }}/workspace-owner-acceptance.json
+          if-no-files-found: warn
+          retention-days: 14
