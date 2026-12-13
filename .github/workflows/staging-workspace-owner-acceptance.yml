@@ -1,4 +1,5 @@
 name: Workspace protected owner-save browser acceptance
+# Retry corrected benchmark after read-only storage diagnosis 49146882715 verified project 32.
 on:
   push:
     branches: [ops/staging-release-control]
