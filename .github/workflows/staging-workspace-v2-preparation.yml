@@ -171,6 +171,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: support-staging-browser-acceptance
-          path: ${{ runner.temp }}/support-acceptance
+          path: |
+            ${{ runner.temp }}/support-acceptance/acceptance.json
+            ${{ runner.temp }}/support-acceptance/support-desktop-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-mock-checkout.png
           if-no-files-found: warn
           retention-days: 14
