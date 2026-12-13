@@ -99,6 +99,20 @@ async function cleanupFixture(task, actorId) {
   assert.equal(detail.task.source_metadata?.studio_create_actor, actorId);
   assert.ok(!detail.task.parent_id && !detail.task.dependency_id && !detail.task.meeting_id &&
     !detail.task.comment_count && !detail.task.attachment_count);
+  // A deferred owner update may still be writing the native task. Never bypass the canonical guard.
+  let settled = false;
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const current = await api('GET', boardTask(task.id));
+    if (!current.task.canonical_sync && !current.canonical_sync) {
+      settled = true;
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 5000));
+  }
+  assert.ok(settled, 'Synthetic task native synchronization did not settle before cleanup');
+  const storage = await api('GET', '/api/platform/projects/' + project + '/structure/');
+  assert.equal(storage.enabled, true);
+  assert.equal(storage.root, 'GRV-' + String(project).padStart(6, '0'));
   const removed = await api('DELETE', boardTask(task.id));
   assert.equal(removed.ok, true);
   await api('GET', boardTask(task.id), undefined, 404);
@@ -117,12 +131,16 @@ try {
   assert.equal(storage.enabled, true, 'The fixture needs an active canonical Team Folder before any writes');
   assert.equal(storage.root, 'GRV-' + String(project).padStart(6, '0'));
   phase = 'reconcile prior synthetic fixture';
-  const oldFixture = state.tasks.find(item => item.id === 189 && item.project_id === project);
-  if (oldFixture) {
-    const title = 'QA-Workspace-browser-49144652734-1-355626b-1';
-    assert.equal(project, 32);
+  assert.equal(project, 32);
+  for (const [id, title] of [
+    [189, 'QA-Workspace-browser-49144652734-1-355626b-1'],
+    [190, 'QA-Workspace-browser-49147511385-1-355626b-1'],
+  ]) {
+    const oldFixture = state.tasks.find(item => item.id === id);
+    if (!oldFixture) continue;
+    assert.equal(oldFixture.project_id, project);
     assert.equal(oldFixture.title, title);
-    await cleanupFixture({id: 189, title, key: fixtureClientId(title)}, state.actor.id);
+    await cleanupFixture({id, title, key: fixtureClientId(title)}, state.actor.id);
   }
   const page = await context.newPage();
   await page.addInitScript(() => {
@@ -163,7 +181,22 @@ try {
         owner_id: alternate, expected_updated_at: current.task.updated_at,
       });
       assert.equal(reset.task?.owner_id, alternate);
+      phase = mode + ' sample ' + (i + 1) + ' verify independent persisted owner';
+      const verifiedBoard = await api('GET', boardTask(task.id));
+      assert.equal(verifiedBoard.task.owner?.id, alternate, 'Board detail differs from committed PATCH owner');
+      const verifiedState = await api('GET', '/api/workspace-v2/state/');
+      const verifiedTask = verifiedState.tasks.find(item => item.id === task.id);
+      assert.equal(verifiedTask?.owner_id, alternate, 'Fresh Workspace state differs from committed PATCH owner');
+      phase = mode + ' sample ' + (i + 1) + ' load fresh browser document';
+      // Hash navigation can retain the old in-memory Workspace state.
       await page.goto(origin + route);
+      const load = page.waitForResponse(r => r.url() === origin + '/api/workspace-v2/state/' && r.request().method() === 'GET');
+      await page.reload({waitUntil:'domcontentloaded'});
+      const stateResponse = await load;
+      assert.equal(stateResponse.status(), 200);
+      const browserState = await stateResponse.json();
+      assert.equal(browserState.tasks.find(item => item.id === task.id)?.owner_id, alternate, 'Browser state response differs from committed owner');
+      phase = mode + ' sample ' + (i + 1) + ' check actual editor owner';
       if (mode === 'graph') {
         await page.locator('[data-action="editor"]').first().click();
         await page.locator('.canvas .node[data-value="' + task.id + '"]').click();
