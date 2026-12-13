@@ -1,26 +1,82 @@
-name: Workspace protected final security and ACL reconciliation
+name: Public stabilization protected staging rollout
 on:
   push:
     branches: [ops/staging-release-control]
     paths: [.github/workflows/staging-workspace-v2-preparation.yml]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: gravitas-workspace-staging
   cancel-in-progress: false
 jobs:
-  inspect:
+  validate:
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: write
+    outputs:
+      operation: ${{ steps.check.outputs.operation }}
+      revision: ${{ steps.check.outputs.revision }}
+      expected: ${{ steps.check.outputs.expected }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          action=deploy
+          revision=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
+          current=355626b587422ab45f8983d08b9de5fdba16f1cc
+          ci=49149623168
+          test "$revision" != "$current"
+          python3 ops/staging/audit-workflows.py | tail -1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
+          python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49149623065" | jq -e --arg sha "$revision" '.head_sha == $sha and .repository.full_name == "hsdarestani/gravitas" and .path == ".github/workflows/prelaunch-public-browser.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
+          for run in 49151394054 49152256116; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.repository.full_name == "hsdarestani/gravitas" and .head_branch == "ops/staging-release-control" and .status == "completed" and .conclusion == "success"' >/dev/null
+          done
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
+          jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
+          jq -e '
+            .enforcement == "active" and .target == "branch" and
+            .conditions.ref_name.include == ["refs/heads/ops/staging-release-control"] and
+            .conditions.ref_name.exclude == []
+          ' staging-ruleset.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
+          python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
+          jq -e '
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
+            any(.protection_rules[];
+              .type == "required_reviewers" and .prevent_self_review == false and
+              [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
+              (.reviewers | length) == 1)
+          ' environment.json >/dev/null
+          printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
+          printf 'Approval records the release owner’s explicit QA slot release for the current revision.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+  staging:
+    needs: validate
+    if: needs.validate.outputs.operation != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
     environment:
       name: workspace-staging
-      url: https://staging.graviquest.com/workspace-v2
+      url: https://staging.graviquest.com/
     steps:
-      - name: Revoke the exact exposed test session and verify staging access
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Record the release owner's approved one-use QA release
+        if: >-
+          github.run_attempt == 1 &&
+          needs.validate.outputs.operation == 'deploy' &&
+          needs.validate.outputs.expected == '355626b587422ab45f8983d08b9de5fdba16f1cc' &&
+          needs.validate.outputs.revision == '44db2686e0cb75d8c5fd2bf9b21c483b73ba009a'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -45,135 +101,82 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
             "$remote_command $GITHUB_RUN_ID" <<'STAGING'
           set -euo pipefail
+          umask 077
           service=gravitas-workspace-staging
+          config=/etc/$service
           expected=355626b587422ab45f8983d08b9de5fdba16f1cc
-          base="/opt/$service/releases/$expected"
-          config="/etc/$service"
+          source=/opt/$service/releases/$expected/source
+          marker=$config/qa-release
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
           /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$base/source/backend"
-          test "$(git -C "$base/source" rev-parse HEAD)" = "$expected"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          test -x "$runtime/bin/python"
-          systemctl show "$service-team-folders.timer" -p ActiveState -p SubState -p LastTriggerUSec -p NextElapseUSecMonotonic
-          systemctl show "$service-team-folders.service" -p ActiveState -p Result -p ExecMainStatus
-          journalctl -u "$service-team-folders.service" --since '2026-12-13 17:54:36 UTC' -n 2500 --no-pager -o cat |
-            awk 'match($0, /Studio Team Folder setup deferred: project=32 reason=[a-zA-Z_:]+/) {print substr($0,RSTART,RLENGTH)}' |
-            sort | uniq -c
-          probe=$(cat <<'PYTHON'
-          import hashlib
-          import json
-          import re
-          from collections import Counter
-          from urllib.parse import unquote
-          from xml.etree import ElementTree
-          import django
-          django.setup()
-          from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from django.contrib.sessions.models import Session
-          from django.db import transaction
-          from django.utils import timezone
-          from core import cloud
-          from core.canonical_projects import dav_read
-          from core.canonical_models import CanonicalProject, CanonicalFile, CanonicalTaskSyncOutbox
-          from core.models import NextcloudIdentity, ProjectMembership, WorkspaceMembership, WorkspaceStudioProject
-          from core.nextcloud_bridge import project_users
-          from core.operating_models import OperatingTask
-
-          assert settings.SESSION_ENGINE == 'django.contrib.sessions.backends.db'
-          assert settings.SESSION_COOKIE_NAME == 'gravitas_staging_sessionid'
-          digest = '2b1c7b0926ec86565538ccdc78b1a677c35d940997c04cd0568e8c657cc154f4'
-          with transaction.atomic():
-              keys = [key for key in Session.objects.values_list('session_key', flat=True).iterator()
-                      if hashlib.sha256(key.encode()).hexdigest() == digest]
-              assert len(keys) <= 1
-              if keys:
-                  row = Session.objects.select_for_update().get(session_key=keys[0])
-                  assert str(row.get_decoded().get('_auth_user_id')) == '4'
-                  row.delete()
-              assert not any(hashlib.sha256(key.encode()).hexdigest() == digest
-                             for key in Session.objects.values_list('session_key', flat=True).iterator())
-          print(json.dumps({'exposed_test_session_revoked_or_absent': True, 'session_deleted_count': len(keys)}))
-          def propfind(path, identity=None, depth='0'):
-              url = cloud._dav_url(identity, path) if identity else cloud._admin_dav_url(path)
-              auth = cloud._auth(identity) if identity else cloud._admin_auth()
-              return cloud._request('PROPFIND', url, auth=auth, expected={207, 401, 403, 404}, headers={'Depth': depth})
-          reserved = list(get_user_model().objects.filter(email__iregex=r'^workspace-staging-qa-[^@]+@example\.test$').order_by('pk'))
-          accounts = []
-          for user in reserved:
-              identity = NextcloudIdentity.objects.filter(user=user).first()
-              accounts.append({'id':user.pk,'active':user.is_active,'native_identity_present':bool(identity),
-                               'workspace_memberships':WorkspaceMembership.objects.filter(user=user).count(),
-                               'project_memberships':ProjectMembership.objects.filter(user=user).count(),
-                               'owned_tasks':OperatingTask.objects.filter(owner=user).count(),
-                               'contributed_tasks':OperatingTask.objects.filter(studio_contributors=user).count()})
-          print(json.dumps({'reserved_accounts':accounts}))
-          for pk in (31,32):
-              studio = WorkspaceStudioProject.objects.select_related('project').get(project_id=pk)
-              project = studio.project
-              if pk == 31:
-                  assert project.title == 'Donation'
-              else:
-                  assert project.title == 'QA #452 · Managed performance (4)' and project.owner_id == 4 and studio.process_id == 20
-              mount = cloud.project_mountpoint(project)
-              assert mount == 'GRV-' + str(pk).zfill(6)
-              canonical = CanonicalProject.objects.filter(project=project).first()
-              eligible = {user.pk for user in project_users(project)}
-              identities = list(NextcloudIdentity.objects.filter(user_id__in=eligible | {u.pk for u in reserved}).select_related('user'))
-              checks = []
-              for identity in identities:
-                  expected = identity.user_id in eligible
-                  code = propfind(mount,identity).status_code
-                  checks.append({'user_id':identity.user_id,'expected_access':expected,'dav_status':code,
-                                 'matches': code == 207 if expected else code in (403,404)})
-              journal_counts = Counter()
-              folder = mount + '/06_Archive/CanonicalTransactions'
-              journal_dav = propfind(folder,depth='1')
-              if journal_dav.status_code == 207:
-                  for item in ElementTree.fromstring(journal_dav.content).findall('{DAV:}response'):
-                      name = unquote(item.findtext('{DAV:}href') or '').rstrip('/').rsplit('/',1)[-1]
-                      if not re.fullmatch(r'[a-f0-9-]{36}\.json',name): continue
-                      row = dav_read(folder + '/' + name)
-                      body = json.loads(row['content'])
-                      assert body.get('project_id') == pk
-                      state = body.get('state')
-                      journal_counts[state if state in {'pending','committed','rolled_back'} else 'other'] += 1
-                      if state == 'pending':
-                          journal_counts['pending_acl_operations'] += sum(o.get('kind') == 'acl' for o in body.get('operations',[]))
-              result = {'project':pk,'canonical_enabled':bool(canonical and canonical.enabled),
-                        'provision_at':studio.nextcloud_provision_at,'native_service_status':propfind(mount).status_code,
-                        'journal_dav_status':journal_dav.status_code,'journal_counts':journal_counts,
-                        'outbox_count':CanonicalTaskSyncOutbox.objects.filter(project=project).count(),
-                        'eligible_users_without_identity':len(eligible-{i.user_id for i in identities}),
-                        'access_checks':checks}
-              if pk == 32:
-                  ids = [189,190,193,194]
-                  result['remaining_fixture_tasks'] = OperatingTask.objects.filter(pk__in=ids).count()
-                  result['remaining_native_mappings'] = CanonicalFile.objects.filter(project=project,object_type='OperatingTask',object_id__in=ids,deleted=False).count()
-              print(json.dumps(result,default=str))
-          PYTHON
-          )
-          systemd-run --quiet --wait --pipe --collect --unit "$service-fixture-inspect-$1" \
-            -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-            -p "WorkingDirectory=$base/source/backend" -p RuntimeMaxSec=480 \
-            /bin/bash -eu -c 'PYTHONPATH="$PWD" "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" -c "$2"' \
-            staging "$runtime/bin/python" "$probe"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
+          candidate=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
+          target_ref=refs/heads/qa/prelaunch-public-on-workspace-owner-save
+          advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
+          test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
+          printf 'staging_candidate_available=%s\n' "$candidate"
+          test -f "$config/deployments/$expected.json"
+          test ! -e "$config/deployments/$candidate.json"
+          echo 'staging_prior_qa_acceptance=49150077099,49151394054,49152256116'
+          test ! -L "$marker"
+          if test -e "$marker"; then
+            echo 'staging_qa_marker_before_release=present'
+            test "$(stat -c '%u:%a' "$marker")" = 0:600
+            test "$(cat "$marker")" = "$expected"
+          else
+            echo 'staging_qa_marker_before_release=absent'
+            temporary=$(mktemp "$config/.qa-release.XXXXXX")
+            trap 'rm -f -- "$temporary"' EXIT
+            printf '%s\n' "$expected" > "$temporary"
+            mv -T -- "$temporary" "$marker"
+          fi
+          echo "Owner-approved staging QA release recorded for $expected."
           STAGING
-      - name: Remove only the exposed run logs and artifact after verified revocation
+      - name: Execute the verified stage-only server command
         env:
-          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ needs.validate.outputs.operation }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = hsdarestani/gravitas
-          test "$GITHUB_REF" = refs/heads/ops/staging-release-control
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          old_run=49150077099
-          old_artifact=16691528145
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" | jq -e --arg sha 733b46c32afe5904afb8029bbb0e9e17e7fdacc3 '.id == 49150077099 and .head_sha == $sha and .head_branch == "ops/staging-release-control" and .status == "completed" and .conclusion == "failure" and .run_attempt == 1' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" | jq -e '.id == 16691528145 and .name == "workspace-owner-staging-acceptance" and .workflow_run.id == 49150077099' >/dev/null
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" --silent
-          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$old_run/logs" --silent
-          echo 'exposed_artifact_and_run_logs_deleted=true'
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${SSH_PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
+          unset PRIVATE_KEY
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
+          if [ "$OPERATION" = deploy ]; then
+            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
+              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
+              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
+              exit 1
+            fi
+          fi
+          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
+            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
+            echo "::error::The installed staging command exited without confirming the requested revision."
+            exit 1
+          fi
+      - name: Verify HTTPS, stage data services, and the owner session
+        id: workspace_smoke
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/smoke.py --owner --platform
