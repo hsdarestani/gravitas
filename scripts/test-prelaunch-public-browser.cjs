@@ -99,21 +99,28 @@ async function assertAnchor(page, id) {
     const heading = document.getElementById(id);
     return heading && document.activeElement === heading;
   }, id);
-  await page.waitForFunction(id => {
-    const heading = document.getElementById(id);
+  const position = await page.locator("#" + id).evaluate(heading => new Promise(resolve => {
     const header = document.querySelector(".g-header, header");
     const rail = document.querySelector(".tq-toc");
-    const edge = header.offsetHeight + (matchMedia("(max-width: 1000px)").matches ? rail.offsetHeight : 0);
-    return Math.abs(heading.getBoundingClientRect().top - edge - 16) < 20;
-  }, id, { timeout: 5000 }).catch(() => {});
-  const position = await page.locator("#" + id).evaluate(heading => {
-    const header = document.querySelector(".g-header, header");
-    const rail = document.querySelector(".tq-toc");
-    const top = heading.getBoundingClientRect().top;
-    const edge = header.offsetHeight + (matchMedia("(max-width: 1000px)").matches ? rail.offsetHeight : 0);
-    return { top, edge };
-  });
-  assert.ok(position.top >= position.edge + 6 && position.top <= position.edge + 35, JSON.stringify(position));
+    const started = performance.now();
+    let stableSince;
+    function frame(now) {
+      const top = heading.getBoundingClientRect().top;
+      const edge = header.offsetHeight + (matchMedia("(max-width: 1000px)").matches ? rail.offsetHeight : 0);
+      if (top >= edge + 6 && top <= edge + 35 && document.fonts.status === "loaded") {
+        stableSince ??= now;
+      } else {
+        stableSince = undefined;
+      }
+      if ((stableSince !== undefined && now - stableSince >= 160) || now - started >= 5000) {
+        resolve({ top, edge, stable: stableSince !== undefined && now - stableSince >= 160 });
+      } else {
+        requestAnimationFrame(frame);
+      }
+    }
+    requestAnimationFrame(frame);
+  }));
+  assert.ok(position.stable, JSON.stringify(position));
 }
 
 async function testDesktop(browser) {
