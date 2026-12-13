@@ -61,6 +61,7 @@ const rows = [];
 const created = [];
 let evidence = {};
 let cleanupDone = false;
+let priorCleanupVerified = false;
 let benchmarkError = null;
 const cleanupErrors = [];
 let phase = 'login';
@@ -142,6 +143,7 @@ try {
     assert.equal(oldFixture.title, title);
     await cleanupFixture({id, title, key: fixtureClientId(title)}, state.actor.id);
   }
+  priorCleanupVerified = true;
   const page = await context.newPage();
   await page.addInitScript(() => {
     let timing = {started: null, confirmed: null};
@@ -224,9 +226,26 @@ try {
       const persisted = await api('GET', boardTask(task.id));
       assert.equal(persisted.task.owner?.id, owner);
       assert.equal(persisted.task.project_id, project);
-      const apiMs = response.request().timing().responseEnd;
+      const timing = response.request().timing();
+      const apiMs = timing.responseEnd;
       assert.ok(apiMs >= 0);
-      rows.push({mode, sample: i + 1, api_ms: apiMs, visible_ms: visible, refreshes: refreshes - priorRefreshes});
+      const serverTiming = await response.headerValue('server-timing') || '';
+      const taskWrite = /(?:^|,)\s*task_write\s*;\s*dur=([0-9.]+)/.exec(serverTiming);
+      const taskWriteMs = taskWrite ? Number(taskWrite[1]) : null;
+      const diff = (end, start) => Number.isFinite(timing[end]) && Number.isFinite(timing[start]) &&
+        timing[start] >= 0 && timing[end] >= timing[start] ? timing[end] - timing[start] : null;
+      assert.equal(refreshes - priorRefreshes, 0, 'Save must not refresh all Workspace state');
+      rows.push({
+        mode, sample: i + 1, api_ms: apiMs, visible_ms: visible, refreshes: refreshes - priorRefreshes,
+        request_at_utc: new Date(timing.startTime).toISOString(),
+        task_write_ms: taskWriteMs,
+        before_request_ms: timing.requestStart >= 0 ? timing.requestStart : null,
+        request_to_first_byte_ms: diff('responseStart', 'requestStart'),
+        response_download_ms: diff('responseEnd', 'responseStart'),
+        dns_ms: diff('domainLookupEnd','domainLookupStart'),
+        connect_ms: diff('connectEnd','connectStart'),
+        tls_ms: diff('connectEnd','secureConnectionStart'),
+      });
     }
     page.off('request', observe);
     await page.reload();
@@ -245,7 +264,16 @@ try {
   }
   evidence = Object.fromEntries(['graph', 'modal'].map(mode => {
     const samples = rows.filter(row => row.mode === mode);
-    return [mode, {api: distribution(samples.map(row => row.api_ms)), visible: distribution(samples.map(row => row.visible_ms))}];
+    const metric = key => {
+      const values = samples.map(row => row[key]).filter(value => Number.isFinite(value));
+      return values.length ? distribution(values) : {n: 0};
+    };
+    return [mode, {
+      api: metric('api_ms'), visible: metric('visible_ms'),
+      task_write: metric('task_write_ms'), before_request: metric('before_request_ms'),
+      request_to_first_byte: metric('request_to_first_byte_ms'), response_download: metric('response_download_ms'),
+      slow_samples: samples.filter(row => row.api_ms >= 500 || row.visible_ms >= 1000),
+    }];
   }));
   assert.ok(Object.values(evidence).every(result => result.api.n === 30 && result.api.p95_ms < 500 && result.visible.p95_ms < 1000),
     'Live staging P95 did not meet the release criteria');
@@ -259,10 +287,10 @@ try {
       cleanupErrors.push({fixture: task.id, type: error.name, message: error.message});
     }
   }
-  cleanupDone = cleanupErrors.length === 0;
+  cleanupDone = priorCleanupVerified && cleanupErrors.length === 0;
   const result = {
     revision, browser: browser.version(), evidence, rows, benchmark_error: benchmarkError,
-    cleanup_errors: cleanupErrors, fixture_cleanup_verified: cleanupDone && !benchmarkError,
+    cleanup_errors: cleanupErrors, fixture_cleanup_verified: cleanupDone, measured_samples: rows.length,
   };
   console.log(JSON.stringify(result));
   writeFileSync(process.env.QA_RESULTS, JSON.stringify(result, null, 2));

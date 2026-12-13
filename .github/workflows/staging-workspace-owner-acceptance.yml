@@ -1,5 +1,5 @@
 name: Workspace protected owner-save browser acceptance
-# Retry with independent persistence and full document reload checks after 49147511385.
+# Diagnose the remaining tail latency after all 60 saves completed in run 49148397769.
 on:
   push:
     branches: [ops/staging-release-control]
