@@ -20,7 +20,6 @@ jobs:
     env:
       SUPPORT_QA_REVISION: 8a1ce71522fabcd56d40384122567faf3c3a111e
       SUPPORT_QA_TEST_COMMIT: f7b7015ee40ce80646e57b60cf4f404e8db4d34f
-      SUPPORT_QA_OUTPUT: ${{ runner.temp }}/support-acceptance
     steps:
       - name: Prepare the browser and the reviewed test script
         env:
@@ -37,6 +36,7 @@ jobs:
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          SUPPORT_QA_OUTPUT: ${{ runner.temp }}/support-acceptance
         run: node "$RUNNER_TEMP/test-support-browser.cjs"
       - name: Check the recorded browser results
         run: |
@@ -46,15 +46,15 @@ jobs:
             .publicDesktopAndMobile and .mockCheckout and .accessChecks and
             .undoRedo and .savedAndReloaded and .independentReview and
             .originalCopyRestored and .temporaryReviewerRemoved
-          ' "$SUPPORT_QA_OUTPUT/acceptance.json" >/dev/null
+          ' "$RUNNER_TEMP/support-acceptance/acceptance.json" >/dev/null
       - name: Attach the structured acceptance and public page screenshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: support-staging-browser-acceptance
           path: |
-            ${{ env.SUPPORT_QA_OUTPUT }}/acceptance.json
-            ${{ env.SUPPORT_QA_OUTPUT }}/support-desktop-dark.png
-            ${{ env.SUPPORT_QA_OUTPUT }}/support-mobile-dark.png
-            ${{ env.SUPPORT_QA_OUTPUT }}/support-mobile-mock-checkout.png
+            ${{ runner.temp }}/support-acceptance/acceptance.json
+            ${{ runner.temp }}/support-acceptance/support-desktop-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-dark.png
+            ${{ runner.temp }}/support-acceptance/support-mobile-mock-checkout.png
           if-no-files-found: error
           retention-days: 14
