@@ -13,6 +13,9 @@ jobs:
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/workspace-v2
@@ -159,3 +162,18 @@ jobs:
             /bin/bash -eu -c 'PYTHONPATH="$PWD" "$1" /usr/local/lib/gravitas-staging/check_target.py; "$1" -c "$2"' \
             staging "$runtime/bin/python" "$probe"
           STAGING
+      - name: Remove only the exposed run logs and artifact after verified revocation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = hsdarestani/gravitas
+          test "$GITHUB_REF" = refs/heads/ops/staging-release-control
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          old_run=49150077099
+          old_artifact=16691528145
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$old_run" | jq -e --arg sha 733b46c32afe5904afb8029bbb0e9e17e7fdacc3 '.id == 49150077099 and .head_sha == $sha and .head_branch == "ops/staging-release-control" and .status == "completed" and .conclusion == "failure" and .run_attempt == 1' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" | jq -e '.id == 16691528145 and .name == "workspace-owner-staging-acceptance" and .workflow_run.id == 49150077099' >/dev/null
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$old_artifact" --silent
+          gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$old_run/logs" --silent
+          echo 'exposed_artifact_and_run_logs_deleted=true'
