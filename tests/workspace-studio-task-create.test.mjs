@@ -75,6 +75,21 @@ test('confirmed edits retain local placement and reject records outside the curr
     ['Revised','new-revision',200,300,['Retained']]);
 });
 
+test('metadata receipts confirm linked task owners without replacing graph or schedule state', () => {
+  const task = {id:'42',project:'12',title:'Original',owners:['7'],x:200,y:300,
+    parentId:'19',predecessorIds:['18'],blockedByDependency:true,
+    startDate:'2026-12-01',dueDate:'2026-12-20',workflowState:'review',checklist:['Retained']};
+  const state = {actor:'7',tasks:[task]};
+  const row = {id:42,project_id:12,title:'Revised',owner_id:8,contributor_ids:[9],status:'ready',
+    priority:'p2',duration_days:5,updated_at:'committed',can_edit:true};
+  assert.equal(updateConfirmedTask(state,{id:42,task_projection:'metadata',task:row}),true);
+  assert.deepEqual([task.owners,task.collaboratorIds,task.title,task.updatedAt,task.durationDays],
+    [['8'],['9'],'Revised','committed',5]);
+  assert.deepEqual([task.parentId,task.predecessorIds,task.blockedByDependency,task.x,task.y,
+    task.startDate,task.dueDate,task.workflowState,task.checklist],
+    ['19',['18'],true,200,300,'2026-12-01','2026-12-20','review',['Retained']]);
+});
+
 test('unrelated task writes overlap and stale full-state responses cannot overwrite a newer write', async () => {
   const reads = [];
   const applied = [];

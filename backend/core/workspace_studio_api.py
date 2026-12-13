@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from contextlib import nullcontext
 from functools import wraps
@@ -93,7 +94,9 @@ def studio_shell(request):
 
 
 def _person(user, role='member'):
+    email = user.email.strip().lower()
     return {
+        'qa_assignment_identity': bool(re.fullmatch(r'workspace-staging-qa-[^@]+@example\.test', email)),
         'id': user.pk, 'name': user.get_full_name() or user.get_username(),
         'handle': f"{slugify(user.get_username().split('@')[0]) or 'member'}-{user.pk}", 'role': role,
     }
@@ -397,11 +400,14 @@ def _task_labels(value):
 
 
 def _sync_checklist(request, task, titles):
+    if not titles:
+        return
     existing = list(exclude_trashed(task.checklist_items.all(), task.workspace, 'checklist'))
+    existing_titles = {item.title for item in existing}
     # Never re-create or delete historical completion records. The existing
     # checklist item endpoint handles individual changes and their audit events.
     for position, title in enumerate(titles, start=len(existing) + 1):
-        if title not in {item.title for item in existing}:
+        if title not in existing_titles:
             row = task.checklist_items.create(title=title, position=position * 100, created_by=request.user)
             _log(request, task, 'task.checklist_item_added', {'checklist_item_id': row.pk, 'checklist_item_title': title})
 
@@ -618,10 +624,8 @@ def studio_task(request, workspace, task_id=None):
             return error('invalid_task_access', 400)
     # Delegate the authoritative task write, including its V1 validation,
     # audit history, date tracking and canonical synchronization hooks.
-    # Only a NEW task can defer its initial native ACL: there is no existing
-    # content to revoke access to. The worker applies the task ACL before
-    # exporting content. Existing task permission edits retain the strict
-    # canonical middleware boundary.
+    # The canonical middleware decides whether a PATCH can defer native
+    # synchronization. A new task has no existing ACL to revoke.
     from .canonical_projects import suppress
     with suppress() if create else nullcontext():
         return _persist_studio_task(request, workspace, user, payload, create, task_id,
@@ -712,10 +716,16 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
     # workflow steps and changes to access use the full authorized state read.
     local_status_change = ('status' in payload and not task.project_id
                            and not task.dependants.exists() and not task.additional_dependants.exists())
-    if ((create or (visibility is None and ('status' not in payload or local_status_change)
-                    and 'meeting_id' not in payload))
-            and not task.parent_id and not task.dependency_id and not task.workflow_position
-            and (predecessor is not None or not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists())):
+    metadata_only = not create and visibility is None and not schedule_updates and set(payload) <= {
+        'title', 'description', 'priority', 'definition_of_done', 'owner_id', 'expected_updated_at',
+    }
+    standalone_projection = (
+        not task.parent_id and not task.dependency_id and not task.workflow_position
+        and (predecessor is not None or not OperatingTaskPredecessor.objects.filter(task_id=task.pk).exists())
+    )
+    if (metadata_only or (standalone_projection and
+            (create or (visibility is None and ('status' not in payload or local_status_change)
+                        and 'meeting_id' not in payload)))):
         with access_batch(user, [task]):
             if _task_project_read(user, task) and can_view(user, task):
                 if create:
@@ -727,6 +737,11 @@ def _persist_studio_task(request, workspace, user, payload, create, task_id,
                 members.add(user.pk)
                 board_task['checklist_count'] = task.checklist_items.count()
                 result['task'] = _studio_task_summary(user, task, board_task, True, members)
+                if metadata_only:
+                    result['task_projection'] = 'metadata'
+                    if not standalone_projection:
+                        for field in ('parent_id', 'predecessor_ids', 'blocked_by_dependency'):
+                            result['task'].pop(field, None)
                 if predecessor is not None:
                     result['task']['predecessor_ids'] = [predecessor.pk]
                     result['task']['blocked_by_dependency'] = predecessor.status != WorkStatus.DONE

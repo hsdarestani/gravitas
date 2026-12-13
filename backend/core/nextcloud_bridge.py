@@ -346,9 +346,13 @@ def _explicit_roles(obj):
     return roles
 
 
+def native_acl_uses_object_owner(visibility):
+    return visibility in {'specific', 'private'}
+
+
 def _acl_user_roles(obj, project, visibility):
     roles = _explicit_roles(obj)
-    if visibility in {'specific', 'private'}:
+    if native_acl_uses_object_owner(visibility):
         for user in _manager_users(project):
             roles[user.pk] = (user, 'manage')
         for attr in ('owner', 'created_by'):

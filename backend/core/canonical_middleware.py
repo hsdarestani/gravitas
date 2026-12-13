@@ -166,7 +166,7 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
         workspace_id = OperatingTask.objects.filter(pk=task_id).values_list('workspace_id', flat=True).first()
         if workspace_id:
             Workspace.objects.select_for_update().get(pk=workspace_id)
-    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id', 'owner_id').first()
+    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id', 'owner_id', 'workflow_position').first()
     if task is None:
         return None
     try:
@@ -175,10 +175,17 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
         return None
     if not isinstance(incoming, dict):
         return None
-    if studio and ('visibility' in incoming or 'allowed_members' in incoming
-                   or incoming.get('owner_id', task.owner_id) != task.owner_id):
-        # Access changes still require synchronous, verified native ACLs.
-        return None
+    if studio:
+        if 'visibility' in incoming or 'allowed_members' in incoming:
+            return None
+        if task.project_id and task.workflow_position is None and incoming.get('owner_id', task.owner_id) != task.owner_id:
+            from .nextcloud_bridge import _visibility, native_acl_uses_object_owner
+
+            # Inherited task folders do not derive native permissions from
+            # the task owner. Restricted folders may revoke the old owner's
+            # access, so they retain the verified synchronous ACL boundary.
+            if native_acl_uses_object_owner(_visibility(task)):
+                return None
     destination = incoming.get('project_id', task.project_id)
     if isinstance(destination, bool):
         return None
@@ -424,6 +431,11 @@ class CanonicalProjectMiddleware:
                             # do not crawl unrelated files for root metadata changes.
                             # Native writes and ACL reconciliation still precede confirmation.
                             refresh_task_scope(state.project, request.user)
+                        elif studio_patch:
+                            # A restricted task update still verifies native ACLs
+                            # synchronously, but reads only its own projection.
+                            refresh_task_scope(state.project, request.user, view_kwargs['task_id'],
+                                               require_task_file=False)
                         elif ('/operating/task-board/' in request.path or
                                 re.fullmatch(r'/api/platform/projects/\d+/tasks/\d+/', request.path) or
                                 re.fullmatch(
