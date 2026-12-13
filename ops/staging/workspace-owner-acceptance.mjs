@@ -62,6 +62,17 @@ const created = [];
 let evidence = {};
 let cleanupDone = false;
 let priorCleanupVerified = false;
+const cleanupOnly = process.env.STAGE_QA_CLEANUP_ONLY === '1';
+const cleanupReceipts = [];
+// Never emit raw Playwright error messages: call logs can contain session cookies.
+function safeError(error) {
+  const type = error instanceof Error ? error.name : 'Error';
+  const firstLine = String(error?.message ?? '').split('\n')[0];
+  const message = type === 'TimeoutError' ? 'Request timed out' :
+    type === 'AssertionError' && /^(GET|DELETE|PATCH|POST) \/api\/[a-zA-Z0-9_/-]+\/?(?: [a-z_]+)?$/.test(firstLine)
+      ? firstLine : 'See phase and error type; raw error omitted to protect session credentials';
+  return {type, message};
+}
 let benchmarkError = null;
 const cleanupErrors = [];
 let phase = 'login';
@@ -89,6 +100,11 @@ async function createFixture(state, index) {
   return item;
 }
 const boardTask = id => '/api/operating/task-board/' + id + '/';
+async function verifyAbsent(task) {
+  await api('GET', boardTask(task.id), undefined, 404);
+  const state = await api('GET', '/api/workspace-v2/state/');
+  assert.ok(!state.tasks.some(item => item.id === task.id), 'Deleted fixture still in workspace state');
+}
 async function cleanupFixture(task, actorId) {
   const live = await api('GET', '/api/staging/release/');
   assert.equal(live.environment, 'staging');
@@ -114,9 +130,27 @@ async function cleanupFixture(task, actorId) {
   const storage = await api('GET', '/api/platform/projects/' + project + '/structure/');
   assert.equal(storage.enabled, true);
   assert.equal(storage.root, 'GRV-' + String(project).padStart(6, '0'));
-  const removed = await api('DELETE', boardTask(task.id));
-  assert.equal(removed.ok, true);
-  await api('GET', boardTask(task.id), undefined, 404);
+  let timedOut = false;
+  try {
+    const removed = await api('DELETE', boardTask(task.id));
+    assert.equal(removed.ok, true);
+  } catch (error) {
+    if (error?.name !== 'TimeoutError') throw error;
+    timedOut = true;
+  }
+  // An HTTP timeout is not proof of rollback. Do not retry a write with an unknown outcome.
+  if (timedOut) {
+    let absent = false;
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const current = await context.request.get(origin + boardTask(task.id), {timeout: 10000});
+      if (current.status() === 404) { absent = true; break; }
+      assert.equal(current.status(), 200);
+      await new Promise(resolve => setTimeout(resolve, 5000));
+    }
+    assert.ok(absent, 'Timed out deletion not independently confirmed; no retry attempted');
+  }
+  await verifyAbsent(task);
+  cleanupReceipts.push({id:task.id, result:timedOut?'absent_after_timeout':'deleted_and_verified'});
 }
 try {
   assert.match(revision, /^[a-f0-9]{40}$/);
@@ -125,8 +159,6 @@ try {
   const scopedArea = state.areas.find(x => x.id === area);
   assert.equal(scopedArea?.name, 'QA #452 · Managed staging (' + state.actor.id + ')');
   assert.equal(scopedArea.owner_id, state.actor.id);
-  const alternate = state.members.find(member => member.qa_assignment_identity && member.id !== state.actor.id)?.id;
-  assert.ok(Number.isInteger(alternate), 'A reserved staging assignment identity is required');
   phase = 'verify provisioned fixture storage';
   const storage = await api('GET', '/api/platform/projects/' + project + '/structure/');
   assert.equal(storage.enabled, true, 'The fixture needs an active canonical Team Folder before any writes');
@@ -136,14 +168,23 @@ try {
   for (const [id, title] of [
     [189, 'QA-Workspace-browser-49144652734-1-355626b-1'],
     [190, 'QA-Workspace-browser-49147511385-1-355626b-1'],
+    [193, 'QA-Workspace-browser-49150077099-1-355626b-1'],
+    [194, 'QA-Workspace-browser-49150077099-1-355626b-2'],
   ]) {
     const oldFixture = state.tasks.find(item => item.id === id);
-    if (!oldFixture) continue;
+    if (!oldFixture) {
+      await verifyAbsent({id});
+      cleanupReceipts.push({id,result:'already_absent_verified'});
+      continue;
+    }
     assert.equal(oldFixture.project_id, project);
     assert.equal(oldFixture.title, title);
     await cleanupFixture({id, title, key: fixtureClientId(title)}, state.actor.id);
   }
   priorCleanupVerified = true;
+  if (!cleanupOnly) {
+  const alternate = state.members.find(member => member.qa_assignment_identity && member.id !== state.actor.id)?.id;
+  assert.ok(Number.isInteger(alternate), 'A reserved staging assignment identity is required');
   const page = await context.newPage();
   await page.addInitScript(() => {
     let timing = {started: null, confirmed: null};
@@ -277,20 +318,22 @@ try {
   }));
   assert.ok(Object.values(evidence).every(result => result.api.n === 30 && result.api.p95_ms < 500 && result.visible.p95_ms < 1000),
     'Live staging P95 did not meet the release criteria');
+  }
 } catch (error) {
-  benchmarkError = {phase, type: error.name, message: error.message};
+  benchmarkError = {phase, ...safeError(error)};
 } finally {
   for (const task of created) {
     try {
       await cleanupFixture(task, actorId);
     } catch (error) {
-      cleanupErrors.push({fixture: task.id, type: error.name, message: error.message});
+      cleanupErrors.push({fixture: task.id, ...safeError(error)});
     }
   }
   cleanupDone = priorCleanupVerified && cleanupErrors.length === 0;
   const result = {
     revision, browser: browser.version(), evidence, rows, benchmark_error: benchmarkError,
     cleanup_errors: cleanupErrors, fixture_cleanup_verified: cleanupDone, measured_samples: rows.length,
+    cleanup_only: cleanupOnly, cleanup_receipts: cleanupReceipts, prior_performance_run: cleanupOnly ? 49150077099 : null,
   };
   console.log(JSON.stringify(result));
   writeFileSync(process.env.QA_RESULTS, JSON.stringify(result, null, 2));
