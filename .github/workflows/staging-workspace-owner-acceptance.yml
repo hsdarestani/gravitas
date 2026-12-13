@@ -1,5 +1,5 @@
 name: Workspace protected owner-save browser acceptance
-# Diagnose the remaining tail latency after all 60 saves completed in run 49148397769.
+# Reconcile only the known synthetic fixtures after performance passed in 49150077099.
 on:
   push:
     branches: [ops/staging-release-control]
@@ -19,6 +19,7 @@ jobs:
       url: https://staging.graviquest.com/workspace-v2
     env:
       STAGE_EXPECTED_REVISION: 355626b587422ab45f8983d08b9de5fdba16f1cc
+      STAGE_QA_CLEANUP_ONLY: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -33,7 +34,7 @@ jobs:
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/workspace-owner-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.55.0
           printf 'PLAYWRIGHT_MODULE=%s/workspace-owner-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Measure both task editors and confirm persistence
+      - name: Reconcile prior synthetic fixtures without repeating passed performance tests
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
