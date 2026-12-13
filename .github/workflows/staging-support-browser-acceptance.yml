@@ -1,0 +1,60 @@
+name: GraviQuest protected Support browser acceptance
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-support-browser-acceptance.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+jobs:
+  acceptance:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/support
+    env:
+      SUPPORT_QA_REVISION: 8a1ce71522fabcd56d40384122567faf3c3a111e
+      SUPPORT_QA_TEST_COMMIT: f7b7015ee40ce80646e57b60cf4f404e8db4d34f
+      SUPPORT_QA_OUTPUT: ${{ runner.temp }}/support-acceptance
+    steps:
+      - name: Prepare the browser and the reviewed test script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/support-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/scripts/test-support-browser.cjs?ref=$SUPPORT_QA_TEST_COMMIT" \
+            > "$RUNNER_TEMP/test-support-browser.cjs"
+          printf 'CHROMIUM=%s\n' "$(command -v google-chrome)" >> "$GITHUB_ENV"
+          printf 'PLAYWRIGHT_MODULE=%s/support-browser/node_modules/playwright-core/index.js\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Verify the already-deployed Support revision in Chromium
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: node "$RUNNER_TEMP/test-support-browser.cjs"
+      - name: Check the recorded browser results
+        run: |
+          jq -e --arg revision "$SUPPORT_QA_REVISION" '
+            .revision == $revision and .editableFields == 88 and
+            (.verifiedFields | unique | length) == 88 and
+            .publicDesktopAndMobile and .mockCheckout and .accessChecks and
+            .undoRedo and .savedAndReloaded and .independentReview and
+            .originalCopyRestored and .temporaryReviewerRemoved
+          ' "$SUPPORT_QA_OUTPUT/acceptance.json" >/dev/null
+      - name: Attach the structured acceptance and public page screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: support-staging-browser-acceptance
+          path: |
+            ${{ env.SUPPORT_QA_OUTPUT }}/acceptance.json
+            ${{ env.SUPPORT_QA_OUTPUT }}/support-desktop-dark.png
+            ${{ env.SUPPORT_QA_OUTPUT }}/support-mobile-dark.png
+            ${{ env.SUPPORT_QA_OUTPUT }}/support-mobile-mock-checkout.png
+          if-no-files-found: error
+          retention-days: 14
