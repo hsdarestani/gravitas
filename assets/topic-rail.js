@@ -85,8 +85,6 @@
     if (count) count.textContent = pad2(i + 1) + ' / ' + pad2(panels.length);
     steps.forEach(function (s, k) { s.setAttribute('aria-current', k === i ? 'true' : 'false'); });
     panels.forEach(function (p, k) { p.classList.toggle('is-current', k === i); });
-    if (prev) prev.disabled = i === 0;
-    if (next) next.disabled = i === panels.length - 1;
     var cur = steps[i];
     if (cur && cur.parentNode.scrollWidth > cur.parentNode.clientWidth) {
       cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -107,11 +105,11 @@
     update();
   }
 
-  function goTo(i) {
+  function goTo(i, wrap) {
     i = Math.max(0, Math.min(panels.length - 1, i));
     heading = i;
     rail.classList.add('is-paging');
-    rail.scrollTo({ left: snapLeft(panels[i]), behavior: reduce.matches ? 'auto' : 'smooth' });
+    rail.scrollTo({ left: snapLeft(panels[i]), behavior: wrap || reduce.matches ? 'instant' : 'smooth' });
     setIndex(i);
     /* scrollend never fires when the rail was already there, or where it is
        not supported; this is the backstop. */
@@ -119,7 +117,11 @@
     settle = window.setTimeout(landed, 900);
   }
 
-  function step(d) { goTo((heading >= 0 ? heading : index) + d); }
+  function step(d) {
+    var nextIndex = (heading >= 0 ? heading : index) + d;
+    var wrap = nextIndex < 0 || nextIndex >= panels.length;
+    goTo((nextIndex + panels.length) % panels.length, wrap);
+  }
 
   rail.addEventListener('scroll', function () {
     if (queued) return;
