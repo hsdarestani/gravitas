@@ -3,7 +3,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { chromium, devices } = require("playwright-core");
+const { chromium, firefox, webkit, devices } = require("playwright-core");
+const engine = process.env.GQ_TEST_ENGINE || "chromium";
 
 const root = path.resolve(process.env.GQ_WEB_ROOT || path.join(__dirname, ".."));
 const origin = "https://graviquest.test";
@@ -34,8 +35,8 @@ const item = {
 const mime = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css",
   ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg" };
 
-async function fixtures(context, { failTopicsOnce = false } = {}) {
-  const calls = { topics: 0, forum: 0 };
+async function fixtures(context, { failTopicsOnce = false, topicReady = null } = {}) {
+  const calls = { topics: 0, essays: 0, forum: 0, labs: 0 };
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.hostname === "www.youtube-nocookie.com") {
@@ -44,19 +45,26 @@ async function fixtures(context, { failTopicsOnce = false } = {}) {
     if (url.origin !== origin) return route.abort();
     let filename = url.pathname;
     if (filename === "/") filename = "/index.html";
+    if (filename === "/lab") filename = "/lab.html";
+    if (filename === "/learn") filename = "/learn.html";
+    if (filename === "/community") filename = "/community.html";
     if (filename === "/topic-is-ai-reliable-in-research") filename = "/topic-answer-that-looked-right.html";
     if (filename === "/topics") {
       const body = await fs.readFile(path.join(root, "topics.html"), "utf8");
       // Production serves the checked-in script and injects an unversioned copy.
       return route.fulfill({ contentType: "text/html", body: body.replace("</body>", '<script src="/assets/cms-live.js" defer></script></body>') });
     }
-    if (filename === "/api/content/answer-that-looked-right/") return route.fulfill({ json: { item } });
+    if (filename === "/api/content/answer-that-looked-right/") {
+      if (topicReady) await topicReady;
+      return route.fulfill({ json: { item } });
+    }
     if (filename === "/api/content/") {
       calls.topics += 1;
       if (failTopicsOnce && calls.topics === 1) return route.fulfill({ status: 503, json: { ok: false } });
-      return route.fulfill({ json: { items: [item] } });
+      return route.fulfill({ json: { items: url.searchParams.get("limit") === "100" ? [item, { kind: "article", title: "Excluded item", slug: "workspace-internal" }] : [item] } });
     }
     if (filename === "/api/topics/answer-that-looked-right/essays/") {
+      calls.essays += 1;
       return route.fulfill({ json: { essays: {
         first: { essay: 1, title: "First Essay", level: "undergrad", html: essayHtml("First") },
         second: { essay: 2, title: "Second Essay", level: "researcher", html: essayHtml("Second") }
@@ -65,6 +73,10 @@ async function fixtures(context, { failTopicsOnce = false } = {}) {
     if (filename === "/api/forum/discussions/answer-that-looked-right/") {
       calls.forum += 1;
       return route.fulfill({ json: { discussion: { url: "https://forum.graviquest.com/" }, posts: [] } });
+    }
+    if (filename === "/api/labs/") {
+      calls.labs += 1;
+      return route.fulfill({ json: { labs: [{ slug: "science-universe", ready: true, title: "Fixture Lab" }] } });
     }
     if (filename === "/api/auth/me/") return route.fulfill({ json: { authenticated: false } });
     if (filename.startsWith("/api/topics/") && filename.endsWith("/reaction/")) {
@@ -164,10 +176,22 @@ async function testDesktop(browser) {
 }
 
 async function testMobile(browser) {
-  const context = await browser.newContext({ ...devices["Pixel 7"], reducedMotion: "reduce" });
-  await fixtures(context);
+  const context = await browser.newContext({ ...devices[engine === "webkit" ? "iPhone 13" : "Pixel 7"], ...(engine === "firefox" ? { isMobile: false } : {}), reducedMotion: "reduce" });
+  let startLoading;
+  const topicReady = new Promise(resolve => { startLoading = resolve; });
+  const calls = await fixtures(context, { topicReady });
   const page = await context.newPage();
   await page.goto(topicUrl + "#essay-2-second-section-4");
+  try {
+    assert.equal(await page.locator("[data-topic-01-shell]").getAttribute("aria-busy"), "true");
+    const footer = await page.locator(".g-footer").first().evaluate(element => ({
+      top: element.getBoundingClientRect().top, viewport: innerHeight
+    }));
+    assert.ok(footer.top >= footer.viewport - 2, JSON.stringify(footer));
+    assert.equal(calls.essays, 1, "The Essay request starts before the Topic request finishes");
+  } finally {
+    startLoading();
+  }
   await assertAnchor(page, "essay-2-second-section-4");
   const menu = page.getByRole("combobox", { name: "Jump to an Essay section" });
   await menu.selectOption("essay-2-second-section-2");
@@ -189,20 +213,22 @@ async function testMobile(browser) {
   await page.goBack();
   await assertAnchor(page, "essay-2-second-section-2");
 
-  await page.goto(origin);
-  const hit = page.locator("#lp-orbit-hit");
-  await hit.scrollIntoViewIfNeeded();
-  const box = await hit.boundingBox();
-  const session = await context.newCDPSession(page);
-  const x = Math.round(box.x + box.width / 2);
-  const y = Math.round(box.y + box.height / 2);
-  const before = await page.evaluate(() => scrollY);
-  await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
-  for (let offset = 16; offset <= 160; offset += 16) {
-    await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - offset }] });
+  if (engine === "chromium") {
+    await page.goto(origin);
+    const hit = page.locator("#lp-orbit-hit");
+    await hit.scrollIntoViewIfNeeded();
+    const box = await hit.boundingBox();
+    const session = await context.newCDPSession(page);
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    const before = await page.evaluate(() => scrollY);
+    await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let offset = 16; offset <= 160; offset += 16) {
+      await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - offset }] });
+    }
+    await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForFunction(before => scrollY > before + 50, before);
   }
-  await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await page.waitForFunction(before => scrollY > before + 50, before);
   await context.close();
 }
 
@@ -229,15 +255,62 @@ async function testTopicsAndReel(browser) {
   await context.close();
 }
 
+async function testPublicSearchAndLayout(browser) {
+  const context = await browser.newContext({ viewport: { width: 320, height: 720 } });
+  const calls = await fixtures(context);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(origin + "/lab");
+  await page.getByRole("heading", { name: "Fixture Lab" }).waitFor();
+  assert.equal(calls.labs, 1, "The Lab landing card needs one registry request");
+  const hero = page.getByRole("heading", { level: 1 });
+  assert.equal(await hero.evaluate(el => getComputedStyle(el).fontWeight), "800");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+  assert.equal(await hero.evaluate(el => getComputedStyle(el).fontWeight), "900");
+  await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+  assert.equal(calls.topics, 0, "Opening Lab must not fetch searchable topics");
+
+  await page.getByRole("button", { name: "Search GraviQuest" }).click();
+  const dialog = page.getByRole("dialog", { name: "Search GraviQuest" });
+  await dialog.waitFor();
+  assert.equal(calls.topics, 0, "Opening Search alone must not fetch the catalog");
+  const input = dialog.getByRole("searchbox");
+  await input.fill("Second Essay");
+  await input.press("Enter");
+  const result = dialog.getByRole("link", { name: "Second Essay", exact: true });
+  assert.equal(await result.getAttribute("href"), "/topic-is-ai-reliable-in-research#essay-2");
+  assert.equal(calls.topics, 1);
+  await input.fill("workspace-internal");
+  await input.press("Enter");
+  await dialog.getByText("No matching results.").waitFor();
+  assert.equal(await dialog.getByRole("link", { name: "Search discussions on the Forum" }).getAttribute("href"),
+    "https://forum.graviquest.com/search?q=workspace-internal");
+  await input.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+
+  for (const width of [320, 390, 768, 905, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const route of ["/", "/topics", "/lab", "/learn", "/community"]) {
+      await page.goto(origin + route);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, route + " overflow at " + width + "px: " + overflow);
+      assert.equal(await page.getByRole("button", { name: "Search GraviQuest" }).isVisible(), true);
+    }
+  }
+  assert.deepEqual(errors, []);
+  await context.close();
+}
+
 (async () => {
-  const browser = await chromium.launch({
+  const browser = await { chromium, firefox, webkit }[engine].launch(engine === "chromium" ? {
     executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
     headless: true,
     args: ["--no-sandbox", "--disable-dev-shm-usage"]
-  });
+  } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testTopicsAndReel]) {
+    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicSearchAndLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);

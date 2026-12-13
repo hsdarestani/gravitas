@@ -1010,6 +1010,8 @@ var labs=[];
 // direct ?lab=<slug> link still opens that Lab. Set true to list them again.
 var CATALOG_PUBLIC=false;
 var directSlug=new URLSearchParams(location.search).get('lab');
+// The public Lab landing card loads the registry in landing.js.
+if (!directSlug && !CATALOG_PUBLIC) return;
 function showUnavailableLab(){
  var status=node('div','lab-entry-state');
  var message=node('p','','The Science Ecosystem experiment is currently unavailable.');

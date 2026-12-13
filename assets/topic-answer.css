@@ -18,6 +18,12 @@
 
 /* Only the site header is overhead on this page: the old section bar left. */
 body:has([data-topic-01-shell]) { --g-chrome-h: calc(var(--g-header-h) + 1px); }
+/* Keep the footer below the first viewport as the Topic and Essay requests fill the shell. */
+[data-topic-01-shell] {
+  min-block-size: calc(100vh - var(--g-header-h));
+  min-block-size: calc(100svh - var(--g-header-h));
+}
+[data-essays][aria-busy="true"] { min-block-size: 80vh; min-block-size: 80svh; }
 .tq-sec, .tq-essay__head, .tq-src, .tq-room { scroll-margin-top: calc(var(--g-header-h) + 1.5rem); }
 
 /* ---- Head ------------------------------------------------------------------ */

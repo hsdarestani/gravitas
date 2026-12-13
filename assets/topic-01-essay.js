@@ -1142,18 +1142,21 @@
 
   }
 
-  /* The record first: the page needs its sources, and the
-     rail's intro text, which topic-01-live.js writes. */
-  (window.GQTopic01 || Promise.resolve(null))
-    .then(record => getJSON(API).then(data => ({ record, found: group(data.essays) })))
-    .then(({ record, found }) => {
+  /* The public requests are independent. Rendering still waits for the Topic record. */
+  Promise.all([window.GQTopic01 || null, getJSON(API)])
+    .then(([record, data]) => {
+      const found = group(data.essays);
       if (record?.public_slug) TOPIC_PAGE = 'topic-' + record.public_slug;
       fillRail(found);
-      if (host) drawPage(found, record);
+      if (host) {
+        drawPage(found, record);
+        host.removeAttribute('aria-busy');
+      }
       const total = drawSources(record, found);
       if (sourcesHost) window.GQTopicToc?.set('sources', total);
     })
     .catch(error => {
+      host?.removeAttribute('aria-busy');
       if (window.console) console.error(error);
       if (excerpt) excerpt.closest('blockquote').hidden = true;
       document.querySelectorAll('[data-topic-essay-title]').forEach(node => { node.textContent = 'Essay'; });
