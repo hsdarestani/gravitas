@@ -168,6 +168,11 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
   }
 }
 
+/* The homepage orbit keeps horizontal drags and yields vertical gestures to the page. */
+@media (any-pointer: coarse) {
+  #lp-orbit-hit { touch-action: pan-y pinch-zoom; }
+}
+
 /* ---- Copy lock on touch ---------------------------------------------------
    A press-and-drag over the hero used to start a text selection: the magnifier
    appeared, the handles came up, and the gravity interaction was lost behind a

@@ -738,7 +738,7 @@
     }
     document.body.append(pop, backButton);
     const stored = readStore();
-    const linked = /^#essay-(\d+)$/.exec(location.hash);
+    const linked = /^#essay-(\d+)(?:$|-)/.exec(location.hash);
     const state = {
       essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : stored.essay))),
       mode: stored.mode === 'depth' ? 'depth' : 'overview',
@@ -752,6 +752,12 @@
     };
     const several = found.length > 1;
     let notes = null, annotations = null, progressFrame = 0;
+    const topicNav = document.querySelector('[data-t1-toc]');
+    const mobileSections = document.createElement('select');
+    mobileSections.className = 'tq-toc__essay-sections';
+    mobileSections.setAttribute('aria-label', 'Jump to an Essay section');
+    mobileSections.hidden = true;
+    topicNav?.append(mobileSections);
 
     /* Essays carry no picture, at the owner's request (2026-11-21): no
        cover in the picker and none behind the stage, which keeps its plain
@@ -861,6 +867,8 @@
       if (!window.GQTopicToc) return;
       const article = main.querySelector('[data-reader]');
       const sections = article ? sectionsOf(article) : [];
+      mobileSections.replaceChildren(new Option('Jump to an Essay section', ''), ...sections.map(section => new Option(section.label, section.id)));
+      mobileSections.hidden = !sections.length || window.GQTopicToc.current() !== 'essay';
       window.GQTopicToc.set('essay', found.length, found.map(e => ({
         label: e.title, href: '#essay-' + e.n, current: e.n === essay.n, kicker: e.label + ' · ' + minutes(e.fullest.words) + ' min',
         children: e.n === essay.n && sections.length ? sections.map(s => ({ label: s.label, href: '#' + s.id })) : null,
@@ -1036,9 +1044,10 @@
           .finally(() => useful.querySelectorAll('[data-react]').forEach(b => { b.disabled = false; }));
       });
       main.querySelector('[data-share-essay]').addEventListener('click', event => {
-        const link = location.href.split('#')[0] + '#essay-' + essay.n;
-        if (navigator.share && matchMedia('(pointer: coarse)').matches) { navigator.share({ title: essay.title, url: link }).catch(() => {}); return; }
-        copy(event.currentTarget, link, 'Link copied');
+        const hash = 'essay-' + essay.n;
+        const feedback = window.GQTopicFeedback;
+        if (feedback) feedback.share(event.currentTarget, feedback.pageUrl(hash), essay.title);
+        else copy(event.currentTarget, location.href.split('#')[0] + '#' + hash, 'Link copied');
       });
       const holder = main.querySelector('[data-whole-notes]');
       if (window.GQTalk) {
@@ -1052,33 +1061,121 @@
       }
     }
 
-    draw();
-    /* The rail lists the essays as #essay-1, #essay-2; topic-01-live.js opens
-       this section for them, and this picks the essay. */
-    function follow() {
-      const asked = /^#essay-(\d+)$/.exec(location.hash);
-      const index = asked ? found.findIndex(e => e.n === Number(asked[1])) : -1;
-      if (index < 0 || index === state.essay) return;
-      state.essay = index;
-      draw();
+    function goToSection(id, push, initial) {
+      const match = /^essay-(\d+)-[a-z0-9-]+$/.exec(id);
+      const index = match ? found.findIndex(essay => essay.n === Number(match[1])) : -1;
+      if (index < 0) return false;
+      const essay = found[index];
+      const selector = 'h4[id="' + id + '"]';
+      let heading = main.querySelector(selector);
+      if (!heading) {
+        const preferred = levelFor(essay);
+        const level = [preferred, ...essay.order.filter(key => key !== preferred)].find(key =>
+          fragment(readerMarkup(essay.levels[key], essay.n)).querySelector(selector));
+        if (!level) return false;
+        state.essay = index;
+        state.mode = 'depth';
+        state.level = level;
+      }
+      if (push && location.hash !== '#' + id) history.pushState(null, '', '#' + id);
+      window.GQTopicToc?.show('essay', false);
+      if (!heading) {
+        draw();
+        heading = main.querySelector(selector);
+      }
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      function scrollToHeading() {
+        const header = document.querySelector('.g-header, header');
+        const railHeight = matchMedia('(max-width: 1000px)').matches ? (topicNav?.offsetHeight || 0) : 0;
+        const offset = (header?.offsetHeight || 0) + railHeight + 16;
+        heading.style.scrollMarginTop = offset + 'px';
+        const movement = heading.getBoundingClientRect().top - offset;
+        if (Math.abs(movement) > 1) window.scrollBy({ top: movement, behavior: 'instant' });
+      }
+      scrollToHeading();
+      if (initial) {
+        // Reading fonts and async controls can reflow after the initial fragment jump.
+        const interaction = new AbortController();
+        document.documentElement.classList.add('tq-aligning-essay');
+        const options = { passive: true, signal: interaction.signal };
+        let frame = 0;
+        const align = () => {
+          cancelAnimationFrame(frame);
+          frame = requestAnimationFrame(() => {
+            if (heading.isConnected && location.hash === '#' + id) scrollToHeading();
+          });
+        };
+        const layout = new ResizeObserver(align);
+        layout.observe(host);
+        if (topicNav) layout.observe(topicNav);
+        const header = document.querySelector('.tq-head');
+        if (header) layout.observe(header);
+        const release = () => {
+          layout.disconnect();
+          document.documentElement.classList.remove('tq-aligning-essay');
+          cancelAnimationFrame(frame);
+          interaction.abort();
+          clearTimeout(timeout);
+        };
+        const timeout = setTimeout(release, 3000);
+        document.fonts?.addEventListener('loadingdone', align, options);
+        window.addEventListener('load', align, options);
+        window.addEventListener('scroll', align, options);
+        for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown', 'pagehide']) {
+          window.addEventListener(event, release, options);
+        }
+      }
+      return true;
     }
+
+    /* Use the same path for a bookmark click, a direct fragment and history. */
+    function follow() {
+      const hash = location.hash.slice(1);
+      if (goToSection(hash, false)) return;
+      const asked = /^essay-(\d+)$/.exec(hash);
+      const index = asked ? found.findIndex(e => e.n === Number(asked[1])) : -1;
+      if (index >= 0 && index !== state.essay) {
+        state.essay = index;
+        draw();
+      }
+    }
+
+    topicNav?.addEventListener('click', event => {
+      const link = event.target.closest('.tq-toc__kids a[href^="#"]');
+      if (!link || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (goToSection(link.hash.slice(1), true)) event.preventDefault();
+    });
+    mobileSections.addEventListener('change', () => {
+      if (mobileSections.value) goToSection(mobileSections.value, true);
+      mobileSections.value = '';
+    });
     window.addEventListener('hashchange', follow);
     window.addEventListener('popstate', follow);
-    document.addEventListener('gq:topic-section', event => { if (event.detail.id === 'essay') trackProgress(); });
+    document.addEventListener('gq:topic-section', event => {
+      const isEssay = event.detail.id === 'essay';
+      mobileSections.hidden = !isEssay || mobileSections.options.length < 2;
+      if (isEssay) trackProgress();
+    });
+    if (!goToSection(location.hash.slice(1), false, true)) draw();
+
   }
 
-  /* The record first: the page needs its sources, and the
-     rail's intro text, which topic-01-live.js writes. */
-  (window.GQTopic01 || Promise.resolve(null))
-    .then(record => getJSON(API).then(data => ({ record, found: group(data.essays) })))
-    .then(({ record, found }) => {
+  /* The public requests are independent. Rendering still waits for the Topic record. */
+  Promise.all([window.GQTopic01 || null, getJSON(API)])
+    .then(([record, data]) => {
+      const found = group(data.essays);
       if (record?.public_slug) TOPIC_PAGE = 'topic-' + record.public_slug;
       fillRail(found);
-      if (host) drawPage(found, record);
+      if (host) {
+        drawPage(found, record);
+        host.removeAttribute('aria-busy');
+      }
       const total = drawSources(record, found);
       if (sourcesHost) window.GQTopicToc?.set('sources', total);
     })
     .catch(error => {
+      host?.removeAttribute('aria-busy');
       if (window.console) console.error(error);
       if (excerpt) excerpt.closest('blockquote').hidden = true;
       document.querySelectorAll('[data-topic-essay-title]').forEach(node => { node.textContent = 'Essay'; });
