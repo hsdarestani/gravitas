@@ -84,6 +84,7 @@ from core.shared_service_access import (
     shared_task_detail_layer_safe,
     shared_with_me_layer_safe,
 )
+from core.support_page import support_page
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
 from core.workspace_studio_api import (
@@ -110,6 +111,8 @@ from core.workspace_studio_workflow_review import studio_workflow_review, studio
 from core.workspace_studio_activity import studio_admin_activity
 
 urlpatterns = [
+    path('support', support_page),
+    path('support/', support_page),
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
