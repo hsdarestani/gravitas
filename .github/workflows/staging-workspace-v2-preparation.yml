@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=29bef2aa7f2d43a48b9532611c531e17fab5f97c
+          revision=428bf493a92f132dabac464c61f051cf126d75f9
           current=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
@@ -73,7 +73,7 @@ jobs:
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == '44db2686e0cb75d8c5fd2bf9b21c483b73ba009a' &&
-          needs.validate.outputs.revision == '29bef2aa7f2d43a48b9532611c531e17fab5f97c'
+          needs.validate.outputs.revision == '428bf493a92f132dabac464c61f051cf126d75f9'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -111,7 +111,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=29bef2aa7f2d43a48b9532611c531e17fab5f97c
+          candidate=428bf493a92f132dabac464c61f051cf126d75f9
           target_ref=refs/heads/feat/workspace-v2-okr-management
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
