@@ -154,7 +154,7 @@ jobs:
               /bin/bash -euo pipefail -c '
                 export PYTHONPATH="$PWD"
                 "$1" "$2"
-                "$1" -m django showmigrations --plan | awk "/^\\[ \\]/ {print \\$2}"
+                "$1" -m django showmigrations --plan | sed -n "s/^[[] []][[:space:]]*//p"
               ' staging "$runtime/bin/python" "$operator/check_target.py"
           }
           plan=$(schema_plan)
