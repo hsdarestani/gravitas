@@ -617,18 +617,27 @@ class WorkspaceStudioIdea(models.Model):
 class WorkspaceStudioCheckIn(models.Model):
     result = models.ForeignKey('KeyResult', on_delete=models.CASCADE, related_name='studio_checkins')
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
-    value = models.DecimalField(max_digits=16, decimal_places=4)
+    value = models.DecimalField(max_digits=16, decimal_places=4, null=True, blank=True)
     note = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 
 class WorkspaceStudioResultLink(models.Model):
     result = models.ForeignKey('KeyResult', on_delete=models.CASCADE, related_name='studio_links')
-    project = models.ForeignKey(ResearchProject, on_delete=models.CASCADE)
+    project = models.ForeignKey(ResearchProject, on_delete=models.CASCADE, null=True, blank=True)
+    area = models.ForeignKey('OperatingProcess', on_delete=models.CASCADE, null=True, blank=True)
+    task = models.ForeignKey('OperatingTask', on_delete=models.CASCADE, null=True, blank=True)
     milestone = models.ForeignKey('OperatingMilestone', on_delete=models.CASCADE, null=True, blank=True)
 
     class Meta:
         constraints = [
+            models.CheckConstraint(condition=(
+                models.Q(project__isnull=False, area__isnull=True, task__isnull=True) |
+                models.Q(project__isnull=True, milestone__isnull=True, area__isnull=False, task__isnull=True) |
+                models.Q(project__isnull=True, milestone__isnull=True, area__isnull=True, task__isnull=False)
+            ), name='okr_link_reference_shape'),
+            models.UniqueConstraint(fields=('result', 'area'), name='okr_unique_area_link'),
+            models.UniqueConstraint(fields=('result', 'task'), name='okr_unique_task_link'),
             models.UniqueConstraint(fields=('result', 'project'), condition=models.Q(milestone__isnull=True),
                                     name='studio_unique_result_project'),
             models.UniqueConstraint(fields=('result', 'milestone'), condition=models.Q(milestone__isnull=False),

@@ -54,6 +54,11 @@ const messages = {
   existing_account_required: 'Enter the email of an active GraviQuest account.',
   account_exists: 'This account already exists. Use Add existing account.',
   password_invalid: 'Choose a stronger temporary password.',
+  invalid_okr_code: 'Use up to 32 uppercase letters, digits, periods, underscores or hyphens for the code.',
+  duplicate_okr_code: 'This code already belongs to an OKR in this group.',
+  incomplete_current_okr_import: 'The current roadmap import must include all six objectives and all 33 key result codes.',
+  invalid_okr_import: 'Check the import format and remove any repeated codes.',
+  invalid_okr_due_date: 'Enter a valid deadline after the start date.',
   core_admin_required: 'Only Core administrators can manage team accounts.',
   cannot_remove_your_own_admin_access: 'You cannot deactivate your own administrator account.',
   at_least_one_core_admin_required: 'Keep at least one active Core administrator.',
@@ -193,6 +198,7 @@ export const workspaceApi = {
   },
   idea: (id,action,fields={}) => request(studio+'ideas/'+(id?Number(id)+'/':''),id?'PATCH':'POST',{action,...fields}),
   result: (id,action,fields) => request(studio+`results/${Number(id)}/`,'PATCH',{action,...fields}),
+  okrs: fields => request(studio+'okrs/','POST',fields),
   okrOwner: (kind,id,owner_id) => request(studio+`okr-owner/${kind}/${Number(id)}/`,'PATCH',{owner_id}),
   area: async (id, fields) => {
     const result = await request(studio+'areas/'+(id?Number(id.slice(5))+'/':''),id?'PATCH':'POST',fields);

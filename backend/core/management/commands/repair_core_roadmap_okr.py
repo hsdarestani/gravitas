@@ -4,7 +4,7 @@ from core.operating_models import KeyResult, StrategicObjective, WorkStatus
 from core.platform_models import WorkspaceProfile
 from core.roadmap_execution import ROADMAP_EXECUTION_PLANS
 from core.roadmap_models import RoadmapOKRSyncState
-from core.roadmap_okr import ROADMAP_PERIOD, sync_workspace_okr
+from core.roadmap_okr import ROADMAP_PERIOD, operational_okrs, sync_workspace_okr
 
 
 class Command(BaseCommand):
@@ -20,6 +20,10 @@ class Command(BaseCommand):
         if not core:
             raise CommandError('canonical_core_workspace_missing')
         workspace = core.workspace
+        state = RoadmapOKRSyncState.objects.filter(workspace=workspace).first()
+        if state and operational_okrs(state):
+            self.stdout.write('Workspace OKRs are managed directly. Historical Roadmap repair is disabled.')
+            return
 
         def counts():
             objectives = StrategicObjective.objects.filter(

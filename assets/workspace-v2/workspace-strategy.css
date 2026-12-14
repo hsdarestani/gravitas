@@ -190,3 +190,14 @@
   .workload-day-details{font-size:.71rem}
 }
 .workload-waiting-description{grid-column:1/-1;color:var(--warning)}
+
+.okr-result-row, .okr-record-actions, .okr-move-buttons, .okr-month-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2, .5rem);
+}
+.okr-record-actions { flex-wrap: wrap; }
+.okr-result-row > .okr-result, .okr-month-row > .okr-milestone { flex: 1; min-width: 0; }
+.okr-result-row + .okr-result-row { border-top: 1px solid var(--border, #ffffff1a); }
+.okr-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.okr-month-row .okr-milestone { cursor: default; }

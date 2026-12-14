@@ -905,9 +905,11 @@ def _project_notes(user, projects, *, trashed=()):
 def studio_result(request, workspace, result_id):
     from decimal import Decimal, InvalidOperation
     from .models import WorkspaceStudioCheckIn, WorkspaceStudioResultLink
-    from .operating_models import KeyResult, OperatingMilestone
+    from .operating_models import KeyResult
 
-    result = KeyResult.objects.select_for_update().filter(pk=result_id, objective__workspace=workspace).first()
+    result = KeyResult.objects.select_for_update(of=('self',)).filter(
+        pk=result_id, objective__workspace=workspace,
+    ).exclude(status=WorkStatus.ARCHIVED).exclude(objective__status=WorkStatus.ARCHIVED).first()
     if not result or is_trashed(workspace, 'result', result.pk) or is_trashed(workspace, 'objective', result.objective_id):
         return error('key_result_not_found', 404)
     user = request.user
@@ -918,30 +920,28 @@ def studio_result(request, workspace, result_id):
     action = data.get('action')
     if action == 'check_in':
         text = data.get('note', '')
-        if not _text(text, 1600):
+        raw_value = data.get('value')
+        if not _text(text, 1600, required=raw_value is None):
             return error('invalid_check_in', 400)
         try:
-            value = Decimal(str(data.get('value')))
+            value = None if raw_value is None else Decimal(str(raw_value))
             baseline = None if data.get('baseline') is None else Decimal(str(data['baseline']))
-            if any(not number.is_finite() or not 0 <= number < 10**12 or number.as_tuple().exponent < -4
+            if any(not number.is_finite() or not -10**12 < number < 10**12 or number.as_tuple().exponent < -4
                    for number in (value, baseline) if number is not None):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
             return error('invalid_check_in', 400)
-        result.current_value = value
-        result.baseline_value = baseline
+        if value is not None:
+            result.current_value = value
+        if 'baseline' in data:
+            result.baseline_value = baseline
         result.save(update_fields=('current_value', 'baseline_value', 'updated_at'))
         WorkspaceStudioCheckIn.objects.create(result=result, actor=user, value=value, note=text.strip())
     elif action in ('link', 'unlink'):
-        project_id, milestone_id = data.get('project_id'), data.get('milestone_id')
-        if type(project_id) is not int or (milestone_id is not None and type(milestone_id) is not int):
-            return error('invalid_link', 400)
-        project = _projects_for_workspace(workspace).filter(pk=project_id).first()
-        if not project or not can_view(user, project):
-            return error('project_not_found', 404)
-        if milestone_id and not OperatingMilestone.objects.filter(workspace=workspace, project=project, pk=milestone_id).exists():
-            return error('milestone_not_found', 404)
-        fields = {'result':result, 'project':project, 'milestone_id':milestone_id}
+        fields, message = _okr_work_reference(request, workspace, data)
+        if message:
+            return message
+        fields['result'] = result
         if action == 'link':
             WorkspaceStudioResultLink.objects.get_or_create(**fields)
         else:
@@ -949,6 +949,35 @@ def studio_result(request, workspace, result_id):
     else:
         return error('invalid_result_action', 400)
     return JsonResponse({'ok': True})
+
+
+def _okr_work_reference(request, workspace, data):
+    from .operating_models import OperatingMilestone
+    from .workspace_studio_api import _task_for
+
+    targets = {key: data.get(key) for key in ('area_id', 'task_id', 'project_id', 'milestone_id')}
+    if any(type(value) is not int or not 0 < value < 2**63 for value in targets.values() if value is not None):
+        return None, error('invalid_link', 400)
+    area_id, task_id, project_id, milestone_id = targets.values()
+    if sum(value is not None for value in (area_id, task_id, project_id)) != 1 or (milestone_id and not project_id):
+        return None, error('invalid_link', 400)
+    if area_id:
+        if not OperatingProcess.objects.filter(pk=area_id, active=True, workspace=workspace).exists():
+            return None, error('area_not_found', 404)
+    elif task_id:
+        _, task = _task_for(request, task_id)
+        if not task or (task.project_id and not can_view(request.user, task.project)):
+            return None, error('task_not_found', 404)
+    else:
+        project = _projects_for_workspace(workspace).filter(pk=project_id).first()
+        if not project or not can_view(request.user, project):
+            return None, error('project_not_found', 404)
+        if milestone_id:
+            milestone = OperatingMilestone.objects.filter(workspace=workspace, project=project, pk=milestone_id).exclude(
+                status=WorkStatus.ARCHIVED).first()
+            if not milestone or is_trashed(workspace, 'milestone', milestone_id) or not can_view(request.user, milestone):
+                return None, error('milestone_not_found', 404)
+    return targets, None
 
 
 @require_http_methods(['POST', 'PATCH'])

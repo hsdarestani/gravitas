@@ -105,6 +105,7 @@ from core.workspace_studio_context_notes import (
 from core.workspace_studio_data_management import studio_data_management
 from core.workspace_meeting_import import studio_meeting_import
 from core.workspace_studio_report_data import studio_project_report_data
+from core.workspace_studio_okrs import studio_okrs
 from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
 from core.workspace_studio_my_work import studio_my_work
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
@@ -161,6 +162,7 @@ urlpatterns = [
     path('api/workspace-v2/profile/', studio_profile),
     path('api/workspace-v2/areas/', studio_area),
     path('api/workspace-v2/areas/<int:process_id>/', studio_area),
+    path('api/workspace-v2/okrs/', studio_okrs),
     path('api/workspace-v2/okr-owner/<str:item_type>/<int:item_id>/', studio_okr_owner),
     path('api/workspace-v2/members/', studio_add_member),
     path('api/workspace-v2/members/<int:user_id>/', studio_profile),
