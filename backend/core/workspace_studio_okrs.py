@@ -21,6 +21,7 @@ OBJECTIVE_FIELDS = ('title', 'description', 'start_date', 'due_date', 'quarter')
 RESULT_FIELDS = ('title', 'description', 'metric_name', 'unit', 'baseline_value',
                  'target_value', 'target_text', 'priority', 'due_date')
 MILESTONE_FIELDS = ('month', 'title', 'due_date', 'completed')
+ARABIC_TEXT = re.compile(r'[\u0600-\u08ff\ufb50-\ufdff\ufe70-\ufeff]')
 SOURCE_COUNTS = {'O1': 6, 'O2': 8, 'O3': 7, 'O4': 4, 'O5': 4, 'O6': 4}
 
 
@@ -129,6 +130,91 @@ def _create_or_update(workspace, data, members):
     return row
 
 
+def _source_shape():
+    return {code: {f'KR{code[1:]}.{n}' for n in range(1, count + 1)}
+            for code, count in SOURCE_COUNTS.items()}
+
+
+def _english_text(value):
+    return isinstance(value, str) and not ARABIC_TEXT.search(value)
+
+
+def _translated_fields(row, payload, fields):
+    for name in fields:
+        if not _english_text(payload.get(name)):
+            raise OkrError('okr_english_text_required')
+        current = getattr(row, name)
+        if current != payload[name] and current != payload.get('source_' + name, ''):
+            raise OkrError('okr_translation_conflict', 409)
+    changed = [name for name in fields if getattr(row, name) != payload[name]]
+    _validated(row, fields, {name: payload[name] for name in fields}, ())
+    return changed
+
+
+def _localize_current(workspace, entries):
+    """Update phrasing on the imported roadmap without replacing operational records."""
+    if not isinstance(entries, list) or len(entries) != len(SOURCE_COUNTS):
+        raise OkrError('incomplete_current_okr_import')
+    state = RoadmapOKRSyncState.objects.filter(workspace=workspace).first()
+    if not state or not operational_okrs(state):
+        raise OkrError('okr_translation_conflict', 409)
+
+    translated = dict.fromkeys(('objectives', 'key_results', 'milestones'), 0)
+    expected = _source_shape()
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get('key_results'), list):
+            raise OkrError('invalid_okr_import')
+        code = _code(entry.get('code'), required=True)
+        codes = expected.pop(code, None)
+        if codes is None or len(entry['key_results']) != len(codes):
+            raise OkrError('incomplete_current_okr_import')
+        objective = _rows(workspace, 'objective').select_for_update(of=('self',)).filter(code=code).first()
+        if objective is None:
+            raise OkrError('okr_translation_conflict', 409)
+        changed = _translated_fields(objective, entry, ('title', 'description'))
+        if changed:
+            objective.save(update_fields=[*changed, 'updated_at'])
+            translated['objectives'] += 1
+        results = exclude_trashed(objective.key_results.all(), workspace, 'result')
+        for spec in entry['key_results']:
+            if not isinstance(spec, dict) or not isinstance(spec.get('milestones'), list):
+                raise OkrError('invalid_okr_import')
+            result_code = _code(spec.get('code'), required=True)
+            if result_code not in codes:
+                raise OkrError('incomplete_current_okr_import')
+            codes.remove(result_code)
+            result = results.select_for_update(of=('self',)).filter(code=result_code).first()
+            if result is None:
+                raise OkrError('okr_translation_conflict', 409)
+            changed = _translated_fields(result, spec, ('title', 'description', 'target_text', 'priority'))
+            # A scalar measure may be configured only if the result has none.
+            if result.target_value is None and not result.unit and not result.metric_name and 'target_value' in spec:
+                if not all(_english_text(spec.get(field)) for field in ('metric_name', 'unit')):
+                    raise OkrError('okr_english_text_required')
+                measurement = ('target_value', 'unit', 'metric_name')
+                _validated(result, measurement, {name: spec[name] for name in measurement}, ())
+                changed.extend(measurement)
+            if changed:
+                result.save(update_fields=[*changed, 'updated_at'])
+                translated['key_results'] += 1
+
+            matched = set()
+            for item in spec['milestones']:
+                if (not isinstance(item, dict) or type(item.get('month')) is not int
+                        or not isinstance(item.get('source_title'), str) or not _english_text(item.get('title'))):
+                    raise OkrError('invalid_okr_import')
+                candidates = list(result.monthly_milestones.select_for_update().filter(
+                    month=item['month'], title__in=[item['source_title'], item['title']]).exclude(pk__in=matched)[:2])
+                if len(candidates) != 1:
+                    raise OkrError('okr_translation_conflict', 409)
+                milestone = candidates[0]
+                matched.add(milestone.pk)
+                if _translated_fields(milestone, item, ('title',)):
+                    milestone.save(update_fields=['title'])
+                    translated['milestones'] += 1
+    return translated
+
+
 def _import(workspace, data, members):
     entries = data.get('objectives')
     replace = data.get('replace_roadmap', False)
@@ -148,6 +234,8 @@ def _import(workspace, data, members):
         seen.add(code)
         objective = StrategicObjective.objects.filter(workspace=workspace, code=code).first()
         if objective is None:
+            if replace and not all(_english_text(entry.get(field, '')) for field in ('title', 'description')):
+                raise OkrError('okr_english_text_required')
             objective = _create_or_update(workspace, {**entry, 'kind': 'objective', 'id': None}, members)
             counts['objectives'] += 1
         else:
@@ -163,12 +251,17 @@ def _import(workspace, data, members):
             seen_results.add(result_code)
             existing = objective.key_results.filter(code=result_code).first()
             if existing is None:
+                if replace and not all(_english_text(result.get(field, ''))
+                                       for field in ('title', 'description', 'target_text', 'priority')):
+                    raise OkrError('okr_english_text_required')
                 existing = _create_or_update(workspace, {**result, 'kind': 'result', 'id': None,
                                                          'parent_id': objective.pk}, members)
                 counts['key_results'] += 1
                 for fields in milestones:
                     if not isinstance(fields, dict):
                         raise OkrError('invalid_okr_import')
+                    if replace and not _english_text(fields.get('title')):
+                        raise OkrError('okr_english_text_required')
                     _create_or_update(workspace, {**fields, 'kind': 'milestone', 'id': None,
                                                   'parent_id': existing.pk, 'objective_id': objective.pk}, members)
                     counts['milestones'] += 1
@@ -180,9 +273,7 @@ def _import(workspace, data, members):
                     _validated(KeyResultMilestone(), MILESTONE_FIELDS, fields, members)
         import_shape[code] = seen_results
     if replace:
-        expected = {code: {f'KR{code[1:]}.{n}' for n in range(1, count + 1)}
-                    for code, count in SOURCE_COUNTS.items()}
-        if import_shape != expected:
+        if import_shape != _source_shape():
             raise OkrError('incomplete_current_okr_import')
         _retire_legacy(workspace, state)
     return counts
@@ -221,6 +312,8 @@ def studio_okrs(request, workspace):
             return JsonResponse({'ok': True, 'id': row.pk})
         if action == 'import':
             return JsonResponse({'ok': True, **_import(workspace, data, members)})
+        if action == 'localize':
+            return JsonResponse({'ok': True, **_localize_current(workspace, data.get('objectives'))})
         kind = data.get('kind')
         if kind not in ('objective', 'result', 'milestone'):
             raise OkrError('invalid_okr_kind')

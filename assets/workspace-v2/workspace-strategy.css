@@ -8,31 +8,58 @@
 .okr-north .btn.ghost{color:#f1f8fe;background:#123d51;border-color:#6191a6}
 .okr-north .btn.ghost:hover{background:#1d586d}
 .okr-north-measure{display:grid;gap:7px;text-align:right;min-width:0}
-.okr-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
-.okr-overview-card{display:grid;justify-items:start;gap:8px;padding:16px 19px}
-.okr-overview-card p{color:var(--subtle)}
-.okr-card-meta{display:flex;align-items:center;justify-content:space-between;width:100%;font-size:.8rem;color:var(--subtle);margin-top:auto}
-.okr-detail-top{display:flex;align-items:center;gap:11px;padding:10px 14px;margin-bottom:9px}
-.okr-detail-top div{display:grid;flex:1}
-.okr-detail-top small{color:var(--subtle)}
-.okr-layout{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(245px,1fr);gap:13px;align-items:start;margin-top:11px}
-.okr-main{display:grid;gap:12px;min-width:0}
-.okr-result{display:grid;align-items:center;grid-template-columns:minmax(120px,1.6fr) minmax(40px,1fr) minmax(72px,auto);gap:10px;width:100%;padding:11px 14px;text-align:left;background:var(--surface);color:var(--text);border:0;border-top:1px solid var(--border)}
-.okr-result:hover,.okr-result[aria-pressed="true"]{background:var(--hover)}
-.okr-result[aria-pressed="true"]{box-shadow:inset 3px 0 var(--accent)}
-.okr-result>span:first-child{display:grid;gap:2px}
-.okr-result>span small,.okr-value small{color:var(--subtle);font-size:.78rem;font-weight:450}
-.okr-north .okr-value small{color:#c4d9e5}
-.okr-value{justify-self:end;white-space:nowrap;font-variant-numeric:tabular-nums}
-.okr-progress{display:block;height:7px;border-radius:10px;background:color-mix(in srgb,var(--accent) 16%,var(--well));border:1px solid var(--border)}
-.okr-progress i{display:block;height:100%;border-radius:10px;background:var(--accent)}
-.okr-inspector{padding:0 13px 14px}
-.okr-inspector>.panel-head{margin:0 -13px 9px;padding-inline:13px}
-.okr-inspector dl{margin:8px 0 12px}
-.okr-inspector dl>div{display:flex;gap:8px;justify-content:space-between;padding:7px 1px;border-bottom:1px solid var(--border)}
-.okr-inspector dd{margin:0;font-weight:670}
-.okr-inspector h3{font-size:.95rem;margin:13px 0 6px}
-.okr-inspector-actions{display:flex;gap:5px;flex-wrap:wrap}
+.okr-page { direction:ltr; min-width:0; text-align:left }
+.okr-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:16px }
+.okr-overview-card { display:grid; grid-template-rows:auto auto 1fr auto auto; justify-items:start; gap:12px; padding:20px; min-width:0 }
+.okr-overview-card h2 { margin:0; line-height:1.28 }
+.okr-overview-card p { color:var(--subtle); line-height:1.55 }
+.okr-card-header,.okr-card-meta { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100% }
+.okr-card-meta { flex-wrap:wrap; padding-block-start:12px; border-block-start:1px solid var(--border); color:var(--subtle); font-size:.84rem }
+.okr-owner { display:inline-flex; align-items:center; gap:6px; min-width:0 }
+.okr-code { color:var(--subtle); font:650 .75rem var(--mono); white-space:nowrap; letter-spacing:.02em }
+.okr-code:empty { display:none }
+.okr-detail-top { display:flex; align-items:center; gap:12px; padding:12px 16px; margin-block-end:12px }
+.okr-detail-top>div { display:grid; flex:1; gap:3px }
+.okr-detail-top small { color:var(--subtle) }
+.okr-layout { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(290px,1fr); gap:16px; align-items:start; margin-block-start:14px }
+.okr-main { display:grid; gap:16px; min-width:0 }
+.okr-result { display:grid; grid-template-columns:minmax(0,1fr) minmax(100px,auto); gap:14px; align-items:center; width:100%; min-height:56px; padding:12px 16px; text-align:left; background:var(--surface); color:var(--text); border:0; border-top:1px solid var(--border) }
+.okr-result:hover,.okr-result[aria-pressed="true"] { background:var(--hover) }
+.okr-result[aria-pressed="true"] { box-shadow:inset 3px 0 var(--accent) }
+.okr-result-label { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; line-height:1.35 }
+.okr-result-state { text-align:end; color:var(--subtle); font-size:.8rem }
+.okr-measure { display:grid; justify-items:end; gap:5px; font-size:.8rem; font-variant-numeric:tabular-nums }
+.okr-measure small { color:var(--subtle); font-weight:500 }
+.okr-measure progress { width:92px; height:7px; accent-color:var(--accent) }
+.okr-inspector { padding:18px; min-width:0; overflow-wrap:anywhere }
+.okr-inspector-title { display:grid; gap:4px; margin-block-end:10px }
+.okr-inspector-title h2 { margin:0; font-size:clamp(1.13rem,2vw,1.36rem); line-height:1.25 }
+.okr-inspector>p { line-height:1.55 }
+.okr-inspector dl { margin:12px 0 16px }
+.okr-inspector dl>div { display:flex; gap:10px; justify-content:space-between; padding:9px 0; border-bottom:1px solid var(--border) }
+.okr-inspector dt { color:var(--subtle) }
+.okr-inspector dd { margin:0; text-align:end; font-weight:650 }
+.okr-inspector h3 { font-size:.95rem; margin:16px 0 8px }
+.okr-inspector-actions { display:flex; gap:8px; flex-wrap:wrap }
+.okr-target { margin-block-start:16px; padding:12px 14px; background:var(--well); border:1px solid var(--border); border-radius:10px }
+.okr-target h3 { margin:0 0 6px }
+.okr-target-copy { display:grid; gap:7px; line-height:1.5 }
+.okr-target-copy p { margin:0 }
+.okr-priority { display:grid; gap:7px }
+.okr-priority>div { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap }
+.okr-priority-label { padding:2px 6px; border:1px solid var(--border); background:var(--well); border-radius:5px; font:650 .75rem var(--mono); color:var(--accent) }
+.okr-move-buttons,.okr-record-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px }
+.okr-text { white-space:pre-line; overflow-wrap:anywhere }
+.okr-month-list { list-style:none; margin:0; padding:4px 16px 12px }
+.okr-month-row { position:relative; display:grid; grid-template-columns:28px minmax(0,1fr) auto; align-items:start; gap:10px; padding:14px 0 }
+.okr-month-row:not(:last-child)::after { content:""; position:absolute; inset-inline-start:13px; top:42px; bottom:-14px; width:1px; background:var(--border) }
+.okr-month-marker { width:28px; height:28px; display:grid; place-items:center; color:var(--accent); background:var(--well); border:1px solid var(--border); border-radius:50% }
+.okr-month-marker.is-complete { color:var(--good) }
+.okr-month-marker .ico { width:14px; height:14px }
+.okr-month-content { min-width:0 }
+.okr-month-meta { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; min-height:23px }
+.okr-month-meta span { color:var(--subtle); font-size:.8rem }
+.okr-month-content p { margin:2px 0 0; line-height:1.52 }
 .okr-link-row{display:flex;align-items:center;gap:5px;margin-top:5px}
 .okr-milestones ol{display:flex;list-style:none;padding:13px;margin:0;gap:8px;overflow:auto}
 .okr-milestones li{display:flex;flex:1;min-width:142px}
@@ -114,8 +141,10 @@
 }
 @media(max-width:440px){
   .okr-overview{grid-template-columns:1fr}
-  .okr-result{grid-template-columns:minmax(0,1fr) minmax(45px,auto);gap:4px 9px}
-  .okr-result .okr-progress{grid-row:2;grid-column:1/-1}
+  .okr-result{grid-template-columns:minmax(0,1fr);gap:4px}
+  .okr-result-state,.okr-measure{justify-items:start;text-align:start}
+  .okr-month-row{grid-template-columns:28px minmax(0,1fr)}
+  .okr-month-row .okr-record-actions{grid-column:2}
   .meeting-record-actions{margin-left:0}
   .hours-row .assignment-total{font-size:.76rem}
   .hours-row .workload-person{font-size:.75rem}
@@ -190,14 +219,3 @@
   .workload-day-details{font-size:.71rem}
 }
 .workload-waiting-description{grid-column:1/-1;color:var(--warning)}
-
-.okr-result-row, .okr-record-actions, .okr-move-buttons, .okr-month-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2, .5rem);
-}
-.okr-record-actions { flex-wrap: wrap; }
-.okr-result-row > .okr-result, .okr-month-row > .okr-milestone { flex: 1; min-width: 0; }
-.okr-result-row + .okr-result-row { border-top: 1px solid var(--border, #ffffff1a); }
-.okr-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.okr-month-row .okr-milestone { cursor: default; }

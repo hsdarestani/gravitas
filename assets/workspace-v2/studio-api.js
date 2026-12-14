@@ -57,6 +57,8 @@ const messages = {
   invalid_okr_code: 'Use up to 32 uppercase letters, digits, periods, underscores or hyphens for the code.',
   duplicate_okr_code: 'This code already belongs to an OKR in this group.',
   incomplete_current_okr_import: 'The current roadmap import must include all six objectives and all 33 key result codes.',
+  okr_english_text_required: 'Use the English translation file for the current roadmap.',
+  okr_translation_conflict: 'One or more roadmap records differ from the translation source. No changes were saved.',
   invalid_okr_import: 'Check the import format and remove any repeated codes.',
   invalid_okr_due_date: 'Enter a valid deadline after the start date.',
   core_admin_required: 'Only Core administrators can manage team accounts.',
