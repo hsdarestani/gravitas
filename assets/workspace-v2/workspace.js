@@ -1294,108 +1294,148 @@ function openOkr(id) {
   Object.assign(ui,{okr:item?.id||'',kr:item?.results[0]?.id||'',okrsView:'results',page:'okrs',task:null,editor:false,mobileOpen:false});
   render();app.querySelector('main h1')?.focus({preventScroll:true});
 }
-function krSummary(kr) {
-  const value=krData(kr.id).current;
-  const percent=resultProgress(kr,value,krData(kr.id).baseline);
-  if (percent===null) {
-    const checked=krData(kr.id).checkIns.length;
-    return `<small class="okr-value">${checked?`${checked} check-in${checked===1?'':'s'}`:'No measured progress'}</small>`;
-  }
-  return `<span class="okr-progress" aria-label="${Math.round(percent)+'% of target'}"><i style="width:${percent||0}%"></i></span>
-    <strong class="okr-value">${metricValue(value,kr.unit)} <small>/ ${metricValue(kr.target,kr.unit)}</small></strong>`;
+function okrEvidence(kr) {
+  const count=krData(kr.id).checkIns.length;
+  return count?`${count} check-in${count===1?'':'s'}`:'No check-ins';
 }
+
+function krSummary(kr) {
+  const info=krData(kr.id);
+  if (kr.target==null) return `<span class="okr-result-state">${okrEvidence(kr)}</span>`;
+  if (info.current==null) return '<span class="okr-result-state">Awaiting measurement</span>';
+  const percent=resultProgress(kr,info.current,info.baseline);
+  return `<span class="okr-measure">
+    <strong>${metricValue(info.current,kr.unit)} <small>/ ${metricValue(kr.target,kr.unit)}</small></strong>
+    <progress max="100" value="${percent}" aria-label="${Math.round(percent)}% toward the numeric target"></progress>
+  </span>`;
+}
+
 function okrPage() {
   const active=objectiveById(ui.okr);
-  if (!active) {
-    const north=northStar?.results[0];
-    return hero('Team workspace','OKRs','Objectives and key results',isAdmin()?
-      button('okr-edit','New objective','plus','primary','objective')+button('okr-import','Import OKRs','upload','ghost'):'')+
-      (north?`<section class="okr-north panel">
-        <span class="okr-north-mark">${symbol('target')}</span><div><small>North Star · End of month six</small>
-        <h2>${esc(northStar.title)}</h2><p>${esc(northStar.subtitle)}</p></div><div class="okr-north-measure">${krSummary(north)}</div>
-        ${button('open-okr','Open North Star','target','ghost',northStar.id)}</section>`:'')+
-      (!north&&!objectives.length?'<p class="empty">No objectives yet.</p>':'')+
-      `<div class="okr-overview">${objectives.map((item,index)=>{
-        const reached=item.results.filter(kr=>resultProgress(kr,krData(kr.id).current,krData(kr.id).baseline)===100).length;
-        const measured=item.results.filter(kr=>krData(kr.id).current!=null||krData(kr.id).checkIns.length).length;
-        const owner=person(data.okrs.owners[item.id]);
-        return `<article class="panel okr-overview-card"><span class="tile-icon">${symbol('target')}</span><h2>${esc(okrLabel(item))}</h2>${item.subtitle?`<p dir="auto">${esc(item.subtitle)}</p>`:''}
-          <div class="okr-card-meta"><span>${reached}/${item.results.length} at target · ${measured} measured</span>${owner?avatar(owner,'small'):''}</div>
-          <div class="okr-record-actions">${button('open-okr','Open '+okrLabel(item),'target','ghost',item.id)}
-          ${isAdmin()?okrMoveButtons('objective',item.id,index,objectives.length):''}</div></article>`;
-      }).join('')}</div>`;
-  }
+  return `<div class="okr-page" dir="ltr">${active?okrObjective(active):okrOverview()}</div>`;
+}
+
+function okrOverview() {
+  const north=northStar?.results[0];
+  const actions=isAdmin()?button('okr-edit','New objective','plus','primary','objective')+
+    button('okr-import','Import OKRs','upload','ghost'):'';
+  return hero('Team workspace','OKRs','Objectives and key results',actions)+
+    (north?`<section class="okr-north panel">
+      <span class="okr-north-mark">${symbol('target')}</span><div><small>North Star · End of month six</small>
+      <h2>${esc(northStar.title)}</h2><p>${esc(northStar.subtitle)}</p></div><div class="okr-north-measure">${krSummary(north)}</div>
+      ${button('open-okr','Open North Star','target','ghost',northStar.id)}</section>`:'')+
+    (!north&&!objectives.length?'<p class="empty">No objectives yet.</p>':'')+
+    `<div class="okr-overview">${objectives.map((item,index)=>{
+      const owner=person(data.okrs.owners[item.id]);
+      const count=item.results.length;
+      const updated=item.results.filter(kr=>krData(kr.id).current!=null||krData(kr.id).checkIns.length).length;
+      return `<article class="panel okr-overview-card">
+        <header class="okr-card-header"><span class="okr-code">${esc(item.code)}</span>
+          ${isAdmin()?okrMoveButtons('objective',item.id,index,objectives.length):''}</header>
+        <h2>${esc(item.title)}</h2>${item.subtitle?`<p class="okr-text">${esc(item.subtitle)}</p>`:''}
+        <div class="okr-card-meta"><span>${count} key result${count===1?'':'s'} · ${updated} with updates</span>
+          ${owner?`<span class="okr-owner">${avatar(owner,'small')}${esc(owner.name)}</span>`:''}</div>
+        ${button('open-okr','View '+item.title,'right','ghost',item.id)}
+      </article>`;
+    }).join('')}</div>`;
+}
+
+function okrObjective(active) {
   const selected=active.results.find(kr=>kr.id===ui.kr)||active.results[0];
   const actions=button('open-okr','All OKRs','left','ghost')+(isAdmin()?
     button('okr-edit','Edit objective','edit','ghost','objective|'+active.id)+button('okr-edit','New key result','plus','primary','result'):'');
-  const header=hero('OKRs',okrLabel(active),active.subtitle||active.quarter,actions);
-  if (!selected) return header+'<p class="empty">No key results yet.</p>';
-  const info=krData(selected.id);
+  const header=hero(active.code||'OKRs',active.title,active.subtitle||active.quarter,actions);
   const own=person(data.okrs.owners[active.id]);
-  const keyOwner=person(data.okrs.owners[selected.id]);
-  const links=info.links.map(okrLinkedWork).filter(Boolean);
-  const milestones=active.results.flatMap(kr=>krData(kr.id).links).filter(link=>link.milestoneId)
-    .map(link=>({flow:project(link.projectId),id:link.milestoneId})).map(entry=>({...entry,milestone:entry.flow?.milestones?.find(m=>m.id===entry.id)}))
-    .filter(entry=>entry.milestone);
-  const timeline=[...new Map(milestones.map(item=>[item.flow.id+':'+item.id,item])).values()]
-    .sort((a,b)=>a.milestone.deadline.localeCompare(b.milestone.deadline));
-  return header+
-    `<section class="okr-detail-top panel"><span class="tile-icon">${symbol('target')}</span>
-      <div><strong>${esc(own?.name||'Unassigned')}</strong><small>Objective owner</small></div>
-      ${active.dueDate?`<small>Due ${asDate(active.dueDate,true)}</small>`:''}</section>
-    <div class="views" role="tablist" aria-label="OKR views">${tab('okr-view','results','Overview','target',ui.okrsView)}${tab('okr-view','checkins','Check-ins','clock',ui.okrsView)}</div>
+  const details=`<section class="okr-detail-top panel"><span class="tile-icon">${symbol('user')}</span>
+    <div><small>Objective owner</small><strong>${esc(own?.name||'Unassigned')}</strong></div>
+    ${active.dueDate?`<small>Due ${asDate(active.dueDate,true)}</small>`:''}</section>`;
+  if (!selected) return header+details+'<p class="empty">No key results yet.</p>';
+  const info=krData(selected.id);
+  const activeIndex=active.results.indexOf(selected);
+  return header+details+
+    `<div class="views" role="tablist" aria-label="OKR views">${tab('okr-view','results','Overview','target',ui.okrsView)}${tab('okr-view','checkins','Check-ins','clock',ui.okrsView)}</div>
     <div class="okr-layout">
       <div class="okr-main">
-        <section class="panel okr-results"><div class="panel-head"><h2>Key results</h2></div>
-          ${active.results.map((kr,index)=>`<div class="okr-result-row"><button type="button" class="okr-result" aria-pressed="${selected.id===kr.id}" data-action="select-kr" data-value="${kr.id}">
-            <span><strong dir="auto">${esc(okrLabel(kr))}</strong>${data.okrs.owners[kr.id]?`<small>${esc(ownerName(data.okrs.owners[kr.id]))}</small>`:''}</span>${krSummary(kr)}</button>${isAdmin()?okrMoveButtons('result',kr.id,index,active.results.length):''}</div>`).join('')}</section>
-        ${ui.okrsView==='results'?okrMonthlyTimeline(selected)+`<section class="panel okr-milestones">
-          <div class="panel-head"><h2>${symbol('timeline')} Linked project milestones</h2></div>
-          ${timeline.length?`<ol>${timeline.map(({flow,milestone})=>`<li><button class="okr-milestone" type="button" data-action="okr-project-milestone" data-value="${esc(flow.id+'|'+milestone.id)}">
-            <span class="okr-diamond ${milestone.completed?'reached':milestone.deadline<today()?'overdue':''}">${symbol(milestone.completed?'check':'target')}</span>
-            <small>${milestone.deadline?asDate(milestone.deadline,true):'No planned deadline'} · ${milestone.completed?'Reached':milestone.deadline<today()?'Overdue':'Upcoming'}</small>
-            <strong>${esc(milestone.title)}</strong><span>${esc(flow.title)}</span></button></li>`).join('')}</ol>`:'<p class="detail-empty">Link existing project milestones to a key result to see them here.</p>'}</section>`:
-          `<section class="panel okr-milestones"><div class="panel-head"><h2>Check-ins for ${esc(selected.label)}</h2></div>
-            ${info.checkIns.length?`<div class="okr-history">${info.checkIns.slice().reverse().map(check=>`<article><strong>${check.value==null?'Qualitative update':metricValue(check.value,selected.unit)}</strong>
-              <small>${esc(ownerName(check.actor))} · ${shortTime(check.at)}</small>${check.note?`<p>${richText(check.note)}</p>`:''}</article>`).join('')}</div>`:
+        <section class="panel okr-results"><div class="panel-head"><h2>Key results</h2>
+          ${isAdmin()?okrMoveButtons('result',selected.id,activeIndex,active.results.length):''}</div>
+          ${active.results.map(kr=>`<button type="button" class="okr-result" aria-pressed="${selected.id===kr.id}" data-action="select-kr" data-value="${kr.id}">
+            <span class="okr-result-label"><span class="okr-code">${esc(kr.code)}</span><strong>${esc(kr.label)}</strong></span>
+            ${krSummary(kr)}</button>`).join('')}</section>
+        ${ui.okrsView==='results'?okrMonthlyTimeline(selected)+okrLinkedMilestones(active):
+          `<section class="panel okr-milestones"><div class="panel-head"><h2>Check-ins</h2></div>
+          ${info.checkIns.length?`<div class="okr-history">${info.checkIns.slice().reverse().map(check=>`<article><strong>${check.value==null?'Qualitative update':metricValue(check.value,selected.unit)}</strong>
+            <small>${esc(ownerName(check.actor))} · ${shortTime(check.at)}</small>${check.note?`<p>${richText(check.note)}</p>`:''}</article>`).join('')}</div>`:
             '<p class="detail-empty">No check-ins for this result yet.</p>'}</section>`}
       </div>
-      <aside class="panel okr-inspector" aria-label="Selected key result">
-        <div class="panel-head"><h2 dir="auto">${esc(okrLabel(selected))}</h2></div>
-        ${selected.detail?`<p class="dim okr-text" dir="auto">${esc(selected.detail)}</p>`:''}
-        <dl><div><dt>Owner</dt><dd>${esc(keyOwner?.name||own?.name||'Unassigned')}</dd></div>
-          <div><dt>Baseline</dt><dd>${metricValue(info.baseline,selected.unit)}</dd></div>
-          <div><dt>Current</dt><dd>${metricValue(info.current,selected.unit)}</dd></div>
-          ${selected.metricName?`<div><dt>Metric</dt><dd dir="auto">${esc(selected.metricName)}</dd></div>`:''}
-          ${selected.dueDate?`<div><dt>Deadline</dt><dd>${asDate(selected.dueDate,true)}</dd></div>`:''}
-          <div><dt>Target</dt><dd>${metricValue(selected.target,selected.unit)}</dd></div></dl>
-        ${selected.targetText?`<h3>Month 6 target</h3><p class="okr-text" dir="auto">${esc(selected.targetText)}</p>`:''}
-        ${selected.priority?`<h3>Priority</h3><p class="okr-text" dir="auto">${esc(selected.priority)}</p>`:''}
-        <div class="okr-inspector-actions">${krEdit(selected.id)?button('okr-check-in','Log check-in','edit','primary',selected.id)+button('okr-link','Link work','link','ghost',selected.id):''}
-          ${isAdmin()?button('okr-edit','Edit key result','edit','ghost','result|'+selected.id):''}</div>
-        <h3>Linked work</h3>${links.length?links.map(({action,value,title,type,reference})=>`
-          <div class="okr-link-row">
-            <button type="button" class="reference-tile" data-action="${action}" data-value="${esc(value)}">
-              ${simpleReference(title,type,'link')}
-            </button>${krEdit(selected.id)?iconButton('okr-unlink','Remove OKR link','close',selected.id+'|'+reference):''}
-          </div>`).join(''):'<p class="dim">No linked work yet.</p>'}</aside>
+      ${okrResultDetails(selected,info,own)}
     </div>`;
+}
+
+function okrLinkedMilestones(objective) {
+  const milestones=objective.results.flatMap(kr=>krData(kr.id).links).filter(link=>link.milestoneId)
+    .map(link=>({flow:project(link.projectId),id:link.milestoneId}))
+    .map(entry=>({...entry,milestone:entry.flow?.milestones?.find(m=>m.id===entry.id)}))
+    .filter(entry=>entry.milestone);
+  const timeline=[...new Map(milestones.map(item=>[item.flow.id+':'+item.id,item])).values()]
+    .sort((a,b)=>(a.milestone.deadline||'').localeCompare(b.milestone.deadline||''));
+  if (!timeline.length) return '';
+  return `<section class="panel okr-milestones"><div class="panel-head"><h2>Linked project milestones</h2></div>
+    <ol>${timeline.map(({flow,milestone})=>`<li><button class="okr-milestone" type="button" data-action="okr-project-milestone" data-value="${esc(flow.id+'|'+milestone.id)}">
+      <span class="okr-diamond ${milestone.completed?'reached':milestone.deadline&&milestone.deadline<today()?'overdue':''}">${symbol(milestone.completed?'check':'target')}</span>
+      <small>${milestone.deadline?asDate(milestone.deadline,true):'Unscheduled'}</small>
+      <strong>${esc(milestone.title)}</strong><span>${esc(flow.title)}</span></button></li>`).join('')}</ol></section>`;
+}
+
+function okrPriority(value) {
+  if (!value) return '';
+  return `<div class="okr-priority">${value.split('\n').filter(Boolean).map(line=>{
+    const codes=[...new Set(line.match(/\bP[0-2]\b/gi)||[])].map(code=>code.toUpperCase());
+    const detail=line.replace(/^(?:P[0-2](?: and P[0-2])*)\s*(?:[—–:-]\s*)?/i,'').trim();
+    return `<div>${codes.map(code=>`<span class="okr-priority-label">${code}</span>`).join('')}${detail?`<span>${esc(detail)}</span>`:''}</div>`;
+  }).join('')}</div>`;
+}
+
+function okrResultDetails(selected,info,objectiveOwner) {
+  const owner=person(data.okrs.owners[selected.id]);
+  const links=info.links.map(okrLinkedWork).filter(Boolean);
+  return `<aside class="panel okr-inspector" aria-label="Selected key result">
+    <header class="okr-inspector-title"><span class="okr-code">${esc(selected.code)}</span><h2>${esc(selected.label)}</h2></header>
+    ${selected.detail?`<p class="okr-text dim">${esc(selected.detail)}</p>`:''}
+    ${selected.targetText?`<section class="okr-target"><h3>Month 6 target</h3><div class="okr-target-copy">${selected.targetText.split('\n').filter(Boolean).map(line=>`<p>${esc(line)}</p>`).join('')}</div></section>`:''}
+    ${selected.priority?`<h3>Priority</h3>${okrPriority(selected.priority)}`:''}
+    <dl><div><dt>Owner</dt><dd>${esc(owner?.name||objectiveOwner?.name||'Unassigned')}</dd></div>
+      ${selected.dueDate?`<div><dt>Deadline</dt><dd>${asDate(selected.dueDate,true)}</dd></div>`:''}
+      ${selected.target!=null?`
+        ${selected.metricName?`<div><dt>Metric</dt><dd>${esc(selected.metricName)}</dd></div>`:''}
+        <div><dt>Numeric target</dt><dd>${metricValue(selected.target,selected.unit)}</dd></div>
+        <div><dt>Latest value</dt><dd>${info.current==null?'Awaiting measurement':metricValue(info.current,selected.unit)}</dd></div>
+        ${info.baseline!=null?`<div><dt>Baseline</dt><dd>${metricValue(info.baseline,selected.unit)}</dd></div>`:''}`:
+        `<div><dt>Progress evidence</dt><dd>${okrEvidence(selected)}</dd></div>`}</dl>
+    <div class="okr-inspector-actions">${krEdit(selected.id)?button('okr-check-in','Log check-in','edit','primary',selected.id)+button('okr-link','Link work','link','ghost',selected.id):''}
+      ${isAdmin()?button('okr-edit','Edit key result','edit','ghost','result|'+selected.id):''}</div>
+    <h3>Linked work</h3>${links.length?links.map(({action,value,title,type,reference})=>`
+      <div class="okr-link-row">
+        <button type="button" class="reference-tile" data-action="${action}" data-value="${esc(value)}">
+          ${simpleReference(title,type,'link')}
+        </button>${krEdit(selected.id)?iconButton('okr-unlink','Remove OKR link','close',selected.id+'|'+reference):''}
+      </div>`).join(''):'<p class="dim">No linked work yet.</p>'}</aside>`;
 }
 function okrCheckInDialog(id) {
   const result=resultById(id);
   if (!result||!krEdit(id)) return;
   formDialog('Log check-in','okr-check-in-form',`<input type="hidden" name="id" value="${esc(id)}">
-    <p class="dim">${esc(result.label)} · Target ${metricValue(result.target,result.unit)}</p>
-    <label class="field">Current value${result.unit?' ('+esc(result.unit)+')':''}<input type="number" name="value" step="0.0001"></label>
+    <p class="dim">${esc(result.label)}${result.target==null?'':' · Target '+metricValue(result.target,result.unit)}</p>
+    ${result.target==null?'':`<label class="field">Current value${result.unit?' ('+esc(result.unit)+')':''}<input type="number" name="value" step="0.0001"></label>
     <details class="editor-disclosure"><summary>Baseline</summary>
       <label class="field">Starting value<input type="number" name="baseline" step="0.0001" value="${esc(krData(id).baseline)}"></label>
-    </details>${areaField('note','Evidence or note')}`,'Save check-in');
+    </details>`}${areaField('note','Evidence or note')}`,'Save check-in');
 }
 function saveOkrCheckIn(form,fields) {
   const id=fields.get('id'),value=fields.get('value')||null,note=fields.get('note').trim();
   if (!resultById(id)||!krEdit(id)) return;
-  if (value===null&&!note) return formError(form,'Enter a current value or a qualitative note.');
-  return runWrite(()=>workspaceApi.result(id,'check_in',{value,baseline:fields.get('baseline')||null,note}),()=>dialog.close(),form);
+  if (value===null&&!note) return formError(form,'Enter a measurement or describe progress.');
+  const baseline=fields.has('baseline')?{baseline:fields.get('baseline')||null}:{};
+  return runWrite(()=>workspaceApi.result(id,'check_in',{value,...baseline,note}),()=>dialog.close(),form);
 }
 const okrLabel = row => [row.code,row.title||row.label].filter(Boolean).join(' · ');
 const okrItemId = id => Number((id||'').replace('objective-',''))||null;
@@ -1413,13 +1453,14 @@ function okrMoveButtons(kind,id,index,count) {
 }
 
 function okrMonthlyTimeline(result) {
-  return `<section class="panel okr-milestones">
-    <div class="panel-head"><h2>${symbol('timeline')} Monthly milestones</h2>
-      ${isAdmin()?button('okr-edit','Add monthly milestone','plus','ghost','milestone'):''}</div>
-    ${result.monthly.length?`<ol>${result.monthly.map((row,index)=>`<li class="okr-month-row">
-      <div class="okr-milestone"><span class="okr-diamond ${row.completed?'reached':''}">${symbol(row.completed?'check':'target')}</span>
-        <small>Month ${row.month}${row.due_date?' · '+asDate(row.due_date,true):''} · ${row.completed?'Complete':'Planned'}</small>
-        <strong class="okr-text" dir="auto">${esc(row.title)}</strong></div>
+  return `<section class="panel okr-monthly">
+    <div class="panel-head"><h2>Monthly milestones</h2>
+      ${isAdmin()?button('okr-edit','Add milestone','plus','ghost','milestone'):''}</div>
+    ${result.monthly.length?`<ol class="okr-month-list">${result.monthly.map((row,index)=>`<li class="okr-month-row">
+      <span class="okr-month-marker ${row.completed?'is-complete':''}">${symbol(row.completed?'check':'target')}</span>
+      <div class="okr-month-content"><div class="okr-month-meta"><strong>Month ${row.month}</strong>
+        <span>${row.completed?'Complete':row.due_date?'Due '+asDate(row.due_date,true):'Planned'}</span></div>
+        <p class="okr-text">${esc(row.title)}</p></div>
       ${isAdmin()?`<div class="okr-record-actions">${iconButton('okr-edit','Edit monthly milestone','edit','milestone|'+row.id)}
         ${okrMoveButtons('milestone',row.id,index,result.monthly.length)}</div>`:''}</li>`).join('')}</ol>`:
       '<p class="detail-empty">No monthly milestones have been set for this key result.</p>'}
@@ -1429,7 +1470,7 @@ function okrMonthlyTimeline(result) {
 const okrInput = (name,label,value='',type='text',attrs='') =>
   `<label class="field">${label}<input type="${type}" name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const okrTextArea = (name,label,value='',attrs='') =>
-  `<label class="field">${label}<textarea name="${name}" maxlength="6000" dir="auto" ${attrs}>${esc(value)}</textarea></label>`;
+  `<label class="field">${label}<textarea name="${name}" maxlength="6000" dir="ltr" ${attrs}>${esc(value)}</textarea></label>`;
 
 function okrManageDialog(value) {
   if (!isAdmin()) return;
@@ -1501,7 +1542,8 @@ function okrImportDialog() {
     <label class="field">JSON file<input type="file" name="file" accept=".json,application/json"></label>
     <label class="field">OKR JSON<textarea name="json" rows="9" maxlength="512000" spellcheck="false"
       placeholder='{"objectives":[{"code":"O1","title":"Objective","key_results":[{"code":"KR1.1","title":"Key result","milestones":[{"month":4,"title":"Milestone"}]}]}]}'></textarea></label>
-    <label class="field-inline"><input type="checkbox" name="replace"> Archive historical roadmap OKRs and disable legacy sync</label>`,
+    <label class="field-inline"><input type="checkbox" name="replace"> Archive historical roadmap OKRs and disable legacy sync</label>
+    <label class="field-inline"><input type="checkbox" name="localize"> Update the current roadmap with an English translation file</label>`,
     'Import OKRs');
 }
 
@@ -1513,9 +1555,11 @@ async function saveOkrImport(form,fields) {
   let payload;
   try { payload=JSON.parse(file.size?await file.text():pasted); } catch { return formError(form,'Enter valid JSON.'); }
   if (!Array.isArray(payload?.objectives)) return formError(form,'Add an objectives array.');
-  return runWrite(()=>workspaceApi.okrs({action:'import',objectives:payload.objectives,replace_roadmap:fields.has('replace')}),counts=>{
+  const localize=fields.has('localize');
+  if (localize&&fields.has('replace')) return formError(form,'Choose either translation or historical roadmap replacement.');
+  return runWrite(()=>workspaceApi.okrs({action:localize?'localize':'import',objectives:payload.objectives,replace_roadmap:fields.has('replace')}),counts=>{
     dialog.close();
-    setTimeout(()=>announce(`Imported ${counts.objectives} objectives, ${counts.key_results} key results and ${counts.milestones} milestones.`,'success'),0);
+    setTimeout(()=>announce(`${localize?'Updated':'Imported'} ${counts.objectives} objectives, ${counts.key_results} key results and ${counts.milestones} milestones.`,'success'),0);
   },form);
 }
 
