@@ -1,4 +1,4 @@
-name: Public stabilization protected staging rollout
+name: Workspace OKR protected staging rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,17 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
-          current=355626b587422ab45f8983d08b9de5fdba16f1cc
-          ci=49149623168
+          revision=428bf493a92f132dabac464c61f051cf126d75f9
+          current=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
+            | jq -e --arg sha "$revision" '.workflow_runs | map(select(.head_sha == $sha and .conclusion == "success")) | first' > ci.json
+          ci=$(jq -er .id ci.json)
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49149623065" | jq -e --arg sha "$revision" '.head_sha == $sha and .repository.full_name == "hsdarestani/gravitas" and .path == ".github/workflows/prelaunch-public-browser.yml" and .status == "completed" and .conclusion == "success"' >/dev/null
-          for run in 49151394054 49152256116; do
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -e '.repository.full_name == "hsdarestani/gravitas" and .head_branch == "ops/staging-release-control" and .status == "completed" and .conclusion == "success"' >/dev/null
-          done
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
@@ -57,7 +54,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval records the release owner’s explicit QA slot release for the current revision.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active QA slot and authorizes the reviewed Workspace OKR migration on staging.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -71,12 +68,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Record the release owner's approved one-use QA release
+      - name: Prepare the reviewed staging schema and QA release
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '355626b587422ab45f8983d08b9de5fdba16f1cc' &&
-          needs.validate.outputs.revision == '44db2686e0cb75d8c5fd2bf9b21c483b73ba009a'
+          needs.validate.outputs.expected == '44db2686e0cb75d8c5fd2bf9b21c483b73ba009a' &&
+          needs.validate.outputs.revision == '428bf493a92f132dabac464c61f051cf126d75f9'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -104,7 +101,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=355626b587422ab45f8983d08b9de5fdba16f1cc
+          expected=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -114,15 +111,73 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=44db2686e0cb75d8c5fd2bf9b21c483b73ba009a
-          target_ref=refs/heads/qa/prelaunch-public-on-workspace-owner-save
+          candidate=428bf493a92f132dabac464c61f051cf126d75f9
+          target_ref=refs/heads/feat/workspace-v2-okr-management
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           printf 'staging_candidate_available=%s\n' "$candidate"
           test -f "$config/deployments/$expected.json"
           test ! -e "$config/deployments/$candidate.json"
-          echo 'staging_prior_qa_acceptance=49150077099,49151394054,49152256116'
           test ! -L "$marker"
+          if test -e "$marker"; then
+            test -f "$marker" && test "$(stat -c '%u:%a' "$marker")" = 0:600
+            test "$(cat "$marker")" = "$expected"
+          fi
+          test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
+          prefix="/opt/$service/releases/$candidate"
+          checkout="$prefix/source"
+          operator=/usr/local/lib/gravitas-staging
+          unit="/etc/systemd/system/$service.service"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -d "$runtime" && test ! -L "$runtime" && test "$(stat -c '%u' "$runtime")" = 0
+          test -x "$runtime/bin/python"
+          test ! -L "$prefix" && test ! -L "$checkout"
+          install -d -m 0755 "$prefix"
+          if [ ! -d "$checkout/.git" ]; then git init -q "$checkout"; fi
+          git -C "$checkout" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$checkout" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$candidate"
+          test -z "$(git -C "$checkout" status --porcelain --untracked-files=no)"
+          if git -C "$checkout" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 { bad = 1 } END { exit !bad }'; then
+            exit 1
+          fi
+          cmp -s "$source/backend/requirements.txt" "$checkout/backend/requirements.txt"
+          chmod -R a+rX "$checkout"
+          postgres="$service-postgres"
+          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$postgres")" = "/var/lib/$service/postgres"
+          test "$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$postgres")" = '127.0.0.1:15432'
+          expected_plan=core.0143_workspace_studio_okr_management
+          schema_plan() {
+            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
+              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$checkout/backend" \
+              /bin/bash -euo pipefail -c '
+                export PYTHONPATH="$PWD"
+                "$1" "$2"
+                "$1" -m django showmigrations --plan | sed -n "s/^[[] []][[:space:]]*//p"
+              ' staging "$runtime/bin/python" "$operator/check_target.py"
+          }
+          plan=$(schema_plan)
+          if [ -n "$plan" ]; then
+            test "$plan" = "$expected_plan"
+            install -d -m 0700 "/var/backups/$service"
+            backup=$(mktemp -d "/var/backups/$service/okr-$1.XXXXXX")
+            docker exec "$postgres" nice -n 15 pg_dump --lock-wait-timeout=5000 -U postgres -Fc gravitas_workspace_staging > "$backup/database.dump"
+            test -s "$backup/database.dump"
+            docker exec -i "$postgres" pg_restore --list < "$backup/database.dump" > "$backup/database.contents"
+            grep -q 'TABLE public django_migrations' "$backup/database.contents"
+            sha256sum "$backup/database.dump" > "$backup/SHA256SUMS"
+            echo 'staging_okr_database_checkpoint=verified'
+            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
+              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$checkout/backend" \
+              /bin/bash -eu -c '
+                export PYTHONPATH="$PWD"
+                "$1" "$2"
+                PGOPTIONS="-c lock_timeout=5s" "$1" -m django migrate core 0143_workspace_studio_okr_management --noinput
+              ' staging "$runtime/bin/python" "$operator/check_target.py"
+          fi
+          test -z "$(schema_plan)"
+          echo 'staging_okr_migration=verified'
           if test -e "$marker"; then
             echo 'staging_qa_marker_before_release=present'
             test "$(stat -c '%u:%a' "$marker")" = 0:600
