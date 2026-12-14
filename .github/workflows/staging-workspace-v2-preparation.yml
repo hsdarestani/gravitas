@@ -1,4 +1,4 @@
-name: Workspace OKR English staging rollout
+name: Workspace OKR English staging rollout retry
 on:
   push:
     branches: [ops/staging-release-control]
