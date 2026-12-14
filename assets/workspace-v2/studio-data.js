@@ -187,13 +187,16 @@ export function workspaceData(payload) {
       completedAt:completed ? row.scheduled_for : null};
   });
   const objectives = payload.objectives.map(row => ({
-    id:'objective-'+row.id, title:row.title, subtitle:row.description, results:row.results.map(result => ({
-      id:id(result.id), label:result.title, unit:result.unit, target:result.target == null ? null : Number(result.target),
+    id:'objective-'+row.id, code:row.code, title:row.title, subtitle:row.description,
+    quarter:row.quarter, startDate:row.start_date, dueDate:row.due_date, results:row.results.map(result => ({
+      id:id(result.id), code:result.code, label:result.title, unit:result.unit,
+      detail:result.description, targetText:result.target_text, priority:result.priority,
+      metricName:result.metric_name, dueDate:result.due_date, monthly:result.monthly_milestones||[], target:result.target == null ? null : Number(result.target),
     })),
   }));
   const results = Object.fromEntries(payload.objectives.flatMap(row => row.results).map(kr => [
     id(kr.id), {baseline:kr.baseline == null ? null : Number(kr.baseline), links:kr.links||[],
-      checkIns:(kr.checkins||[]).map(entry=>({...entry,actor:id(entry.actor),value:Number(entry.value)})), current:kr.current == null ? null : Number(kr.current)},
+      checkIns:(kr.checkins||[]).map(entry=>({...entry,actor:id(entry.actor),value:entry.value == null ? null : Number(entry.value)})), current:kr.current == null ? null : Number(kr.current)},
   ]));
   const owners = Object.fromEntries(payload.objectives.flatMap(row => [
     ['objective-'+row.id,id(row.owner_id)], ...row.results.map(kr=>[id(kr.id),id(kr.owner_id)]),

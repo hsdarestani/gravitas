@@ -140,7 +140,7 @@ def _process_json(obj):
 
 def _objective_json(obj):
     return {
-        'id': obj.pk, 'title': obj.title, 'description': obj.description, 'owner': _person(obj.owner),
+        'id': obj.pk, 'title': obj.title, 'description': obj.description, 'owner': _person(obj.owner) if obj.owner_id else None,
         'quarter': obj.quarter, 'sort_order': obj.sort_order, 'source_locked': obj.source_locked, 'start_date': obj.start_date.isoformat() if obj.start_date else None,
         'due_date': obj.due_date.isoformat() if obj.due_date else None, 'health': obj.health, 'status': obj.status,
         # getattr's fallback expression is evaluated eagerly; do not issue a
@@ -165,7 +165,7 @@ def _kr_progress(obj):
 def _kr_json(obj):
     return {
         'id': obj.pk, 'objective_id': obj.objective_id, 'objective_title': obj.objective.title,
-        'title': obj.title, 'owner': _person(obj.owner), 'metric_name': obj.metric_name, 'unit': obj.unit,
+        'title': obj.title, 'owner': _person(obj.owner) if obj.owner_id else None, 'metric_name': obj.metric_name, 'unit': obj.unit,
         'sort_order': obj.sort_order, 'source_locked': obj.source_locked,
         'baseline_value': str(obj.baseline_value) if obj.baseline_value is not None else None,
         'target_value': str(obj.target_value) if obj.target_value is not None else None,
@@ -277,7 +277,7 @@ def _execution_initiative_for_kr(workspace, key_result, owner=None):
         process=process,
         title=f'Execution · {key_result.title}'[:240],
         description='Internal execution container; hidden from the simplified Planning surface.',
-        owner=owner or key_result.owner,
+        owner=owner or key_result.owner or key_result.objective.owner,
         priority=Priority.P2,
         health=key_result.health,
         status=WorkStatus.ACTIVE,

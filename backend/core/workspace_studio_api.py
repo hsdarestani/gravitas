@@ -23,7 +23,7 @@ from . import operating_api
 from .models import KnowledgeResource, ResearchProject, Workspace, WorkspaceMembership, WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioIdea, WorkspaceStudioTemplate
 from .operating_models import (
     OperatingMeeting, OperatingMilestone, OperatingProcess, OperatingTask, OperatingTaskPredecessor,
-    StrategicObjective, WorkStatus,
+    WorkStatus,
 )
 from .platform_access import INHERIT_VISIBILITY, access_batch, access_flags, can_comment, can_edit, can_manage, can_view, content_type_for, policy_for
 from .platform_models import AccessGrant, ObjectPolicy, WorkspaceProfile
@@ -293,6 +293,8 @@ def studio_state(request, workspace):
                  .values('id', 'key', 'name', 'owner_id', 'updated_at', 'studio_task_presets'))
     for area in areas:
         area['updated_at'] = area['updated_at'].isoformat()
+    from .workspace_studio_okrs import studio_okr_state
+
     return JsonResponse({
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
@@ -333,19 +335,9 @@ def studio_state(request, workspace):
              })}
             for row in visible_milestones
         ],
-        'objectives': [
-            {'id': obj.pk, 'title': obj.title, 'description': obj.description, 'owner_id': obj.owner_id,
-             'results': [{'id': kr.pk, 'title': kr.title, 'unit': kr.unit, 'target': kr.target_value,
-                          'current': kr.current_value, 'baseline': kr.baseline_value, 'owner_id': kr.owner_id,
-                          'checkins': [{'value': entry.value, 'note': entry.note, 'actor': entry.actor_id, 'at': entry.created_at}
-                                       for entry in sorted(kr.studio_checkins.all(), key=lambda entry: entry.pk)],
-                          'links': [{'projectId': str(link.project_id), 'milestoneId': str(link.milestone_id or '')}
-                                    for link in kr.studio_links.all() if link.project_id in project_ids]}
-                         for kr in obj.key_results.all() if kr.pk not in trashed['result']]}
-            for obj in StrategicObjective.objects.filter(workspace=workspace)
-            .exclude(pk__in=trashed['objective'])
-            .exclude(status=WorkStatus.ARCHIVED).prefetch_related('key_results__studio_checkins','key_results__studio_links').order_by('sort_order', 'id')
-        ],
+        'objectives': studio_okr_state(workspace, trashed, project_ids,
+                                       {row.pk for row in visible_milestones},
+                                       {row['id'] for row in tasks}, {row['id'] for row in areas}),
         'notifications': [
             {**{key: row[key] for key in (
                 'id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at',
