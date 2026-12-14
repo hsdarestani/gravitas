@@ -268,7 +268,7 @@ def _choices(request, workspace, *, include_legacy=True):
             'title': row.title,
             'objective_id': row.objective_id,
             'objective_title': row.objective.title,
-            'owner': _person(row.owner),
+            'owner': _person(row.owner) if row.owner_id else None,
             'progress': base._kr_progress(row),
             'health': row.health,
             'status': row.status,
