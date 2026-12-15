@@ -6,7 +6,7 @@ import ThemeToggle from "../components/graviquest/theme-toggle";
 import Footer from "../components/graviquest/footer";
 import HouseRules from "../components/graviquest/house-rules";
 import BookmarkToggle from "../components/graviquest/bookmark-toggle";
-import { AccountMenu, MobileMenu, Notifications, SavedButton } from "../components/graviquest/account-tools";
+import { AccountMenu, MobileMenu, Notifications, SavedButton, SavedPage } from "../components/graviquest/account-tools";
 
 import { ThreadBreadcrumb } from "../components/graviquest/thread-details";
 
@@ -94,6 +94,9 @@ export default apiInitializer((api) => {
   api.renderInOutlet("topic-above-post-stream", ThreadBreadcrumb);
   api.renderInOutlet("below-footer", Footer);
   api.renderInOutlet("after-topic-list", HouseRules);
+  // Activity > Bookmarks lists everything the member saved, as the drawer
+  // does (account-tools.gjs, SavedPage); common.scss hides the stock list.
+  api.renderInOutlet("above-user-bookmarks", SavedPage);
   // Every thread in a room shows one line of its opening post, as in the
   // approved prototype; Discourse draws that line for pinned threads only.
   // rooms.rb turns on the setting that sends the excerpt for every thread.
