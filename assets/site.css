@@ -104,11 +104,12 @@
   .gh-actions .rl-trigger { border-color: transparent; background: transparent; color: var(--g-text-muted); }
   .gh-actions .theme-toggle:hover,
   .gh-actions .rl-trigger:hover { border-color: transparent; background: rgb(var(--g-tint) / 0.1); color: var(--g-text); }
-  /* Tools first, then the account control: order instead of DOM moves,
+  /* Theme leftmost (owner, 2026-11-26), then the other tools, then the
+     account control: order instead of DOM moves,
      because production-bridge mounts the saved trigger beside the theme
      toggle. */
   .gh-actions .rl-trigger { order: 1; }
-  .gh-actions .theme-toggle { order: 2; }
+  .gh-actions .theme-toggle { order: 0; }
   /* Sign out, for a member only (site.js makes it hidden; production-bridge
      shows it once the session answer says so): a third circle beside saved
      and theme, before the account pill, so the pill keeps its separator. */
@@ -271,6 +272,102 @@
   /* The theme proxy is a .theme-toggle, so it picks up the header circle's
      fixed size and muted colour; undone here, keeping the moon/sun swap. */
   .g-nav__foot .theme-toggle { width: 100%; height: auto; color: var(--g-text); }
+  /* The sheet's foot, for everyone since 2026-11-26 (a member's rows are
+     added by production-bridge-core.js, mountAccountSheet): one
+     list in the sheet's own row language, under the four sections - Theme
+     with a switch, Saved and Notifications with their counts, and the
+     account row, which opens the account panel from the right. Rows are
+     hairline-separated like the section links above, a size down, so the
+     sections stay the loudest thing in the sheet. */
+  .g-nav__foot.g-nav__foot { display: flex; flex-direction: column; gap: 0; padding-top: var(--g-space-md); }
+  .g-nav__foot.is-member .gh-nav-join { display: none; }
+  /* A visitor: Join Us under the list, the one filled control in the sheet. */
+  .g-nav__foot.g-nav__foot .gh-nav-join { order: 5; width: 100%; margin-top: var(--g-space-sm); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool {
+    position: relative; justify-content: flex-start; gap: var(--g-space-sm);
+    width: 100%; min-height: 3.25rem; padding: 0 var(--g-space-3xs);
+    border: 0; border-bottom: 1px solid var(--g-hairline); border-radius: 0;
+    background: transparent; color: var(--g-text);
+    font-size: var(--g-fs-body); font-weight: var(--g-w-medium); text-align: left;
+  }
+  .g-nav__foot.g-nav__foot > .theme-toggle { border-top: 1px solid var(--g-hairline); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool:active { background: rgb(var(--g-tint) / 0.06); }
+  .g-nav__foot.g-nav__foot > .g-nav__tool > svg { color: var(--g-text-muted); }
+  .g-nav__foot.g-nav__foot .theme-toggle { order: 1; }
+  .g-nav__foot.g-nav__foot .g-nav__saved { order: 2; }
+  .g-nav__foot.g-nav__foot .g-nav__bell { order: 3; }
+  .g-nav__foot.g-nav__foot .g-nav__me { order: 4; border-bottom: 0; margin-top: var(--g-space-xs); min-height: 3.5rem; }
+  .g-nav__foot.g-nav__foot .g-nav__saved[hidden] + .theme-toggle { grid-column: auto; }
+  .g-nav__foot.g-nav__foot > .g-nav__tool > b { margin-left: auto; }
+  /* Theme's switch: the state shown, not a label to read. */
+  .g-nav__switch {
+    position: relative; margin-left: auto; width: 2.75rem; height: 1.625rem; flex: none;
+    border-radius: var(--g-radius-pill); background: rgb(var(--g-tint) / 0.18);
+    transition: background-color var(--g-dur) var(--g-ease-orbit);
+  }
+  .g-nav__switch::after {
+    content: ''; position: absolute; top: 0.1875rem; left: 0.1875rem;
+    width: 1.25rem; height: 1.25rem; border-radius: 50%; background: var(--g-text);
+    transition: transform 240ms var(--g-ease-orbit);
+  }
+  .theme-toggle[aria-pressed="true"] .g-nav__switch { background: var(--g-accent); }
+  .theme-toggle[aria-pressed="true"] .g-nav__switch::after { transform: translateX(1.125rem); background: var(--g-bg); }
+  .g-nav__face {
+    display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; flex: none;
+    border: 1px solid var(--g-border); border-radius: 50%; background: rgb(var(--g-tint) / 0.08);
+    font-weight: var(--g-w-semibold); font-size: 0.9375rem; color: var(--g-text);
+  }
+  .g-nav__me-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__chev { margin-left: auto; color: var(--g-text-muted); }
+  .g-nav__saved b:not(:empty) + .g-nav__chev { margin-left: var(--g-space-xs); }
+  .g-nav__foot.g-nav__foot .g-nav__chev { width: 1.125rem; height: 1.125rem; }
+
+  /* The account panel: over the sheet, entering from the right and leaving
+     the same way; the sheet behind it does not move. */
+  .g-nav__account {
+    position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
+    padding: var(--g-space-xs) var(--g-gutter) calc(var(--g-space-md) + env(safe-area-inset-bottom, 0px));
+    background: var(--g-bg); overflow-y: auto;
+    transform: translateX(100%); transition: transform 280ms var(--g-ease-orbit);
+  }
+  .g-nav__account.is-open { transform: none; }
+  .g-nav__account[hidden] { display: none; }
+  @media (prefers-reduced-motion: reduce) {
+    .g-nav__account { transform: none; opacity: 0; transition: opacity 160ms ease; }
+    .g-nav__account.is-open { opacity: 1; }
+  }
+  .g-nav__back {
+    display: inline-flex; align-items: center; gap: var(--g-space-3xs); align-self: flex-start;
+    min-height: 2.75rem; margin-left: calc(var(--g-space-2xs) * -1); padding: 0 var(--g-space-2xs);
+    border: 0; border-radius: var(--g-radius-pill); background: transparent;
+    color: var(--g-text-muted); font: inherit; font-size: var(--g-fs-body); cursor: pointer;
+  }
+  .g-nav__back svg { width: 1.25rem; height: 1.25rem; }
+  .g-nav__who { display: flex; align-items: center; gap: var(--g-space-sm); padding: var(--g-space-md) 0 var(--g-space-lg); }
+  .g-nav__who .g-nav__face { width: 3.5rem; height: 3.5rem; font-size: 1.375rem; }
+  .g-nav__names { display: grid; gap: 0.2rem; min-width: 0; }
+  .g-nav__names b { font-size: 1.25rem; font-weight: var(--g-w-semibold); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__names b:empty { display: none; }
+  .g-nav__names small { font-size: var(--g-fs-small, 0.875rem); color: var(--g-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .g-nav__account-list { display: flex; flex-direction: column; border-top: 1px solid var(--g-hairline); }
+  .g-nav__account-list > a, .g-nav__account-list > .g-nav__signout {
+    display: flex; align-items: center; gap: var(--g-space-sm); width: 100%; min-height: 3.25rem;
+    margin: 0; padding: 0 var(--g-space-3xs); border: 0; border-bottom: 1px solid var(--g-hairline); border-radius: 0;
+    background: transparent; color: var(--g-text); font: inherit; font-size: var(--g-fs-body); font-weight: var(--g-w-medium);
+    text-align: left; text-decoration: none; cursor: pointer;
+  }
+  .g-nav__account-list > :active { background: rgb(var(--g-tint) / 0.06); }
+  .g-nav__account-list svg { width: 1.125rem; height: 1.125rem; flex: none; color: var(--g-text-muted); }
+  .g-nav__account-list > .g-nav__signout { margin-top: var(--g-space-lg); border-top: 1px solid var(--g-hairline); color: var(--g-text-muted); }
+  .g-nav__account-list > .g-nav__signout[hidden] { display: none; }
+  .g-nav__bell b:empty { display: none; }
+  .g-nav__bell b {
+    min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem;
+    border-radius: var(--g-radius-pill);
+    background: var(--g-accent); color: var(--g-bg);
+    font-size: var(--g-fs-caption); font-weight: var(--g-w-semibold);
+    display: inline-flex; align-items: center; justify-content: center;
+  }
   .g-nav__saved b:empty { display: none; }
   .g-nav__saved b {
     min-width: 1.25rem; height: 1.25rem; padding: 0 0.35rem;
@@ -1395,6 +1492,88 @@ ul.stance { list-style: none; }
 
 
 /* =========================================================================
+   SKELETONS, the shape of what is on its way
+   -------------------------------------------------------------------------
+   Every public list and page that waits on the API used to say so in a line
+   of grey text ("Loading published topics…"). When the answer came the line
+   was replaced by cards three hundred pixels tall and the page jumped under
+   the reader's eye. A skeleton reserves that room instead: it wears the real
+   component (a .g-card, a forum row, a page head) and fills it with bones,
+   so the content lands where the reader is already looking.
+
+   Three decisions carry the design:
+
+   - The whole skeleton waits 240ms before it fades in. Most answers arrive
+     sooner, and a skeleton that flashes for a frame reads as a glitch. The
+     room is held from the first frame either way, because opacity keeps
+     layout.
+   - Bones take their colour from --g-tint at a fixed alpha, the same channel
+     the hover washes use, so they flip with the theme without a second rule.
+   - The pulse is opacity, not a sweeping highlight. A sweep needs every bone
+     to share one gradient (background-attachment: fixed, which Safari drops
+     inside transformed parents); a pulse is in step by construction, since
+     bones inserted together start together.
+
+   The skeleton carries no text the reader can see. The status line lives in
+   the wrapper, visually hidden, so a screen reader hears "Loading published
+   Topics" once instead of nothing, or a list of empty items.
+   ========================================================================= */
+.skel { animation: skel-in var(--g-dur-slow) var(--g-ease-orbit) 240ms both; }
+
+.skel__line,
+.skel__block,
+.skel__dot,
+.skel__pill {
+  display: block;
+  background: rgb(var(--g-tint) / 0.14);
+  animation: skel-pulse 1.6s ease-in-out infinite alternate;
+}
+
+/* Lines are sized in em, so a bone sits at the size of the text it stands
+   for: put it where that text would go, or give it the matching modifier.
+   The vertical margin is what the type's line height would add around it. */
+.skel__line {
+  width: 100%;
+  height: 0.75em;
+  margin-block: 0.45em;
+  border-radius: var(--g-radius-pill);
+}
+.skel__line--h1    { font-size: var(--g-fs-h1); height: 0.62em; margin-block: 0.3em; width: 62%; }
+.skel__line--title { font-size: var(--g-fs-h4); height: 0.85em; width: 70%; }
+.skel__line--lead  { font-size: var(--g-fs-lead); }
+.skel__line--meta  { font-size: var(--g-fs-caption); width: 38%; }
+.skel__line--mid   { width: 72%; }
+.skel__line--short { width: 42%; }
+
+/* Media: a video frame, a figure, a cover. A slab this size at the line alpha
+   is the brightest thing on the screen, so it takes a lighter wash. */
+.skel__block { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--g-radius); background: rgb(var(--g-tint) / 0.08); }
+.skel__block--square { aspect-ratio: 1; }
+
+/* An avatar or a round icon. */
+.skel__dot { flex: none; width: 2.25rem; height: 2.25rem; border-radius: 50%; }
+
+/* A tag, a chip or a button. */
+.skel__pill { display: inline-block; height: 1.75rem; width: 5.5rem; border-radius: var(--g-radius-pill); }
+
+/* A row of bones side by side: an avatar beside two lines, a run of chips. */
+.skel__row { display: flex; align-items: center; gap: var(--g-space-xs); }
+.skel__row > .skel__stack { flex: 1; min-width: 0; }
+/* A group of lines that belong together, one item of a list. Stacks in a
+   column keep the gap a list's items would have. */
+.skel__stack { display: block; }
+.skel__stack + .skel__stack { margin-top: var(--g-space-xs); }
+
+@keyframes skel-in    { from { opacity: 0; } to { opacity: 1; } }
+@keyframes skel-pulse { from { opacity: 1; } to { opacity: 0.45; } }
+
+/* The site-wide clamp would stop the pulse after one beat anyway; named here
+   so the intent is on the component. The bones stay, still. */
+@media (prefers-reduced-motion: reduce) {
+  .skel__line, .skel__block, .skel__dot, .skel__pill { animation: none; }
+}
+
+/* =========================================================================
    LIGHT THEME, the parts a token swap can't reach
    -------------------------------------------------------------------------
    Most of the site flips automatically now that surfaces, ink and overlays
@@ -1582,25 +1761,3 @@ div.art > * + * { margin-top: 1.15em; }
 
 /* Keep the brand's display type and soften the heavy weight on the dark hero. */
 :root[data-theme="dark"] .lp-hero__title.g-display { font-weight: var(--g-w-extrabold); }
-
-.g-btn.g-public-search-trigger {
-  width: var(--gh-control); min-height: var(--gh-control); padding: 0;
-  display: inline-grid; place-items: center; flex: none;
-}
-.g-public-search-trigger svg { width: var(--gh-control-icon); height: var(--gh-control-icon); }
-.g-public-search {
-  width: min(34rem, calc(100% - 2rem)); max-height: 80vh; overflow: auto;
-  border: 1px solid var(--g-hairline); border-radius: var(--g-radius-lg);
-  padding: clamp(1rem, 4vw, 2rem); background: var(--g-surface); color: var(--g-text);
-}
-.g-public-search::backdrop { background: rgb(0 0 0 / .55); }
-.g-public-search__close { float: right; }
-.g-public-search h2 { margin: 0 0 var(--g-space-sm); font-size: var(--g-fs-h3); }
-.g-public-search form { display: flex; flex-wrap: wrap; gap: var(--g-space-xs); }
-.g-public-search input {
-  flex: 1 1 12rem; min-width: 0; border: 1px solid var(--g-border-strong);
-  border-radius: var(--g-radius-sm); padding: .5rem; font: inherit; color: inherit; background: var(--g-bg);
-}
-.g-public-search ul { padding-inline-start: 1.15rem; }
-.g-public-search li span { display: block; color: var(--g-text-muted); font-size: var(--g-fs-small); }
-.g-public-search a { color: var(--g-accent); text-decoration: underline; }

@@ -579,11 +579,34 @@ def _renamed_managed_group(sender, instance, **kwargs):
             _schedule_revocation(user)
 
 
+def _from_forum(request):
+    """True when the browser arrived here from a page on the Forum.
+
+    Discourse's logout navigates to logout_redirect from a Forum page, so the
+    Referer carries the Forum's origin (its policy is strict-origin-when-
+    cross-origin). A browser does not let any other site send that Referer, so
+    a third-party link or redirect to this page cannot match it.
+    """
+    try:
+        forum = forum_url()
+    except ForumUnavailable:
+        return False
+    referer = request.META.get('HTTP_REFERER', '')
+    return referer == forum or referer.startswith(forum + '/')
+
+
 @require_GET
 @never_cache
 def forum_logout_landing(request):
-    # Native Discourse already revoked its own session. Require a CSRF-protected
-    # POST for the Django session; never log a visitor out on a third-party GET.
+    # Native Discourse already revoked its own session before sending the
+    # browser here. Coming from the Forum's own Log Out, the GraviQuest session
+    # ends too and the member lands back on the Forum, signed out of both in
+    # one click (owner, 2026-11-28: sign-out is one system). From anywhere
+    # else this stays a page with a CSRF-protected POST: a third-party GET
+    # never signs a member out.
+    if request.user.is_authenticated and _from_forum(request):
+        logout(request)
+        return HttpResponseRedirect(forum_url() + '/')
     return render(request, 'core/forum_signed_out.html')
 
 @require_POST

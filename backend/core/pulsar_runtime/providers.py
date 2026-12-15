@@ -204,6 +204,8 @@ class ManagedCloudflareProvider:
             'max_tokens': int(max_tokens),
             'temperature': float(temperature),
         }
+        if model == '@cf/google/gemma-4-26b-a4b-it':
+            request_body['chat_template_kwargs'] = {'enable_thinking': False}
         if response_format is not None:
             # Workers AI JSON Mode is opt-in; the caller still verifies the
             # returned structure and defaults to human review on any failure.
@@ -234,6 +236,12 @@ class ManagedCloudflareProvider:
         usage = payload.get('usage') if isinstance(payload.get('usage'), dict) else {}
         if isinstance(result, dict):
             answer = result.get('response') or result.get('text') or result.get('answer')
+            if not answer and isinstance(result.get('choices'), list) and result['choices']:
+                choice = result['choices'][0]
+                if isinstance(choice, dict) and isinstance(choice.get('message'), dict):
+                    if choice.get('finish_reason') == 'length':
+                        raise _cloudflare_failure(code='cloudflare_ai_truncated_response')
+                    answer = choice['message'].get('content')
             if isinstance(result.get('usage'), dict):
                 usage = result.get('usage')
         else:

@@ -29,7 +29,8 @@
   'use strict';
 
   var SLUG = 'answer-that-looked-right';
-  var PAGE = 'topic-answer-that-looked-right';
+  var PAGE = location.hostname === 'staging.graviquest.com'
+    ? 'topic-answer-that-looked-right' : 'topic-is-ai-reliable-in-research';
   var CHANNEL = 'https://www.youtube.com/@GraviQuest';
   var ARROW = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   var BACK = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
@@ -579,18 +580,12 @@
     return '<video controls playsinline preload="metadata"' + (autoplay ? ' autoplay' : '') + ' src="' + esc(source.src) + (start ? '#t=' + Math.floor(start) : '') + '"' + (still ? ' poster="' + esc(still) + '"' : '') + '></video>';
   }
 
-  /* A moment of a video, as the reader writes it (2:14, 1:02:05) and as the
-     comment route stores it (whole seconds). */
+  /* A moment of a video as the comment route stores it (whole seconds),
+     written as a clock (2:14, 1:02:05). */
   function clock(seconds) {
     var s = Math.max(0, Math.floor(seconds || 0));
     var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return (h ? h + ':' + pad2(m) : m) + ':' + pad2(r);
-  }
-  function parseClock(text) {
-    var raw = String(text || '').trim();
-    if (!raw) return null;
-    if (!/^\d{1,2}(:\d{1,2}){0,2}$/.test(raw)) return NaN;
-    return raw.split(':').reduce(function (total, part) { return total * 60 + Number(part); }, 0);
   }
 
   function stage(video, index, total, kind) {
@@ -733,16 +728,9 @@
       hint: 'Members can comment. A moderator reads every comment first.',
       empty: 'No comments on this video yet. The first one sets the tone.',
       signInWhat: 'comment',
-      composeExtra: function () {
-        return '<label class="tq-moment"><span class="tq-moment__k">' + window.GQTalk.icon.clock + '<span>Moment</span></span>' +
-          '<input type="text" inputmode="numeric" placeholder="2:14" maxlength="8" autocomplete="off" data-moment aria-describedby="moment-hint-' + index + '">' +
-          '<span class="g-hint" id="moment-hint-' + index + '">Optional. Where in the video your comment points.</span></label>';
-      },
-      anchor: function (form) {
-        var input = form.querySelector('[data-moment]');
-        var t = parseClock(input && input.value);
-        return t == null || isNaN(t) ? null : { kind: 'moment', t: t };
-      },
+      /* The Moment field left the form on 2026-12-01: it took any text, and
+         readers did not use it. Comments already posted with a moment still
+         show it, below. */
       renderAnchor: function (c) {
         var t = c.anchor && typeof c.anchor.t === 'number' ? c.anchor.t : null;
         if (t == null) return '';
@@ -1286,7 +1274,10 @@
 
     side(panel('timeline'), landing.timeline_title, landing.timeline_say);
     panel('timeline').querySelector('.trail__time').innerHTML = rows(data.timeline).map(function (row) {
-      return '<li' + (row.key ? ' class="is-key"' : '') + '><time>' + esc(row.date) + '</time><span>' + esc(row.short || row.title) + '</span></li>';
+      /* Every year carries the same weight on the home page (review of
+         2026-12-01): the record's key year stood out in the accent and read
+         as the one selected, though nothing here is selectable. */
+      return '<li><time>' + esc(row.date) + '</time><span>' + esc(row.short || row.title) + '</span></li>';
     }).join('');
 
     side(panel('views'), landing.viewpoints_title, landing.viewpoints_say);
@@ -1308,11 +1299,17 @@
 
     side(panel('sources'), landing.sources_title, landing.sources_say);
     var sources = rows(data.sources);
-    panel('sources').querySelector('.trail__stairs').innerHTML = LEVELS.map(function (level) {
+    panel('sources').querySelector('.trail__stairs').innerHTML = LEVELS.map(function (level, at) {
       var names = sources.filter(function (row) { return (row.level || 'start') === level[0]; }).slice(0, 2).map(function (row) {
         return '<li>' + esc(row.short || row.label) + '</li>';
       }).join('');
-      return '<li><p class="trail__lvl"><b>' + level[1] + '</b><span>' + level[2] + '</span></p><ul>' + names + '</ul></li>';
+      /* The level is told by a three-step gauge, not by an accent border on
+         the last stair: the border made Primary look like a pressed button
+         (review of 2026-12-01). */
+      var gauge = '<span class="trail__gauge" aria-hidden="true">' + [0, 1, 2].map(function (i) {
+        return '<i' + (i <= at ? ' class="is-on"' : '') + '></i>';
+      }).join('') + '</span>';
+      return '<li><p class="trail__lvl"><b>' + level[1] + '</b><span>' + level[2] + '</span>' + gauge + '</p><ul>' + names + '</ul></li>';
     }).join('');
 
     /* A card without an address is drawn as plain text: since 2026-11-21 the
@@ -1322,12 +1319,16 @@
     var next = rows(data.next).filter(function (card) { return card.title; });
     var relatedPanel = panel('related');
     if (relatedPanel) {
-      side(relatedPanel, landing.related_title || 'Where this goes next', landing.related_say || '');
+      /* The side line and each card's line are the record's own words
+         (landing.related_say, and each next card's text). Until an editor
+         writes related_say, a placeholder holds the space so the panel does
+         not read as unfinished (review of 2026-12-01). */
+      side(relatedPanel, landing.related_title || 'Where this goes next', landing.related_say || 'Every Topic opens onto the next question, and onto a path for learning the method behind it.');
       relatedPanel.querySelector('.trail__next').innerHTML = next.map(function (card) {
         var url = card.status === 'proposed' ? '' : safeUrl(card.href);
         /* Not open yet: the brand's PLANNED pill, as on Learn and the
            Newsletter (review of 2026-11-22). */
-        return '<li>' + (url ? '<a href="' + esc(url) + '">' : '<span class="is-soon" aria-disabled="true"><span class="soon-chip">Planned</span>') + '<small>' + esc(card.status === 'proposed' ? 'Proposed Topic' : card.kicker) + '</small><b>' + esc(card.title) + '</b>' + (url ? '</a>' : '</span>') + '</li>';
+        return '<li>' + (url ? '<a href="' + esc(url) + '">' : '<span class="is-soon" aria-disabled="true"><span class="soon-chip">Planned</span>') + '<small>' + esc(card.status === 'proposed' ? 'Proposed Topic' : card.kicker) + '</small><b>' + esc(card.title) + '</b>' + (card.text ? '<span class="trail__next-say">' + esc(card.text) + '</span>' : '') + (url ? '</a>' : '</span>') + '</li>';
       }).join('');
     }
 
@@ -1358,7 +1359,8 @@
         return response.json();
       })
       .then(function (payload) {
-        if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
+        if (payload.item.topic_data?.page_url) PAGE = payload.item.topic_data.page_url.slice(1);
+        else if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
         if (shell) renderPage(payload.item);
         if (rail) renderRail(payload.item);
         return payload.item;

@@ -6,7 +6,7 @@ const issues = {
   other: 'Other',
 };
 
-export function attachPulsarFeedback(container, receipt, {initial = '', onChange = () => {}, buttonClass = ''} = {}) {
+export function attachPulsarFeedback(container, receipt, {initial = '', onChange = () => {}, buttonClass = '', endpoint = '/api/pulsar/feedback/'} = {}) {
   if (!receipt || typeof receipt.token !== 'string') return;
   const node = (tag, text = '') => {
     const element = document.createElement(tag);
@@ -76,7 +76,7 @@ export function attachPulsarFeedback(container, receipt, {initial = '', onChange
     sync();
     status.textContent = action === 'read' ? 'Loading feedback…' : 'Saving feedback…';
     try {
-      const response = await fetch('/api/pulsar/feedback/', {
+      const response = await fetch(endpoint, {
         method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({token:receipt.token, action, ...fields}), signal:AbortSignal.timeout(10000),
       });

@@ -392,9 +392,9 @@
       el.appendChild(row);
     }
     if (m.feedbackReceipt) {
-      import('/assets/pulsar-feedback.js').then(function (feedback) {
+      import(CFG.feedbackAsset || '/assets/pulsar-feedback.js').then(function (feedback) {
         if (el.isConnected) feedback.attachPulsarFeedback(el, m.feedbackReceipt, {
-          initial: m.feedbackRating, buttonClass: 'gchat__link',
+          initial: m.feedbackRating, buttonClass: 'gchat__link', endpoint: CFG.feedbackEndpoint,
           onChange: function (rating) { m.feedbackRating = rating; save(); }
         });
       }).catch(function () {});

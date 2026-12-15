@@ -20,6 +20,24 @@ is worth anything is the fastest way to lose them.
 | Public site | `assets/production-bridge.js` (reader-library block) + `assets/production-overrides.css` | the save controls, the header drawer, the guest store, the handover |
 | API | `backend/core/reader_library.py`, `ReaderSavedItem` in `backend/core/models.py` | `/api/reader/library/` — GET the library, POST a merge, DELETE one entry |
 | Workspace | `assets/ws/ws-library.js`, `Library` in `KMS_SECTIONS` | `/workspace/kms/library`, the signed-in view |
+| Forum | `discourse/theme/…/graviquest/account-tools.gjs` (`SavedButton`) | the Forum's copy of the Saved drawer: this library plus the member's Forum bookmarks |
+
+**One Saved drawer for the site and the Forum (2026-11-26).** The Forum
+draws graviquest.com's drawer itself (`SavedDrawer` in `account-tools.gjs`,
+the same `rl-*` markup and rules), so the two are the same panel: the same
+groups (Saved Videos, Saved Essays, Followed Topics, Saved Threads, Also
+Saved, Paths in Progress), filter strip, rows and remove buttons. Each side
+reads and removes the other's half with the member's own session:
+graviquest.com reads and deletes Discourse bookmarks (Discourse's CORS is open
+to graviquest.com only, `ops/discourse/bootstrap.rb`), and the Forum reads
+`/api/reader/library/` and deletes from it. That route answers the Forum's
+origin, and only that origin, for GET (with a CSRF token in the body, since the
+Forum cannot read this site's cookie) and DELETE (after a preflight); the
+Forum's origin is added to `CSRF_TRUSTED_ORIGINS`. Saving stays same-origin.
+When either half cannot be read, the drawer says so in its place rather than
+showing an empty group. A visitor's pile lives only in graviquest.com's
+storage, so the Forum's saved mark sends a visitor to `/#saved`, which opens
+the drawer.
 
 Nothing here is markup, and that is a choice rather than a constraint. A save
 control belongs on every card of every index plus the headline of every item

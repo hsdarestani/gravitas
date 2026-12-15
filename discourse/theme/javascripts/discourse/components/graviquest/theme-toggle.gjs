@@ -19,20 +19,36 @@ const KEY = "gravitas:theme";
 export default class ThemeToggle extends Component {
   @tracked light = document.documentElement.getAttribute("data-theme") === "light";
 
+  // The phone menu's Light Mode switch (account-tools.gjs) changes the same
+  // attribute; both announce it, so neither keeps a stale state (review,
+  // 2026-11-26).
+  constructor() {
+    super(...arguments);
+    this.sync = () => {
+      this.light = document.documentElement.getAttribute("data-theme") === "light";
+    };
+    document.addEventListener("gq-theme", this.sync);
+  }
+
+  willDestroy() {
+    super.willDestroy(...arguments);
+    document.removeEventListener("gq-theme", this.sync);
+  }
+
   get label() {
     return this.light ? "Switch to dark" : "Switch to light";
   }
 
   @action
   toggle() {
-    this.light = !this.light;
-    const theme = this.light ? "light" : "dark";
+    const theme = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", theme);
     try {
       localStorage.setItem(KEY, theme);
     } catch {
       // Private windows can refuse storage; the switch still holds for this visit.
     }
+    document.dispatchEvent(new CustomEvent("gq-theme"));
   }
 
   <template>

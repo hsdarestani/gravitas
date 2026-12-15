@@ -264,7 +264,7 @@ async function testTopicsAndReel(browser) {
   await context.close();
 }
 
-async function testPublicSearchAndLayout(browser) {
+async function testPublicLayout(browser) {
   const context = await browser.newContext({ viewport: { width: 320, height: 720 } });
   const calls = await fixtures(context);
   const page = await context.newPage();
@@ -278,25 +278,7 @@ async function testPublicSearchAndLayout(browser) {
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
   assert.equal(await hero.evaluate(el => getComputedStyle(el).fontWeight), "900");
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
-  assert.equal(calls.topics, 0, "Opening Lab must not fetch searchable topics");
-
-  await page.getByRole("button", { name: "Search GraviQuest" }).click();
-  const dialog = page.getByRole("dialog", { name: "Search GraviQuest" });
-  await dialog.waitFor();
-  assert.equal(calls.topics, 0, "Opening Search alone must not fetch the catalog");
-  const input = dialog.getByRole("searchbox");
-  await input.fill("Second Essay");
-  await input.press("Enter");
-  const result = dialog.getByRole("link", { name: "Second Essay", exact: true });
-  assert.equal(await result.getAttribute("href"), "/topic-is-ai-reliable-in-research#essay-2");
-  assert.equal(calls.topics, 1);
-  await input.fill("workspace-internal");
-  await input.press("Enter");
-  await dialog.getByText("No matching results.").waitFor();
-  assert.equal(await dialog.getByRole("link", { name: "Search discussions on the Forum" }).getAttribute("href"),
-    "https://forum.graviquest.com/search?q=workspace-internal");
-  await input.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
+  assert.equal(calls.topics, 0, "Opening Lab must not fetch the Topics catalog");
 
   for (const width of [320, 390, 768, 905, 1440]) {
     await page.setViewportSize({ width, height: 900 });
@@ -304,7 +286,7 @@ async function testPublicSearchAndLayout(browser) {
       await page.goto(origin + route);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(overflow <= 1, route + " overflow at " + width + "px: " + overflow);
-      assert.equal(await page.getByRole("button", { name: "Search GraviQuest" }).isVisible(), true);
+      assert.equal(await page.getByRole("button", { name: "Search GraviQuest" }).count(), 0);
     }
   }
   assert.deepEqual(errors, []);
@@ -319,7 +301,7 @@ async function testPublicSearchAndLayout(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicSearchAndLayout]) {
+    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);

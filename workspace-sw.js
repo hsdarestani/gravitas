@@ -1,4 +1,4 @@
-const STATIC_CACHE = 'gravitas-workspace-static-v30';
+const STATIC_CACHE = 'gravitas-workspace-static-v31';
 const SHELL = [
   '/workspace/',
   '/workspace.html',
@@ -46,28 +46,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/workspace')) {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(STATIC_CACHE).then((cache) => cache.put('/workspace/', copy));
-          return response;
-        })
-        .catch(() => caches.match('/workspace/').then((cached) => cached || caches.match('/workspace.html')))
-    );
+  if (request.mode === 'navigate' && url.pathname.startsWith('/workspace/')) {
+    event.respondWith(fetch(request).catch(async () =>
+      (await caches.match('/workspace/', {cacheName: STATIC_CACHE})) ||
+      (await caches.match('/workspace.html', {cacheName: STATIC_CACHE})) ||
+      Response.error()
+    ));
     return;
   }
 
   if (url.pathname.startsWith('/assets/')) {
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        const network = fetch(request).then((response) => {
-          if (response.ok) caches.open(STATIC_CACHE).then((cache) => cache.put(request, response.clone()));
-          return response;
-        }).catch(() => cached);
-        return cached || network;
-      })
-    );
+    const cached = caches.match(request, {cacheName: STATIC_CACHE}).catch(() => undefined);
+    const network = fetch(request).then((response) => {
+      // Tee the body before handing the response to the browser. Opening the
+      // cache can finish after the browser has started consuming the body.
+      if (response.ok && response.status !== 206) {
+        const copy = response.clone();
+        const write = caches.open(STATIC_CACHE).then((cache) => cache.put(request, copy));
+        return {response, write};
+      }
+      return {response};
+    });
+    event.waitUntil(network.then(({write}) => write).catch(() => {}));
+    event.respondWith(cached.then((hit) => hit || network.then(({response}) => response)));
   }
 });
