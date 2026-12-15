@@ -99,8 +99,8 @@ class ViewpointsMultiAccountTests(TestCase):
     def test_topic_page_loads_uncached_viewpoints_client(self):
         from pathlib import Path
         source = (Path(__file__).resolve().parents[2] / 'topic-answer-that-looked-right.html').read_text()
-        self.assertIn('topic-talk.js?v=20261123-vp2', source)
-        self.assertIn('topic-viewpoints.js?v=20261123-vp2', source)
+        self.assertIn('topic-talk.js?v=20261215-skel1', source)
+        self.assertIn('topic-viewpoints.js?v=20261215-skel1', source)
 
     def test_reveal_first_is_session_local_and_cannot_override_a_vote(self):
         self.assertTrue(self.poll_for(self.a)['sealed'])

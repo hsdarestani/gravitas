@@ -327,7 +327,10 @@
     bellPanel.hidden = true;
     bellPanel.innerHTML =
       '<header class="gh-pop__head"><h2>Notifications</h2></header>' +
-      '<div class="gh-bell__list"><p class="gh-pop__note">Loading…</p></div>' +
+      // Three notifications in outline until the Forum answers (brand book,
+      // Skeletons): a name line over a shorter one, as the real items are.
+      '<div class="gh-bell__list"><div class="gh-pop__note skel" role="status"><span class="g-visually-hidden">Loading notifications</span>' +
+        '<span class="skel__stack"><span class="skel__line skel__line--mid"></span><span class="skel__line skel__line--short"></span></span>'.repeat(3) + '</div></div>' +
       '<footer class="gh-pop__foot"><a href="' + FORUM_ORIGIN + '/my/notifications">See all in Forum</a></footer>';
     bellWrap.append(bell, bellPanel);
     bell.addEventListener('click', function (e) {

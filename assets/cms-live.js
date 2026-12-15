@@ -10,7 +10,10 @@
 
   var parent=target.parentElement;
   if(parent){var filters=parent.querySelector('.filters');if(filters)filters.remove();var empty=parent.querySelector('.empty');if(empty)empty.remove();}
-  target.innerHTML='<p class="g-muted">Loading published topics…</p>';
+  /* Three rows in the shape of .entry (see the Skeletons section of the brand
+     book), so the list does not jump when the real rows replace them. */
+  var bone='<div class="entry"><span class="entry__type"><span class="skel__line skel__line--short"></span></span><div><span class="skel__line skel__line--title"></span><span class="skel__line skel__line--lead"></span><span class="skel__line skel__line--meta"></span></div></div>';
+  target.innerHTML='<div class="skel" role="status"><span class="g-visually-hidden">Loading published Topics</span>'+bone+bone+bone+'</div>';
 
   fetch('/api/content/?kind=topic&limit=50',{credentials:'same-origin',cache:'no-store'})
     .then(function(r){if(!r.ok)throw new Error('topics');return r.json();})
