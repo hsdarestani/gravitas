@@ -1761,25 +1761,3 @@ div.art > * + * { margin-top: 1.15em; }
 
 /* Keep the brand's display type and soften the heavy weight on the dark hero. */
 :root[data-theme="dark"] .lp-hero__title.g-display { font-weight: var(--g-w-extrabold); }
-
-.g-btn.g-public-search-trigger {
-  width: var(--gh-control); min-height: var(--gh-control); padding: 0;
-  display: inline-grid; place-items: center; flex: none;
-}
-.g-public-search-trigger svg { width: var(--gh-control-icon); height: var(--gh-control-icon); }
-.g-public-search {
-  width: min(34rem, calc(100% - 2rem)); max-height: 80vh; overflow: auto;
-  border: 1px solid var(--g-hairline); border-radius: var(--g-radius-lg);
-  padding: clamp(1rem, 4vw, 2rem); background: var(--g-surface); color: var(--g-text);
-}
-.g-public-search::backdrop { background: rgb(0 0 0 / .55); }
-.g-public-search__close { float: right; }
-.g-public-search h2 { margin: 0 0 var(--g-space-sm); font-size: var(--g-fs-h3); }
-.g-public-search form { display: flex; flex-wrap: wrap; gap: var(--g-space-xs); }
-.g-public-search input {
-  flex: 1 1 12rem; min-width: 0; border: 1px solid var(--g-border-strong);
-  border-radius: var(--g-radius-sm); padding: .5rem; font: inherit; color: inherit; background: var(--g-bg);
-}
-.g-public-search ul { padding-inline-start: 1.15rem; }
-.g-public-search li span { display: block; color: var(--g-text-muted); font-size: var(--g-fs-small); }
-.g-public-search a { color: var(--g-accent); text-decoration: underline; }
