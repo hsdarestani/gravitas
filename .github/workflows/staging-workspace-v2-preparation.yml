@@ -27,7 +27,7 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=5c1d85c3aa6d05cbe28a62d29b016c0b9ded8495
+          revision=4e329d6759283065465d2375f392794820f4079d
           current=09d707c37e391c20726ce712a417b8f6cb7ebc9d
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
@@ -73,7 +73,7 @@ jobs:
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == '09d707c37e391c20726ce712a417b8f6cb7ebc9d' &&
-          needs.validate.outputs.revision == '5c1d85c3aa6d05cbe28a62d29b016c0b9ded8495'
+          needs.validate.outputs.revision == '4e329d6759283065465d2375f392794820f4079d'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -111,7 +111,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=5c1d85c3aa6d05cbe28a62d29b016c0b9ded8495
+          candidate=4e329d6759283065465d2375f392794820f4079d
           target_ref=refs/heads/fix/staging-production-sync-visual-editor
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
