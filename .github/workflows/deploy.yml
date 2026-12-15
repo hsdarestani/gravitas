@@ -10,7 +10,15 @@ on:
       - '.github/workflows/readonly-diagnostics.yml'
       - '.github/workflows/backend-recover.yml'
       - '.github/workflows/operational-acceptance.yml'
+      - '.github/workflows/readly-infrastructure.yml'
+      - 'ops/readly/**'
   workflow_dispatch:
+    inputs:
+      pulsar_release_mode:
+        description: Pulsar V1.1 activation (public only after successful Core pilot)
+        type: choice
+        options: [unchanged, pilot, public, off]
+        default: unchanged
 
 permissions:
   contents: read
@@ -27,7 +35,146 @@ env:
   BACKEND_PATH: /opt/gravitas-backend
 
 jobs:
+  classify-push:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      bootstrap_registration: ${{ steps.classify.outputs.bootstrap_registration }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify infrastructure-only registrations
+        id: classify
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          bootstrap=.github/workflows/staging-operator-bootstrap.yml
+          deploy=.github/workflows/deploy.yml
+          changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          readly=.github/workflows/readly-infrastructure.yml
+          readly_preflight=ops/readly/preflight.py
+          readly_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$readly" "$readly_preflight")
+          if [[ "$changes" == "$readly_registration" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$deploy")" == 2b043a55583e7f4ca9294a899cea949c9e163200 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$readly")" == 2bf624f2a5abf0362a0844d789b62b55f3a4b581 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$readly_preflight")" == 01d5506adc41fdd329d8ac6299d9194f30ca0af7 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for Readly assessment registration.'
+            exit 1
+          fi
+          registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
+          recovery_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$recovery_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == ecfd3c1233e081779c18d13405b7e85c0c17701c ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only recovery.'
+            exit 1
+          fi
+          retry_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7f1156141b7be0984cbca9a79646c20343a1440b ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only checkpoint retry.'
+            exit 1
+          fi
+          diagnostic_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
+          if [[ "$changes" == "$diagnostic_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == deea9e3ea32c2cd487c2694f1a4b4d828b70164a ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only diagnostics.'
+            exit 1
+          fi
+          selector=ops/staging/one-time-workspace-cleanup.py
+          cleanup_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$selector")
+          if [[ "$changes" == "$cleanup_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 18df68ded0ba6013141899a1f7b2ab0113747f92 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$selector")" == 210aba78f6d9145644c7f28bf21fbbd4ddba63dc ]]; then
+            # A successful run would also trigger live production E2E, even with deploy skipped.
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only registration.'
+            exit 1
+          fi
+          remaining_selector=ops/staging/remaining-workspace-cleanup.py
+          remaining_runner=ops/staging/remaining-workspace-cleanup.sh
+          remaining_registration=$(printf 'M\t%s\nM\t%s\nA\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
+          if [[ "$changes" == "$remaining_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == e361e6086ba0c0a4a1e4285c6cfc336911e82538 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == b25f6d2b9fcd7d95049b7d21a73f8fec983f5f27 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 24f7a869f1218bffa2ae79ec457201043feff738 ]]; then
+            # A successful run would unlock the workflow_run production jobs.
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only cleanup.'
+            exit 1
+          fi
+          remaining_retry_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 9dcb83985aade634c2001faf213d216838560786 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9137976bafa05031cba3512c35e1c77453cec760 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 7d87bb565fd8847bc9881f3c41f6d213d056d4a4 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only selector retry.'
+            exit 1
+          fi
+          remaining_serialization_test=ops/staging/test_remaining_workspace_cleanup.py
+          remaining_serialization_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner" "$remaining_serialization_test")
+          if [[ "$changes" == "$remaining_serialization_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == c149787dddd35b64d9623c5d35ab6eaa43fa97d3 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 0e2fb60c063260e305d9ccb40a4187f34eed23fd ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 5e4e39ba226a4e7d829049c47b31911c6d6e88e7 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_serialization_test")" == e0ebbd3895b9237ca601271b30eb2288672fcb24 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only serialization retry.'
+            exit 1
+          fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7969cc5f9d57baf3ca83a457325bdd4f40df4e21 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 8e1cf6a67f29c81c637ddd83c65e724db3cdebed ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 98936eb4ec193d5ddf075cc604a34c556b168719 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only fixture containers.'
+            exit 1
+          fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 53d9601a4311d35974d7a4cb67cfabf6e354b581 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9a3e888b863cfe601a5cf63a415535946ef61475 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == a528f9c8522a3eb2c788e8e5ec0645d2644eba4e ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only canonical fixture retirement.'
+            exit 1
+          fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 3daf87fdeef88b6d74411fe3fb38b06f788feab6 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 91633f35175815b709b328be05af221587a5cc26 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 8acff8b24d92568112b762347b80ee0d9a7cdfda ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for final staging acceptance fixtures.'
+            exit 1
+          fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == eae7b335b12da9bd5b4fc09578f9ea00d0d4e15b ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == c5219fb56350f085fc1a1d6fb4d0ad52e7941053 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 5f0024061b25d71e24748798f6453f49b6a9547f ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging legacy Team Folder retirement.'
+            exit 1
+          fi
+          if [[ "$changes" == "$remaining_retry_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4e5aa1dae0aac8e60bb53523dde26c709b9fa1ae ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 97b644b0cd675f592b6316ace739e772376e36fd ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == b549d63ebffb76af3e6dc212f582d7702da93873 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging acceptance area reconciliation.'
+            exit 1
+          fi
+          if [[ "$changes" == "$registration" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
+            echo 'bootstrap_registration=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'bootstrap_registration=false' >> "$GITHUB_OUTPUT"
+          fi
   deploy:
+    needs: classify-push
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.classify-push.result == 'success' &&
+      needs.classify-push.outputs.bootstrap_registration == 'false'))
+    environment:
+      name: workspace-production
+      url: https://graviquest.com
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -120,6 +267,8 @@ jobs:
           echo "DEPLOY_USER=$EFFECTIVE_USER" >> "$GITHUB_ENV"
 
       - name: Select safe static-only release
+        env:
+          PULSAR_RELEASE_MODE: ${{ inputs.pulsar_release_mode || 'unchanged' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -131,6 +280,7 @@ jobs:
              git merge-base --is-ancestor "$BASE" "$GITHUB_SHA"; then
             RELEASE_SCOPE="$(git diff --name-only -z "$BASE" "$GITHUB_SHA" | python3 ops/release_scope.py --base "$BASE" --head "$GITHUB_SHA")"
           fi
+          if [ "$PULSAR_RELEASE_MODE" != unchanged ]; then RELEASE_SCOPE=stateful; fi
           STATIC_ONLY=false
           CODE_ONLY=false
           if [ "$RELEASE_SCOPE" = static ]; then STATIC_ONLY=true; fi
@@ -170,558 +320,9 @@ jobs:
           TELEGRAM_USERNAME_B64="$(printf '%s' "$GRAVITAS_TELEGRAM_BOT_USERNAME" | base64 -w0)"
           GOOGLE_ID_B64="$(printf '%s' "$GOOGLE_OAUTH_CLIENT_ID" | base64 -w0)"
           GOOGLE_SECRET_B64="$(printf '%s' "$GOOGLE_OAUTH_CLIENT_SECRET" | base64 -w0)"
+          bash -n ops/bootstrap-production.sh
           ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
-            bash -s -- "$DOMAIN" "$DEPLOY_PATH" "$DEPLOY_PORT" "$BACKEND_PATH" "$TELEGRAM_TOKEN_B64" "$TELEGRAM_USERNAME_B64" "$GOOGLE_ID_B64" "$GOOGLE_SECRET_B64" <<'REMOTE'
-          set -euo pipefail
-
-          DOMAIN="$1"
-          DEPLOY_PATH="$2"
-          SSH_PORT="$3"
-          BACKEND_PATH="$4"
-          TELEGRAM_TOKEN_B64="${5:-}"
-          TELEGRAM_USERNAME_B64="${6:-}"
-          GOOGLE_ID_B64="${7:-}"
-          GOOGLE_SECRET_B64="${8:-}"
-
-          if [ "$(id -u)" -eq 0 ]; then
-            SUDO=""
-          elif sudo -n true 2>/dev/null; then
-            SUDO="sudo"
-          else
-            echo "Deployment user must be root or have passwordless sudo."
-            exit 1
-          fi
-
-          export DEBIAN_FRONTEND=noninteractive
-          $SUDO apt-get update -y
-          $SUDO apt-get install -y \
-            nginx rsync ufw certbot python3-certbot-nginx ca-certificates curl openssl \
-            postgresql postgresql-contrib fail2ban unattended-upgrades python3-venv
-
-          $SUDO systemctl enable --now postgresql
-
-          if ! id gravitas >/dev/null 2>&1; then
-            $SUDO useradd --system --create-home --home-dir /opt/gravitas --shell /usr/sbin/nologin gravitas
-          fi
-
-          if ! $SUDO -u postgres psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='gravitas'" | grep -q 1; then
-            $SUDO -u postgres createuser gravitas
-          fi
-          if ! $SUDO -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname='gravitas'" | grep -q 1; then
-            $SUDO -u postgres createdb -O gravitas gravitas
-          else
-            $SUDO -u postgres psql -c 'ALTER DATABASE gravitas OWNER TO gravitas;' >/dev/null
-          fi
-
-          cat > /tmp/20auto-upgrades <<'EOF'
-          APT::Periodic::Update-Package-Lists "1";
-          APT::Periodic::Unattended-Upgrade "1";
-          EOF
-          $SUDO mv /tmp/20auto-upgrades /etc/apt/apt.conf.d/20auto-upgrades
-          $SUDO chmod 644 /etc/apt/apt.conf.d/20auto-upgrades
-
-          cat > /tmp/gravitas-fail2ban.local <<'EOF'
-          [sshd]
-          enabled = true
-          maxretry = 5
-          findtime = 10m
-          bantime = 1h
-          backend = systemd
-          EOF
-          $SUDO mv /tmp/gravitas-fail2ban.local /etc/fail2ban/jail.d/gravitas.local
-          $SUDO systemctl enable --now fail2ban
-          $SUDO fail2ban-client reload
-
-          $SUDO mkdir -p "$DEPLOY_PATH" "$BACKEND_PATH" /etc/gravitas /var/lib/gravitas/topic-media /var/lib/gravitas/core-uploads /var/lib/gravitas/lms-media /var/lib/gravitas/lms-media
-          # Service-owned commands read backend.env as gravitas. Keep the
-          # directory traversable by that group; root-only secret files retain
-          # their own 0600 modes.
-          $SUDO chown root:gravitas /etc/gravitas
-          $SUDO chmod 750 /etc/gravitas
-          $SUDO chown -R "$(id -un):$(id -gn)" "$DEPLOY_PATH"
-          $SUDO chown -R gravitas:gravitas "$BACKEND_PATH" /var/lib/gravitas/topic-media /var/lib/gravitas/core-uploads
-
-          if ! $SUDO test -f /etc/gravitas/backend.env; then
-            SECRET="$($SUDO openssl rand -hex 32)"
-            printf 'DJANGO_SECRET_KEY=%s\nDJANGO_DEBUG=0\n' "$SECRET" | $SUDO tee /etc/gravitas/backend.env >/dev/null
-          fi
-
-          if ! $SUDO grep -q '^GRAVITAS_TELEGRAM_WEBHOOK_SECRET=' /etc/gravitas/backend.env; then
-            TELEGRAM_WEBHOOK_SECRET="$($SUDO openssl rand -hex 32)"
-            printf 'GRAVITAS_TELEGRAM_WEBHOOK_SECRET=%s\n' "$TELEGRAM_WEBHOOK_SECRET" | $SUDO tee -a /etc/gravitas/backend.env >/dev/null
-          fi
-
-          upsert_secret_env() {
-            KEY="$1"
-            VALUE="$2"
-            [ -n "$VALUE" ] || return 0
-            TMP_FILE="$(mktemp)"
-            $SUDO awk -v key="$KEY" -F= '$1 != key { print }' /etc/gravitas/backend.env > "$TMP_FILE"
-            printf '%s=%s\n' "$KEY" "$VALUE" >> "$TMP_FILE"
-            $SUDO mv "$TMP_FILE" /etc/gravitas/backend.env
-          }
-
-          # Update canonical web origins in persisted runtime config on each deploy.
-          # Do not touch SMTP or the existing Nextcloud public URL before subdomain DNS is ready.
-          upsert_secret_env PUBLIC_BASE_URL "https://$DOMAIN"
-          upsert_secret_env DJANGO_ALLOWED_HOSTS "$DOMAIN,www.$DOMAIN,127.0.0.1,localhost"
-          upsert_secret_env DJANGO_CSRF_TRUSTED_ORIGINS "https://$DOMAIN,https://www.$DOMAIN"
-          upsert_secret_env GRAVITAS_OIDC_ISSUER "https://$DOMAIN/api/oidc"
-          upsert_secret_env GOOGLE_OAUTH_REDIRECT_URI "https://$DOMAIN/api/auth/google/callback/"
-          # Keep the deployed Google OAuth client in sync with repository secrets.
-          # Never clear existing production credentials when a secret is absent.
-          if [ -n "$GOOGLE_ID_B64" ] && [ -n "$GOOGLE_SECRET_B64" ]; then
-            upsert_secret_env GOOGLE_OAUTH_CLIENT_ID "$(printf '%s' "$GOOGLE_ID_B64" | base64 -d)"
-            upsert_secret_env GOOGLE_OAUTH_CLIENT_SECRET "$(printf '%s' "$GOOGLE_SECRET_B64" | base64 -d)"
-            echo "Google OAuth credentials refreshed from GitHub Actions secrets."
-          else
-            echo "::warning::Google OAuth credentials were not both supplied as GitHub Actions secrets; retaining any existing server credentials."
-          fi
-
-          if [ -n "$TELEGRAM_TOKEN_B64" ]; then
-            TELEGRAM_TOKEN="$(printf '%s' "$TELEGRAM_TOKEN_B64" | base64 -d)"
-            upsert_secret_env GRAVITAS_TELEGRAM_BOT_TOKEN "$TELEGRAM_TOKEN"
-            unset TELEGRAM_TOKEN
-          fi
-          if [ -n "$TELEGRAM_USERNAME_B64" ]; then
-            TELEGRAM_USERNAME="$(printf '%s' "$TELEGRAM_USERNAME_B64" | base64 -d)"
-            upsert_secret_env GRAVITAS_TELEGRAM_BOT_USERNAME "$TELEGRAM_USERNAME"
-            unset TELEGRAM_USERNAME
-          fi
-
-          $SUDO chown root:gravitas /etc/gravitas/backend.env
-          $SUDO chmod 640 /etc/gravitas/backend.env
-
-          cat > /tmp/gravitas-backend.service <<EOF
-          [Unit]
-          Description=Gravitas Django backend
-          After=network.target postgresql.service
-          Requires=postgresql.service
-
-          [Service]
-          Type=simple
-          User=gravitas
-          Group=gravitas
-          WorkingDirectory=$BACKEND_PATH
-          EnvironmentFile=/etc/gravitas/backend.env
-          EnvironmentFile=-/etc/gravitas/openedx.env
-          Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
-          # Use threaded workers so one slow Nextcloud/DB-backed request does
-          # not monopolize all API capacity. Threads share the small worker
-          # footprint and each request gets its own Django DB connection.
-          ExecStart=$BACKEND_PATH/.venv/bin/gunicorn --worker-class gthread --workers 3 --threads 4 --timeout 60 --graceful-timeout 30 --keep-alive 5 --bind 127.0.0.1:8000 django.core.wsgi:get_wsgi_application()
-          # Reload workers behind the existing listening socket on routine
-          # deployments instead of dropping the Nginx upstream for seconds.
-          ExecReload=/bin/kill -HUP \$MAINPID
-          # An upstream can exit cleanly after a signal or a brief service
-          # rotation. Never leave Nginx targeting an inactive Gunicorn unit.
-          Restart=always
-          RestartSec=3
-
-          [Install]
-          WantedBy=multi-user.target
-          EOF
-          $SUDO mv /tmp/gravitas-backend.service /etc/systemd/system/gravitas-backend.service
-
-          cat > /tmp/gravitas-research-radar.service <<EOF
-          [Unit]
-          Description=Gravitas automatic Research Intelligence collector
-          After=network-online.target postgresql.service
-          Wants=network-online.target
-          Requires=postgresql.service
-
-          [Service]
-          Type=oneshot
-          User=gravitas
-          Group=gravitas
-          WorkingDirectory=$BACKEND_PATH
-          EnvironmentFile=/etc/gravitas/backend.env
-          EnvironmentFile=-/etc/gravitas/openedx.env
-          Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
-          Environment=PYTHONPATH=$BACKEND_PATH
-          ExecStart=$BACKEND_PATH/.venv/bin/django-admin refresh_research_intelligence
-          Nice=10
-          TimeoutStartSec=8min
-          EOF
-          $SUDO mv /tmp/gravitas-research-radar.service /etc/systemd/system/gravitas-research-radar.service
-
-          cat > /tmp/gravitas-research-radar.timer <<'EOF'
-          [Unit]
-          Description=Run Gravitas Research Intelligence every 30 minutes
-
-          [Timer]
-          OnBootSec=3min
-          OnUnitActiveSec=30min
-          Persistent=true
-          RandomizedDelaySec=90s
-          Unit=gravitas-research-radar.service
-
-          [Install]
-          WantedBy=timers.target
-          EOF
-          $SUDO mv /tmp/gravitas-research-radar.timer /etc/systemd/system/gravitas-research-radar.timer
-
-          cat > /tmp/gravitas-task-notifications.service <<EOF
-          [Unit]
-          Description=Gravitas task email and Telegram notification worker
-          After=network-online.target postgresql.service
-          Wants=network-online.target
-          Requires=postgresql.service
-
-          [Service]
-          Type=oneshot
-          User=gravitas
-          Group=gravitas
-          WorkingDirectory=$BACKEND_PATH
-          EnvironmentFile=/etc/gravitas/backend.env
-          EnvironmentFile=-/etc/gravitas/openedx.env
-          Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
-          Environment=PYTHONPATH=$BACKEND_PATH
-          ExecStart=$BACKEND_PATH/.venv/bin/django-admin process_task_notifications --limit 200
-          Nice=10
-          TimeoutStartSec=50s
-          EOF
-          $SUDO mv /tmp/gravitas-task-notifications.service /etc/systemd/system/gravitas-task-notifications.service
-
-          cat > /tmp/gravitas-task-notifications.timer <<'EOF'
-          [Unit]
-          Description=Deliver Gravitas task notifications every minute
-
-          [Timer]
-          OnBootSec=45s
-          OnUnitActiveSec=1min
-          Persistent=true
-          Unit=gravitas-task-notifications.service
-
-          [Install]
-          WantedBy=timers.target
-          EOF
-          $SUDO mv /tmp/gravitas-task-notifications.timer /etc/systemd/system/gravitas-task-notifications.timer
-
-          cat > /tmp/gravitas-canonical-task-sync.service <<EOF
-          [Unit]
-          Description=Reconcile committed Core task edits with canonical Nextcloud
-          After=network-online.target postgresql.service
-          Wants=network-online.target
-          Requires=postgresql.service
-
-          [Service]
-          Type=oneshot
-          User=gravitas
-          Group=gravitas
-          WorkingDirectory=$BACKEND_PATH
-          EnvironmentFile=/etc/gravitas/backend.env
-          Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
-          Environment=PYTHONPATH=$BACKEND_PATH
-          ExecStart=$BACKEND_PATH/.venv/bin/django-admin process_canonical_task_sync --limit 5
-          Nice=10
-          TimeoutStartSec=180s
-          EOF
-          $SUDO mv /tmp/gravitas-canonical-task-sync.service /etc/systemd/system/gravitas-canonical-task-sync.service
-
-          cat > /tmp/gravitas-canonical-task-sync.timer <<'EOF'
-          [Unit]
-          Description=Sync committed Core tasks with canonical files
-
-          [Timer]
-          OnBootSec=30s
-          OnUnitInactiveSec=30s
-          Persistent=true
-          Unit=gravitas-canonical-task-sync.service
-
-          [Install]
-          WantedBy=timers.target
-          EOF
-          $SUDO mv /tmp/gravitas-canonical-task-sync.timer /etc/systemd/system/gravitas-canonical-task-sync.timer
-
-          cat > /tmp/gravitas-backup.sh <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          BACKUP_DIR=/var/backups/gravitas
-          STAMP=$(date +%Y%m%d-%H%M%S)
-          mkdir -p "$BACKUP_DIR"
-          tar -czf "$BACKUP_DIR/site-$STAMP.tar.gz" -C /var/www gravitas
-          sudo -u postgres pg_dump -Fc gravitas > "$BACKUP_DIR/db-$STAMP.dump"
-          find "$BACKUP_DIR" -type f -mtime +14 -delete
-          EOF
-          $SUDO mv /tmp/gravitas-backup.sh /usr/local/sbin/gravitas-backup
-          $SUDO chmod 750 /usr/local/sbin/gravitas-backup
-
-          cat > /tmp/gravitas-backup.service <<'EOF'
-          [Unit]
-          Description=Gravitas daily backup
-          After=postgresql.service
-
-          [Service]
-          Type=oneshot
-          ExecStart=/usr/local/sbin/gravitas-backup
-          EOF
-          $SUDO mv /tmp/gravitas-backup.service /etc/systemd/system/gravitas-backup.service
-
-          cat > /tmp/gravitas-backup.timer <<'EOF'
-          [Unit]
-          Description=Run Gravitas backup daily
-
-          [Timer]
-          OnCalendar=*-*-* 03:30:00
-          Persistent=true
-          RandomizedDelaySec=15m
-
-          [Install]
-          WantedBy=timers.target
-          EOF
-          $SUDO mv /tmp/gravitas-backup.timer /etc/systemd/system/gravitas-backup.timer
-          $SUDO systemctl daemon-reload
-          $SUDO systemctl enable --now gravitas-backup.timer
-
-          CERT_DIR="/etc/letsencrypt/live/$DOMAIN"
-          if $SUDO test -f "$CERT_DIR/fullchain.pem" && $SUDO test -f "$CERT_DIR/privkey.pem"; then
-            cat > /tmp/gravitas-nginx.conf <<NGINX
-          server {
-              listen 80;
-              listen [::]:80;
-              server_name $DOMAIN;
-              return 301 https://\$host\$request_uri;
-          }
-
-          server {
-              listen 443 ssl;
-              listen [::]:443 ssl;
-              server_name $DOMAIN;
-
-              root $DEPLOY_PATH;
-              index index.html;
-
-              ssl_certificate $CERT_DIR/fullchain.pem;
-              ssl_certificate_key $CERT_DIR/privkey.pem;
-              include /etc/letsencrypt/options-ssl-nginx.conf;
-              ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
-              # Optional isolated S3 routes; an unmatched glob is valid nginx.
-              include /etc/nginx/snippets/graviquest-storage*.conf;
-
-              location ^~ /api/ {
-                  client_max_body_size 260M;
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Real-IP \$remote_addr;
-                  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-                  # Bound proxy waits above Gunicorn's 60s upper limit while
-                  # avoiding unbounded slow requests and long client stalls.
-                  proxy_connect_timeout 5s;
-                  proxy_read_timeout 70s;
-                  proxy_send_timeout 70s;
-              }
-
-              # Every managed Lab source file must be served by Django, not
-              # the static SPA fallback (/index.html). Django enforces the
-              # published snapshot and the opaque-origin sandbox CSP.
-              location ^~ /lab-run/ {
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Real-IP \$remote_addr;
-                  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-                  proxy_connect_timeout 5s;
-                  proxy_read_timeout 30s;
-              }
-
-              # A published Lab runs in an opaque-origin sandbox and browsers
-              # fetch web fonts in CORS mode, so without this header the Lab
-              # silently falls back to system type instead of DM Sans. The
-              # server-wide headers are repeated because add_header here stops
-              # nginx inheriting them.
-              location ^~ /assets/fonts/ {
-                  add_header Access-Control-Allow-Origin "*" always;
-                  add_header X-Content-Type-Options "nosniff" always;
-                  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-                  add_header X-Frame-Options "SAMEORIGIN" always;
-                  try_files \$uri =404;
-              }
-              location ^~ /admin/ {
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Real-IP \$remote_addr;
-                  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-              }
-
-              location ^~ /django-static/ {
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-              }
-
-              # Public HTML is exposed at extensionless canonical URLs.
-              # Preserve old bookmarks/search results, while keeping app/API routes intact.
-              # Serve the home document in-place: the index module must not
-              # internally redirect / to /index.html, whose canonical 301
-              # otherwise loops forever back to /.
-              location = / {
-                  default_type text/html;
-                  try_files /index.html =404;
-              }
-              location = /index.html { return 301 /; }
-              location = /dossiers.html { return 301 /topics; }
-              location = /dossiers { return 301 /topics; }
-              location = /science-evidence.html { return 301 /lab?lab=science-universe; }
-              location = /science-evidence { return 301 /lab?lab=science-universe; }
-              location ~ ^/([A-Za-z0-9_-]+)\.html$ { return 301 /\$1\$is_args\$args; }
-              location = /account.html { return 301 /login; }
-              location = /workspace.html { return 301 /workspace; }
-              location = /community { try_files /community.html =404; }
-              # One Forum: forum.graviquest.com. The old site copy redirects there.
-              location = /forum.html { return 301 https://forum.graviquest.com/; }
-              location = /forum-thread.html { return 301 https://forum.graviquest.com/; }
-              location = /forum { return 301 https://forum.graviquest.com/; }
-              location = /login { try_files /account.html =404; }
-              location = /signup { try_files /account.html =404; }
-              location = /workspace { try_files /workspace.html =404; }
-              # The shell is one file served under every /workspace/* path, so a
-              # relative asset href inside it resolves to a nested path that this
-              # same catch-all would answer with the HTML. Send those back to the
-              # real file instead of handing the browser a stylesheet made of
-              # markup, which nosniff rejects and which reads as a missing logo.
-              location ^~ /workspace/ {
-                  rewrite ^/workspace/.+?/(assets/.*)$ /\$1 last;
-                  try_files /workspace.html =404;
-              }
-
-              location / {
-                  try_files \$uri \$uri.html \$uri/ /index.html;
-              }
-
-              location ~ /\\. {
-                  deny all;
-              }
-
-              add_header X-Content-Type-Options "nosniff" always;
-              add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-              add_header X-Frame-Options "SAMEORIGIN" always;
-          }
-          NGINX
-          else
-            cat > /tmp/gravitas-nginx.conf <<NGINX
-          server {
-              listen 80;
-              listen [::]:80;
-              server_name $DOMAIN;
-
-              root $DEPLOY_PATH;
-              index index.html;
-
-              location ^~ /api/ {
-                  client_max_body_size 260M;
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Real-IP \$remote_addr;
-                  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-                  # Bound proxy waits above Gunicorn's 60s upper limit while
-                  # avoiding unbounded slow requests and long client stalls.
-                  proxy_connect_timeout 5s;
-                  proxy_read_timeout 70s;
-                  proxy_send_timeout 70s;
-              }
-
-              # Every managed Lab source file must be served by Django, not
-              # the static SPA fallback (/index.html). Django enforces the
-              # published snapshot and the opaque-origin sandbox CSP.
-              location ^~ /lab-run/ {
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Real-IP \$remote_addr;
-                  proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-                  proxy_connect_timeout 5s;
-                  proxy_read_timeout 30s;
-              }
-
-              # A published Lab runs in an opaque-origin sandbox and browsers
-              # fetch web fonts in CORS mode, so without this header the Lab
-              # silently falls back to system type instead of DM Sans. The
-              # server-wide headers are repeated because add_header here stops
-              # nginx inheriting them.
-              location ^~ /assets/fonts/ {
-                  add_header Access-Control-Allow-Origin "*" always;
-                  add_header X-Content-Type-Options "nosniff" always;
-                  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-                  add_header X-Frame-Options "SAMEORIGIN" always;
-                  try_files \$uri =404;
-              }
-              location ^~ /admin/ {
-                  proxy_pass http://127.0.0.1:8000;
-                  proxy_set_header Host \$host;
-                  proxy_set_header X-Forwarded-Proto \$scheme;
-              }
-
-              location ^~ /django-static/ {
-                  proxy_pass http://127.0.0.1:8000;
-              }
-
-              # Public HTML is exposed at extensionless canonical URLs.
-              # Preserve old bookmarks/search results, while keeping app/API routes intact.
-              # Serve the home document in-place: the index module must not
-              # internally redirect / to /index.html, whose canonical 301
-              # otherwise loops forever back to /.
-              location = / {
-                  default_type text/html;
-                  try_files /index.html =404;
-              }
-              location = /index.html { return 301 /; }
-              location = /dossiers.html { return 301 /topics; }
-              location = /dossiers { return 301 /topics; }
-              location = /science-evidence.html { return 301 /lab?lab=science-universe; }
-              location = /science-evidence { return 301 /lab?lab=science-universe; }
-              location ~ ^/([A-Za-z0-9_-]+)\.html$ { return 301 /\$1\$is_args\$args; }
-              location = /account.html { return 301 /login; }
-              location = /workspace.html { return 301 /workspace; }
-              location = /community { try_files /community.html =404; }
-              # One Forum: forum.graviquest.com. The old site copy redirects there.
-              location = /forum.html { return 301 https://forum.graviquest.com/; }
-              location = /forum-thread.html { return 301 https://forum.graviquest.com/; }
-              location = /forum { return 301 https://forum.graviquest.com/; }
-              location = /login { try_files /account.html =404; }
-              location = /signup { try_files /account.html =404; }
-              location = /workspace { try_files /workspace.html =404; }
-              # The shell is one file served under every /workspace/* path, so a
-              # relative asset href inside it resolves to a nested path that this
-              # same catch-all would answer with the HTML. Send those back to the
-              # real file instead of handing the browser a stylesheet made of
-              # markup, which nosniff rejects and which reads as a missing logo.
-              location ^~ /workspace/ {
-                  rewrite ^/workspace/.+?/(assets/.*)$ /\$1 last;
-                  try_files /workspace.html =404;
-              }
-
-              location / {
-                  try_files \$uri \$uri.html \$uri/ /index.html;
-              }
-
-              location ~ /\\. {
-                  deny all;
-              }
-
-              add_header X-Content-Type-Options "nosniff" always;
-              add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-              add_header X-Frame-Options "SAMEORIGIN" always;
-          }
-          NGINX
-          fi
-
-          $SUDO mv /tmp/gravitas-nginx.conf /etc/nginx/sites-available/gravitas
-          $SUDO ln -sfn /etc/nginx/sites-available/gravitas /etc/nginx/sites-enabled/gravitas
-          $SUDO rm -f /etc/nginx/sites-enabled/default
-
-          $SUDO nginx -t
-          $SUDO systemctl enable --now nginx
-          $SUDO systemctl reload nginx
-
-          $SUDO ufw allow "$SSH_PORT/tcp"
-          $SUDO ufw allow 80/tcp
-          $SUDO ufw allow 443/tcp
-          $SUDO ufw --force enable
-          REMOTE
+            bash -s -- "$DOMAIN" "$DEPLOY_PATH" "$DEPLOY_PORT" "$BACKEND_PATH" "$TELEGRAM_TOKEN_B64" "$TELEGRAM_USERNAME_B64" "$GOOGLE_ID_B64" "$GOOGLE_SECRET_B64" < ops/bootstrap-production.sh
 
       - name: Capture and rehearse matched native checkpoint before deployment
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
@@ -798,6 +399,8 @@ jobs:
 
       - name: Deploy and start backend
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        env:
+          PULSAR_RELEASE_MODE: ${{ inputs.pulsar_release_mode || 'unchanged' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -816,9 +419,10 @@ jobs:
             "$DEPLOY_USER@$HOST:$BACKEND_PATH/lab-sources/science-universe/"
 
           ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
-            bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" <<'REMOTE'
+            bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" "$PULSAR_RELEASE_MODE" <<'REMOTE'
           set -euo pipefail
           BACKEND_PATH="$1"
+          PULSAR_RELEASE_MODE="$3"
           ESSAY_VERIFY="$2/ops/verify_topic_essay_release.py"
 
           sudo chown -R gravitas:gravitas "$BACKEND_PATH"
@@ -849,6 +453,8 @@ jobs:
               "$BACKEND_PATH/.venv/bin/python" "$ESSAY_VERIFY" baseline)"
           fi
           sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/django-admin" migrate --noinput
+          # Owner-approved, audited one-time grant; subsequent revocation is preserved.
+          sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/django-admin" bootstrap_pulsar_permissions --user-id 18
           if [ -n "${ESSAY_BASELINE:-}" ]; then
             sudo -u gravitas env "${DJANGO_ENV[@]}" "$BACKEND_PATH/.venv/bin/python" "$ESSAY_VERIFY" verify "$ESSAY_BASELINE"
             if [ "$ESSAY_BACKEND_PAUSED" = true ]; then
@@ -898,13 +504,27 @@ jobs:
           # Additive, idempotent scientific sources and executed scenario atlas.
           sudo -u gravitas env "${DJANGO_ENV[@]}" \
             "$BACKEND_PATH/.venv/bin/django-admin" install_lab_scientific_context --apply
+          # Enter the Core pilot only on the first Pulsar schema rollout.
+          # Later deploys preserve the selected mode unless the operator chooses one.
+          if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             grep -Fq '[ ] 0116_pulsar_production_budget' <<< "$ESSAY_MIGRATIONS"; then
+            PULSAR_RELEASE_MODE=pilot
+          fi
+          case "$PULSAR_RELEASE_MODE" in
+            unchanged) ;;
+            pilot|public|off)
+              sudo python3 "$2/ops/set-pulsar-production-mode.py" "$PULSAR_RELEASE_MODE"
+              ;;
+            *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
+          esac
           sudo systemctl daemon-reload
           # Only the first rollout of the new worker profile needs one hard
           # restart. Subsequent deployments use Gunicorn HUP, which gracefully
           # rotates workers while keeping the Nginx upstream socket alive.
           PROFILE_VERSION='gthread-3x4-timeout60-v1'
           PROFILE_MARKER='/etc/gravitas/backend-worker-profile'
-          if sudo systemctl is-active --quiet gravitas-backend.service &&
+          if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             sudo systemctl is-active --quiet gravitas-backend.service &&
              [ "$(sudo cat "$PROFILE_MARKER" 2>/dev/null || true)" = "$PROFILE_VERSION" ]; then
             sudo systemctl reload gravitas-backend.service
             echo 'Gravitas backend workers reloaded without upstream restart.'

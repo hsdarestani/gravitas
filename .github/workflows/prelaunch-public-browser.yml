@@ -1,0 +1,50 @@
+name: Prelaunch public browser regression
+
+on:
+  pull_request:
+    paths:
+      - 'assets/cms-live.js'
+      - 'assets/hero.css'
+      - 'assets/public-search.js'
+      - 'assets/site.js'
+      - 'assets/site.css'
+      - 'assets/lab-studio.js'
+      - 'lab.html'
+      - 'learn.html'
+      - 'community.html'
+      - 'assets/topic-*.js'
+      - 'assets/topic-*.css'
+      - 'index.html'
+      - 'topic-answer-that-looked-right.html'
+      - 'topics.html'
+      - 'scripts/test-prelaunch-public-browser.cjs'
+      - '.github/workflows/prelaunch-public-browser.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  public-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix "$RUNNER_TEMP/gq-public-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+      - name: Install browser and dependencies
+        if: matrix.browser != 'chromium'
+        env:
+          GQ_TEST_ENGINE: ${{ matrix.browser }}
+        run: node "$RUNNER_TEMP/gq-public-browser/node_modules/playwright-core/cli.js" install --with-deps "$GQ_TEST_ENGINE"
+      - name: Exercise public routes with isolated API fixtures
+        env:
+          NODE_PATH: ${{ runner.temp }}/gq-public-browser/node_modules
+          CHROME_PATH: /usr/bin/google-chrome
+          GQ_TEST_ENGINE: ${{ matrix.browser }}
+        run: node scripts/test-prelaunch-public-browser.cjs

@@ -34,6 +34,10 @@ def _rows(data, key):
 def snapshot(slug=SLUG):
     """Return the page-snapshot fields for the published record, or None."""
     item = ContentItem.objects.filter(slug=slug, kind='topic', status='published').first()
+    return snapshot_from_item(item)
+
+
+def snapshot_from_item(item):
     if item is None or not isinstance(item.topic_data, dict):
         return None
     data = item.topic_data
@@ -69,7 +73,7 @@ def snapshot(slug=SLUG):
     ]
     # Generic published Topics use the same public API but an earlier schema.
     # Only editorial fields are read; embedded simulation code is never context.
-    if slug != SLUG:
+    if item.slug != SLUG:
         from django.utils.html import strip_tags
         essay = data.get('essay') if isinstance(data.get('essay'), dict) else {}
         sections.extend([
@@ -78,6 +82,7 @@ def snapshot(slug=SLUG):
         ])
     return {
         'title': item.title,
+        'revision': item.updated_at.isoformat(),
         'sections': [
             {'id': key, 'title': title, 'text': re.sub(r'\s+', ' ', text).strip()[:60000]}
             for key, title, text in sections if text.strip()

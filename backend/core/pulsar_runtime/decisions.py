@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 FAST_OPERATIONS = {
     'classify', 'decision', 'done_check', 'extract', 'intent', 'interpret',
-    'risk', 'route', 'routing', 'approval', 'date',
+    'risk', 'route', 'routing', 'approval', 'date', 'public_brief',
 }
 DEEP_OPERATIONS = {'deep', 'research', 'synthesis', 'complex_planning'}
 JEV_PROVIDERS = {'jev', 'system-one', 'system_one', 'systemone'}

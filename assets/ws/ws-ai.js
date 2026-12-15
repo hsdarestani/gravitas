@@ -135,6 +135,7 @@ async function ask(question) {
   const sources = reply.sources || [];
   return {
     reply: reply.answer,
+    feedbackReceipt: reply.feedback_receipt,
     links: sources.map((source) => ({ label: source.project ? `${source.project} · ${source.title}` : source.title, href: source.href || `/workspace/page/${source.id}` })),
     // Only offered when there is something concrete to turn into a task, so
     // the button is never a dead end.

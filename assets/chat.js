@@ -157,7 +157,8 @@
             id: t.id,
             title: t.title,
             msgs: t.msgs.slice(-MAX_MSGS).map(function (m) {
-              return { who: m.who, text: m.text, links: m.links || [], page: m.page || '' };
+              return { who: m.who, text: m.text, links: m.links || [], page: m.page || '',
+                feedbackReceipt: m.feedbackReceipt, feedbackRating: m.feedbackRating };
             })
           };
         })
@@ -390,6 +391,14 @@
       });
       el.appendChild(row);
     }
+    if (m.feedbackReceipt) {
+      import(CFG.feedbackAsset || '/assets/pulsar-feedback.js').then(function (feedback) {
+        if (el.isConnected) feedback.attachPulsarFeedback(el, m.feedbackReceipt, {
+          initial: m.feedbackRating, buttonClass: 'gchat__link', endpoint: CFG.feedbackEndpoint,
+          onChange: function (rating) { m.feedbackRating = rating; save(); }
+        });
+      }).catch(function () {});
+    }
     return el;
   }
 
@@ -529,13 +538,13 @@
     return near ? near.id : '';
   }
 
-  function remoteAnswer(q, history) {
+  function remoteAnswer(q, history, threadId) {
     return publicTopicCards().then(function (catalog) {
       return timedFetch(CFG.endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: q, history: history, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
+          message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
           topic_slug: location.pathname === '/topic' ? new URLSearchParams(location.search).get('slug') : '',
@@ -568,22 +577,22 @@
       });
     }).then(function (d) {
       if (!d || !d.reply) throw new Error('empty');
-      return { reply: d.reply, links: pairs(d.links) };
+      return { reply: d.reply, links: pairs(d.links), feedbackReceipt: d.feedback_receipt };
     });
   }
 
-  function answer(q, history) {
+  function answer(q, history, threadId) {
     if (typeof CFG.ask === 'function') {
       return Promise.resolve()
         .then(function () { return CFG.ask(q, history); })
         .then(function (out) {
-          return { reply: out.reply, links: pairs(out.links), actions: out.actions || [] };
+          return { reply: out.reply, links: pairs(out.links), actions: out.actions || [], feedbackReceipt: out.feedbackReceipt };
         })
         .catch(function () {
           return { reply: 'That request did not go through. Pulsar may be down; try again in a moment.', links: [] };
         });
     }
-    if (CFG.endpoint) return remoteAnswer(q, history).catch(function (error) {
+    if (CFG.endpoint) return remoteAnswer(q, history, threadId).catch(function (error) {
       console.warn('Pulsar transport failed', { code: error && error.name === 'AbortError' ? 'timeout' : 'network_or_invalid_response' });
       return localAnswer(q);
     });
@@ -609,9 +618,9 @@
     save();
     render();
 
-    answer(q, history).then(function (out) {
+    answer(q, history, t.id).then(function (out) {
       t.pending = false;
-      t.msgs.push({ who: 'bot', text: out.reply, links: out.links, actions: out.actions, page: location.pathname });
+      t.msgs.push({ who: 'bot', text: out.reply, links: out.links, actions: out.actions, page: location.pathname, feedbackReceipt: out.feedbackReceipt });
       // The tab may have been closed while the answer was on its way.
       if (!find(t.id)) return;
       t.unread = t.id !== activeId;

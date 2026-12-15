@@ -215,6 +215,19 @@ CLOUDFLARE_AI_ACCOUNT_ID = os.environ.get('CLOUDFLARE_AI_ACCOUNT_ID', '')
 CLOUDFLARE_AI_API_TOKEN = os.environ.get('CLOUDFLARE_AI_API_TOKEN', '')
 CLOUDFLARE_AI_MODEL = os.environ.get('CLOUDFLARE_AI_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
 CLOUDFLARE_AI_TIMEOUT = int(os.environ.get('CLOUDFLARE_AI_TIMEOUT', '45'))
+# Keep the existing public assistant active during the Core-only pilot.
+GQ_PULSAR_V11_PILOT = os.environ.get('GQ_PULSAR_V11_PILOT', '0') == '1'
+GQ_PULSAR_V11_PUBLIC = GQ_PULSAR_V11_PILOT and os.environ.get('GQ_PULSAR_V11_PUBLIC', '0') == '1'
+GQ_PULSAR_OBSERVATIONS = GQ_PULSAR_V11_PILOT
+GQ_PULSAR_CAPTURE_CONTENT = GQ_PULSAR_V11_PILOT and os.environ.get('GQ_PULSAR_CAPTURE_CONTENT', '0') == '1'
+GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
+GQ_PULSAR_DAILY_CALLS = max(1, min(160, int(os.environ.get('GQ_PULSAR_DAILY_CALLS', '40'))))
+GQ_PULSAR_BURST_CALLS = max(1, min(8, int(os.environ.get('GQ_PULSAR_BURST_CALLS', '4'))))
+GQ_PULSAR_CF_MODELS = {
+    'fast': os.environ.get('GQ_PULSAR_CF_MODEL_FAST', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+    'general': os.environ.get('GQ_PULSAR_CF_MODEL_GENERAL', '@cf/google/gemma-4-26b-a4b-it'),
+    'deep': os.environ.get('GQ_PULSAR_CF_MODEL_DEEP', '@cf/google/gemma-4-26b-a4b-it'),
+}
 PULSAR_MODEL_FAST = os.environ.get('PULSAR_MODEL_FAST', '')
 PULSAR_MODEL_GENERAL = os.environ.get('PULSAR_MODEL_GENERAL', '')
 PULSAR_MODEL_DEEP = os.environ.get('PULSAR_MODEL_DEEP', '')

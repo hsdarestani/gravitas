@@ -1,6 +1,7 @@
 import json
 import logging
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.http import JsonResponse
@@ -205,12 +206,14 @@ def platform_bootstrap_v3(request):
         my_research = []
         visible_requests = []
 
+    role = core_role(request.user, core)
     access = {
         'dashboard': has_dashboard,
         'lms': has_lms,
         'research': has_research,
         'core': has_core,
-        'core_role': core_role(request.user, core),
+        'core_role': role,
+        'pulsar_control': settings.GQ_PULSAR_OBSERVATIONS and role in ('owner', 'admin'),
         'community_role': profile.role if profile else 'member',
         'community_status': profile.status if profile else 'active',
         'levels': {
