@@ -194,10 +194,34 @@
     }).catch(function () { configJob = null; });
     load(false);
   }
+  /* Rows in the shape of the real ones while the feed loads (the Skeletons
+     section of the brand book): the table row's grid with bones in its
+     cells, or two lines for the plain layout. Only the first row carries
+     the status line, so a screen reader hears it once. */
+  function bone(cls) { return el('span', 'skel__line' + (cls ? ' skel__line--' + cls : '')); }
+  function skeletonRows(layout, n) {
+    var rows = [];
+    for (var i = 0; i < n; i++) {
+      var li = el('li', 'skel');
+      if (i === 0) { li.setAttribute('role', 'status'); li.append(el('span', 'g-visually-hidden', 'Loading public discussions')); }
+      if (layout === 'table') {
+        var r = el('span', 'fm-row'), main = el('span', 'fm-row__main'), who = el('span', 'fm-c-who');
+        main.append(bone('meta'), bone(i === 1 ? 'title' : 'mid'));
+        who.append(el('span', 'skel__dot'));
+        r.append(main, who);
+        ['fm-c-n', 'fm-c-n fm-c-views', 'fm-c-n fm-c-age'].forEach(function (c) { var cell = el('span', c); cell.append(bone('short')); r.append(cell); });
+        li.append(r);
+      } else {
+        li.classList.add('rd-thread'); li.append(bone('meta'), bone('title'));
+      }
+      rows.push(li);
+    }
+    return rows;
+  }
   function peeks() {
     document.querySelectorAll('[data-forum-peek]').forEach(function (host) {
       function load() {
-        host.replaceChildren(el('li', 'rd-empty', 'Loading discussions…'));
+        host.replaceChildren.apply(host, skeletonRows(host.dataset.forumLayout, 3));
         json('/api/forum/feed/').then(function (data) {
           host.replaceChildren();
           (data.topics || []).slice(0, 3).forEach(function (t) { host.append(row(t, host.dataset.forumLayout)); });

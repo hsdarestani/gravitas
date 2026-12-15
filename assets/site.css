@@ -1559,6 +1559,10 @@ ul.stance { list-style: none; }
 /* A row of bones side by side: an avatar beside two lines, a run of chips. */
 .skel__row { display: flex; align-items: center; gap: var(--g-space-xs); }
 .skel__row > .skel__stack { flex: 1; min-width: 0; }
+/* A group of lines that belong together, one item of a list. Stacks in a
+   column keep the gap a list's items would have. */
+.skel__stack { display: block; }
+.skel__stack + .skel__stack { margin-top: var(--g-space-xs); }
 
 @keyframes skel-in    { from { opacity: 0; } to { opacity: 1; } }
 @keyframes skel-pulse { from { opacity: 1; } to { opacity: 0.45; } }

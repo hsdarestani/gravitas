@@ -56,11 +56,17 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <main id="main" data-topic-shell>
   <section class="page-head"><div class="g-container">
     <p class="crumb"><a href="/">Home</a> / <a href="/topics">Topics</a></p>
-    <h1>Loading Topic…</h1>
-    <p class="g-lead">Loading the published Topic from GraviQuest.</p>
+    <div class="skel" role="status">
+      <span class="g-visually-hidden">Loading this Topic</span>
+      <span class="skel__line skel__line--h1"></span>
+      <span class="skel__line skel__line--lead"></span>
+      <span class="skel__line skel__line--lead skel__line--mid"></span>
+      <div class="skel__row g-mt-md"><span class="skel__pill"></span><span class="skel__pill"></span><span class="skel__pill"></span></div>
+    </div>
   </div></section>
+  <div class="g-container skel" aria-hidden="true"><span class="skel__block"></span></div>
 </main>
-<section class="g-section" data-forum-topic aria-label="Forum discussion"><div class="g-container"><h2>Discuss this Topic</h2><div data-forum-topic-auto><p>Loading conversation…</p></div></div></section>
+<section class="g-section" data-forum-topic aria-label="Forum discussion"><div class="g-container"><h2>Discuss this Topic</h2><div data-forum-topic-auto><div class="skel" role="status"><span class="g-visually-hidden">Loading the conversation</span><span class="skel__line skel__line--title"></span><span class="skel__line"></span><span class="skel__line skel__line--mid"></span></div></div></div></section>
 <footer class="g-footer">
   <div class="g-container">
     <div class="g-footer__grid">
@@ -82,9 +88,9 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   </div>
 </footer>
 <script src="assets/site.js?v=20261213-public-search"></script>
-<script src="assets/topic-live.js?v=20261122-live3" defer></script>
+<script src="assets/topic-live.js?v=20261215-skel1" defer></script>
 <script src="assets/chat.js?v=20261210-pulsar11" defer></script>
-<script src="assets/production-bridge.js?v=20261128-fix1" defer></script>
-<script src="/assets/forum-live.js?v=20261118-forum6" defer></script>
+<script src="assets/production-bridge.js?v=20261215-skel1" defer></script>
+<script src="/assets/forum-live.js?v=20261215-skel1" defer></script>
 </body>
 </html>

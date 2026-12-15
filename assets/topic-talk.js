@@ -28,6 +28,13 @@
 (function () {
   'use strict';
 
+  /* Two comments in outline while the list loads (the Skeletons section of
+     the brand book): avatar, name, two lines. Replaced whole by the list, by
+     the empty line or by the failure line with its retry. */
+  var SKELETON_ONE = '<div class="skel__row g-mt-sm"><span class="skel__dot"></span><span class="skel__stack">' +
+    '<span class="skel__line skel__line--meta"></span><span class="skel__line"></span><span class="skel__line skel__line--mid"></span></span></div>';
+  var SKELETON = '<div class="skel" role="status"><span class="g-visually-hidden">Loading comments</span>' + SKELETON_ONE + SKELETON_ONE + '</div>';
+
   var API = '/api/community/comments/';
   var reduce = function () { return matchMedia('(prefers-reduced-motion: reduce)').matches; };
 
@@ -288,7 +295,7 @@
         '<textarea class="g-textarea" id="' + id + '-new" rows="3" maxlength="5000" placeholder="' + esc(o.placeholder) + '" data-tk-new></textarea>' +
         '<div class="tk-row"><button class="g-btn g-btn--primary g-btn--sm" type="submit">' + esc(o.button) + '</button><span class="g-hint" data-tk-note>' + esc(o.hint) + '</span></div>' +
         '<div data-tk-signin></div></form>' : '') +
-      '<div class="tk-list' + (o.layout === 'grid' ? ' tk-list--grid' : '') + '" data-tk-list aria-live="polite"><p class="tk-empty">Loading…</p></div>' +
+      '<div class="tk-list' + (o.layout === 'grid' ? ' tk-list--grid' : '') + '" data-tk-list aria-live="polite">' + SKELETON + '</div>' +
       '<div class="tk-more" data-tk-more></div></div>';
 
     var listNode = host.querySelector('[data-tk-list]');
