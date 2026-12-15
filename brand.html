@@ -21,7 +21,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <meta name="robots" content="noindex, follow">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/site.css?v=up-f706806e3a02-g1df6ff09-ds13">
+<link rel="stylesheet" href="assets/site.css?v=20261215-skeleton">
 
 <link rel="stylesheet" href="assets/brand.css?v=up-f706806e3a02-g1df6ff09-bb8">
 <link rel="stylesheet" href="assets/landing.css?v=20261108-lp14">
@@ -1406,6 +1406,81 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
       </div>
     </div>
   </div>
+
+  <h3>Skeletons</h3>
+  <p>A skeleton holds the place of content that is still loading. It takes the shape of the
+    component that is coming, so nothing on the page moves when the content arrives. It lives in
+    <code>assets/site.css</code> as <code>.skel</code>.</p>
+  <div class="bk-demo">
+    <p class="bk-demo__label">A Card, Loading and Loaded</p>
+    <div class="g-grid g-grid--2">
+      <div class="g-card skel" role="status">
+        <span class="g-visually-hidden">Loading published Topics</span>
+        <span class="skel__line skel__line--title"></span>
+        <span class="skel__line"></span>
+        <span class="skel__line skel__line--mid"></span>
+        <span class="g-card__meta"><span class="skel__line skel__line--meta"></span></span>
+      </div>
+      <a class="g-card" href="#components">
+        <h4 class="g-card__title">Is AI reliable in research?</h4>
+        <p class="g-card__body">An AI assistant reads a number off a dataset, and it is correct. What did that prove?</p>
+        <p class="g-card__meta"><span>Topic</span><span>5:34</span><span>2 weeks ago</span></p>
+      </a>
+    </div>
+  </div>
+  <div class="bk-demo">
+    <p class="bk-demo__label">A List of Discussions</p>
+    <div class="skel g-stack" role="status">
+      <span class="g-visually-hidden">Loading public discussions</span>
+      <div class="skel__row"><span class="skel__dot"></span><span class="skel__stack"><span class="skel__line skel__line--mid"></span><span class="skel__line skel__line--meta"></span></span></div>
+      <div class="skel__row"><span class="skel__dot"></span><span class="skel__stack"><span class="skel__line"></span><span class="skel__line skel__line--meta"></span></span></div>
+      <div class="skel__row"><span class="skel__dot"></span><span class="skel__stack"><span class="skel__line skel__line--short"></span><span class="skel__line skel__line--meta"></span></span></div>
+    </div>
+  </div>
+  <div class="bk-demo">
+    <p class="bk-demo__label">A Topic Page Head</p>
+    <div class="skel" role="status">
+      <span class="g-visually-hidden">Loading this Topic</span>
+      <span class="skel__line skel__line--h1"></span>
+      <span class="skel__line skel__line--lead"></span>
+      <span class="skel__line skel__line--lead skel__line--mid"></span>
+      <div class="skel__row g-mt-lg"><span class="skel__pill"></span><span class="skel__pill"></span><span class="skel__pill"></span></div>
+      <span class="skel__block g-mt-lg"></span>
+    </div>
+  </div>
+
+  <div class="bk-tablewrap">
+    <table class="bk-table">
+      <thead><tr><th>Class</th><th>Stands for</th></tr></thead>
+      <tbody>
+        <tr><td><code>.skel</code></td><td>The wrapper. Put it on the real component (a card, a row, a page head) together with <code>role="status"</code>.</td></tr>
+        <tr><td><code>.skel__line</code></td><td>One line of text. Add <code>--h1</code>, <code>--title</code>, <code>--lead</code> or <code>--meta</code> to match the text it replaces, and <code>--mid</code> or <code>--short</code> for a shorter last line.</td></tr>
+        <tr><td><code>.skel__block</code></td><td>A video, figure or cover, 16:9. <code>--square</code> for 1:1.</td></tr>
+        <tr><td><code>.skel__dot</code></td><td>An avatar or round icon.</td></tr>
+        <tr><td><code>.skel__pill</code></td><td>A tag, chip or button.</td></tr>
+        <tr><td><code>.skel__row</code>, <code>.skel__stack</code></td><td>Bones side by side, and a column of lines inside a row.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h4>Rules</h4>
+  <ul>
+    <li><b>Use the real component.</b> A skeleton card is a <code>.g-card</code> with bones inside,
+      so it has the same size and spacing as the card that replaces it.</li>
+    <li><b>Wait before showing it.</b> The skeleton fades in after 240ms. Most answers come sooner,
+      and then the reader sees the content directly, with no flicker. The space is kept from the
+      start either way.</li>
+    <li><b>Shapes only, never words.</b> No sample titles, no placeholder numbers. A skeleton that
+      shows text looks like content.</li>
+    <li><b>Show about as many as usually arrive.</b> Three cards or four rows, not a screen full.</li>
+    <li><b>One line for screen readers.</b> The wrapper has <code>role="status"</code> and a hidden
+      line such as "Loading published Topics". The bones say nothing.</li>
+    <li><b>It never stays as an error.</b> If the request fails, the skeleton is replaced by what
+      went wrong and a way to try again.</li>
+    <li><b>Content only.</b> A skeleton is for content whose shape is known. Something whose shape
+      is not known, like a simulation starting, gets a progress indicator instead.</li>
+    <li><b>Reduced motion.</b> The pulse stops and the bones stay still.</li>
+  </ul>
 
   <h3>Notes and Callouts</h3>
   <div class="bk-demo g-stack">
