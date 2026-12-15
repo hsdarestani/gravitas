@@ -17,6 +17,32 @@ FORUM_NATIVE_OUT_OF_BAND = {
     'ops/discourse/pulsar-acceptance.rb',
 }
 
+# Kiarash's separate Forum theme update in ab47a823. The website deploy
+# does not install these assets into Discourse. Only the exact reviewed
+# transitions can be ignored in a website release.
+FORUM_BOOKMARK_THEME_DELTA = {
+    'discourse/theme/common/common.scss': (
+        '17576b7a376a361be980ba1fe1e80c9ff203966d', '446d58e91bf845a65dc43965da83d0793f8a768e'),
+    'discourse/theme/javascripts/discourse/api-initializers/graviquest.js': (
+        '3db1936f65c3dd472ce6551f682a39cc67c049d4', 'e6c5d9748eb885759908bd0a7a290c803ed11326'),
+    'discourse/theme/javascripts/discourse/components/graviquest/account-tools.gjs': (
+        'e661b917afc4c20d05f8bbd84ec0e47dd925c263', 'fde42c0f02921fd84ca395708a8db5208cddf11f'),
+}
+
+
+def reviewed_forum_theme_change(path, base, head):
+    if not base or not head:
+        return False
+    try:
+        blobs = tuple(subprocess.check_output(
+            ['git', 'rev-parse', '--verify', f'{revision}:{path}'],
+            text=True,
+        ).strip() for revision in (base, head))
+    except (OSError, subprocess.CalledProcessError):
+        return False
+    return blobs == FORUM_BOOKMARK_THEME_DELTA[path]
+
+
 HOT_RELOAD_API = {'backend/core/task_board_api.py', 'backend/core/research_task_api.py',
                   'backend/core/project_cockpit.py', 'backend/core/platform_access.py',
                   'backend/core/canonical_middleware.py',
@@ -70,13 +96,15 @@ def classify(paths, base=None, head=None):
             scope = 'code'
         elif name in HOT_RELOAD_API:
             scope = 'code' if scope == 'static' else scope
+        elif name in FORUM_BOOKMARK_THEME_DELTA and reviewed_forum_theme_change(name, base, head):
+            continue
         elif name in FORUM_NATIVE_OUT_OF_BAND:
             # The separate Forum installer performs its own native backup and
             # bounded acceptance before enabling any moderation actions.
             continue
         elif (name.startswith(('assets/', '.github/workflows/', 'scripts/', 'docs/'))
               or (name.startswith('backend/core/test_') and name.endswith('.py'))
-              or name in {'ops/release_scope.py', 'ops/readonly_runtime_diagnostics.py', 'ops/e2e-identity.sh',
+              or name in {'ops/release_scope.py', 'ops/test_release_scope.py', 'ops/readonly_runtime_diagnostics.py', 'ops/e2e-identity.sh',
                           'backend/gravitas_backend/postgres_test_settings.py'}
               or (len(path.parts) == 1 and path.suffix in {'.html', '.htm', '.webmanifest'})
               or name in {'favicon.ico', 'robots.txt', 'sitemap.xml', 'workspace-sw.js'}):
