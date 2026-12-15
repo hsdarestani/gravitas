@@ -116,48 +116,6 @@
     else headerActions.appendChild(headerSignOut);
   }
 
-  /* Public search loads its published catalogs only after a search is submitted. */
-  if (headerActions && /^\/(?:index|topics|topic(?:-[a-z0-9-]+)?|lab(?:-[a-z0-9-]+)?|learn|community|about|education(?:-de)?)?(?:\.html)?$/.test(location.pathname)) {
-    var searchButton = document.createElement('button');
-    searchButton.type = 'button';
-    searchButton.className = 'g-btn g-btn--ghost g-public-search-trigger';
-    searchButton.setAttribute('aria-label', 'Search GraviQuest');
-    searchButton.setAttribute('aria-haspopup', 'dialog');
-    searchButton.title = 'Search GraviQuest';
-    searchButton.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>';
-    headerActions.prepend(searchButton);
-
-    var searchDialog;
-    searchButton.addEventListener('click', function () {
-      if (searchDialog) { searchDialog.showModal(); return; }
-      searchButton.disabled = true;
-      import('/assets/public-search.js?v=20261213').then(function (module) {
-        searchDialog = document.createElement('dialog');
-        searchDialog.className = 'g-public-search';
-        searchDialog.setAttribute('aria-labelledby', 'g-public-search-title');
-        searchDialog.innerHTML = '<button class="g-btn g-btn--ghost g-public-search__close" type="button" aria-label="Close search">×</button>' +
-          '<h2 id="g-public-search-title">Search GraviQuest</h2>' +
-          '<form><label class="g-visually-hidden" for="g-public-search-query">Search public content</label>' +
-          '<input id="g-public-search-query" type="search" maxlength="100" placeholder="Topics, essays and more" autofocus required>' +
-          '<button class="g-btn g-btn--primary" type="submit">Search</button></form>' +
-          '<p role="status" data-search-status></p><div data-search-results></div>';
-        searchDialog.querySelector('.g-public-search__close').addEventListener('click', function () { searchDialog.close(); });
-        searchDialog.addEventListener('keydown', function (event) {
-          if (event.key === 'Escape' && !event.isComposing) {
-            event.preventDefault();
-            searchDialog.close();
-          }
-        });
-        searchDialog.addEventListener('close', function () { searchButton.focus(); });
-        document.body.append(searchDialog);
-        module.mountSearch(searchDialog);
-        searchDialog.showModal();
-      }).catch(function () {
-        location.assign('/topics');
-      }).finally(function () { searchButton.disabled = false; });
-    });
-  }
-
   var mb = document.querySelector('.lp-menu-btn');
   var nav = document.querySelector('.g-nav');
   if (mb && nav) {
