@@ -25,7 +25,7 @@ try {
   }
   assert.ok(ready, 'preview did not start: ' + logs);
 
-  const pages = ['/', '/about', '/topics', '/topic-answer-that-looked-right',
+  const pages = ['/', '/about', '/editorial', '/contributors', '/topics', '/topic-answer-that-looked-right',
     '/topic', '/lab', '/learn', '/community', '/newsletter', '/privacy',
     '/impressum', '/education', '/education-de', '/prelaunch-feedback', '/brand',
     '/lab-prompt-bias', '/lab-protein-stability', '/lab-scientific-visualization',
@@ -36,13 +36,14 @@ try {
     assert.match(result.headers.get('content-type') || '', /text\/html/, url + ' content type');
     const html = await result.text();
     assert.match(html, /<html\b/i, url + ' response must not be an empty shell');
-    if (['/', '/about', '/topics', '/lab', '/learn', '/community', '/newsletter'].includes(url)) {
+    if (['/', '/about', '/editorial', '/contributors', '/topics', '/lab', '/learn', '/community', '/newsletter'].includes(url)) {
       assert.ok(!/\bhref=["'][^"']+\.html(?:[?#]|["'])/.test(html), url + ' still exposes old HTML links');
     }
   }
 
   const redirects = [
-    ['/index.html', '/'], ['/about.html', '/about'], ['/topics.html', '/topics'],
+    ['/index.html', '/'], ['/about.html', '/about'], ['/editorial.html', '/editorial'],
+    ['/contributors.html', '/contributors'], ['/topics.html', '/topics'],
     ['/lab.html', '/lab'], ['/topic-answer-that-looked-right.html', '/topic-answer-that-looked-right'],
     ['/account.html', '/login'], ['/workspace.html', '/workspace'],
     ['/dossiers.html', '/topics'], ['/dossiers', '/topics'],
@@ -67,6 +68,11 @@ try {
 
   const sitemap = await (await fetch(base + '/sitemap.xml')).text();
   assert.ok(sitemap.includes('<loc>https://graviquest.com/topics</loc>'));
+  for (const [route, title] of [['editorial', 'Editorial &amp; Corrections'], ['contributors', 'Contributors']]) {
+    const page = await (await fetch(base + '/' + route)).text();
+    assert.ok(page.includes('<title>' + title + ' · GraviQuest</title>'), route + ' renders its own page');
+    assert.ok(sitemap.includes('<loc>https://graviquest.com/' + route + '</loc>'));
+  }
   assert.ok(!/\.html<\/loc>/.test(sitemap), 'no legacy .html URLs in sitemap');
 
   const deploy = await readFile('ops/bootstrap-production.sh', 'utf8');

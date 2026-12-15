@@ -14,7 +14,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 }catch(e){document.documentElement.setAttribute('data-theme','dark');}})();
 </script>
 <title>About · GraviQuest</title>
-<meta name="description" content="What GraviQuest is: a community drawn together by the weighty questions in science and AI, in every field, with a forum to talk them through.">
+<meta name="description" content="GraviQuest is a community that investigates questions in science and AI, chooses Topics together and improves published work through discussion and evidence.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="mask-icon" href="assets/logos/Logo_White.svg" color="#003049">
 <meta name="theme-color" content="#00263a">
@@ -25,6 +25,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
 <link rel="stylesheet" href="assets/production-overrides.css?v=up-f706806e3a02-g1df6ff09-rl8">
   <link rel="canonical" href="https://graviquest.com/about">
+<link rel="stylesheet" href="/assets/about.css?v=1">
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -53,88 +54,72 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </header>
-<main id="main">
-<section class="page-head"><div class="g-container">
-      <p class="crumb"><a href="/">Home</a> / About</p><h1>About GraviQuest</h1><p class="g-lead">A community drawn together by the weighty questions in science and AI, in every field: one question at a time, with the sources, the strongest case against our own answer, and a forum to talk them through.</p>
-    </div></section>
-<section class="g-section g-section--continues"><div class="g-container"><div class="split">
-    <article class="g-prose rv">
-      <p class="g-lead">Curiosity draws people in. Capability is what keeps them in orbit. So we try to do more
-        than explain: we hand over the tools, and the confidence, to ask a sharper question and
-        bring it to the discussion.</p>
-      <p>GraviQuest started as a channel, and the videos, essays and interactive pieces are still how
-        most people arrive. They are the ways in. What you join is the work on the question: members
-        discuss each Topic, correct what we got wrong, and propose what comes next.</p>
-      <h3>Every Piece Tries to Do Four Things</h3>
-      <p><b>Deepen</b>: show that something apparently simple has layers.<br>
-         <b>Clarify</b>: make something complicated understandable without talking down.<br>
-         <b>Connect</b>: link science to philosophy, history, society and technology.<br>
-         <b>Engage</b>: move you from watching to thinking, testing or discussing.</p>
-      <p>The subjects rotate; the questions do not. What counts as evidence, how a hypothesis
-        earns its keep, who pays and what that buys, what peer review really catches. A haematologist, a climate modeller and a labour economist are all downstream of the
-        same discussions. Examples get drawn from wherever they are clearest, which is often
-        not physics.</p>
-      <h3>Where We Are Starting</h3>
-      <p>AI and machine learning in scientific research. Not which tool to use, but what happens to the
-        idea of a hypothesis, of explanation, and of expertise when a machine is in the loop. Our first Topic,
-        <a href="/topic-answer-that-looked-right">Is AI reliable in research?</a>,
-        opens with our first video.</p>
+<main id="main" class="about-page">
+<section class="about-hero" aria-labelledby="about-title">
+  <div class="g-well g-well--faint" aria-hidden="true"></div>
+  <div class="g-container about-hero__inner">
+    <div class="about-hero__intro">
+      <p class="g-eyebrow">About GraviQuest</p>
+      <h1 class="g-display" id="about-title">Work through the hard questions in <em>science and AI.</em></h1>
+      <p class="g-lead">GraviQuest is a community that investigates one question at a time. Follow the evidence, weigh the strongest objection, and bring your own questions to the Forum.</p>
+      <div class="g-cluster about-actions">
+        <a class="g-btn g-btn--primary" href="/topic-answer-that-looked-right">Open This Topic</a>
+        <a class="g-btn g-btn--secondary" href="https://forum.graviquest.com/">Read the Forum</a>
+      </div>
+    </div>
+    <article class="about-topic" aria-labelledby="first-topic">
+      <div class="about-topic__art" aria-hidden="true"></div>
+      <div class="about-topic__body">
+        <p class="g-eyebrow g-eyebrow--bare">Start with our first Topic</p>
+        <h2 id="first-topic"><a href="/topic-answer-that-looked-right">Is AI reliable in research?</a></h2>
+        <p>An AI assistant gets a research answer right. What does that tell you about whether to trust its next answer?</p>
+        <ul class="about-inline" aria-label="Explore the first Topic">
+          <li><a href="/topic-answer-that-looked-right#sources">Check the Sources</a></li>
+          <li><a href="/topic-answer-that-looked-right#views">Compare Viewpoints</a></li>
+          <li><a href="/topic-answer-that-looked-right#talk">Join the Discussion</a></li>
+        </ul>
+      </div>
     </article>
-    <aside class="aside">
-      <div class="callout"><h4>Corrections</h4>
-        <p>Errors are logged publicly on the piece they belong to, not quietly edited away.</p></div>
-      <div class="callout g-mt-md"><h4>Contact</h4>
-        <p>Press, collaboration and guest suggestions: <a href="mailto:hello@graviquest.example" target="_blank" rel="noopener">hello@graviquest.example</a></p></div>
-    </aside>
-  </div></div></section>
+  </div>
+</section>
 
-<section class="g-section g-section--deep"><div class="g-container">
-  <div class="lp-head rv"><div class="g-section-head" style="margin-bottom:0">
-      <p class="g-eyebrow">Who makes it</p><h2>The Team Behind GraviQuest</h2></div></div>
-  <p class="g-lead" style="max-width:56ch;margin-bottom:var(--g-space-xl)">A small editorial group,
-    and a much larger set of contributors (translators, critics, builders and hosts) whose work is
-    credited on the piece it belongs to.</p>
-  <ul class="team">
-    <li class="person">
-      <img class="person__pic" src="assets/creator.png" width="320" height="320"
-           alt="Dr. Sajad Aghapour" loading="lazy">
-      <div class="person__body">
-        <h3>Dr. Sajad Aghapour</h3>
-        <p class="person__role">Founder &middot; Editorial</p>
-        <p>Works at the seam between computational method and fundamental theory. Writes the videos
-          and the essays, and ships the code or the citation behind every claim.</p>
-        <div class="person__links">
-          <a href="https://www.linkedin.com/in/sajad-aghapour/" target="_blank" rel="noopener"
-             aria-label="Sajad Aghapour on LinkedIn">
-            <svg viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.7"
-                 stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/>
-              <path d="M7.6 10.6V17"/><circle cx="7.6" cy="7.5" r="1.05" fill="currentColor" stroke="none"/>
-              <path d="M11.4 17v-3.6a2.6 2.6 0 0 1 5.2 0V17"/><path d="M11.4 17v-6.4"/></svg>
-            <span>LinkedIn</span></a>
-          <a href="https://scholar.google.com/citations?user=iJHYyfMAAAAJ&amp;hl=en" target="_blank"
-             rel="noopener" aria-label="Sajad Aghapour on Google Scholar">
-            <svg viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.7"
-                 stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3 1.5 8.6 12 14.2l10.5-5.6L12 3z"/>
-              <path d="M6 11.2v4.4c0 1.9 2.7 3.4 6 3.4s6-1.5 6-3.4v-4.4"/></svg>
-            <span>Scholar</span></a>
-        </div>
-      </div>
-    </li>
-    <li class="person is-open">
-      <div class="person__pic person__pic--open" aria-hidden="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-             stroke-linecap="round"><path d="M12 6v12M6 12h12"/></svg>
-      </div>
-      <div class="person__body">
-        <h3>This Space Is Open</h3>
-        <p class="person__role">Editors &middot; Translators &middot; Builders</p>
-        <p>Contributors who take on a topic, a translation or a tool are credited here as the work
-          becomes regular. <a href="/community">See how to take part</a>.</p>
-      </div>
-    </li>
-  </ul></div></section>
+<section class="g-section g-section--deep about-section" aria-labelledby="participation-title">
+  <div class="g-container">
+    <header class="g-section-head">
+      <h2 id="participation-title">What Members Can Change</h2>
+    </header>
+    <div class="about-pair">
+      <article class="about-panel">
+        <h3>Choose What We Explore Next</h3>
+        <p>Propose a Topic or video in the Forum. Discuss the idea with other members and vote on what GraviQuest takes on next.</p>
+        <a href="https://forum.graviquest.com/c/propose-a-topic">See Topic Proposals</a>
+      </article>
+      <article class="about-panel">
+        <h3>Improve an Essay</h3>
+        <p>Select a passage and add an annotation. You can share a source, challenge a claim, or suggest wording that better fits the evidence. Readers can see what changed when an essay is corrected.</p>
+        <a href="/editorial">See How Corrections Work</a>
+      </article>
+    </div>
+    <p class="about-participate">You can also comment on videos and join Topic discussions. <a href="/community#take-part">See How to Take Part</a></p>
+  </div>
+</section>
 
+<section class="g-section about-section" aria-labelledby="about-where-title">
+  <div class="g-container about-pair about-pair--open">
+    <div>
+      <h2 id="about-where-title">Where to Start</h2>
+      <p>Start with a video or essay in <a href="/topics">Topics</a>. We’re building an <a href="/lab">Interactive Lab</a> where you can change a model and see what follows, and <a href="/learn">Learning Paths</a> that put the material in an order you can work through at your own pace.</p>
+    </div>
+    <div>
+      <h2>How GraviQuest Started</h2>
+      <p>Four contributors made the first videos and essays. The next step is for members to take on more of the writing, editing and review themselves.</p>
+      <ul class="about-inline">
+        <li><a href="/contributors">See the Contributors</a></li>
+        <li><a href="https://forum.graviquest.com/t/108">Discuss This Page</a></li>
+      </ul>
+    </div>
+  </div>
+</section>
 </main>
 <footer class="g-footer">
   <div class="g-container">
