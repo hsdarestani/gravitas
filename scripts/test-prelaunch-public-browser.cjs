@@ -48,6 +48,7 @@ async function fixtures(context, { failTopicsOnce = false, topicReady = null } =
     if (filename === "/lab") filename = "/lab.html";
     if (filename === "/learn") filename = "/learn.html";
     if (filename === "/community") filename = "/community.html";
+    if (["/about", "/editorial", "/contributors"].includes(filename)) filename += ".html";
     if (filename === "/topic-is-ai-reliable-in-research") filename = "/topic-answer-that-looked-right.html";
     if (filename === "/topics") {
       const body = await fs.readFile(path.join(root, "topics.html"), "utf8");
@@ -311,6 +312,41 @@ async function testPublicSearchAndLayout(browser) {
   await context.close();
 }
 
+async function testAboutNavigation(browser) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  try {
+    await fixtures(context);
+    const page = await context.newPage();
+    await page.goto(origin + "/about");
+    const main = page.getByRole("main");
+    assert.equal(await main.getByRole("link", { name: "Open This Topic" }).getAttribute("href"),
+      "/topic-answer-that-looked-right");
+    assert.equal(await main.getByRole("link", { name: "See How to Take Part" }).getAttribute("href"),
+      "/community#take-part");
+    assert.equal(await main.locator(".about-credits").count(), 0);
+
+    await main.getByRole("link", { name: "See the Contributors" }).click();
+    await page.getByRole("heading", { name: "Contributors", level: 1 }).waitFor();
+    assert.equal(await main.locator(".about-credits > li").count(), 4);
+    await main.getByRole("link", { name: "Read About Editorial & Corrections" }).click();
+    await page.getByRole("heading", { name: "Editorial & Corrections", level: 1 }).waitFor();
+    assert.equal(await main.getByRole("link", { name: "Open the Essays" }).getAttribute("href"),
+      "/topic-answer-that-looked-right#essay");
+
+    for (const theme of ["dark", "light"]) {
+      await page.evaluate(theme => localStorage.setItem("gravitas:theme", theme), theme);
+      for (const route of ["/about", "/contributors", "/editorial"]) {
+        await page.goto(origin + route);
+        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+        assert.ok(overflow <= 1, route + " overflow in " + theme + " theme: " + overflow);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await { chromium, firefox, webkit }[engine].launch(engine === "chromium" ? {
     executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
@@ -319,7 +355,7 @@ async function testPublicSearchAndLayout(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicSearchAndLayout]) {
+    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicSearchAndLayout, testAboutNavigation]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);
