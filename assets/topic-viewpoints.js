@@ -289,7 +289,9 @@
       var l = live[poll.id];
       host.querySelectorAll('[data-vp-pick]').forEach(function (b) { b.setAttribute('aria-current', String(Number(b.getAttribute('data-vp-pick')) === at)); });
       if (!l) {
-        stage.innerHTML = '<p class="tk-empty">Loading this question&hellip;</p>';
+        /* The question and its answers in outline (brand book, Skeletons). */
+        stage.innerHTML = '<div class="skel" role="status"><span class="g-visually-hidden">Loading this question</span>' +
+          '<span class="skel__line skel__line--title"></span><span class="skel__line"></span><span class="skel__line"></span><span class="skel__line skel__line--mid"></span></div>';
         load(poll).then(function () { return loadReasons(poll); }).then(draw).catch(function () {
           stage.innerHTML = '<p class="tk-empty">This question could not be loaded just now. <button class="tk-link" type="button" data-vp-retry>Try again</button></p>';
         });

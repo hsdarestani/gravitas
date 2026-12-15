@@ -295,6 +295,9 @@
 .lp-short li { display: flex; align-items: baseline; justify-content: space-between; gap: var(--g-space-sm); padding: var(--g-space-sm) 0; border-top: 1px solid var(--g-hairline); }
 .lp-short li span:first-child { font-weight: var(--g-w-medium); }
 .lp-short li .g-soon { flex: none; }
+.lp-short li > :first-child { flex: none; color: var(--g-text); text-decoration: none; }
+.lp-short li > a:first-child:hover { text-decoration: underline; text-underline-offset: 3px; }
+.lp-short li > span:nth-child(2):not(.g-soon) { font-size: var(--g-fs-caption); color: var(--g-text-muted); text-align: right; }
 @media (max-width: 900px) { .lp-comm { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- Section pages: Topics, Lab, Learn ---------------------------------

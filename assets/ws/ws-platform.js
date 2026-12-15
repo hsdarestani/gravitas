@@ -95,7 +95,7 @@ export async function upload(path, formData, { method = 'POST' } = {}) {
   finally { invalidateReads(); }
 }
 
-async function uncachedCall(path, { method = 'GET', body, formData } = {}) {
+async function uncachedCall(path, { method = 'GET', body, formData, timeoutMs } = {}) {
   const verb = String(method || 'GET').toUpperCase();
   const unsafe = !['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(verb);
   const headers = { Accept: 'application/json' };
@@ -142,7 +142,7 @@ async function uncachedCall(path, { method = 'GET', body, formData } = {}) {
           : 'The server is taking too long to respond. Please retry.');
         timeout.code = 'request_timeout';
         reject(timeout);
-      }, unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000));
+      }, timeoutMs ?? (unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000)));
     });
     try {
       const readRequest = taskSignal ? { ...request, signal: taskSignal } : request;

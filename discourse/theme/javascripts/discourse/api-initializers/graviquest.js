@@ -6,6 +6,7 @@ import ThemeToggle from "../components/graviquest/theme-toggle";
 import Footer from "../components/graviquest/footer";
 import HouseRules from "../components/graviquest/house-rules";
 import BookmarkToggle from "../components/graviquest/bookmark-toggle";
+import { AccountMenu, MobileMenu, Notifications, SavedButton } from "../components/graviquest/account-tools";
 
 import { ThreadBreadcrumb } from "../components/graviquest/thread-details";
 
@@ -80,7 +81,15 @@ export default apiInitializer((api) => {
     document.documentElement.classList.add("gq-staff");
   }
   api.renderInOutlet("before-header-panel", Navigation);
+  // The site's row, in the site's order (account-tools.gjs): theme, saved,
+  // bell, avatar. Discourse's own avatar and Log In are hidden in common.scss.
   api.headerIcons.add("gq-theme", ThemeToggle, { before: "hamburger" });
+  api.headerIcons.add("gq-saved", SavedButton, { after: "gq-theme", before: "hamburger" });
+  api.headerIcons.add("gq-bell", Notifications, { after: "gq-saved", before: "hamburger" });
+  api.headerIcons.add("gq-account", AccountMenu, { after: "gq-bell", before: "hamburger" });
+  // Below 905px the row above is hidden and this is the one control, as on
+  // graviquest.com: a menu button opening the site's full-screen sheet.
+  api.headerIcons.add("gq-menu", MobileMenu, { after: "gq-account", before: "hamburger" });
   api.renderInOutlet("discovery-navigation-bar-above", ForumHome);
   api.renderInOutlet("topic-above-post-stream", ThreadBreadcrumb);
   api.renderInOutlet("below-footer", Footer);

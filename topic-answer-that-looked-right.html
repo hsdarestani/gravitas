@@ -28,12 +28,12 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <meta name="theme-color" content="#00263a">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/site.css?v=20261213-public-search">
+<link rel="stylesheet" href="assets/site.css?v=20261215-stage-header">
 
 <link rel="stylesheet" href="assets/topic-answer.css?v=20261213-topic-stability">
 <link rel="stylesheet" href="assets/topic-talk.css?v=20261213-timeline-stability">
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
-<link rel="stylesheet" href="assets/production-overrides.css?v=up-f706806e3a02-g1df6ff09-rl4">
+<link rel="stylesheet" href="assets/production-overrides.css?v=up-f706806e3a02-g1df6ff09-rl8">
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -79,7 +79,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   <p class="crumb"><a href="/">Home</a> / <a href="/topics">Topics</a> / <span data-t1="crumb" aria-current="page"></span></p>
   <p class="g-eyebrow" data-t1="eyebrow"></p>
   <h1 data-t1="title"></h1>
-  <p class="ta-empty" data-t1-status role="status">Loading this Topic&hellip;</p>
+  <div class="ta-empty skel" data-t1-status role="status"><span class="g-visually-hidden">Loading this Topic</span><span class="skel__line skel__line--h1"></span><span class="skel__line skel__line--lead"></span><span class="skel__line skel__line--lead skel__line--mid"></span><span class="skel__row g-mt-md"><span class="skel__pill"></span><span class="skel__pill"></span><span class="skel__pill"></span></span></div>
   <div class="tq-head__foot" data-t1-body hidden>
     <div class="g-cluster" data-t1="tags"></div>
     <dl class="tq-facts" data-t1="facts"></dl>
@@ -176,14 +176,14 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </footer>
-<script src="assets/site.js?v=20261213-public-search"></script>
+<script src="assets/site.js?v=20261215-stage-header"></script>
 <script src="assets/gravitas-icons.js?v=20261121-src1" defer></script>
-<script src="assets/topic-talk.js?v=20261123-vp2" defer></script>
+<script src="assets/topic-talk.js?v=20261215-skel1" defer></script>
 <script src="assets/topic-annotations.js?v=20261123-tk4" defer></script>
-<script src="assets/topic-viewpoints.js?v=20261123-vp2" defer></script>
+<script src="assets/topic-viewpoints.js?v=20261215-skel1" defer></script>
 <script src="assets/topic-01-live.js?v=20261213-topic-stability" defer></script>
 <script src="assets/topic-01-essay.js?v=20261213-essay-anchor" defer></script>
-<script src="assets/chat.js?v=20261120-provider-errors1" defer></script>
-<script src="assets/production-bridge.js?v=20261126-newsletter-collection1" defer></script>
+<script src="assets/chat.js?v=20261210-pulsar11" defer></script>
+<script src="assets/production-bridge.js?v=20261215-skel1" defer></script>
 </body>
 </html>

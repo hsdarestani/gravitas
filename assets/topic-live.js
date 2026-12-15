@@ -392,9 +392,17 @@
     return section('06', 'views', 'Viewpoints', intro + cards + pollHtml);
   }
 
+  /* Two comments in outline while the list loads: avatar, name, two lines.
+     See the Skeletons section of the brand book. */
+  function commentSkeleton() {
+    var one = '<div class="skel__row g-mt-sm"><span class="skel__dot"></span><span class="skel__stack">' +
+      '<span class="skel__line skel__line--meta"></span><span class="skel__line"></span><span class="skel__line skel__line--mid"></span></span></div>';
+    return '<div class="skel" role="status"><span class="g-visually-hidden">Loading the discussion</span>' + one + one + '</div>';
+  }
+
   function renderDiscussion() {
     return section('07', 'talk', 'Discussion',
-      '<div class="topic-comments"><div data-comment-list><p class="g-muted">Loading discussion…</p></div>' +
+      '<div class="topic-comments"><div data-comment-list>' + commentSkeleton() + '</div>' +
       '<div data-comment-compose></div></div>');
   }
 

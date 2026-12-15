@@ -99,7 +99,8 @@
      the brand book does. Signed in, the label becomes Forum and the link
      starts the Forum's sign-in through our own server, so the member lands
      there already signed in. */
-  var FORUM_HOME = '/api/forum/resume/';
+  var staging = location.hostname === 'staging.graviquest.com';
+  var FORUM_HOME = staging ? '/forum.html' : '/api/forum/resume/';
 
   /* The Forum's mark (2026-11-19). A member's account control used to keep
      Join Us's figure-and-plus beside the word Forum, which put a sign-up
@@ -162,11 +163,12 @@
     });
   }
 
-  function markAccount(email) {
+  function markAccount(email, user) {
     setAccountLink(true);
     var note = document.querySelector('.auth__note[data-form-note]');
     if (note && email) note.textContent = 'Signed in as ' + email + '.';
     showSignOut(note);
+    mountAccountControls(user || { email: email });
     markHeroes();
     markJoinCard();
   }
@@ -230,6 +232,395 @@
       })
       .catch(function () { button.disabled = false; button.removeAttribute('aria-busy'); if (label) label.textContent = original; });
   });
+
+  /* ==========================================================================
+     ONE HEADER FOR THE SITE AND THE FORUM (2026-11-26)
+     A member used to meet two headers: here, saved + theme + a sign-out
+     circle; on the Forum, Discourse's bell, bookmarks and avatar menu. The
+     owner asked for one. So a member's header here now carries what the
+     Forum's does: a bell beside saved and theme, and their avatar at the end,
+     which opens the same menu the Forum's profile tab shows (Summary,
+     Activity, Drafts, Preferences, Log Out). The Forum theme mirrors this
+     row from its side (discourse/theme, navigation.gjs).
+
+     The menu's first four rows are the Forum's own pages. They are reached
+     through Discourse's /my/ routes, which resolve to whoever is signed in,
+     so this page never needs, sends or guesses a Forum username. A member
+     whose Forum session has lapsed is sent through the usual sign-in, which
+     DiscourseConnect completes without asking for anything.
+
+     The bell reads the member's Forum notifications from the Forum itself,
+     with the Forum's own session cookie (the two hosts are one site, so a
+     Lax cookie travels). That needs the Forum to allow this origin (CORS on
+     Discourse). Until it does, or whenever the request fails, the bell
+     shows no count and its panel says where the notifications are, with a
+     link: never an invented number, never an empty list that reads as
+     "nothing new". The sign-out circle stays in the DOM for the phone sheet,
+     which proxies it; on desktop the menu's Log Out replaces it. */
+  var FORUM_ORIGIN = staging ? null : 'https://forum.graviquest.com';
+  function forumLink(path) { return FORUM_ORIGIN ? FORUM_ORIGIN + path : '/forum.html'; }
+  var ACCOUNT_ICONS = {
+    // Brand marks (brand.html, section 11), the same ones the Forum draws:
+    // My Learning for Saved, People, Activity, Notes, a Sign out cut from
+    // Sign in, and a bell and Preferences drawn to the book's procedure.
+    bell: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.24 -0.3) scale(0.98)" stroke-width="1.735"><path d="M12 3.4v2"/><path d="M6.2 16V11.2a5.8 5.8 0 0 1 11.6 0V16l1.9 2.2H4.3z"/><circle cx="12" cy="21" r="1.582" fill="currentColor" stroke="none"/></g></svg>',
+    saved: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-0.201 0.113) scale(1.017045)" stroke-width="1.672"><path d="M6.4 3.2h11.2a1.4 1.4 0 0 1 1.4 1.4v16.2l-7-4.6-7 4.6V4.6a1.4 1.4 0 0 1 1.4-1.4z"/><circle cx="12" cy="9.4" r="1.524" fill="currentColor" stroke="none"/></g></svg>',
+    summary: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.883 0.457) scale(0.952128)" stroke-width="1.785"><rect x="2.6" y="4.2" width="18.8" height="15.6" rx="3"/><circle cx="8.6" cy="10.2" r="2.3" fill="currentColor" stroke="none"/><path d="M5.4 16.4a3.2 3.2 0 0 1 6.4 0"/><path d="M14.6 10h3.8"/><path d="M14.6 13.6h2.4"/></g></svg>',
+    activity: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.957 -0.750) scale(0.949771)" stroke-width="1.790"><path d="M2.6 14.6h3.8l2.4-7.2 3.4 12 2.8-9.2 1.8 4.4h4.6"/></g></svg>',
+    drafts: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(1.586 0.550) scale(0.889943)" stroke-width="1.910"><path d="M5.6 3.6a1.6 1.6 0 0 1 1.6-1.6h6.2l5 5v13.4a1.6 1.6 0 0 1-1.6 1.6H7.2a1.6 1.6 0 0 1-1.6-1.6z"/><path d="M13.4 2v5h5"/><path d="M9.2 11.2h5.6"/><path d="M9.2 14.4h3.4"/><circle cx="10" cy="18" r="1.742" fill="currentColor" stroke="none"/></g></svg>',
+    preferences: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.06 0.85) scale(0.995)" stroke-width="1.709"><path d="M3 8h9.6"/><path d="M17.4 8H21"/><path d="M3 16h3.2"/><path d="M11.8 16H21"/><circle cx="15" cy="8" r="2.4"/><circle cx="9" cy="16" r="1.558" fill="currentColor" stroke="none"/></g></svg>',
+    logout: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(2.7 2.349) scale(0.967568)" stroke-width="1.757"><path d="M6.55.75h4.75c1.6,0,2.9,1.3,2.9,2.9v12.7c0,1.6-1.3,2.9-2.9,2.9h-4.75"/><path d="M4.35,10h5.4"/><path d="M7.05,7.3l-2.7,2.7 2.7,2.7"/><circle cx="0.77" cy="10" r="1.602" fill="currentColor" stroke="none"/></g></g></svg>'
+  };
+  var accountOpen = null;
+
+  function accountClose() {
+    if (!accountOpen) return;
+    var open = accountOpen;
+    accountOpen = null;
+    open.panel.hidden = true;
+    open.button.setAttribute('aria-expanded', 'false');
+  }
+
+  function accountToggle(button, panel, onOpen) {
+    var wasOpen = accountOpen && accountOpen.panel === panel;
+    accountClose();
+    if (wasOpen) return;
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    accountOpen = { button: button, panel: panel };
+    if (onOpen) onOpen();
+  }
+
+  document.addEventListener('click', function (event) {
+    if (!accountOpen) return;
+    if (accountOpen.panel.contains(event.target) || accountOpen.button.contains(event.target)) return;
+    accountClose();
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.key !== 'Escape' || !accountOpen) return;
+    var button = accountOpen.button;
+    accountClose();
+    button.focus();
+  });
+
+  function accountWrap(cls) {
+    var wrap = document.createElement('div');
+    wrap.className = 'gh-pop ' + cls;
+    return wrap;
+  }
+
+  function mountAccountControls(user) {
+    var actions = document.querySelector('.gh-actions');
+    if (!actions || actions.querySelector('.gh-account')) return;
+    actions.classList.add('is-member');
+
+    /* The bell. */
+    var bellWrap = accountWrap('gh-bell');
+    var bell = document.createElement('button');
+    bell.type = 'button';
+    bell.className = 'gh-tool';
+    bell.setAttribute('aria-haspopup', 'true');
+    bell.setAttribute('aria-expanded', 'false');
+    bell.setAttribute('aria-label', 'Notifications');
+    bell.title = 'Notifications';
+    bell.innerHTML = ACCOUNT_ICONS.bell + '<b hidden></b>';
+    var bellPanel = document.createElement('div');
+    bellPanel.className = 'gh-pop__panel gh-bell__panel';
+    bellPanel.hidden = true;
+    bellPanel.innerHTML =
+      '<header class="gh-pop__head"><h2>Notifications</h2></header>' +
+      // Three notifications in outline until the Forum answers (brand book,
+      // Skeletons): a name line over a shorter one, as the real items are.
+      '<div class="gh-bell__list"><div class="gh-pop__note skel" role="status"><span class="g-visually-hidden">Loading notifications</span>' +
+        '<span class="skel__stack"><span class="skel__line skel__line--mid"></span><span class="skel__line skel__line--short"></span></span>'.repeat(3) + '</div></div>' +
+      '<footer class="gh-pop__foot"><a href="' + forumLink('/my/notifications') + '">See all in Forum</a></footer>';
+    bellWrap.append(bell, bellPanel);
+    bell.addEventListener('click', function (e) {
+      e.stopPropagation();
+      accountToggle(bell, bellPanel, function () { loadNotifications(bell, bellPanel); });
+    });
+
+    /* The avatar and its menu. */
+    var name = (user && (user.name || user.email)) || '';
+    var accWrap = accountWrap('gh-account');
+    var avatar = document.createElement('button');
+    avatar.type = 'button';
+    avatar.className = 'gh-avatar';
+    avatar.setAttribute('aria-haspopup', 'true');
+    avatar.setAttribute('aria-expanded', 'false');
+    avatar.setAttribute('aria-label', 'Your account');
+    avatar.title = name || 'Your account';
+    var initial = document.createElement('span');
+    initial.textContent = (name.trim().charAt(0) || '·').toUpperCase();
+    avatar.append(initial);
+
+    var menu = document.createElement('div');
+    menu.className = 'gh-pop__panel gh-account__panel';
+    menu.hidden = true;
+    var head = document.createElement('header');
+    head.className = 'gh-pop__head gh-account__head';
+    var who = document.createElement('b');
+    who.textContent = (user && user.name) || '';
+    var mail = document.createElement('span');
+    mail.textContent = (user && user.email) || '';
+    head.append(who, mail);
+    menu.append(head);
+    var list = document.createElement('ul');
+    list.className = 'gh-account__list';
+    [
+      ['summary', 'Summary', '/my/summary'],
+      ['activity', 'Activity', '/my/activity'],
+      ['drafts', 'Drafts', '/my/activity/drafts'],
+      ['preferences', 'Preferences', '/my/preferences']
+    ].forEach(function (row) {
+      var li = document.createElement('li');
+      var a = document.createElement('a');
+      a.href = forumLink(row[2]);
+      a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>';
+      a.querySelector('span').textContent = row[1];
+      li.append(a);
+      list.append(li);
+    });
+    var outLi = document.createElement('li');
+    outLi.className = 'gh-account__out';
+    var out = document.createElement('button');
+    out.type = 'button';
+    out.setAttribute('data-sign-out', '');
+    out.innerHTML = ACCOUNT_ICONS.logout + '<span>Log Out</span>';
+    outLi.append(out);
+    list.append(outLi);
+    menu.append(list);
+    accWrap.append(avatar, menu);
+    avatar.addEventListener('click', function (e) { e.stopPropagation(); accountToggle(avatar, menu); });
+
+    var toggle = actions.querySelector('.theme-toggle');
+    if (toggle) actions.insertBefore(bellWrap, toggle); else actions.append(bellWrap);
+    actions.append(accWrap);
+
+    mountAccountSheet(user);
+    loadBellCount(bell);
+  }
+
+  /* The bell's count on page load (review, 2026-11-26). It used to come from
+     /notifications.json?recent=true, which Discourse treats as opening the
+     notification menu: it marks everything seen, so merely loading a page
+     here cleared the badge on the Forum's own bell. The count now comes from
+     the Forum's current user, which reads without side effects, and it is
+     Discourse's all_unread_notifications_count - the number the Forum's bell
+     shows, with the same 99+ cap. Opening this panel still marks them seen,
+     exactly as opening the Forum's does. */
+  function setBellCount(bell, unread) {
+    var badge = bell.querySelector('b');
+    var text = unread > 99 ? '99+' : String(unread);
+    badge.hidden = !unread;
+    badge.textContent = text;
+    var sheetBadge = document.querySelector('.g-nav__bell b');
+    if (sheetBadge) sheetBadge.textContent = unread ? text : '';
+    bell.setAttribute('aria-label', unread ? 'Notifications (' + unread + ' unread)' : 'Notifications');
+    var menuButton = document.querySelector('.lp-menu-btn');
+    if (menuButton) menuButton.toggleAttribute('data-saved-new', !!unread);
+  }
+
+  /* Discourse's letter avatars are generated (a coloured letter); only an
+     uploaded picture replaces the brand's initial, on this header and the
+     Forum's alike (account-tools.gjs, avatarFor). */
+  function setAccountPicture(template) {
+    if (!template || /letter_avatar/.test(template)) return;
+    var src = template.replace('{size}', '96');
+    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
+    [].forEach.call(document.querySelectorAll('.gh-avatar, .g-nav__face'), function (el) {
+      if (el.querySelector('img')) return;
+      var img = new Image();
+      img.src = src;
+      img.alt = '';
+      img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+    });
+  }
+
+  function loadBellCount(bell) {
+    if (!FORUM_ORIGIN) return;
+    fetch(FORUM_ORIGIN + '/session/current.json', {
+      credentials: 'include',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (!res.ok) throw new Error('forum ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      var user = data && data.current_user;
+      setBellCount(bell, (user && user.all_unread_notifications_count) || 0);
+      setAccountPicture(user && user.avatar_template);
+    }).catch(function () {
+      setBellCount(bell, 0);
+    });
+  }
+
+  /* The phone sheet (site.js builds it), for a member (redesigned 2026-11-26
+     after the owner rejected two tile layouts). One list in the sheet's own
+     row language, under the four sections: Theme with a switch, Saved and
+     Notifications with their counts, then one account row - avatar, name and
+     a chevron. The account menu is one level deeper: the row opens a panel
+     that slides in from the right over the sheet, with Back at its top and
+     Summary, Activity, Drafts, Preferences and Log Out, and slides back out
+     the way it came. A phone shows the common path first and keeps the rest
+     a tap away, rather than stacking every control at once. The account pill
+     leaves the sheet for a member, as it leaves the desktop row. */
+  var CHEVRON = '<svg class="g-nav__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></svg>';
+  var BACK = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="matrix(-1 0 0 1 24 0)"><g transform="translate(-3.054 -2.465) scale(1.209200)" stroke-width="1.406"><path d="m9 4.6 7.4 7.4L9 19.4"/></g></g></svg>';
+
+  function mountAccountSheet(user) {
+    var foot = document.querySelector('.g-nav__foot');
+    var nav = foot && foot.closest('.g-nav');
+    if (!foot || !nav || foot.classList.contains('is-member')) return;
+    foot.classList.add('is-member');
+
+    var bellRow = document.createElement('a');
+    bellRow.className = 'g-nav__tool g-nav__bell';
+    bellRow.href = forumLink('/my/notifications');
+    bellRow.innerHTML = ACCOUNT_ICONS.bell + '<span>Notifications</span><b></b>';
+    foot.appendChild(bellRow);
+
+    var name = (user && (user.name || user.email)) || '';
+    var letter = (name.trim().charAt(0) || '·').toUpperCase();
+    var accountRow = document.createElement('button');
+    accountRow.type = 'button';
+    accountRow.className = 'g-nav__tool g-nav__me';
+    accountRow.setAttribute('aria-expanded', 'false');
+    var face = document.createElement('span');
+    face.className = 'g-nav__face';
+    face.textContent = letter;
+    var meName = document.createElement('span');
+    meName.className = 'g-nav__me-name';
+    meName.textContent = name || 'Your account';
+    accountRow.append(face, meName);
+    accountRow.insertAdjacentHTML('beforeend', CHEVRON);
+    foot.appendChild(accountRow);
+
+    var panel = document.createElement('section');
+    panel.className = 'g-nav__account';
+    panel.setAttribute('aria-label', 'Your account');
+    panel.hidden = true;
+    var back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'g-nav__back';
+    back.innerHTML = BACK + '<span>Back</span>';
+    var who = document.createElement('div');
+    who.className = 'g-nav__who';
+    var bigFace = document.createElement('span');
+    bigFace.className = 'g-nav__face';
+    bigFace.textContent = letter;
+    var names = document.createElement('span');
+    names.className = 'g-nav__names';
+    var nameEl = document.createElement('b');
+    nameEl.textContent = (user && user.name) || '';
+    var mail = document.createElement('small');
+    mail.textContent = (user && user.email) || '';
+    names.append(nameEl, mail);
+    who.append(bigFace, names);
+    var list = document.createElement('div');
+    list.className = 'g-nav__account-list';
+    [
+      ['summary', 'Summary', '/my/summary'],
+      ['activity', 'Activity', '/my/activity'],
+      ['drafts', 'Drafts', '/my/activity/drafts'],
+      ['preferences', 'Preferences', '/my/preferences']
+    ].forEach(function (row) {
+      var a = document.createElement('a');
+      a.href = forumLink(row[2]);
+      a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>' + CHEVRON;
+      a.querySelector('span').textContent = row[1];
+      list.append(a);
+    });
+    // Log Out is site.js's sign-out row, moved, so [data-sign-out] owns it.
+    var signOut = foot.querySelector('.g-nav__signout');
+    if (signOut) {
+      var outLabel = signOut.querySelector('span');
+      if (outLabel) outLabel.textContent = 'Log Out';
+      list.append(signOut);
+    }
+    panel.append(back, who, list);
+    nav.appendChild(panel);
+
+    function showPanel(open) {
+      accountRow.setAttribute('aria-expanded', String(open));
+      if (open) {
+        panel.hidden = false;
+        // A frame later, so the slide starts from off-screen.
+        requestAnimationFrame(function () { panel.classList.add('is-open'); });
+        back.focus({ preventScroll: true });
+      } else {
+        panel.classList.remove('is-open');
+        var done = function () { if (!panel.classList.contains('is-open')) panel.hidden = true; };
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) done();
+        else setTimeout(done, 280);
+      }
+    }
+    accountRow.addEventListener('click', function (e) { e.stopPropagation(); showPanel(true); });
+    back.addEventListener('click', function (e) { e.stopPropagation(); showPanel(false); accountRow.focus({ preventScroll: true }); });
+    // Closing the sheet resets it, so it reopens on the list, not the panel.
+    if (window.MutationObserver) {
+      new MutationObserver(function () {
+        if (!nav.classList.contains('is-open') && !panel.hidden) { panel.classList.remove('is-open'); panel.hidden = true; accountRow.setAttribute('aria-expanded', 'false'); }
+      }).observe(nav, { attributes: true, attributeFilter: ['class'] });
+    }
+  }
+
+  /* Discourse escapes fancy_title as HTML; decoded through a detached
+     textarea so it is set as text, never as markup. */
+  function decodeEntities(value) {
+    var t = document.createElement('textarea');
+    t.innerHTML = String(value || '');
+    return t.value;
+  }
+
+  function loadNotifications(bell, panel) {
+    var badge = bell.querySelector('b');
+    var target = panel && panel.querySelector('.gh-bell__list');
+    if (!FORUM_ORIGIN) {
+      if (target) target.innerHTML = '<p class="gh-pop__note">Forum notifications are unavailable on staging.</p>';
+      return;
+    }
+    fetch(FORUM_ORIGIN + '/notifications.json?recent=true&limit=8', {
+      credentials: 'include',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (!res.ok) throw new Error('forum ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      var items = (data && data.notifications) || [];
+      // Opening the list is what marks them seen, on the Forum as here.
+      setBellCount(bell, 0);
+      if (!target) return;
+      target.innerHTML = '';
+      if (!items.length) {
+        target.innerHTML = '<p class="gh-pop__note">Nothing yet. Replies, likes and mentions from the Forum land here.</p>';
+        return;
+      }
+      var ul = document.createElement('ul');
+      ul.className = 'gh-bell__items';
+      items.forEach(function (n) {
+        var d = n.data || {};
+        var li = document.createElement('li');
+        if (!n.read) li.className = 'is-unread';
+        var a = document.createElement('a');
+        a.href = n.topic_id
+          ? FORUM_ORIGIN + '/t/' + encodeURIComponent(n.slug || 'topic') + '/' + encodeURIComponent(n.topic_id) + (n.post_number ? '/' + encodeURIComponent(n.post_number) : '')
+          : forumLink('/my/notifications');
+        var whoEl = document.createElement('b');
+        whoEl.textContent = d.display_username || d.username || '';
+        var what = document.createElement('span');
+        what.textContent = decodeEntities(n.fancy_title || d.topic_title || d.badge_name || '');
+        a.append(whoEl, what);
+        li.append(a);
+        ul.append(li);
+      });
+      target.append(ul);
+    }).catch(function () {
+      // The count stays as loadBellCount set it, on the bell and in the sheet.
+      if (target) {
+        target.innerHTML = '<p class="gh-pop__note">Your notifications are kept in the Forum.</p>';
+      }
+    });
+  }
 
   var params = new URLSearchParams(location.search);
   var resetUid = params.get('reset_uid') || '';
@@ -370,7 +761,7 @@
         keep: !!(form.elements.keep && form.elements.keep.checked)
       }).then(function (data) {
         try { localStorage.removeItem(PENDING_EMAIL); } catch (err) {}
-        markAccount(data.user && data.user.email);
+        markAccount(data.user && data.user.email, data.user);
         setNote(form, 'Welcome back. Opening the Forum…');
         return adoptReaderLibrary().then(function (adopted) {
           if (adopted) setNote(form, 'Signed in. Your saved items came with you. Opening the Forum…');
@@ -490,7 +881,7 @@
     return res.ok ? res.json() : null;
   }).then(function (data) {
     if (data && data.authenticated) {
-      markAccount(data.user && data.user.email);
+      markAccount(data.user && data.user.email, data.user);
       // A member on the create-account tab has nothing to do there, and is
       // usually one who pressed Workspace before this answer re-pointed it.
       // Sent on to the Forum, as a sign-in would be. The reset and
@@ -501,7 +892,7 @@
       // for a reader who signed in on another tab it is the only chance.
       adoptReaderLibrary().then(function (adopted) {
         if (onSignup) location.replace(FORUM_HOME);
-        else libPaint();
+        else { libPaint(); forumSavedLoad(); }
       }).catch(function () {
         if (onSignup) location.replace(FORUM_HOME);
       });
@@ -878,13 +1269,24 @@
       return res.json();
     }).then(function (data) {
       libOffline = false;
+      libPendingSet(false);
       libAdopt(data);
       return data;
     }).catch(function (err) {
       libOffline = true;
+      libPendingSet(true);
       libPaint();
       throw err;
     });
+  }
+
+  // Set while a change made on this device has not reached the server.
+  var LIB_PENDING = 'gravitas.reader.pending.v1';
+  function libPendingGet() {
+    try { return localStorage.getItem(LIB_PENDING) === '1'; } catch (err) { return false; }
+  }
+  function libPendingSet(on) {
+    try { if (on) localStorage.setItem(LIB_PENDING, '1'); else localStorage.removeItem(LIB_PENDING); } catch (err) {}
   }
 
   /* The server's answer is the truth once there is an account, so replace the
@@ -1255,7 +1657,7 @@
     var actions = document.querySelector('.gh-actions');
     if (!actions || libTrigger) return;
 
-    libTrigger = libButton('rl-trigger', LIB_ICON_SAVE, 'Saved items');
+    libTrigger = libButton('rl-trigger', ACCOUNT_ICONS.saved, 'Saved items');
     libTrigger.append(document.createElement('b'));
     libTrigger.addEventListener('click', libOpen);
 
@@ -1265,17 +1667,23 @@
     libPaintTrigger();
   }
 
+  /* The badge is the number of things in the drawer (owner, 2026-11-28):
+     videos, essays, followed Topics and, for a member, the threads they
+     bookmarked in the Forum - the same number the Forum's saved mark shows.
+     It used to count only rows not yet seen on the workspace Library screen,
+     which left the Forum's threads out and, since the workspace left the
+     public site, could never go down. */
+  function libSavedTotal() {
+    return libCount() + (libAuthed && forumSaved && forumSaved.state !== 'failed' ? forumSaved.items.length : 0);
+  }
+
   function libPaintTrigger() {
     if (!libTrigger) return;
-    var total = libCount();
-    var count = libUnseenCount();
+    var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
-    badge.textContent = count > 99 ? '99+' : String(count);
-    libTrigger.dataset.rlEmpty = count ? 'false' : 'true';
-    var label = !total ? 'Saved items — nothing kept yet'
-      : !libTracksSeen() ? 'Saved items (' + total + ')'
-      : count ? 'Saved items (' + count + ' new of ' + total + ')'
-      : 'Saved items (' + total + ')';
+    badge.textContent = total > 99 ? '99+' : String(total);
+    libTrigger.dataset.rlEmpty = total ? 'false' : 'true';
+    var label = total ? 'Saved items (' + total + ')' : 'Saved items — nothing kept yet';
     libTrigger.setAttribute('aria-label', label);
     libTrigger.title = label;
   }
@@ -1309,6 +1717,82 @@
     // Signed in, the server is the truth and another device may have changed
     // it. Refresh in the background; the mirror is already on screen.
     if (libAuthed) libLoad();
+    if (libAuthed) forumSavedLoad();
+  }
+
+  /* Threads the member bookmarked in the Forum (2026-11-26): one Saved list
+     for the whole site, so the drawer shows them beside videos, essays and
+     Topics. Read from the Forum with the member's Forum session (Discourse
+     allows this origin, ops/discourse/bootstrap.rb); its username comes from
+     the Forum's own session, never from this page. A thread's bookmark can be
+     removed here too (forumUnbookmark), with the Forum's session and its CSRF
+     token; Discourse turns off Rails' origin check, so the token is what
+     counts. Saving a thread happens only on the Forum. Reloaded on each
+     open; a failure says so in the group's place instead of leaving it out,
+     so "no threads" is never shown for "could not ask". */
+  var forumSaved = { state: 'idle', items: [] };
+  function forumSavedLoad() {
+    if (!FORUM_ORIGIN) return;
+    if (forumSaved.state === 'loading') return;
+    forumSaved.state = 'loading';
+    // Discourse answers 404 both for "not signed in here" and for "no
+    // bookmarks yet"; neither is a failure to report.
+    var NONE = { user_bookmark_list: { bookmarks: [] } };
+    var notFound = function (err) { if (err && err.status === 404) return null; throw err; };
+    var getJson = function (path) {
+      return fetch(FORUM_ORIGIN + path, { credentials: 'include', headers: { 'Accept': 'application/json' } })
+        .then(function (res) {
+          if (!res.ok) { var e = new Error('forum ' + res.status); e.status = res.status; throw e; }
+          return res.json();
+        });
+    };
+    getJson('/session/current.json').catch(notFound).then(function (data) {
+      var name = data && data.current_user && data.current_user.username;
+      if (!name) { forumSaved.signedOut = true; return NONE; }
+      forumSaved.signedOut = false;
+      return getJson('/u/' + encodeURIComponent(name) + '/bookmarks.json').catch(notFound).then(function (d) { return d || NONE; });
+    }).then(function (data) {
+      var list = (data && data.user_bookmark_list && data.user_bookmark_list.bookmarks) || [];
+      forumSaved.items = list.map(function (b) {
+        var url = b.bookmarkable_url || '';
+        return {
+          kind: 'thread',
+          item_key: 'forum-' + b.id,
+          bookmark_id: b.id,
+          title: decodeEntities(b.fancy_title || b.title || 'Forum thread'),
+          // Post bookmarks carry a path, topic bookmarks a full URL.
+          url: url.charAt(0) === '/' ? FORUM_ORIGIN + url
+            : url.indexOf(FORUM_ORIGIN + '/') === 0 ? url
+            : forumLink('/my/activity/bookmarks'),
+          saved_at: b.created_at || '',
+          meta: { detail: 'Forum' }
+        };
+      });
+      forumSaved.state = 'ready';
+    }).catch(function () {
+      forumSaved.state = 'failed';
+    }).then(function () { libPaintTrigger(); libPaintDrawer(); });
+  }
+
+  // Set when a remove fails, shown once at the top of the drawer and cleared
+  // by the next paint after it is shown; the same line the Forum's copy uses.
+  var libRemoveFailed = false;
+
+  function forumUnbookmark(id) {
+    if (!FORUM_ORIGIN) return Promise.reject(new Error('forum unavailable'));
+    var opts = { credentials: 'include', headers: { 'Accept': 'application/json' } };
+    return fetch(FORUM_ORIGIN + '/session/csrf.json', opts).then(function (res) {
+      if (!res.ok) throw new Error('forum csrf ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      return fetch(FORUM_ORIGIN + '/bookmarks/' + encodeURIComponent(id) + '.json', {
+        method: 'DELETE',
+        credentials: 'include',
+        headers: { 'Accept': 'application/json', 'X-CSRF-Token': data.csrf, 'X-Requested-With': 'XMLHttpRequest' }
+      });
+    }).then(function (res) {
+      if (!res.ok) throw new Error('forum unbookmark ' + res.status);
+    });
   }
 
   function libEscape(event) {
@@ -1336,17 +1820,25 @@
   var libFilter = 'all';
 
   var LIB_GROUPS = [
-    { id: 'video', title: 'Saved Videos', tab: 'Videos', icon: 'video', test: function (item, relation) { return relation === 'saved' && item.kind === 'video'; } },
-    { id: 'essay', title: 'Saved Essays', tab: 'Essays', icon: 'magazine', test: function (item, relation) { return relation === 'saved' && item.kind === 'essay'; } },
+    // Topics first, then Videos, Essays and Threads (owner, 2026-11-28).
     { id: 'topic', title: 'Followed Topics', tab: 'Topics', icon: 'topic', test: function (item, relation) { return relation === 'following'; },
       hint: 'Topics you want more of. Once you have an account these decide what the newsletter sends you.' },
+    { id: 'video', title: 'Saved Videos', tab: 'Videos', icon: 'video', test: function (item, relation) { return relation === 'saved' && item.kind === 'video'; } },
+    { id: 'essay', title: 'Saved Essays', tab: 'Essays', icon: 'magazine', test: function (item, relation) { return relation === 'saved' && item.kind === 'essay'; } },
+    { id: 'thread', title: 'Saved Threads', tab: 'Threads', icon: 'discussion', test: function (item, relation) { return relation === 'forum'; } },
     { id: 'other', title: 'Also Saved', tab: 'Other', icon: 'library', test: function (item, relation) { return relation === 'saved' && item.kind !== 'video' && item.kind !== 'essay'; } },
   ];
   var LIB_OTHER_ICON = { topic: 'topic', article: 'magazine', dossier: 'magazine', path: 'path', lab: 'lab' };
 
+  /* The drawer's marks, carried here too (2026-11-26): most public pages do
+     not load gravitas-icons.js, which left every row with the bookmark
+     fallback, and the Forum's copy of this drawer has to show the same marks
+     (discourse/theme/.../account-tools.gjs, RL_ICONS). Same source, copied. */
+  var LIB_GLYPHS = {"video":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g stroke-width=\"1.7\"><rect x=\"2.6\" y=\"3\" width=\"18.8\" height=\"13.8\" rx=\"3.2\"/><path d=\"M10.4 7.4v5l4.3-2.5z\"/><path d=\"M2.6 20.6h4.8\"/><path d=\"M11.2 20.6h10.2\"/><circle cx=\"9.3\" cy=\"20.6\" r=\"1.55\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","magazine":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(1.971 3.385) scale(1.17763)\" stroke-width=\"1.444\"><path d=\"M8.35,2.33c2-1.3,4.5-1.8,7.6-1.5l-.11.58c-.73,3.91-.7,7.93.11,11.82h0c-3.1-.3-5.6.2-7.6,1.5\"/><path d=\"M8.35,2.33v9.24\"/><path d=\"M8.35,14.73c-2-1.3-4.5-1.8-7.6-1.5h0c.81-3.9.84-7.91.11-11.82l-.11-.58c1.98-.19,3.72-.06,5.23.41\"/><path d=\"M10.38,5.74h3.1\"/><path d=\"M10.38,8.74h2.2\"/><circle cx=\"4.85\" cy=\"7.24\" r=\"1.316\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","topic":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.282 2.283) scale(1.0407)\" stroke-width=\"1.634\"><rect x=\".75\" y=\".75\" width=\"17.2\" height=\"17.2\" rx=\"3.4\" ry=\"3.4\"/><path d=\"M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3\"/><path d=\"M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5\"/></g></svg>","discussion":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(0.446 0.882) scale(0.952128)\" stroke-width=\"1.785\"><path d=\"M4.6 3.2h9.8a2 2 0 0 1 2 2v6.4a2 2 0 0 1-2 2H9.2l-3.8 3.2v-3.2h-.8a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2z\"/><path d=\"M19.4 9.2h-.2M19.4 9.2a2 2 0 0 1 2 2v5.6a2 2 0 0 1-2 2h-.6v3l-3.6-3h-3.4a2 2 0 0 1-2-2v-.6\"/><circle cx=\"9.6\" cy=\"8.4\" r=\"1.628\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","library":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(1.926 1.225) scale(0.844738)\" stroke-width=\"2.012\"><rect x=\"2.4\" y=\"3.2\" width=\"6.8\" height=\"17.6\" rx=\"1.8\"/><rect x=\"11\" y=\"6.4\" width=\"4\" height=\"14.4\" rx=\"1.4\"/><path d=\"M16.40 19.82 20.07 20.80 23.59 7.66 19.92 6.68z\"/><circle cx=\"5.8\" cy=\"8.2\" r=\"1.835\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","path":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(2.353 2.45) scale(0.962366)\" stroke-width=\"1.766\"><path d=\"M4.45,17.15c3-.8,3.2-5.8,5.6-7.2\"/><path d=\"M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2\"/><circle cx=\"2.35\" cy=\"17.55\" r=\"1.6\"/><circle cx=\"17.75\" cy=\"2.35\" r=\"1.6\"/><circle cx=\"10.05\" cy=\"9.95\" r=\"1.611\" fill=\"currentColor\" stroke=\"none\"/></g></svg>","lab":"<svg class=\"rl-glyph\" viewBox=\"0 0 24 24\" aria-hidden=\"true\" fill=\"none\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" shape-rendering=\"geometricPrecision\"><g transform=\"translate(4.844 0.9) scale(0.972826)\" stroke-width=\"1.747\"><path d=\"M4.7.75h5.2\"/><path d=\"M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95\"/><circle cx=\"7.3\" cy=\"14.8\" r=\"1.593\" fill=\"currentColor\" stroke=\"none\"/></g></svg>"};
   function libGlyph(name) {
     var icons = window.GravitasIcons;
-    return icons && icons.icon ? icons.icon(name, 'rl-glyph') : LIB_ICON_SAVE;
+    var drawn = icons && icons.icon ? icons.icon(name, 'rl-glyph') : '';
+    return drawn || LIB_GLYPHS[name] || LIB_ICON_SAVE;
   }
 
   function libGroup(group, count) {
@@ -1409,6 +1901,24 @@
     link.append(text);
     row.append(link);
 
+    if (relation === 'forum') {
+      // A thread's bookmark lives on the Forum: removed there, with the
+      // Forum's own session and CSRF token (Discourse allows this origin).
+      var unbookmark = libButton('rl-row__drop', LIB_ICON_CLOSE, 'Remove ' + item.title + ' from saved');
+      unbookmark.addEventListener('click', function () {
+        unbookmark.disabled = true;
+        forumUnbookmark(item.bookmark_id).then(function () {
+          forumSaved.items = forumSaved.items.filter(function (x) { return x !== item; });
+          libPaintDrawer();
+        }).catch(function () {
+          unbookmark.disabled = false;
+          libRemoveFailed = true;
+          libPaintDrawer();
+        });
+      });
+      row.append(unbookmark);
+      return row;
+    }
     var drop = libButton('rl-row__drop', LIB_ICON_CLOSE,
       relation === 'following' ? 'Stop following ' + item.title : 'Remove ' + item.title + ' from saved');
     drop.addEventListener('click', function () {
@@ -1456,9 +1966,38 @@
     ['saved', 'following'].forEach(function (relation) {
       Object.keys(lib[relation]).forEach(function (key) { entries.push({ item: lib[relation][key], relation: relation }); });
     });
+    // The drawer can open before the session answer lands (/#saved from the
+    // Forum); the threads are asked for once it does.
+    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'idle') forumSavedLoad();
+    if (libAuthed && (forumSaved.state === 'ready' || forumSaved.state === 'loading')) {
+      // During a reload the last answer stays on screen; on the first load
+      // there is none yet and the empty state below waits for it.
+      forumSaved.items.forEach(function (item) { entries.push({ item: item, relation: 'forum' }); });
+    }
     var paths = Object.keys(lib.paths).filter(function (key) {
       return lib.paths[key].done.length;
     });
+    if (libRemoveFailed) {
+      libRemoveFailed = false;
+      var removeNote = document.createElement('p');
+      removeNote.className = 'rl-alert';
+      removeNote.textContent = 'That item could not be removed. Try again in a moment.';
+      body.append(removeNote);
+    }
+    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'ready' && forumSaved.signedOut) {
+      // Signed in here but not on the Forum: its threads cannot be read
+      // until it is, which one click through our own sign-in does.
+      var signInNote = document.createElement('p');
+      signInNote.className = 'rl-group__hint';
+      signInNote.innerHTML = 'Threads you bookmark in the Forum show here once you are signed in there. <a href="/api/forum/resume/">Enter Forum</a>.';
+      body.append(signInNote);
+    }
+    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'failed') {
+      var forumNote = document.createElement('p');
+      forumNote.className = 'rl-group__hint';
+      forumNote.innerHTML = 'Threads you bookmarked in the Forum could not be loaded here. <a href="' + forumLink('/my/activity/bookmarks') + '">Open in Forum</a>.';
+      body.append(forumNote);
+    }
 
     if (libOffline) {
       var warning = document.createElement('p');
@@ -1468,15 +2007,27 @@
       body.append(warning);
     }
 
+    if (!entries.length && !paths.length && libAuthed && FORUM_ORIGIN && forumSaved.state === 'loading') {
+      var waiting = document.createElement('p');
+      waiting.className = 'rl-group__hint';
+      waiting.textContent = 'Loading…';
+      body.append(waiting);
+      return;
+    }
+
     if (!entries.length && !paths.length) {
       libFilter = 'all';
       var blank = document.createElement('div');
       blank.className = 'rl-blank';
       blank.innerHTML =
-        '<span class="rl-blank__art">' + LIB_ICON_SAVE + '</span>' +
+        '<span class="rl-blank__art">' + ACCOUNT_ICONS.saved + '</span>' +
         '<p><b>Nothing saved yet.</b></p>' +
-        '<p>Save a video or an essay from any Topic, or follow a Topic, and it lands here with a link straight back to it. ' +
-        'No account needed to start. One only matters when you want them on another device.</p>';
+        (libAuthed
+          // A member has an account; the guest line about not needing one
+          // read as if they were signed out (2026-11-26).
+          ? '<p>Save a video or an essay from any Topic, follow a Topic, or bookmark a thread in the Forum, and it lands here with a link straight back to it.</p>'
+          : '<p>Save a video or an essay from any Topic, or follow a Topic, and it lands here with a link straight back to it. ' +
+            'No account needed to start. One only matters when you want them on another device.</p>');
       body.append(blank);
       return;
     }
@@ -1568,6 +2119,15 @@
   function adoptReaderLibrary() {
     libAuthed = true;
     libAuthKnown = true;
+    /* Only a guest's pile is handed over (fixed 2026-11-28). A signed-in
+       reader's local copy is a cache of the server, and sending it back on
+       every page load re-saved anything removed elsewhere since - on another
+       device, or in the Forum's copy of the drawer - so a removal never stuck.
+       The cache is sent again only when a change made here failed to reach
+       the server (LIB_PENDING), which is the one case it holds news. */
+    if (libFromMirror && !libPendingGet()) {
+      return libLoad().then(function () { return false; });
+    }
     var saved = Object.keys(lib.saved).map(function (key) { return lib.saved[key]; });
     var following = Object.keys(lib.following).map(function (key) { return lib.following[key]; });
     var paths = Object.keys(lib.paths).filter(function (key) { return lib.paths[key].done.length; });
@@ -1678,6 +2238,14 @@
   }
 
   libMount();
+
+  /* /#saved opens the drawer (2026-11-26). The Forum's saved mark sends a
+     visitor here: a visitor's pile lives in this origin's storage, which the
+     Forum cannot read. The hash is cleared so a reload does not reopen it. */
+  if (location.hash === '#saved') {
+    history.replaceState(null, '', location.pathname + location.search);
+    libOpen();
+  }
 
   /* Half this site draws itself after the first paint, so mounting once is
      not enough. cms-live.js swaps the card lists on the index pages, and

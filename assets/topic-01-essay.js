@@ -38,7 +38,8 @@
   'use strict';
   const API = '/api/topics/answer-that-looked-right/essays/';
   const SLUG = 'answer-that-looked-right';
-  let TOPIC_PAGE = 'topic-answer-that-looked-right';
+  let TOPIC_PAGE = location.hostname === 'staging.graviquest.com'
+    ? 'topic-answer-that-looked-right' : 'topic-is-ai-reliable-in-research';
   const LEVELS = [
     ['curious', 'Curious', 'Plain language, the main idea'],
     ['undergrad', 'Undergrad', 'The full line of reasoning'],
@@ -1165,7 +1166,8 @@
   Promise.all([window.GQTopic01 || null, getJSON(API)])
     .then(([record, data]) => {
       const found = group(data.essays);
-      if (record?.public_slug) TOPIC_PAGE = 'topic-' + record.public_slug;
+      if (record?.topic_data?.page_url) TOPIC_PAGE = record.topic_data.page_url.slice(1);
+      else if (record?.public_slug) TOPIC_PAGE = 'topic-' + record.public_slug;
       fillRail(found);
       if (host) {
         drawPage(found, record);

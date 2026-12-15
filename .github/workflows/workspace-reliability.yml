@@ -94,7 +94,10 @@ jobs:
       - name: Verify concurrent task editors and PostgreSQL transaction boundaries
         run: python -m django test core.test_task_write_concurrency core.test_core_task_board core.test_research_task_api --verbosity 1
   production-diagnostics:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
