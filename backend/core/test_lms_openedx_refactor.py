@@ -472,6 +472,57 @@ class OpenEdXLmsRefactorTests(TestCase):
         unlocked = next(item for item in reopened['modules'][0]['lessons'] if item['id'] == gated['id'])
         self.assertFalse(unlocked['locked'])
 
+    @override_settings(GRAVIQUEST_STAGING=True)
+    @patch('core.lms_extended_api.openedx_bridge.studio_import')
+    @patch('core.lms_extended_api.openedx_bridge.catalog_course')
+    @patch('core.lms_extended_api.openedx_bridge.configured', return_value=True)
+    def test_staff_import_associates_course_only_after_studio_succeeds(
+        self, configured, catalog_course, studio_import,
+    ):
+        path = '/api/platform/admin/lms/openedx/import/'
+        key = 'course-v1:GraviQuest+OLX+Test'
+        catalog_course.return_value = {'id': key, 'name': 'OLX test course'}
+        studio_import.side_effect = [
+            {'task_id': '4b357bb3-2a1e-441d-9f6c-2210cf76606f'},
+            {'state': 'In Progress'},
+            {'state': 'Succeeded'},
+            {'state': 'Succeeded'},
+        ]
+        archive = SimpleUploadedFile('course.tar.gz', b'\x1f\x8bOLX', 'application/gzip')
+        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': archive})
+        self.assertEqual(response.status_code, 202, response.content)
+        receipt = response.json()['receipt']
+        self.assertEqual(studio_import.call_args.args, ('POST', key))
+        filename = studio_import.call_args.kwargs['files']['course_data'][0]
+        self.assertTrue(filename.endswith('.tar.gz'))
+        self.assertEqual(self.post_json(path, {'receipt': receipt}).json()['state'], 'pending')
+        self.assertFalse(Course.objects.filter(openedx_course_key=key).exists())
+        self.assertEqual(studio_import.call_args.kwargs['params']['filename'], filename)
+
+        result = self.post_json(path, {'receipt': receipt})
+        self.assertEqual(result.status_code, 200, result.content)
+        course = Course.objects.get(pk=result.json()['course_id'])
+        self.assertEqual(course.openedx_course_key, key)
+        self.assertEqual(course.provider, Course.Provider.OPENEDX)
+        self.assertEqual(course.status, Course.Status.DRAFT)
+        self.assertEqual(self.post_json(path, {'receipt': receipt}).json()['course_id'], course.pk)
+        self.assertEqual(Course.objects.filter(openedx_course_key=key).count(), 1)
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    @patch('core.lms_extended_api.openedx_bridge.configured', return_value=True)
+    @patch('core.lms_extended_api.openedx_bridge.studio_import')
+    def test_olx_import_requires_core_admin_and_a_gzip_archive(self, studio_import, configured):
+        path = '/api/platform/admin/lms/openedx/import/'
+        key = 'course-v1:GraviQuest+OLX+Test'
+        self.client.force_login(self.learner)
+        self.assertEqual(self.client.get(path).status_code, 403)
+        self.client.force_login(self.admin)
+        archive = SimpleUploadedFile('course.tar.gz', b'not gzip', 'application/gzip')
+        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': archive})
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()['error'], 'olx_archive_required')
+        studio_import.assert_not_called()
+
     @patch('core.lms_api.openedx_bridge.enroll_by_email', return_value={'is_active': True})
     @patch('core.lms_api.openedx_bridge.allow_enrollment')
     @patch('core.lms_api.openedx_bridge.configured', return_value=True)

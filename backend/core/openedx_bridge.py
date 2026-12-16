@@ -1,6 +1,7 @@
 import base64
 import threading
 import time
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -60,6 +61,7 @@ def _token_value():
                 },
                 data={'grant_type': 'client_credentials', 'token_type': 'jwt'},
                 timeout=(5, _timeout()),
+                allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
             )
             response.raise_for_status()
             payload = response.json()
@@ -86,6 +88,7 @@ def request(method, path, *, params=None, payload=None, authenticated=True, expe
             params=params,
             json=payload,
             timeout=(5, _timeout()),
+            allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
         )
     except requests.RequestException as exc:
         raise OpenEdXError('openedx_unavailable') from exc
@@ -109,7 +112,11 @@ def health():
             headers={'Host': _host()},
             timeout=(3, 8),
         )
-        reachable = 200 <= response.status_code < 500
+        reachable = (
+            response.status_code == 200 and not response.history
+            if getattr(settings, 'GRAVIQUEST_STAGING', False)
+            else 200 <= response.status_code < 500
+        )
     except requests.RequestException:
         reachable = False
     result = {'configured': configured(), 'reachable': reachable}
@@ -163,6 +170,7 @@ def enroll_by_email(*, email, course_key):
                 'is_active': True,
             },
             timeout=(5, _timeout()),
+            allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
         )
     except requests.RequestException as exc:
         raise OpenEdXError('openedx_unavailable') from exc
@@ -186,3 +194,43 @@ def enrollment_rows(*, email=None, course_key=None):
     if isinstance(data, dict):
         return data.get('results') or []
     return data if isinstance(data, list) else []
+
+
+def course_catalog(page):
+    return request('GET', '/api/courses/v1/courses/', params={
+        'username': settings.OPENEDX_SERVICE_USERNAME,
+        'page': page,
+        'page_size': 25,
+    })
+
+
+def catalog_course(course_key):
+    return request('GET', f'/api/courses/v1/courses/{quote(course_key, safe=":+")}/', params={
+        'username': settings.OPENEDX_SERVICE_USERNAME,
+    })
+
+
+def studio_import(method, course_key, *, params=None, files=None):
+    """Use Studio's Verawood course import API with the bridge service identity."""
+    url = f'{settings.OPENEDX_CMS_URL}/api/courses/v0/import/{quote(course_key, safe=":+")}/'
+    try:
+        response = requests.request(
+            method,
+            url,
+            headers={'Accept': 'application/json', 'Authorization': f'JWT {_token_value()}'},
+            files=files,
+            params=params,
+            allow_redirects=False,
+            timeout=(5, _timeout()),
+        )
+    except requests.RequestException as exc:
+        raise OpenEdXError('openedx_studio_unavailable') from exc
+    if response.status_code != 200:
+        raise OpenEdXError(f'openedx_studio_http_{response.status_code}')
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise OpenEdXError('openedx_studio_invalid_response') from exc
+    if not isinstance(result, dict):
+        raise OpenEdXError('openedx_studio_invalid_response')
+    return result

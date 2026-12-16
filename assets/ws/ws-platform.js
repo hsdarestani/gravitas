@@ -89,13 +89,13 @@ async function confirmedJSON(res) {
   return data;
 }
 
-export async function upload(path, formData, { method = 'POST' } = {}) {
+export async function upload(path, formData, { method = 'POST', timeout } = {}) {
   invalidateReads();
-  try { return await uncachedCall(path, { method, formData }); }
+  try { return await uncachedCall(path, { method, formData, timeout }); }
   finally { invalidateReads(); }
 }
 
-async function uncachedCall(path, { method = 'GET', body, formData } = {}) {
+async function uncachedCall(path, { method = 'GET', body, formData, timeout: deadlineMs } = {}) {
   const verb = String(method || 'GET').toUpperCase();
   const unsafe = !['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(verb);
   const headers = { Accept: 'application/json' };
@@ -142,7 +142,7 @@ async function uncachedCall(path, { method = 'GET', body, formData } = {}) {
           : 'The server is taking too long to respond. Please retry.');
         timeout.code = 'request_timeout';
         reject(timeout);
-      }, unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000));
+      }, deadlineMs ?? (unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000)));
     });
     try {
       const readRequest = taskSignal ? { ...request, signal: taskSignal } : request;
@@ -580,6 +580,10 @@ export const adminLmsAnalytics = (params = {}) => {
   return call(`/platform/admin/lms/analytics/${query ? `?${query}` : ''}`);
 };
 export const adminOpenEdxStatus = () => call('/platform/admin/lms/openedx/');
+const openEdxImportPath = '/platform/admin/lms/openedx/import/';
+export const adminOpenEdxImportCourses = (page) => call(`${openEdxImportPath}?page=${page}`);
+export const adminStartOpenEdxImport = (form) => upload(openEdxImportPath, form, { timeout: 120000 });
+export const adminCheckOpenEdxImport = (receipt) => call(openEdxImportPath, { method: 'POST', body: { receipt } });
 export const adminValidateOpenEdxCourse = (courseId) => call('/platform/admin/lms/openedx/', { method: 'POST', body: { course_id: courseId } });
 export const adminCoursePayments = (params = {}) => {
   const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null)).toString();

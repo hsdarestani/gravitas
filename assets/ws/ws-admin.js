@@ -27,7 +27,7 @@
        every long form a save bar that stays in reach.
    ========================================================================== */
 
-import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
+import * as P from './ws-platform.js?v=20261016-task1&patch=20261216olx1';
 import * as K from './ws-admin-kit.js?v=20261016-task1';
 import { courseCover } from './ws-course-cover.js?v=20261016-task1';
 
@@ -1004,6 +1004,124 @@ function lmsAnalytics(courses, analytics) {
   return [K.bento([box.box]), content];
 }
 
+function openEdxImportPanel(host, studioUrl, ready, go) {
+  const box = section('Import Course', 'Upload an OLX archive to a destination course run in Staging Studio.');
+  if (!ready) {
+    box.body.append(K.empty('The staging Open edX OAuth connection must be healthy to import a course.'));
+    return box.box;
+  }
+
+  const destination = K.select([['', 'Select a destination']], '');
+  const archive = el('input', 'v-input');
+  archive.type = 'file';
+  archive.accept = '.tar.gz,application/gzip';
+  const replace = K.toggle(false, 'Replace the selected run’s content');
+  const status = K.status();
+  const storageKey = 'graviquest.staging.openedx.import';
+  let receipt = sessionStorage.getItem(storageKey);
+  let page = 1;
+  let polling = false;
+  const more = K.button('Load more courses', () => loadCourses(), { tiny: true });
+  const check = K.button('Check import status', () => poll(false), { tiny: true });
+  check.hidden = !receipt;
+  more.hidden = true;
+
+  const start = K.button('Upload and import', async () => {
+    if (!destination.value || !archive.files.length || !replace.input.checked) {
+      K.setStatus(status, 'Select a destination and archive, then confirm content replacement.', 'bad');
+      return;
+    }
+    const file = archive.files[0];
+    if (!file.name.toLowerCase().endsWith('.tar.gz') || file.size > 20 * 1024 * 1024) {
+      K.setStatus(status, 'Choose an OLX .tar.gz archive up to 20 MB.', 'bad');
+      return;
+    }
+    const form = new FormData();
+    form.set('course_key', destination.value);
+    form.set('archive', file);
+    form.set('replace', 'yes');
+    start.disabled = true;
+    K.setStatus(status, 'Uploading to Staging Studio…');
+    try {
+      ({ receipt } = await P.adminStartOpenEdxImport(form));
+      sessionStorage.setItem(storageKey, receipt);
+      check.hidden = false;
+      poll(true);
+    } catch (error) {
+      K.setStatus(status, `Upload was not confirmed. Check the destination in Studio before retrying. ${error.message}`, 'bad');
+      start.disabled = false;
+    }
+  }, { solid: true });
+  start.disabled = Boolean(receipt);
+
+  async function loadCourses() {
+    more.disabled = true;
+    try {
+      const result = await P.adminOpenEdxImportCourses(page);
+      for (const course of result.courses) {
+        destination.add(new Option(`${course.name} (${course.key})`, course.key));
+      }
+      more.hidden = !result.has_next;
+      page += 1;
+    } catch (error) {
+      more.hidden = false;
+      K.setStatus(status, `Could not load staging courses. ${error.message}`, 'bad');
+    } finally {
+      more.disabled = false;
+    }
+  }
+
+  async function poll(watch) {
+    if (polling || !receipt) return;
+    polling = true;
+    check.disabled = true;
+    try {
+      for (let attempt = 0; attempt < (watch ? 60 : 1); attempt += 1) {
+        if (!host.contains(box.box)) return;
+        const result = await P.adminCheckOpenEdxImport(receipt);
+        if (result.state === 'succeeded' || result.state === 'failed') {
+          sessionStorage.removeItem(storageKey);
+          receipt = null;
+          check.hidden = true;
+          start.disabled = false;
+          if (result.state === 'succeeded') {
+            go(`${ADMIN}/lms/courses/${result.course_id}`);
+          } else {
+            K.setStatus(status, 'Studio reported an import failure. Review the archive and retry.', 'bad');
+          }
+          return;
+        }
+        K.setStatus(status, 'Studio is processing the archive.');
+        if (watch) await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    } catch (error) {
+      if (error.message === 'invalid_olx_receipt') {
+        sessionStorage.removeItem(storageKey);
+        receipt = null;
+        check.hidden = true;
+        start.disabled = false;
+      }
+      K.setStatus(status, `Could not confirm import status. ${error.message}`, 'bad');
+    } finally {
+      polling = false;
+      check.disabled = false;
+    }
+  }
+
+  box.body.append(
+    K.fields([K.field('Destination course run', destination), K.field('OLX archive', archive, 'Up to 20 MB')]),
+    replace.wrap,
+    K.cardActions([
+      K.anchor('Create a course run in Studio', studioUrl),
+      more,
+      start,
+      check,
+    ], status),
+  );
+  loadCourses();
+  return box.box;
+}
+
 export async function renderAdminLms(host, { go }) {
   K.loading(host, 'LMS Admin', { tiles: 5 });
   try {
@@ -1021,16 +1139,28 @@ export async function renderAdminLms(host, { go }) {
     const engineState = openedx.openedx || {};
     const lmsUrl = openedx.lms_url || '';
     const studioUrl = openedx.cms_url || '';
+    const importHost = el('div');
+    importHost.hidden = true;
+    const showImport = () => {
+      importHost.hidden = false;
+      if (!importHost.firstChild) {
+        importHost.append(K.bento([openEdxImportPanel(importHost, studioUrl, engineState.oauth === true, go)]));
+      }
+      importHost.scrollIntoView({ block: 'nearest' });
+      importHost.querySelector('select')?.focus();
+    };
     const wrap = K.page(host, {
       title: 'LMS Admin',
       meta: 'Open edX-backed learning with GraviQuest AI, Lab, source management, exports and analytics.',
       actions: [
         link(go, 'New course', `${ADMIN}/lms/courses/new`, true),
+        ...(openedx.olx_import ? [K.button('Import Course', showImport)] : []),
         ...(lmsUrl ? [K.anchor('Open learner LMS', lmsUrl)] : []),
         ...(studioUrl ? [K.anchor('Open Studio', studioUrl)] : []),
       ],
     });
 
+    wrap.append(importHost);
     const all = enrollments.enrollments || [];
     const pendingPayments = (payments.payments || []).filter((item) => item.status === 'pending').length;
     const pendingReviews = (repositories.repositories || []).filter((item) => (item.review_status || 'pending') === 'pending').length;
