@@ -8,6 +8,7 @@ const endpoint='/api/labs/'+slug+'/demonstration/';
 async function load(settings){
   const query=settings?'?settings='+encodeURIComponent(JSON.stringify(settings)):'';
   const response=await fetch(endpoint+query,{signal:AbortSignal.timeout(8000)});
+  if(response.status===404 && !settings) return null;
   if(!response.ok) throw Error('Lesson unavailable');
   const plan=await response.json();
   if(plan.slug!==slug || !plan.steps.length) throw Error('Unexpected lesson');
@@ -31,7 +32,7 @@ function teach(plan,checkpoint){
   const q=x=>root.querySelector(x);
   q('h1').textContent=model.title;
   const draw=model.mount(q('.scene'),focus=>{
-    if(!exploring) explore();
+    if(!exploring) explore(false);
     state.focus=focus;
     refresh();
   });
@@ -135,7 +136,7 @@ function teach(plan,checkpoint){
     }
     q('.trials').replaceChildren();
     if(state.compare||exploring){
-      for(const row of trials.slice(-3)){
+      for(const row of trials.filter(t=>exploring||t.guided).slice(-3)){
         const line=document.createElement('div');
         line.textContent=model.summary(row);
         q('.trials').append(line);
@@ -144,10 +145,11 @@ function teach(plan,checkpoint){
     draw(state);
     persist();
   }
-  function explore(){
+  function explore(rewind=true){
     silence();
     saved={state,paused};
     state=structuredClone(state);
+    if(rewind && state.finished) reset();
     state.running=false;
     exploring=true;
     refresh();
@@ -160,6 +162,7 @@ function teach(plan,checkpoint){
   }
   window.GraviLabSession={interrupt,snapshot:()=>({
     slug,index,exploring,origin:plan.settings,settings:state.settings,focus:state.focus,
+    revision:state.revision, completed:done, running:state.running&&!paused,
     x:state.x,t:state.t,v:state.v,trials:trials.map(row=>row.settings)
   })};
   q('#toggle').onclick=()=>{
@@ -210,6 +213,7 @@ function teach(plan,checkpoint){
           state.running=false;
           state.finished=!!event;
           if(event && !state.mixed){
+            state.guided=!exploring;
             trials.push(structuredClone(state));
             trials=trials.slice(-6);
           }
@@ -244,13 +248,13 @@ if(model){
   load(checkpoint?.origin).catch(error=>{
     if(checkpoint){checkpoint=null;return load();}
     throw error;
-  }).then(plan=>teach(plan,checkpoint)).finally(()=>{
+  }).then(plan=>plan && teach(plan,checkpoint)).finally(()=>{
     document.documentElement.classList.remove('loading-lesson');
   }).catch(()=>{
-    const retry=document.createElement('button');
+    const retry=document.createElement('a');
     retry.className='g-btn g-btn--primary';
     retry.textContent='Retry guided Lab';
-    retry.onclick=()=>location.reload();
+    retry.href=location.href;
     document.querySelector('main').prepend(retry);
   });
 }

@@ -68,7 +68,12 @@ def execute(tool, slug, data):
     index = data['index']
     if type(index) is not int or not 0 <= index < len(plan) or data['focus'] not in model.targets:
         raise ValueError('invalid checkpoint')
+    revision = sum(len(step['commands']) for step in plan[:index+1])
+    if data.get('revision') != revision:
+        raise ValueError('stale checkpoint')
     return dict(phenomenon=slug, settings=values, focus=data['focus'],
+                revision=revision, running=data.get('running') is True,
+                lesson_complete=data.get('completed') is True,
                 exploring=data.get('exploring') is True, measurements=model.observe(values, data),
                 completed=[s['caption'] for s in plan[:index]], current=plan[index]['caption'],
                 next_goal=plan[index+1]['caption'] if index+1 < len(plan) else None,
