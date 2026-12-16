@@ -20,6 +20,14 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/public_pages.py': 'a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f',
     'ops/staging/release.sh': 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd',
 }
+STAGING_FORUM_PROVISION = '.github/workflows/staging-isolated-discourse.yml'
+REVIEWED_STAGING_FORUM_FILES = {
+    STAGING_FORUM_PROVISION: '366e56290836ed2984ef93df1e8cc6933ecb708afb8bf1bf1d449d33b8a6dc6d',
+    'ops/staging/services/install-isolated-discourse.sh': '475b891245bdeb0f49ad545392b904458394bd543d12e5acdd31bda95d38f11e',
+    'ops/staging/services/seed-isolated-discourse.rb': '7a6e7179dd8dc0646e3a4e0c180002b64632cc171356621f886695268d419eb2',
+    'ops/staging/services/discourse.py': '130a11df218a387f7025469d072ad779b060410868b59a7e20fac759325be3c1',
+    'ops/discourse/render_config.py': 'abe8c39a419bfee465f6aedd8d6248f3775a22cc5f27d904e41977cd6d568cd4',
+}
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'
@@ -37,6 +45,11 @@ def audit():
             for name, digest in REVIEWED_STAGING_FILES.items()
         ):
             kind = 'reviewed one-time staging operator preparation'
+        elif path == ROOT / STAGING_FORUM_PROVISION and all(
+            (ROOT / name).is_file() and sha256((ROOT / name).read_bytes()).hexdigest() == digest
+            for name, digest in REVIEWED_STAGING_FORUM_FILES.items()
+        ):
+            kind = 'reviewed isolated staging forum provisioning'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
