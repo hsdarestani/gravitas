@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-mode=${1:?Expected a staging operation}
-case "$mode" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+mode=${1:?Expected inspect, deploy or rollback}
+case "$mode" in inspect|deploy|rollback) ;; *) exit 2 ;; esac
 revision=${2:?Expected an immutable Git revision}
 expected=${3:?Expected the current staging revision}
 run_id=${4:?Expected a staging Actions run}
@@ -49,22 +49,12 @@ verify_health() {
   public /api/health/ | python3 -c 'import sys,json; d=json.load(sys.stdin); assert (d["status"],d["database"]) == ("ok","ok")'
   public /nextcloud/status.php | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["installed"] and not d["maintenance"]'
 }
-verify_homepage() {
-  public /site | python3 /usr/local/lib/gravitas-staging/public_pages.py \
-    --verify-homepage "$release/source/.staging-public/index.html"
-}
 
 if [ "$mode" = inspect ]; then
   test "$revision" = "$previous_revision"
   verify_health
   printf 'staging_live_revision=%s\n' "$previous_revision"
   exit 0
-fi
-
-if [[ "$mode" == cleanup-* ]]; then
-  test "$revision" = "$previous_revision"
-  test "$reference" = 'ops/staging-release-control'
-  exec /usr/local/lib/gravitas-staging/workspace-maintenance.sh "$mode" "$revision" "$run_id" "$previous/backend" "$runtime/bin/python"
 fi
 
 # An administrator grants a single release window for the live revision. The
@@ -91,26 +81,10 @@ if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 
   echo "staging release contains symlinks or submodules" >&2
   exit 1
 fi
-deployment_runtime=$runtime
-if ! cmp -s "$previous/backend/requirements.txt" "$release/source/backend/requirements.txt"; then
-  # Only the protected administrative staging preparation can attest a new runtime.
-  receipts=$config/prepared-runtimes
-  receipt=$receipts/$revision
-  test -d "$receipts" && test ! -L "$receipts" && test "$(stat -c '%u:%a' "$receipts")" = '0:700'
-  test -f "$receipt" && test ! -L "$receipt" && test "$(stat -c '%u:%a' "$receipt")" = '0:600'
-  read -r digest deployment_runtime extra < "$receipt"
-  test -z "$extra"
-  [[ "$deployment_runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-  test -d "$deployment_runtime" && test ! -L "$deployment_runtime"
-  test "$(stat -c '%u' "$deployment_runtime")" = 0
-  runtime_permissions=$(stat -c '%a' "$deployment_runtime")
-  (( (8#$runtime_permissions & 0022) == 0 ))
-  test "$digest" = "$(sha256sum "$release/source/backend/requirements.txt" | cut -d' ' -f1)"
-  test -x "$deployment_runtime/bin/python" && test -x "$deployment_runtime/bin/gunicorn"
-fi
+cmp "$previous/backend/requirements.txt" "$release/source/backend/requirements.txt"
 test -f "$release/source/backend/gravitas_backend/workspace_staging_settings.py"
 python3 /usr/local/lib/gravitas-staging/public_pages.py "$release/source"
-chmod -R a+rX "$release/source"
+chmod -R a+rX "$release"
 install -d -m 0755 -o "$identity" -g "$identity" "$release/source/backend/staticfiles"
 
 systemd-run --quiet --wait --pipe --collect --unit "$service-release-prepare" \
@@ -123,7 +97,7 @@ systemd-run --quiet --wait --pipe --collect --unit "$service-release-prepare" \
     # stage-only backup and a backward-compatibility check.
     "$1" -m django migrate --check
     "$1" -m django collectstatic --noinput -v 0
-  ' staging "$deployment_runtime/bin/python"
+  ' staging "$runtime/bin/python"
 
 backup=$(mktemp -d "$config/release-backup.XXXXXX")
 cp "$unit" "$backup/unit"
@@ -154,8 +128,7 @@ trap 'status=$?; if [ "$status" -ne 0 ]; then
 fi; rm -rf "$backup"; exit "$status"' EXIT
 
 if [ "$old_timer_active" = 1 ]; then systemctl stop "$worker.timer" "$worker.service"; fi
-sed -e "s|^WorkingDirectory=$previous/backend$|WorkingDirectory=$release/source/backend|" \
-  -e "s|^ExecStart=$runtime/bin/gunicorn |ExecStart=$deployment_runtime/bin/gunicorn |" "$backup/unit" > "$backup/new-unit"
+sed "s|^WorkingDirectory=$previous/backend$|WorkingDirectory=$release/source/backend|" "$backup/unit" > "$backup/new-unit"
 install -m 0644 "$backup/new-unit" "$unit"
 python3 /usr/local/lib/gravitas-staging/site_config.py "$backup/site" "$backup/new-site" "$previous" "$release/source"
 install -m 0644 "$backup/new-site" "$site"
@@ -172,8 +145,9 @@ User=$identity
 Group=$identity
 WorkingDirectory=$release/source/backend
 EnvironmentFile=$config/application.env
-ExecStart=$deployment_runtime/bin/python -m django process_canonical_task_sync --limit 2
-TimeoutStartSec=5min
+ExecStart=$runtime/bin/python -m django process_canonical_task_sync --limit 2
+# Initial canonical export journals and verifies each native file in sequence.
+TimeoutStartSec=20min
 MemoryMax=384M
 CPUQuota=50%
 NoNewPrivileges=yes
@@ -182,7 +156,7 @@ ProtectSystem=strict
 ProtectHome=yes
 UNIT
 if [ -f "$release/source/backend/core/management/commands/provision_studio_team_folder.py" ]; then
-  sed -i "/^ExecStart=/i ExecStart=$deployment_runtime/bin/python -m django provision_studio_team_folder" "$backup/worker-new.service"
+  sed -i "/^ExecStart=/i ExecStart=$runtime/bin/python -m django provision_studio_team_folder" "$backup/worker-new.service"
 fi
 cat > "$backup/worker-new.timer" <<UNIT
 [Unit]
@@ -202,13 +176,13 @@ systemctl daemon-reload
 systemctl restart "$service"
 systemctl reload nginx
 for attempt in {1..20}; do
-  if verify_health >/dev/null 2>&1 && verify_homepage >/dev/null 2>&1; then
+  if verify_health >/dev/null 2>&1 && public /site | cmp -s - "$release/source/.staging-public/index.html"; then
     break
   fi
   sleep 1
 done
 verify_health
-verify_homepage
+public /site | cmp -s - "$release/source/.staging-public/index.html"
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
 install -d -m 0750 -o root -g "$identity" "$config/deployments"

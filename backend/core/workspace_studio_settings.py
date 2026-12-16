@@ -10,8 +10,9 @@ from .operating_models import KeyResult, OperatingProcess, StrategicObjective
 from .platform_models import WorkspaceProfile
 from .platform_runtime_v3 import core_role
 from .team_api import core_team
-from .workspace_studio_api import _body, error, studio_access
+from .workspace_studio_api import _body, error, studio_access, studio_save_timing
 from .workspace_studio_projects import _text
+from .workspace_studio_trash_models import exclude_trashed
 
 
 @require_http_methods(['PATCH'])
@@ -27,20 +28,27 @@ def studio_review_interval(request, workspace):
 
 
 @require_http_methods(['POST', 'PATCH'])
+@studio_save_timing('studio_area')
 @studio_access
 def studio_area(request, workspace, process_id=None):
     user = request.user
-    admin = core_role(user, workspace) in ('owner', 'admin')
+    # Studio access already verified Core enrollment and the module grant.
+    admin = user.is_superuser or WorkspaceMembership.objects.filter(
+        workspace=workspace, user=user, role__in=('owner', 'admin'),
+    ).exists()
     data = _body(request) or {}
     action = data.get('action')
-    Workspace.objects.select_for_update().get(pk=workspace.pk)
+    if action == 'area':
+        if not admin:
+            return error('permission_denied', 403)
+        # Coordinate unique names across Studio creates/renames. Preset writes
+        # only need the affected area row.
+        Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
     areas = OperatingProcess.objects.filter(workspace=workspace, active=True)
     process = areas.filter(pk=process_id).select_for_update().first() if process_id is not None else None
     if process_id is not None and not process:
         return error('area_not_found', 404)
     if action == 'area':
-        if not admin:
-            return error('permission_denied', 403)
         title, owner_id = data.get('title'), data.get('owner_id')
         if not _text(title, 180, True) or (owner_id is not None and (
             type(owner_id) is not int or not WorkspaceMembership.objects.filter(
@@ -48,13 +56,25 @@ def studio_area(request, workspace, process_id=None):
             ).exists()
         )):
             return error('invalid_work_area', 400)
-        if areas.filter(name__iexact=title.strip()).exclude(pk=process_id).exists():
+        title = title.strip()
+        if process and (process.name, process.owner_id) != (title, owner_id):
+            expected = data.get('expected_updated_at')
+            if expected is not None and expected != process.updated_at.isoformat():
+                return error('work_area_changed_elsewhere', 409)
+        if areas.filter(name__iexact=title).exclude(pk=process_id).exists():
             return error('area_name_exists', 409)
         if process is None:
-            process = OperatingProcess(workspace=workspace, key='studio-'+uuid.uuid4().hex[:16])
-        process.name, process.owner_id = title.strip(), owner_id
-        process.save()
-        return JsonResponse({'ok': True, 'id': process.pk}, status=201 if process_id is None else 200)
+            process = OperatingProcess.objects.create(
+                workspace=workspace, key='studio-'+uuid.uuid4().hex[:16], name=title, owner_id=owner_id,
+            )
+        elif (process.name, process.owner_id) != (title, owner_id):
+            process.name, process.owner_id = title, owner_id
+            process.save(update_fields=['name', 'owner', 'updated_at'])
+        return JsonResponse({
+            'ok': True, 'id': process.pk,
+            'area': {'id': process.pk, 'key': process.key, 'name': process.name,
+                     'owner_id': process.owner_id, 'updated_at': process.updated_at.isoformat()},
+        }, status=201 if process_id is None else 200)
     if action != 'preset' or process is None:
         return error('invalid_work_area_action', 400)
     if not (admin or process.owner_id == user.pk):
@@ -93,7 +113,7 @@ def studio_okr_owner(request, workspace, item_type, item_id):
         rows = KeyResult.objects.filter(objective__workspace=workspace)
     else:
         return error('okr_not_found', 404)
-    row = rows.select_for_update().filter(pk=item_id).exclude(status='archived').first()
+    row = exclude_trashed(rows, workspace, item_type).select_for_update().filter(pk=item_id).exclude(status='archived').first()
     if not row:
         return error('okr_not_found', 404)
     owner_id = (_body(request) or {}).get('owner_id')

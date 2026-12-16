@@ -20,6 +20,7 @@ def visible_canvas(canvas, task_ids, project_ids=None):
         'groups': groups,
         'arrows': [arrow for arrow in canvas.get('arrows', []) if {arrow['from'], arrow['to']} <= endpoints],
         'start_date': canvas.get('start_date', ''),
+        **({key: canvas[key] for key in ('deadline', 'duration_days') if key in canvas}),
         **({'nodes': nodes} if 'nodes' in canvas else {}),
         **({'handoffs': [edge for edge in canvas['handoffs'] if set(edge) <= task_ids | node_ids]} if 'handoffs' in canvas else {}),
         **({'loops': [loop for loop in canvas['loops'] if {loop['from'], loop['to']} <= task_ids]} if 'loops' in canvas else {}),
@@ -29,6 +30,10 @@ def visible_canvas(canvas, task_ids, project_ids=None):
 
 def _number(value):
     return type(value) is int and 0 <= value <= 100_000
+
+
+def valid_position(point):
+    return isinstance(point, dict) and set(point) == {'x', 'y'} and all(map(_number, point.values()))
 
 
 def _shapes(value, keys):
@@ -52,13 +57,13 @@ def validate_canvas(canvas, task_ids, project_ids=frozenset()):
     from datetime import date
 
     required = {'positions', 'frames', 'groups', 'arrows', 'start_date'}
-    if not isinstance(canvas, dict) or not required <= set(canvas) or set(canvas) - required - {'nodes', 'handoffs', 'loops', 'end_time'}:
+    if not isinstance(canvas, dict) or not required <= set(canvas) or set(canvas) - required - {'nodes', 'handoffs', 'loops', 'end_time', 'deadline', 'duration_days'}:
         raise ValidationError('invalid_canvas')
     positions = canvas['positions']
     if not isinstance(positions, dict) or not set(positions) <= task_ids:
         raise ValidationError('invalid_canvas_positions')
     for point in positions.values():
-        if not isinstance(point, dict) or set(point) != {'x', 'y'} or not all(map(_number, point.values())):
+        if not valid_position(point):
             raise ValidationError('invalid_canvas_positions')
     frames = _shapes(canvas['frames'], {'id', 'title', 'x', 'y', 'width', 'height'})
     for frame in canvas['frames']:

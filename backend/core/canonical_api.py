@@ -16,7 +16,7 @@ from .canonical_projects import CanonicalConflict, ROOT, active, adopt_project, 
 from .models import ResearchProject
 from .models import KnowledgeResource
 from .topic_essay_sources import is_topic_essay_source
-from .platform_access import can_view, can_edit, can_manage, downloads_allowed
+from .platform_access import access_flags, can_view, can_edit, downloads_allowed
 from .studio_storage import StudioStoragePending, require_team_folder_ready
 
 
@@ -52,13 +52,19 @@ def error(exc):
     return JsonResponse({'ok': False, 'error': str(exc)}, status=403 if isinstance(exc, PermissionError) else 503 if isinstance(exc, (cloud.CloudError, ImproperlyConfigured)) else 400)
 
 
+class NativeFolderUnavailable(Exception):
+    pass
+
+
 def listing(project, user, path):
     # Use the caller's DAV identity even though the index uses service DAV.
     # This preserves native ACLs for arbitrary attachments and user folders.
     identity = nextcloud_bridge.ensure_user(user)
     full = cloud.project_mountpoint(project) + ('/' + path if path else '')
-    response = cloud._request('PROPFIND', cloud._dav_url(identity, full), auth=cloud._auth(identity), expected={207},
+    response = cloud._request('PROPFIND', cloud._dav_url(identity, full), auth=cloud._auth(identity), expected={207, 404},
         headers={'Depth': '1', 'Content-Type': 'application/xml'}, data=b'<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/><d:getlastmodified/><oc:fileid/></d:prop></d:propfind>')
+    if response.status_code == 404:
+        raise NativeFolderUnavailable
     root = ElementTree.fromstring(response.content)
     rows = []
     for node in root.findall('{DAV:}response'):
@@ -110,6 +116,8 @@ def project_files(request, project_id):
                     result = cloud._request('PUT', cloud._dav_url(identity, full), auth=cloud._auth(identity), expected={200, 201, 204, 412}, headers={'If-None-Match': '*'}, data=content)
                     if result.status_code == 412:
                         raise ValueError('file_already_exists')
+                    if data.get('action') == 'upload' and request.GET.get('receipt') == '1':
+                        return JsonResponse({'ok': True, 'path': path})
                 elif data.get('action') in {'move', 'trash'}:
                     if ROOT.startswith(path + '/'):
                         raise ValueError('managed_path_use_project_surface')
@@ -133,10 +141,13 @@ def project_files(request, project_id):
                 else:
                     raise ValueError('unsupported_action')
         path = clean_path(request.GET.get('path', ''))
+        permissions = access_flags(request.user, project)
         return JsonResponse({'ok': True, 'path': path, 'root': cloud.project_mountpoint(project), 'enabled': active(project),
-                             'can_edit': can_edit(request.user, project), 'can_manage': can_manage(request.user, project),
-                             'can_adopt': bool(getattr(settings, 'GRAVITAS_CANONICAL_ADOPTION_ENABLED', False) and can_manage(request.user, project)),
+                             'can_edit': permissions['can_edit'], 'can_manage': permissions['can_manage'],
+                             'can_adopt': bool(getattr(settings, 'GRAVITAS_CANONICAL_ADOPTION_ENABLED', False) and permissions['can_manage']),
                              'items': listing(project, request.user, path), 'native_url': cloud.native_files_url(cloud.project_mountpoint(project) + ('/' + path if path else ''))})
+    except NativeFolderUnavailable:
+        return JsonResponse({'ok': False, 'error': 'native_folder_unavailable'}, status=404)
     except StudioStoragePending as exc:
         return JsonResponse({'ok': False, 'error': exc.code}, status=409)
     except (CanonicalConflict, PermissionError, ValueError, cloud.CloudError, ImproperlyConfigured, ValidationError) as exc:

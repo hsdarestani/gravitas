@@ -257,7 +257,9 @@ def seed_workspace_agile_roadmap(workspace):
         'kickoff_tasks_updated': 0,
         'legacy_cycles_archived': 0,
     }
-    if not state:
+    from .roadmap_okr import operational_okrs
+
+    if not state or operational_okrs(state):
         return stats
 
     base._ensure_processes(workspace)

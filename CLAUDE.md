@@ -39,13 +39,30 @@ python -m django makemigrations core --check --dry-run
 python -m django check
 ```
 
-Frontend syntax gate (what CI runs — plain `node --check` misparses these as
-CommonJS):
+Frontend syntax gate and Node tests (what `deploy.yml` runs before it ships;
+plain `node --check` misparses ES modules as CommonJS):
 
 ```bash
-for m in assets/ws/*.js; do node --input-type=module --check < "$m"; done
+for m in assets/lab-bridge.js assets/lab-studio.js assets/science-evidence-engine.js \
+         assets/science-evidence-ui.js assets/science-pulsar-guide.js assets/ws/*.js; do
+  node --input-type=module --check < "$m"
+done
 node --check assets/site.js assets/hero.js assets/production-bridge.js
+node --test tests/science-evidence.test.cjs tests/science-evidence-integration.test.cjs \
+  tests/science-universe-original.test.cjs tests/science-pulsar-scenarios.test.cjs
 ```
+
+`scripts/test-*.cjs|mjs` are standalone Node checks run by the area workflows
+(e.g. `node scripts/test-lab-studio.cjs`); the `*-browser.cjs` ones need a
+Playwright install that the workflow does into `$RUNNER_TEMP`, never into the
+repo. `scripts/education/package.json` exists only for those tests.
+
+Bumping a `?v=` token: about seventeen `backend/core/test_*.py` files pin exact
+tokens from the HTML, and `test_every_workspace_asset_carries_one_release_token`
+requires every `/assets/ws/*` link and `./ws-*.js?v=` import to share **one**
+token. Bump the whole workspace release at once and update the pins in the same
+commit (`grep -rn '?v=' backend/core/test_*.py`), or `django test core` fails
+and takes the deploy with it.
 
 Local preview, serving this working tree with the production nginx routing and
 proxying `/api/`, `/admin/`, `/content/` to a real backend:
@@ -142,6 +159,51 @@ deliberately no local task store.
 Icons come from `assets/gravitas-icons.js`. Theme is set inline in `<head>`
 before first paint to avoid a wrong-theme frame.
 
+## Labs and Pulsar
+
+Labs are authored in the workspace (`/workspace/core/admin/labs`, `ws-lab-studio.js`)
+and stored server-side with revision history; publishing snapshots a draft into
+separate published fields, so editing never changes live code until the next
+explicit Publish. `docs/LAB_STUDIO_CONTRACT.md` is the contract. At runtime
+`assets/lab-studio.js` renders the registry into `#lab-experiences` and runs each
+Lab's own code in an **opaque-origin iframe**; the server injects
+`assets/lab-bridge.js`, through which the simulator talks to the page only with
+`graviquest.lab.v1` messages (`GraviLab.register/emit/onControl…`). The shell
+accepts messages only from that iframe and keeps only numeric metrics.
+
+**Pulsar** is the AI guide (mascot and assistant): `assets/chat.js` on public
+pages, a sidecar inside Labs, and a Discourse initializer in the Forum. It is
+given only published teaching context and bounded reported values, and is
+rate-limited server-side.
+
+Two Lab sources live outside the Studio:
+- `lab-sources/science-universe/` is rsynced to the backend by `deploy.yml` and
+  loaded from its `manifest.json`; deploy compares it with an approved revision,
+  and `science-universe-*` workflows gate it (`docs/SCIENCE_UNIVERSE_LAB01.md`).
+- `lab-protein-stability.html` / `lab-prompt-bias.html` are static Topic 01 Lab
+  pages on `assets/labs/`, gated by `topic-01-labs-validation.yml`.
+
+## The Forum (Discourse)
+
+"The Forum" is a stock Discourse install at `forum.graviquest.com`; this repo
+holds only its theme (`discourse/theme/`: SCSS, `head_tag.html`, `.gjs`
+components, api-initializers) and its ops (`ops/discourse/`, room list in
+`backend/core/forum_rooms.json`). The theme does **not** ship with `deploy.yml`:
+`forum-theme.yml` deploys it only from a `feat/discourse-*` branch whose head
+commit message contains `[deploy-forum-theme]` (or by manual dispatch). It
+assembles the theme, applies it in the container, checks three browsers and
+rolls back if they fail.
+
+Preview CSS changes locally before deploying:
+
+```bash
+node scripts/forum-preview.mjs        # http://127.0.0.1:4420, the live forum with this checkout's CSS
+```
+
+It swaps only the compiled stylesheets and shows signed-out pages only. Changes to
+`.gjs` or `head_tag.html` are imitated by `scripts/forum-preview-shim.js`, which
+has to be kept in step with the theme by hand.
+
 ## This repository is the frontend source
 
 It was not always. The public HTML and `assets/**` used to be mirrored in from
@@ -178,7 +240,12 @@ Two leftovers of that arrangement are harmless and deliberately left alone:
 - No `MEDIA_ROOT`, no `FileField`, no Pillow in this deployment. The researcher
   avatar is a `TextField` holding a data URI, cropped and resized client-side
   to 256px.
-- Beyond the deploy workflow there are around thirty validation and E2E
+- Beyond the deploy workflow there are about sixty validation, E2E and ops
   workflows in `.github/workflows/` (space, roadmap/OKR, initiative planner,
-  Nextcloud SSO, demo readiness, production E2E). When touching one of those
-  areas, check its workflow for the exact test module it gates on.
+  Lab Studio, Pulsar, Forum, education, Nextcloud SSO, demo readiness,
+  production E2E). When touching one of those areas, check its workflow for its
+  path triggers and the exact test module it gates on. Some are one-off
+  production operations (provision, purge, repair) run by manual dispatch, not
+  checks.
+- Long-form design and operations notes live in `docs/` (operating workspace,
+  reader library, Lab Studio contract, Discourse community, launch checklist).

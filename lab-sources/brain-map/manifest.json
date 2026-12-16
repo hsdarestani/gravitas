@@ -1,0 +1,264 @@
+{
+  "slug": "brain-map",
+  "title": "Brain Map",
+  "summary": "Explore six major brain regions and trace the primary visual pathway with Pulsar.",
+  "description": "A schematic neuroanatomy activity. Select a region, compare lobes, or trace the route from the retina to primary visual cortex.",
+  "duration_text": "8 min",
+  "config": {
+    "components": [
+      "stage"
+    ],
+    "pulsar_enabled": true,
+    "auto_coach": false,
+    "learning_goal": "Distinguish major anatomical regions and follow the primary visual pathway. The diagrams are schematic and illustrate anatomy and signal routing."
+  },
+  "capabilities": {
+    "lab_id": "brain-map",
+    "simulator_version": 1,
+    "protocol_version": 1,
+    "max_commands": 4,
+    "command_timeout_ms": 3000,
+    "observation_type": "brain_map_state",
+    "regions": {
+      "frontal_lobe": {
+        "label": "Frontal lobe",
+        "fa": "لوب پیشانی",
+        "de": "Frontallappen",
+        "fact": "Frontal networks contribute to planning, voluntary movement and aspects of language.",
+        "fact_fa": "شبکه‌های لوب پیشانی در برنامه‌ریزی، حرکت ارادی و برخی جنبه‌های زبان نقش دارند.",
+        "fact_de": "Netzwerke im Frontallappen tragen zu Planung, willkürlicher Bewegung und Teilen der Sprachverarbeitung bei."
+      },
+      "parietal_lobe": {
+        "label": "Parietal lobe",
+        "fa": "لوب آهیانه‌ای",
+        "de": "Parietallappen",
+        "fact": "Parietal networks integrate touch and body position and help direct attention in space.",
+        "fact_fa": "شبکه‌های لوب آهیانه‌ای اطلاعات لمس و وضعیت بدن را یکپارچه می‌کنند و به جهت‌دهی توجه در فضا کمک می‌کنند.",
+        "fact_de": "Parietale Netzwerke verarbeiten Berührung und Körperlage und richten die Aufmerksamkeit im Raum aus."
+      },
+      "temporal_lobe": {
+        "label": "Temporal lobe",
+        "fa": "لوب گیجگاهی",
+        "de": "Temporallappen",
+        "fact": "Temporal networks contribute to hearing, recognition, language comprehension and memory.",
+        "fact_fa": "شبکه‌های لوب گیجگاهی در شنوایی، بازشناسی، درک زبان و حافظه نقش دارند.",
+        "fact_de": "Temporale Netzwerke unterstützen Hören, Wiedererkennen, Sprachverständnis und Gedächtnis."
+      },
+      "occipital_lobe": {
+        "label": "Occipital lobe",
+        "fa": "لوب پس‌سری",
+        "de": "Okzipitallappen",
+        "fact": "The occipital lobe contains primary visual cortex and nearby areas involved in early visual processing.",
+        "fact_fa": "لوب پس‌سری قشر بینایی اولیه و نواحی نزدیک آن را در بر می‌گیرد که در پردازش آغازین بینایی نقش دارند.",
+        "fact_de": "Der Okzipitallappen umfasst die primäre Sehrinde und benachbarte Areale der frühen visuellen Verarbeitung."
+      },
+      "cerebellum": {
+        "label": "Cerebellum",
+        "fa": "مخچه",
+        "de": "Kleinhirn",
+        "fact": "The cerebellum helps coordinate timing, balance and motor learning, and also contributes to cognition.",
+        "fact_fa": "مخچه به زمان‌بندی، تعادل و یادگیری حرکتی کمک می‌کند و در فرایندهای شناختی هم نقش دارد.",
+        "fact_de": "Das Kleinhirn unterstützt Bewegungskoordination, Gleichgewicht, motorisches Lernen und auch kognitive Funktionen."
+      },
+      "brainstem": {
+        "label": "Brainstem",
+        "fa": "ساقه مغز",
+        "de": "Hirnstamm",
+        "fact": "The brainstem connects the brain and spinal cord and contains circuits involved in breathing, arousal and reflexes.",
+        "fact_fa": "ساقه مغز مغز را به نخاع وصل می‌کند و مدارهای دخیل در تنفس، بیداری و بازتاب‌ها را در بر می‌گیرد.",
+        "fact_de": "Der Hirnstamm verbindet das Gehirn mit dem Rückenmark und enthält Schaltkreise für Atmung, Wachheit und Reflexe."
+      }
+    },
+    "pathway": [
+      {
+        "id": "retina",
+        "label": "Retina",
+        "fact": "Photoreceptors respond to light. Retinal circuits process the signal before ganglion cells transmit it.",
+        "fa": "شبکیه",
+        "fact_fa": "گيرنده‌های نوری به نور پاسخ می‌دهند. مدارهای شبکیه پیش از انتقال پیام از راه سلول‌های گانگلیونی، آن را پردازش می‌کنند.",
+        "de": "Netzhaut",
+        "fact_de": "Fotorezeptoren reagieren auf Licht. Die Netzhaut verarbeitet Signale vor der Weitergabe durch Ganglienzellen."
+      },
+      {
+        "id": "optic_nerve",
+        "label": "Optic nerve",
+        "fact": "Retinal ganglion cell axons leave each eye as its optic nerve.",
+        "fa": "عصب بینایی",
+        "fact_fa": "آکسون‌های سلول‌های گانگلیونی هر شبکیه، عصب بینایی همان چشم را تشکیل می‌دهند.",
+        "de": "Sehnerv",
+        "fact_de": "Die Axone der retinalen Ganglienzellen verlassen jedes Auge als Sehnerv."
+      },
+      {
+        "id": "optic_chiasm",
+        "label": "Optic chiasm",
+        "fact": "Fibers from the nasal half of each retina cross. Temporal retinal fibers stay on the same side.",
+        "fa": "کیاسمای بینایی",
+        "fact_fa": "رشته‌های نیمهٔ بینی هر شبکیه به طرف دیگر می‌روند. رشته‌های نیمهٔ گیجگاهی در همان طرف می‌مانند.",
+        "de": "Sehnervenkreuzung",
+        "fact_de": "Fasern der nasalen Netzhauthälften kreuzen. Fasern der temporalen Netzhauthälften bleiben auf derselben Seite."
+      },
+      {
+        "id": "optic_tract",
+        "label": "Optic tract",
+        "fact": "Each tract carries information about the opposite half of visual space from both eyes.",
+        "fa": "راه بینایی",
+        "fact_fa": "هر راه بینایی اطلاعات نیمهٔ مقابل میدان دید را از هر دو چشم حمل می‌کند.",
+        "de": "Sehtrakt",
+        "fact_de": "Jeder Sehtrakt leitet Informationen über die gegenüberliegende Gesichtsfeldhälfte aus beiden Augen weiter."
+      },
+      {
+        "id": "lateral_geniculate_nucleus",
+        "label": "Lateral geniculate nucleus",
+        "fact": "The LGN is a thalamic relay in the primary pathway. Other retinal projections support functions such as reflexes.",
+        "fa": "هستهٔ زانویی جانبی",
+        "fact_fa": "این هسته در تالاموس ایستگاهی در مسیر اصلی بینایی است. دیگر شاخه‌های شبکیه در کارهایی مانند بازتاب‌ها نقش دارند.",
+        "de": "Seitlicher Kniehöcker",
+        "fact_de": "Der seitliche Kniehöcker ist eine Umschaltstation im Thalamus. Weitere Netzhautbahnen unterstützen zum Beispiel Reflexe."
+      },
+      {
+        "id": "optic_radiation",
+        "label": "Optic radiation",
+        "fact": "Fibers from the LGN fan out toward primary visual cortex.",
+        "fa": "تشعشع بینایی",
+        "fact_fa": "رشته‌ها از هستهٔ زانویی جانبی به سمت قشر بینایی اولیه پخش می‌شوند.",
+        "de": "Sehstrahlung",
+        "fact_de": "Fasern ziehen vom seitlichen Kniehöcker fächerförmig zur primären Sehrinde."
+      },
+      {
+        "id": "primary_visual_cortex",
+        "label": "Primary visual cortex",
+        "fact": "V1 in the occipital lobe receives an organized map of the opposite visual hemifield and participates in early cortical processing.",
+        "fa": "قشر بینایی اولیه",
+        "fact_fa": "قشر بینایی اولیه در لوب پس‌سری نقشه‌ای از نیمهٔ مقابل میدان دید دریافت و در آغاز پردازش قشری شرکت می‌کند.",
+        "de": "Primäre Sehrinde",
+        "fact_de": "Die primäre Sehrinde im Okzipitallappen empfängt eine geordnete Karte der gegenüberliegenden Gesichtsfeldhälfte."
+      }
+    ],
+    "sources": [
+      {
+        "label": "NINDS · Brain Basics",
+        "url": "https://www.ninds.nih.gov/sites/default/files/2025-05/know-your-brain-brian-basics.pdf"
+      },
+      {
+        "label": "Anatomy of the visual pathways · PubMed",
+        "url": "https://pubmed.ncbi.nlm.nih.gov/23733119/"
+      }
+    ],
+    "commands": {
+      "get_lab_capabilities": {
+        "parameters": {},
+        "effect": "read",
+        "confirmation": false
+      },
+      "get_simulation_state": {
+        "parameters": {},
+        "effect": "read",
+        "confirmation": false
+      },
+      "highlight_region": {
+        "parameters": {
+          "region_id": "region"
+        },
+        "effect": "highlight",
+        "confirmation": false
+      },
+      "highlight_regions": {
+        "parameters": {
+          "region_ids": "regions"
+        },
+        "effect": "highlight",
+        "confirmation": false
+      },
+      "focus_region": {
+        "parameters": {
+          "region_id": "region"
+        },
+        "effect": "focus",
+        "confirmation": false
+      },
+      "clear_highlights": {
+        "parameters": {},
+        "effect": "clear",
+        "confirmation": false
+      },
+      "show_labels": {
+        "parameters": {
+          "enabled": "boolean"
+        },
+        "effect": "labels",
+        "confirmation": false
+      },
+      "set_view": {
+        "parameters": {
+          "view": "view"
+        },
+        "effect": "view",
+        "confirmation": false
+      },
+      "show_connections": {
+        "parameters": {
+          "enabled": "boolean"
+        },
+        "effect": "connections",
+        "confirmation": false
+      },
+      "animate_pathway": {
+        "parameters": {
+          "mode": "pathway_mode"
+        },
+        "effect": "pathway",
+        "confirmation": false
+      },
+      "pause_animation": {
+        "parameters": {},
+        "effect": "pause",
+        "confirmation": false
+      },
+      "reset_visualization": {
+        "parameters": {},
+        "effect": "reset",
+        "confirmation": false
+      }
+    },
+    "parameter_types": {
+      "region": {
+        "type": "string",
+        "enum_from": "regions"
+      },
+      "regions": {
+        "type": "array",
+        "items": "region",
+        "min_items": 1,
+        "max_items": 6,
+        "unique": true
+      },
+      "boolean": {
+        "type": "boolean"
+      },
+      "view": {
+        "type": "string",
+        "enum": [
+          "lateral",
+          "visual_pathway"
+        ]
+      },
+      "pathway_mode": {
+        "type": "string",
+        "enum": [
+          "play",
+          "step"
+        ]
+      }
+    },
+    "preconditions": [
+      "active published Lab",
+      "matching scoped session",
+      "matching state revision"
+    ],
+    "limits": {
+      "pathway_steps": 7,
+      "step_interval_ms": 1000,
+      "max_animation_ms": 7000
+    }
+  }
+}

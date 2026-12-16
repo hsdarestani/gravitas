@@ -9,7 +9,7 @@ visitor asks the server for a library it has no business inventing.
 import json
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import Client, TestCase
 
 from .models import LabProgress, ReaderSavedItem
 
@@ -310,3 +310,143 @@ class ReaderLibraryTests(TestCase):
         response = self.post({'seen': {'saved': ['../../etc']}})
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()['error'], 'invalid_item_key')
+
+
+class ReaderLibraryForumReadTests(TestCase):
+    """The Forum may read the library with the member's session, and nothing else may."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            'forum-reader@example.com', 'forum-reader@example.com', 'A-secure-password-123!'
+        )
+        self.client.force_login(self.user)
+
+    def test_forum_origin_may_read(self):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            response = self.client.get('/api/reader/library/', HTTP_ORIGIN='https://forum.graviquest.com')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Access-Control-Allow-Origin'], 'https://forum.graviquest.com')
+        self.assertEqual(response['Access-Control-Allow-Credentials'], 'true')
+        self.assertIn('Origin', response['Vary'])
+
+    def test_other_origins_get_no_cors_headers(self):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            response = self.client.get('/api/reader/library/', HTTP_ORIGIN='https://evil.example')
+        self.assertNotIn('Access-Control-Allow-Origin', response)
+
+    def test_forum_read_carries_a_csrf_token_and_others_do_not(self):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            forum = self.client.get('/api/reader/library/', HTTP_ORIGIN='https://forum.graviquest.com')
+            own = self.client.get('/api/reader/library/')
+        self.assertTrue(forum.json().get('csrf'))
+        self.assertNotIn('csrf', own.json())
+
+    def test_forum_preflight_allows_delete_only(self):
+        self.client.logout()
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            response = self.client.options(
+                '/api/reader/library/', HTTP_ORIGIN='https://forum.graviquest.com',
+                HTTP_ACCESS_CONTROL_REQUEST_METHOD='DELETE',
+            )
+            other = self.client.options('/api/reader/library/', HTTP_ORIGIN='https://evil.example')
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(response['Access-Control-Allow-Methods'], 'GET, DELETE')
+        self.assertIn('X-CSRFToken', response['Access-Control-Allow-Headers'])
+        self.assertNotIn('Access-Control-Allow-Origin', other)
+
+    def test_forum_delete_removes_and_answers_with_cors(self):
+        ReaderSavedItem.objects.create(
+            user=self.user, relation='saved', kind='article', item_key='article-x',
+            title='X', url='/article-x.html',
+        )
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            response = self.client.delete(
+                '/api/reader/library/', json.dumps({'relation': 'saved', 'item_key': 'article-x'}),
+                content_type='application/json', HTTP_ORIGIN='https://forum.graviquest.com',
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Access-Control-Allow-Origin'], 'https://forum.graviquest.com')
+        self.assertFalse(ReaderSavedItem.objects.filter(user=self.user, item_key='article-x').exists())
+
+    def test_forum_origin_cannot_post(self):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+            response = self.client.post(
+                '/api/reader/library/',
+                json.dumps({'saved': [{'item_key': 'article-y', 'kind': 'article', 'title': 'Y', 'url': '/article-y.html'}]}),
+                content_type='application/json', HTTP_ORIGIN='https://forum.graviquest.com',
+            )
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn('Access-Control-Allow-Origin', response)
+        self.assertFalse(ReaderSavedItem.objects.filter(user=self.user, item_key='article-y').exists())
+
+
+class ReaderLibraryForumCsrfTests(TestCase):
+    """With Django's CSRF check on, as in production (the test client skips it by default)."""
+
+    FORUM = 'https://forum.graviquest.com'
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            'csrf-reader@example.com', 'csrf-reader@example.com', 'A-secure-password-123!'
+        )
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.force_login(self.user)
+        ReaderSavedItem.objects.create(
+            user=self.user, relation='saved', kind='article', item_key='article-z',
+            title='Z', url='/article-z.html',
+        )
+
+    def forum_token(self):
+        response = self.client.get('/api/reader/library/', HTTP_ORIGIN=self.FORUM)
+        return response.json()['csrf']
+
+    def delete(self, token=None, origin=FORUM):
+        headers = {'HTTP_ORIGIN': origin}
+        if token:
+            headers['HTTP_X_CSRFTOKEN'] = token
+        return self.client.delete(
+            '/api/reader/library/', json.dumps({'relation': 'saved', 'item_key': 'article-z'}),
+            content_type='application/json', **headers,
+        )
+
+    def test_forum_delete_with_its_token_succeeds(self):
+        with self.settings(GRAVITAS_FORUM_URL=self.FORUM):
+            response = self.delete(self.forum_token())
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(ReaderSavedItem.objects.filter(user=self.user, item_key='article-z').exists())
+
+    def test_forum_delete_without_token_is_refused(self):
+        with self.settings(GRAVITAS_FORUM_URL=self.FORUM):
+            response = self.delete()
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(ReaderSavedItem.objects.filter(user=self.user, item_key='article-z').exists())
+
+    def test_other_origin_with_a_token_is_refused(self):
+        with self.settings(GRAVITAS_FORUM_URL=self.FORUM):
+            token = self.forum_token()
+            response = self.delete(token, origin='https://evil.example')
+        self.assertEqual(response.status_code, 403)
+        self.assertTrue(ReaderSavedItem.objects.filter(user=self.user, item_key='article-z').exists())
+
+    def test_forum_origin_is_not_trusted_by_other_views(self):
+        # The extra origin is this route's alone: another state-changing API
+        # refuses the Forum's origin even with a valid token.
+        with self.settings(GRAVITAS_FORUM_URL=self.FORUM):
+            token = self.forum_token()
+            response = self.client.post(
+                '/api/auth/logout/', '{}', content_type='application/json',
+                HTTP_ORIGIN=self.FORUM, HTTP_X_CSRFTOKEN=token,
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_site_post_with_its_cookie_token_still_works(self):
+        self.client.get('/api/auth/csrf/')
+        token = self.client.cookies['csrftoken'].value
+        with self.settings(GRAVITAS_FORUM_URL=self.FORUM):
+            response = self.client.post(
+                '/api/reader/library/',
+                json.dumps({'saved': [{'item_key': 'article-w', 'kind': 'article', 'title': 'W', 'url': '/article-w.html'}]}),
+                content_type='application/json', HTTP_X_CSRFTOKEN=token,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(ReaderSavedItem.objects.filter(user=self.user, item_key='article-w').exists())

@@ -4,6 +4,7 @@ export const icons = {
   pointer:'<path d="m5 3 14 9-7 1-3 7z"/>',
   more:'<path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="2.6"/>',
   undo:'<path d="M8 6 3 11l5 5m-5-5h12a5 5 0 0 1 5 5"/>',
+  redo:'<path d="m16 6 5 5-5 5m5-5H9a5 5 0 0 0-5 5"/>',
   trash:'<path d="M4 6h16m-14 0 1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/>',
   reply:'<path d="M10 6 4 12l6 6m-6-6h9a6 6 0 0 1 6 6"/>',
   rectangle:'<rect x="4" y="5" width="16" height="14" rx="2"/>',

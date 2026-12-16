@@ -29,7 +29,8 @@
   'use strict';
 
   var SLUG = 'answer-that-looked-right';
-  var PAGE = 'topic-answer-that-looked-right';
+  var PAGE = location.hostname === 'staging.graviquest.com'
+    ? 'topic-answer-that-looked-right' : 'topic-is-ai-reliable-in-research';
   var CHANNEL = 'https://www.youtube.com/@GraviQuest';
   var ARROW = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   var BACK = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
@@ -95,12 +96,16 @@
      fallback is the thread as it stands; the Forum's answer replaces it, so
      a moved thread is still found. One request for the page and the reel. */
   var TOPIC_THREAD = 'https://forum.graviquest.com/t/discussion-is-ai-reliable-in-research/21';
-  var threadUrl = null;
+  var threadRequest;
+  function topicDiscussion() {
+    if (!threadRequest) threadRequest = getJSON('/api/forum/discussions/' + encodeURIComponent(SLUG) + '/')
+      .catch(function (error) { threadRequest = null; throw error; });
+    return threadRequest;
+  }
   function topicThread() {
-    if (!threadUrl) threadUrl = getJSON('/api/forum/discussions/' + encodeURIComponent(SLUG) + '/')
-      .then(function (payload) { return safeUrl((payload.discussion || {}).url) || TOPIC_THREAD; })
-      .catch(function () { return TOPIC_THREAD; });
-    return threadUrl;
+    return topicDiscussion().then(function (payload) {
+      return safeUrl((payload.discussion || {}).url) || TOPIC_THREAD;
+    }).catch(function () { return TOPIC_THREAD; });
   }
 
   /* A place for a Save or Follow control. production-bridge.js owns the
@@ -252,18 +257,26 @@
     });
   }
 
-  window.GQTopicFeedback = { copy: copyText, flash: flash, relabel: relabel };
-
-  /* Copy a link, or hand it to the system share sheet on a phone. */
   function share(button, url, title) {
-    if (navigator.share && matchMedia('(pointer: coarse)').matches) {
-      navigator.share({ title: title, url: url }).catch(function () {});
-      return;
+    var data = { title: title, url: url };
+    if (!navigator.share || (navigator.canShare && !navigator.canShare(data))) {
+      return copyText(button, url, 'Link copied');
     }
-    copyText(button, url, 'Link copied');
+    return navigator.share(data).then(function () {
+      flash(button, 'Link shared');
+    }, function (error) {
+      if (!error || error.name !== 'AbortError') return copyText(button, url, 'Link copied');
+    });
   }
 
-  function pageUrl(hash) { return location.href.split('#')[0] + (hash ? '#' + hash : ''); }
+  function pageUrl(hash) {
+    var canonical = document.querySelector('link[rel="canonical"]');
+    var url = new URL('/' + PAGE, canonical ? canonical.href : location.href);
+    url.hash = hash || '';
+    return url.href;
+  }
+
+  window.GQTopicFeedback = { copy: copyText, flash: flash, relabel: relabel, share: share, pageUrl: pageUrl };
 
   /* ---- The well, as art ----------------------------------------------------
      Where the record has no picture for something (an essay without a cover,
@@ -435,6 +448,8 @@
     if (!name) return fallback;
     /* A choice inside a section: the section opens and reads its own choice
        from the address (#video-2, #essay-1, #milestone-4, #viewpoint-2). */
+    /* Essay section fragments are positioned by the reader after it renders the text. */
+    if (/^essay-\d+-/.test(name)) return { id: 'essay', target: null, reading: true };
     var by = /^(video|essay|milestone|viewpoint)-\d+$/.exec(name);
     if (by) return { id: { video: 'video', essay: 'essay', milestone: 'timeline', viewpoint: 'views' }[by[1]], target: null };
     var node = null;
@@ -481,7 +496,7 @@
   function route(scrollTop) {
     var found = resolve(location.hash);
     if (found.stay) return;
-    show(found.id, found.target || (scrollTop ? 'top' : false));
+    show(found.id, found.target || (scrollTop && !found.reading ? 'top' : false));
   }
 
   function go(id, focus) {
@@ -556,27 +571,21 @@
 
   function embed(video, source, autoplay, start) {
     if (source.kind === 'youtube') {
-      var query = [];
+      var query = ['playsinline=1'];
       if (autoplay) query.push('autoplay=1');
       if (start) query.push('start=' + Math.floor(start));
-      return '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(source.id) + (query.length ? '?' + query.join('&') : '') + '" title="' + esc(video.title) + '" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>';
+      return '<iframe src="https://www.youtube-nocookie.com/embed/' + encodeURIComponent(source.id) + (query.length ? '?' + query.join('&') : '') + '" title="' + esc(video.title) + '" referrerpolicy="strict-origin-when-cross-origin" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>';
     }
     var still = safeUrl(video.poster_url);
-    return '<video controls preload="metadata"' + (autoplay ? ' autoplay' : '') + ' src="' + esc(source.src) + (start ? '#t=' + Math.floor(start) : '') + '"' + (still ? ' poster="' + esc(still) + '"' : '') + '></video>';
+    return '<video controls playsinline preload="metadata"' + (autoplay ? ' autoplay' : '') + ' src="' + esc(source.src) + (start ? '#t=' + Math.floor(start) : '') + '"' + (still ? ' poster="' + esc(still) + '"' : '') + '></video>';
   }
 
-  /* A moment of a video, as the reader writes it (2:14, 1:02:05) and as the
-     comment route stores it (whole seconds). */
+  /* A moment of a video as the comment route stores it (whole seconds),
+     written as a clock (2:14, 1:02:05). */
   function clock(seconds) {
     var s = Math.max(0, Math.floor(seconds || 0));
     var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     return (h ? h + ':' + pad2(m) : m) + ':' + pad2(r);
-  }
-  function parseClock(text) {
-    var raw = String(text || '').trim();
-    if (!raw) return null;
-    if (!/^\d{1,2}(:\d{1,2}){0,2}$/.test(raw)) return NaN;
-    return raw.split(':').reduce(function (total, part) { return total * 60 + Number(part); }, 0);
   }
 
   function stage(video, index, total, kind) {
@@ -588,7 +597,6 @@
     var where = watch
       ? '<a class="tq-stage__chip tq-stage__where" href="' + esc(watch) + '" target="_blank" rel="noopener">Watch on YouTube' + EXT + '</a>'
       : '<a class="tq-stage__chip tq-stage__where" href="' + CHANNEL + '" target="_blank" rel="noopener">GraviQuest on YouTube' + EXT + '</a>';
-    if (source && !still) return '<div class="tq-stage is-playing">' + embed(video, source, false) + '</div>';
     var art = still ? '<img class="tq-stage__img" src="' + esc(still) + '" alt="" decoding="async">' : '<span class="tq-stage__title">' + esc(video.title) + '</span>';
     return '<div class="tq-stage' + (source ? '' : ' is-soon') + '">' + art + '<span class="tq-stage__shade" aria-hidden="true"></span>' +
       '<span class="tq-stage__chip tq-stage__badge">' + badge + '</span>' + where +
@@ -596,6 +604,54 @@
         ? '<button class="tq-stage__play" type="button" data-play aria-label="Play ' + esc(video.title) + '">' + BIGPLAY + '</button>'
         : '<span class="soon-chip tq-stage__planned" role="img" aria-label="' + esc(video.title) + ' is planned">Planned</span>') +
       '</div>';
+  }
+
+  var activePlayer = null;
+
+  function stopPlayer() {
+    if (!activePlayer) return;
+    var player = activePlayer;
+    activePlayer = null;
+    var media = player.stage.querySelector('video');
+    if (media) {
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+    }
+    player.stage.replaceWith(player.poster);
+    if (player.fallback) player.fallback.remove();
+  }
+
+  function playVideo(holder, video, seconds) {
+    var source = playable(video);
+    if (!source || !holder) return;
+    if (activePlayer && activePlayer.stage === holder) {
+      var media = holder.querySelector('video');
+      if (media && seconds != null) {
+        media.currentTime = seconds;
+        media.play().catch(function () {});
+        return;
+      }
+    }
+    var parent = holder.parentNode;
+    stopPlayer();
+    holder = parent.querySelector('.tq-stage');
+    var poster = holder.cloneNode(true);
+    holder.classList.add('is-playing');
+    holder.innerHTML = embed(video, source, true, seconds);
+    var fallback = null;
+    if (source.kind === 'youtube') {
+      holder.insertAdjacentHTML('afterend', '<p class="tq-stage__fallback">Trouble playing the video? ' +
+        '<a href="' + esc(safeUrl(video.youtube_url)) + '" target="_blank" rel="noopener">Watch on YouTube</a></p>');
+      fallback = holder.nextElementSibling;
+    }
+    activePlayer = { stage: holder, poster: poster, fallback: fallback };
+    holder.querySelector('iframe, video').focus({ preventScroll: true });
+  }
+
+  if (shell) {
+    document.addEventListener('gq:topic-section', stopPlayer);
+    window.addEventListener('pagehide', stopPlayer);
   }
 
   function namedLink(label, address) {
@@ -650,7 +706,7 @@
       return open +
         '<span class="tq-pick__thumb">' + (thumb ? '<img src="' + esc(thumb) + '" alt="" loading="lazy" decoding="async">' : '<span class="tq-pick__blank" aria-hidden="true">' + (planned ? '<span class="soon-chip">Planned</span>' : pad2(index + 1)) + '</span>') +
         (video.duration ? '<span class="tq-pick__dur">' + esc(video.duration) + '</span>' : '') + '</span>' +
-        '<span class="tq-pick__text"><small>Video ' + (index + 1) + (planned ? ' &middot; Planned' : '') + '</small><b>' + esc(video.title) + '</b></span>' + (planned ? '</div>' : '</a>');
+        '<span class="tq-pick__text"><small>Video ' + (index + 1) + (planned ? ' &middot; Planned for a future release' : '') + '</small><b>' + esc(video.title) + '</b></span>' + (planned ? '</div>' : '</a>');
     }).join('') + '</div>';
   }
 
@@ -672,16 +728,9 @@
       hint: 'Members can comment. A moderator reads every comment first.',
       empty: 'No comments on this video yet. The first one sets the tone.',
       signInWhat: 'comment',
-      composeExtra: function () {
-        return '<label class="tq-moment"><span class="tq-moment__k">' + window.GQTalk.icon.clock + '<span>Moment</span></span>' +
-          '<input type="text" inputmode="numeric" placeholder="2:14" maxlength="8" autocomplete="off" data-moment aria-describedby="moment-hint-' + index + '">' +
-          '<span class="g-hint" id="moment-hint-' + index + '">Optional. Where in the video your comment points.</span></label>';
-      },
-      anchor: function (form) {
-        var input = form.querySelector('[data-moment]');
-        var t = parseClock(input && input.value);
-        return t == null || isNaN(t) ? null : { kind: 'moment', t: t };
-      },
+      /* The Moment field left the form on 2026-12-01: it took any text, and
+         readers did not use it. Comments already posted with a moment still
+         show it, below. */
       renderAnchor: function (c) {
         var t = c.anchor && typeof c.anchor.t === 'number' ? c.anchor.t : null;
         if (t == null) return '';
@@ -708,18 +757,12 @@
     var talkHolder = host.querySelector('[data-video-talk]');
     var at = 0;
     function seek(seconds) {
-      var source = playable(list[at]);
-      if (!source) return;
-      var video = main.querySelector('video');
-      if (video) { video.currentTime = seconds; video.play().catch(function () {}); }
-      else {
-        var holder = main.querySelector('.tq-stage');
-        holder.classList.add('is-playing');
-        holder.innerHTML = embed(list[at], source, true, seconds);
-      }
+      if (!playable(list[at])) return;
+      playVideo(main.querySelector('.tq-stage'), list[at], seconds);
       main.scrollIntoView({ block: 'center', behavior: reduceMotion.matches ? 'auto' : 'smooth' });
     }
     function show(index) {
+      if (activePlayer && main.contains(activePlayer.stage)) stopPlayer();
       at = index;
       main.innerHTML = stage(list[index], index, list.length);
       below.innerHTML = videoBelow(list[index], index);
@@ -742,15 +785,11 @@
         event.preventDefault();
         var index = Number(pick.getAttribute('data-video'));
         if (index !== at) show(index);
-        history.replaceState(null, '', '#video-' + (index + 1));
+        if (location.hash !== '#video-' + (index + 1)) history.pushState(null, '', '#video-' + (index + 1));
         return;
       }
       if (event.target.closest('[data-play]')) {
-        var holder = main.querySelector('.tq-stage');
-        holder.classList.add('is-playing');
-        holder.innerHTML = embed(list[at], playable(list[at]), true);
-        var frame = holder.querySelector('iframe, video');
-        if (frame) frame.focus();
+        playVideo(main.querySelector('.tq-stage'), list[at]);
         return;
       }
       var shareButton = event.target.closest('[data-share-video]');
@@ -768,10 +807,12 @@
     var linked = askedIndex(location.hash);
     show(linked >= 0 ? linked : firstOpen);
     /* The rail lists the videos as #video-1, #video-2. */
-    window.addEventListener('hashchange', function () {
-      var index = askedIndex(location.hash);
+    function followVideo() {
+      var index = location.hash === '#video' ? firstOpen : askedIndex(location.hash);
       if (index >= 0 && index !== at) show(index);
-    });
+    }
+    window.addEventListener('hashchange', followVideo);
+    window.addEventListener('popstate', followVideo);
   }
 
   /* ---- Overview -----------------------------------------------------------
@@ -802,11 +843,7 @@
       '</div>');
     if (source) host.addEventListener('click', function (event) {
       if (!event.target.closest('[data-ovw-media] [data-play]')) return;
-      var holder = host.querySelector('[data-ovw-media] .tq-stage');
-      holder.classList.add('is-playing');
-      holder.innerHTML = embed(teaser, source, true);
-      var frame = holder.querySelector('iframe, video');
-      if (frame) frame.focus();
+      playVideo(host.querySelector('[data-ovw-media] .tq-stage'), teaser);
     });
   }
 
@@ -842,23 +879,42 @@
               '<button class="tq-tl2__play" type="button" data-tl-play aria-pressed="false"' + (reduceMotion.matches ? ' hidden' : '') + '><span class="tq-tl2__pi">' + PLAYI + '</span><span class="tq-tl2__pl"><span>Play the story</span><span>Pause</span></span></button>' +
             '</div>' +
           '</div>' +
-          '<div class="tq-tl2__card" data-tl-card role="tabpanel" aria-live="polite" id="tl-stage"></div>' +
+          '<div class="tq-tl2__cards">' + list.map(function (row, index) {
+            return '<div class="tq-tl2__card" role="tabpanel" id="tl-stage-' + index +
+              '" aria-labelledby="tl-tab-' + index + '" aria-hidden="true" inert>' +
+              '<h3>' + esc(row.title) + '</h3><p class="tq-tl2__d">' + inline(row.description) + '</p>' +
+              (row.why ? '<div class="tq-tl2__why"><p class="tq-tl2__why-k">Why it matters here</p><p>' + inline(row.why) + '</p></div>' : '') +
+              '<a class="tq-tl2__talk" href="' + esc(TOPIC_THREAD) + '" target="_blank" rel="noopener" data-topic-thread>' +
+              TALK + '<span>Discuss this milestone</span></a></div>';
+          }).join('') + '</div>' +
         '</div>' +
         '<div class="tq-tl2__track">' +
           '<ol class="tq-tl2__marks" role="tablist" aria-label="Milestones. Use the arrow keys to move along the line.">' + list.map(function (row, index) {
-            return '<li role="presentation"><button type="button" role="tab" id="tl-tab-' + index + '" aria-controls="tl-stage" data-tl="' + index + '" aria-selected="false" tabindex="-1"' + (row.key ? ' class="is-key"' : '') + '>' +
+            return '<li role="presentation"><button type="button" role="tab" id="tl-tab-' + index + '" aria-controls="tl-stage-' + index + '" data-tl="' + index + '" aria-selected="false" tabindex="-1"' + (row.key ? ' class="is-key"' : '') + '>' +
               '<span class="tq-tl2__dot" aria-hidden="true"></span><span class="tq-tl2__yr g-nums">' + esc(row.date) + '</span><span class="tq-tl2__name">' + esc(row.short || row.title) + '</span></button></li>';
           }).join('') + '</ol></div>' +
       '</div>');
-    var card = host.querySelector('[data-tl-card]');
+    var cards = host.querySelectorAll('.tq-tl2__card');
+    topicThread().then(function (url) {
+      host.querySelectorAll('[data-topic-thread]').forEach(function (link) { link.href = url; });
+    });
     var tabs = Array.prototype.slice.call(host.querySelectorAll('[data-tl]'));
     var playButton = host.querySelector('[data-tl-play]');
     var timer = 0, at = -1;
 
     function show(index, focus) {
       index = Math.min(n - 1, Math.max(0, index));
-      var first = at < 0;
-      at = index;
+      if (index !== at) {
+        if (at >= 0) {
+          cards[at].setAttribute('aria-hidden', 'true');
+          cards[at].setAttribute('inert', '');
+          cards[at].classList.remove('is-swap');
+          cards[index].classList.add('is-swap');
+        }
+        cards[index].removeAttribute('aria-hidden');
+        cards[index].removeAttribute('inert');
+        at = index;
+      }
       var row = list[index];
       var year = digits(row.date);
       host.querySelectorAll('[data-dg]').forEach(function (strip) {
@@ -867,13 +923,7 @@
         strip.parentNode.classList.toggle('is-blank', d === ' ');
         strip.style.transform = 'translateY(' + (-(d === ' ' ? 0 : Number(d))) + 'em)';
       });
-      card.setAttribute('aria-labelledby', 'tl-tab-' + index);
       host.querySelector('[data-tl-kicker]').innerHTML = 'Milestone ' + (index + 1) + ' of ' + n + (year ? '' : ' &middot; ' + esc(row.date));
-      card.innerHTML = '<h3>' + esc(row.title) + '</h3><p class="tq-tl2__d">' + inline(row.description) + '</p>' +
-        (row.why ? '<div class="tq-tl2__why"><p class="tq-tl2__why-k">Why it matters here</p><p>' + inline(row.why) + '</p></div>' : '') +
-        '<a class="tq-tl2__talk" href="' + esc(TOPIC_THREAD) + '" target="_blank" rel="noopener" data-topic-thread>' + TALK + '<span>Discuss this milestone</span></a>';
-      topicThread().then(function (url) { card.querySelectorAll('[data-topic-thread]').forEach(function (a) { a.href = url; }); });
-      if (!first) { card.classList.remove('is-swap'); void card.offsetWidth; card.classList.add('is-swap'); }
       host.querySelector('.tq-tl2__marks').style.setProperty('--tl-p', n > 1 ? index / (n - 1) : 1);
       centre();
       tabs.forEach(function (tab, k) {
@@ -1007,7 +1057,7 @@
       var live = card.querySelector('[data-room-live]');
       var main = card.classList.contains('tq-room--main');
       var section = main ? '' : card.getAttribute('data-room-section');
-      getJSON('/api/forum/discussions/' + encodeURIComponent(key) + '/').then(function (payload) {
+      (main ? topicDiscussion() : getJSON('/api/forum/discussions/' + encodeURIComponent(key) + '/')).then(function (payload) {
         var topic = payload.discussion || {};
         var url = safeUrl(topic.url);
         var latest = (payload.posts || []).filter(function (p) { return p.number > 1 && p.text; }).slice(-(main ? 2 : 1));
@@ -1224,7 +1274,10 @@
 
     side(panel('timeline'), landing.timeline_title, landing.timeline_say);
     panel('timeline').querySelector('.trail__time').innerHTML = rows(data.timeline).map(function (row) {
-      return '<li' + (row.key ? ' class="is-key"' : '') + '><time>' + esc(row.date) + '</time><span>' + esc(row.short || row.title) + '</span></li>';
+      /* Every year carries the same weight on the home page (review of
+         2026-12-01): the record's key year stood out in the accent and read
+         as the one selected, though nothing here is selectable. */
+      return '<li><time>' + esc(row.date) + '</time><span>' + esc(row.short || row.title) + '</span></li>';
     }).join('');
 
     side(panel('views'), landing.viewpoints_title, landing.viewpoints_say);
@@ -1238,7 +1291,7 @@
        The address in the HTML is the thread as it stands; the Forum's own
        answer replaces it, so a moved or renamed thread is still found. */
     var forumCta = panel('talk').querySelector('[data-forum-cta]');
-    if (forumCta) getJSON('/api/forum/discussions/' + encodeURIComponent(SLUG) + '/').then(function (payload) {
+    if (forumCta) topicDiscussion().then(function (payload) {
       var url = safeUrl((payload.discussion || {}).url);
       var id = function (href) { var m = /\/t\/(?:[^/]+\/)?(\d+)/.exec(href || ''); return m ? m[1] : ''; };
       if (url && id(url) !== id(forumCta.href)) forumCta.href = url;
@@ -1246,11 +1299,17 @@
 
     side(panel('sources'), landing.sources_title, landing.sources_say);
     var sources = rows(data.sources);
-    panel('sources').querySelector('.trail__stairs').innerHTML = LEVELS.map(function (level) {
+    panel('sources').querySelector('.trail__stairs').innerHTML = LEVELS.map(function (level, at) {
       var names = sources.filter(function (row) { return (row.level || 'start') === level[0]; }).slice(0, 2).map(function (row) {
         return '<li>' + esc(row.short || row.label) + '</li>';
       }).join('');
-      return '<li><p class="trail__lvl"><b>' + level[1] + '</b><span>' + level[2] + '</span></p><ul>' + names + '</ul></li>';
+      /* The level is told by a three-step gauge, not by an accent border on
+         the last stair: the border made Primary look like a pressed button
+         (review of 2026-12-01). */
+      var gauge = '<span class="trail__gauge" aria-hidden="true">' + [0, 1, 2].map(function (i) {
+        return '<i' + (i <= at ? ' class="is-on"' : '') + '></i>';
+      }).join('') + '</span>';
+      return '<li><p class="trail__lvl"><b>' + level[1] + '</b><span>' + level[2] + '</span>' + gauge + '</p><ul>' + names + '</ul></li>';
     }).join('');
 
     /* A card without an address is drawn as plain text: since 2026-11-21 the
@@ -1260,12 +1319,16 @@
     var next = rows(data.next).filter(function (card) { return card.title; });
     var relatedPanel = panel('related');
     if (relatedPanel) {
-      side(relatedPanel, landing.related_title || 'Where this goes next', landing.related_say || '');
+      /* The side line and each card's line are the record's own words
+         (landing.related_say, and each next card's text). Until an editor
+         writes related_say, a placeholder holds the space so the panel does
+         not read as unfinished (review of 2026-12-01). */
+      side(relatedPanel, landing.related_title || 'Where this goes next', landing.related_say || 'Every Topic opens onto the next question, and onto a path for learning the method behind it.');
       relatedPanel.querySelector('.trail__next').innerHTML = next.map(function (card) {
         var url = card.status === 'proposed' ? '' : safeUrl(card.href);
         /* Not open yet: the brand's PLANNED pill, as on Learn and the
            Newsletter (review of 2026-11-22). */
-        return '<li>' + (url ? '<a href="' + esc(url) + '">' : '<span class="is-soon" aria-disabled="true"><span class="soon-chip">Planned</span>') + '<small>' + esc(card.status === 'proposed' ? 'Proposed Topic' : card.kicker) + '</small><b>' + esc(card.title) + '</b>' + (url ? '</a>' : '</span>') + '</li>';
+        return '<li>' + (url ? '<a href="' + esc(url) + '">' : '<span class="is-soon" aria-disabled="true"><span class="soon-chip">Planned</span>') + '<small>' + esc(card.status === 'proposed' ? 'Proposed Topic' : card.kicker) + '</small><b>' + esc(card.title) + '</b>' + (card.text ? '<span class="trail__next-say">' + esc(card.text) + '</span>' : '') + (url ? '</a>' : '</span>') + '</li>';
       }).join('');
     }
 
@@ -1296,6 +1359,8 @@
         return response.json();
       })
       .then(function (payload) {
+        if (payload.item.topic_data?.page_url) PAGE = payload.item.topic_data.page_url.slice(1);
+        else if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
         if (shell) renderPage(payload.item);
         if (rail) renderRail(payload.item);
         return payload.item;

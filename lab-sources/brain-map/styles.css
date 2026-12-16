@@ -1,0 +1,32 @@
+html { color-scheme: dark; }
+html[data-theme="light"] { color-scheme: light; }
+body { margin: 0; color: var(--g-text, #f1efec); background: var(--g-bg, #00141f); font: 400 1rem/1.5 "DM Sans", system-ui, sans-serif; }
+[hidden] { display: none !important; }
+main { box-sizing: border-box; max-width: 64rem; margin: auto; padding: clamp(0.8rem, 3vw, 2rem); }
+h1 { margin: 0 0 0.8rem; font-size: clamp(1.65rem, 5vw, 2.6rem); font-weight: 500; letter-spacing: -0.035em; }
+h2 { margin: 0; font-size: 1.2rem; }
+p { margin: 0.35rem 0 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 0.45rem; margin: 0.6rem 0; }
+button { min-height: 2.75rem; padding: 0.38rem 0.8rem; border: 1px solid var(--g-border, #617b8a); border-radius: 2rem; font: inherit; color: inherit; background: var(--g-surface, #00263a); cursor: pointer; }
+button[aria-pressed="true"] { border-color: var(--g-accent, #7fb6dc); background: var(--g-surface-hover, #013a58); }
+button:disabled { opacity: 0.55; cursor: default; }
+button:focus-visible, .region:focus-visible { outline: 3px solid var(--g-accent, #7fb6dc); outline-offset: 3px; }
+.map { overflow: hidden; border: 1px solid var(--g-border, #617b8a); border-radius: 1.1rem; background: var(--g-surface-sunken, #00101a); }
+svg { display: block; width: 100%; max-height: 28rem; }
+#grid path { stroke: var(--g-text-subtle, #9aa8ac); fill: none; }
+.grid { opacity: 0.15; }
+.region { cursor: pointer; fill: var(--g-text-muted, #d4c9be); stroke: var(--g-bg, #00141f); stroke-width: 4; transition: filter 0.15s, fill 0.15s; }
+.region:nth-of-type(even) { fill: color-mix(in srgb, var(--g-text-muted, #d4c9be) 78%, var(--g-accent, #7fb6dc)); }
+.region:hover { filter: brightness(1.12); }
+.region.is-active { fill: var(--g-accent, #7fb6dc); stroke: var(--g-text, #f1efec); }
+.folds { pointer-events: none; stroke: var(--g-bg, #00141f); stroke-width: 2; opacity: 0.32; }
+#cortical-connections { pointer-events: none; stroke: var(--g-bg, #00141f); fill: var(--g-accent, #7fb6dc); stroke-width: 4; }
+#cortical-connections path { fill: none; stroke-dasharray: 9 8; }
+#region-labels { pointer-events: none; fill: var(--g-bg, #00141f); text-anchor: middle; font-weight: 700; font-size: 17px; }
+#region-labels .orientation { fill: var(--g-text-muted, #d4c9be); font-size: 14px; }
+.pathway { display: grid; gap: 0.45rem; padding: 0; list-style-position: inside; }
+.pathway li { border-radius: 0.65rem; padding: 0.5rem 0.8rem; background: var(--g-surface, #00263a); border: 1px solid transparent; }
+.pathway li[aria-current="step"] { border-color: var(--g-accent, #7fb6dc); background: var(--g-surface-hover, #013a58); }
+.observation { margin-top: 0.9rem; padding: 0.8rem 1rem; border-inline-start: 3px solid var(--g-accent, #7fb6dc); background: var(--g-surface, #00263a); }
+.note { margin-top: 0.6rem; font-size: 0.86rem; color: var(--g-text-muted, #d4c9be); }
+@media (prefers-reduced-motion: reduce) { .region { transition: none; } }

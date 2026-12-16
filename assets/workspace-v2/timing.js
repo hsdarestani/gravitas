@@ -3,8 +3,8 @@ import {linkedHalfWidth} from './linked-projects.js';
 const dayMs = 864e5;
 export const timeZone = 'Asia/Tehran';
 const dateParts = new Intl.DateTimeFormat('en-CA', {timeZone, year:'numeric', month:'2-digit', day:'2-digit'});
-const dateLabel = new Intl.DateTimeFormat('en', {timeZone:'UTC',month:'short',day:'numeric'});
-const fullDateLabel = new Intl.DateTimeFormat('en', {timeZone:'UTC',year:'numeric',month:'short',day:'numeric'});
+const dateLabel = new Intl.DateTimeFormat(undefined, {timeZone:'UTC',month:'short',day:'numeric'});
+const fullDateLabel = new Intl.DateTimeFormat(undefined, {timeZone:'UTC',year:'numeric',month:'short',day:'numeric'});
 
 export function today(at) {
   const parts = Object.fromEntries(dateParts.formatToParts(at ? new Date(at) : new Date()).map(({type,value})=>[type,value]));

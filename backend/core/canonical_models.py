@@ -66,3 +66,21 @@ class CanonicalTaskSyncOutbox(models.Model):
         constraints = [models.UniqueConstraint(
             fields=['project', 'task_id'], name='canonical_task_sync_unique'
         )]
+
+
+class CanonicalStudioExport(models.Model):
+    """Durable export of a new Studio note or immutable audit event."""
+
+    project = models.ForeignKey('core.ResearchProject', on_delete=models.CASCADE)
+    object_type = models.CharField(max_length=32, choices=[
+        ('KnowledgeResource', 'Project note'), ('ProjectAuditEvent', 'Audit event'),
+    ])
+    object_id = models.PositiveBigIntegerField()
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(db_index=True)
+    state = models.CharField(max_length=16, default='pending')
+    last_error = models.CharField(max_length=128, blank=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('project', 'object_type', 'object_id'),
+                                               name='canonical_studio_export_unique')]

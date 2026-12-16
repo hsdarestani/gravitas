@@ -12,6 +12,7 @@ from .google_calendar_api import (
     GOOGLE_CALENDAR_SCOPE,
     GOOGLE_CALENDAR_LIST_SCOPE,
     GOOGLE_TASKS_SCOPE,
+    _resolve_meetings_calendar,
     decrypt_refresh_token,
     encrypt_refresh_token,
 )
@@ -75,6 +76,34 @@ class GoogleCalendarIntegrationTests(TestCase):
             session['google_calendar_next'],
             '/workspace/core/tasks?calendar_task=44',
         )
+
+    @override_settings(
+        GRAVIQUEST_STAGING=True,
+        GOOGLE_CALENDAR_OAUTH_CLIENT_ID='staging-test.apps.googleusercontent.com',
+        GOOGLE_CALENDAR_OAUTH_CLIENT_SECRET='staging-only-secret',
+        GOOGLE_CALENDAR_OAUTH_REDIRECT_URI='https://staging.graviquest.com/api/auth/google/callback/',
+    )
+    def test_staging_requests_calendar_access_with_its_own_client(self):
+        response = self.client.get('/api/calendar/google/connect/', secure=True)
+        query = parse_qs(urlparse(response['Location']).query)
+        self.assertEqual(query['client_id'], ['staging-test.apps.googleusercontent.com'])
+        self.assertEqual(query['redirect_uri'], ['https://staging.graviquest.com/api/auth/google/callback/'])
+        self.assertIn(GOOGLE_CALENDAR_SCOPE, query['scope'][0])
+        self.assertNotIn(GOOGLE_TASKS_SCOPE, query['scope'][0])
+
+    @override_settings(GOOGLE_MEETINGS_CALENDAR_ID='shared-calendar@example.test')
+    @patch('core.google_calendar_api.requests.get')
+    def test_configured_calendar_id_wins_over_matching_display_names(self, get):
+        connection = GoogleCalendarConnection.objects.create(user=self.user)
+        get.return_value.json.return_value = {'items': [
+            {'id': 'wrong-calendar@example.test', 'summary': 'GravitasPlus', 'accessRole': 'owner'},
+            {'id': 'shared-calendar@example.test', 'summary': 'GraviQuest', 'accessRole': 'writer'},
+        ]}
+        calendar = _resolve_meetings_calendar(connection, token='access-token')
+        self.assertEqual(calendar['id'], 'shared-calendar@example.test')
+        self.assertEqual(calendar['access_role'], 'writer')
+        connection.refresh_from_db()
+        self.assertEqual(connection.calendar_id, 'shared-calendar@example.test')
 
     @patch('core.views.requests.get')
     @patch('core.views.requests.post')

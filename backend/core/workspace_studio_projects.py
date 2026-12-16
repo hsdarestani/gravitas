@@ -6,22 +6,29 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+from django.conf import settings
 from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
+from . import nextcloud_bridge
+from .canonical_projects import active, suppress
+from .canonical_studio_exports import queue_studio_export, studio_audit
+from .layer_access import module_access
+from .layer_models import ModuleGrant
 from .models import (
-    ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
-    WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
+    KnowledgeResource, ProjectMembership, ResearchProject, Workspace, WorkspaceMembership,
+    WorkspaceStudioCanvas, WorkspaceStudioIdea, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioProject,
 )
 from .operating_models import OperatingProcess, OperatingTask, WorkStatus
-from .platform_access import access_batch, can_edit, can_view, policy_for
+from .platform_access import access_batch, can_edit, can_manage, can_view, content_type_for, effective_role, grant_role, policy_for, studio_core_admin
 from .platform_api import _audit, ensure_project_folder_structure
-from .platform_models import ObjectPolicy, ResearchProjectProfile, WorkspaceProfile
+from .platform_models import AccessGrant, ObjectPolicy, ResearchProjectProfile, ShareLink, WorkspaceProfile
 from .platform_runtime_v3 import _canonical_workspace, core_role
 from .studio_storage import queue_team_folder
-from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access
+from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_save_timing
+from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
 
 
 @lru_cache(maxsize=1)
@@ -59,32 +66,347 @@ def _project_json(project, studio):
     }
 
 
-@require_http_methods(['POST', 'PATCH'])
+_STUDIO_PROJECT_ROLES = {'viewer': 'view', 'editor': 'edit', 'manager': 'manage'}
+_STUDIO_MEMBERSHIP_ROLES = {'viewer': 'viewer', 'editor': 'editor', 'manager': 'owner'}
+
+
+def _studio_access_editable(project, workspace, policy, *, allow_private=False):
+    """Only explicit internal Studio membership edits; never broaden Research."""
+    profile = getattr(project, 'platform_profile', None)
+    studio = getattr(project, 'studio_project', None)
+    return bool(
+        not project.archived and studio is not None and profile is not None
+        and project.workspace.organization_id == workspace.organization_id
+        and (studio.process_id is None or studio.process.workspace_id == workspace.pk)
+        and profile.category == ResearchProjectProfile.Category.INTERNAL
+        and profile.confidentiality == ResearchProjectProfile.Confidentiality.INTERNAL
+        and not profile.secure_data_room
+        and profile.visibility == ResearchProjectProfile.Visibility.PRIVATE
+        and policy is not None and (policy.visibility in {
+            ObjectPolicy.Visibility.WORKSPACE, ObjectPolicy.Visibility.PROJECT,
+            ObjectPolicy.Visibility.SPECIFIC,
+        } or (allow_private and policy.visibility == ObjectPolicy.Visibility.PRIVATE))
+        and not WorkspaceStudioIdea.objects.filter(project=project).exists()
+    )
+
+
+def _access_snapshot(membership, grant):
+    return {
+        'membership': membership.role if membership else None,
+        'grant': grant.role if grant else None,
+        'grant_updated_at': grant.updated_at.isoformat() if grant else None,
+    }
+
+
+def _studio_target_editable(project, actor, target, membership, grant):
+    if target.pk in (project.owner_id, actor.pk) or studio_core_admin(target, project):
+        return False
+    if not module_access(target, ModuleGrant.Module.RESEARCH):
+        return False
+    # Recovery administrators and expiring or unusual grants are not ordinary
+    # per-project memberships. Do not silently downgrade their separate rights.
+    if WorkspaceMembership.objects.filter(
+        workspace_id=project.workspace_id, user=target, role__in=('owner', 'admin'),
+    ).exists():
+        return False
+    if grant and (
+        grant.expires_at is not None or not membership
+        or _STUDIO_PROJECT_ROLES.get(
+            'manager' if membership.role == 'owner' else membership.role
+        ) != grant.role
+    ):
+        return False
+    return True
+
+
+def _studio_change_project_access(request, workspace, project, data):
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    if not _studio_access_editable(project, workspace, policy):
+        return error('studio_project_access_restricted', 409)
+    role = data.get('role')
+    if role not in ('none', *tuple(_STUDIO_PROJECT_ROLES)) or type(data.get('user_id')) is not int:
+        return error('invalid_project_access', 400)
+    team = WorkspaceMembership.objects.select_for_update(of=('self',)).filter(
+        workspace=workspace, user_id=data['user_id'], user__is_active=True,
+    ).select_related('user').first()
+    if not team or core_role(team.user, workspace) is None:
+        return error('invalid_project_access', 400)
+    target = team.user
+    membership = ProjectMembership.objects.select_for_update().filter(
+        project=project, user=target,
+    ).first()
+    grant = AccessGrant.objects.select_for_update().filter(
+        content_type=content_type_for(project), object_id=project.pk, user=target,
+    ).first()
+    if not _studio_target_editable(project, request.user, target, membership, grant):
+        return error('studio_project_access_restricted', 409)
+    previous = _access_snapshot(membership, grant)
+    if data.get('expected') != previous:
+        return error('project_access_changed', 409)
+
+    canonical = active(project)
+    # Native membership mutations require the adopted project's journal and
+    # verified explicit-user root ACL. Never edit a pending or legacy native
+    # folder through this shortcut. Local-only development remains testable.
+    if not canonical and (settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+                          or settings.NEXTCLOUD_ADMIN_USER
+                          or settings.NEXTCLOUD_ADMIN_PASSWORD):
+        return error('studio_project_storage_pending', 409)
+
+    if role == 'none':
+        if grant:
+            grant.delete()
+        if membership:
+            membership.delete()
+        if effective_role(target, project) is not None:
+            return error('studio_project_access_restricted', 409)
+        if canonical and (membership or grant):
+            # Remove the user's native group membership and reconcile under the
+            # existing canonical middleware journal; a failure aborts the write.
+            nextcloud_bridge.remove_project_user(project, target)
+    else:
+        ProjectMembership.objects.update_or_create(
+            project=project, user=target, defaults={'role': _STUDIO_MEMBERSHIP_ROLES[role]},
+        )
+        grant_role(project, target, _STUDIO_PROJECT_ROLES[role], granted_by=request.user)
+        if effective_role(target, project) != _STUDIO_PROJECT_ROLES[role]:
+            return error('studio_project_access_restricted', 409)
+        # Permission signals reconcile root ACL and child canonical ACLs in
+        # flush_pending before the enclosing canonical operation commits.
+    _audit(project, request.user, 'studio_project_access_changed', project,
+           user_id=target.pk, previous=previous, role=role)
+    return JsonResponse({'ok': True, 'id': project.pk, 'user_id': target.pk, 'role': role})
+
+
+def _studio_bulk_project_access(request, workspace, project, data):
+    """Explicit, atomic grants to a reviewed snapshot of current Core users.
+
+    This is deliberately not a permanent entitlement derived from Core roles:
+    new members do not gain access to previously shared native folders. Existing
+    higher roles, private projects and protected grants are never overwritten.
+    """
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    if not _studio_access_editable(project, workspace, policy_for(project)):
+        return error('studio_project_access_restricted', 409)
+    mode, entries = data.get('mode'), data.get('entries')
+    if mode not in ('team', 'admins') or not isinstance(entries, list) or not 1 <= len(entries) <= 100:
+        return error('invalid_project_access', 400)
+    if any(not isinstance(row, dict) or type(row.get('user_id')) is not int
+           or row.get('role') not in ('manager', 'viewer')
+           or not isinstance(row.get('expected'), dict) for row in entries):
+        return error('invalid_project_access', 400)
+    user_ids = [row['user_id'] for row in entries]
+    if len(set(user_ids)) != len(user_ids):
+        return error('invalid_project_access', 400)
+    # Lock in stable order. Do not silently include new teammates who were
+    # not present in the explicit preview or promote an ordinary member as admin.
+    team = {row.user_id: row for row in WorkspaceMembership.objects.select_for_update(
+        of=('self',),
+    ).filter(workspace=workspace, user_id__in=user_ids, user__is_active=True)
+      .select_related('user').order_by('user_id')}
+    if set(team) != set(user_ids):
+        return error('project_access_changed', 409)
+    changed = []
+    for entry in sorted(entries, key=lambda row: row['user_id']):
+        member = team[entry['user_id']]
+        current_core_role = core_role(member.user, workspace)
+        if current_core_role is None:
+            return error('project_access_changed', 409)
+        is_admin = current_core_role in ('owner', 'admin')
+        if mode == 'admins' and not is_admin:
+            return error('project_access_changed', 409)
+        role = 'manager' if is_admin else 'viewer'
+        if entry['role'] != role:
+            return error('project_access_changed', 409)
+        current = effective_role(member.user, project)
+        if current == 'manage' or (role == 'viewer' and current is not None):
+            return error('project_access_changed', 409)
+        response = _studio_change_project_access(request, workspace, project, {
+            'user_id': member.user_id, 'role': role, 'expected': entry['expected'],
+        })
+        if response.status_code != 200:
+            return response
+        changed.append(member.user_id)
+    return JsonResponse({'ok': True, 'id': project.pk, 'changed_user_ids': changed})
+
+
+def _studio_project_visibility(request, workspace, project, data):
+    """Owner-confirmed policy change, never a hidden mass revoke or grant."""
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if project.owner_id != request.user.pk:
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    if not _studio_access_editable(project, workspace, policy, allow_private=True):
+        return error('studio_project_access_restricted', 409)
+    mode = data.get('visibility')
+    if mode not in ('specific', 'private'):
+        return error('invalid_project_access', 400)
+    if data.get('expected_visibility') != policy.visibility:
+        return error('project_access_changed', 409)
+    if mode == policy.visibility:
+        return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+    if not active(project) and (settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+                                or settings.NEXTCLOUD_ADMIN_USER
+                                or settings.NEXTCLOUD_ADMIN_PASSWORD):
+        return error('studio_project_storage_pending', 409)
+    # Root policy changes do not silently revoke old links or unusual grants.
+    # Require explicit cleanup before making a project private, and never
+    # reactivate hidden private memberships by switching back to Specific.
+    ct = content_type_for(project)
+    members = list(ProjectMembership.objects.select_for_update().filter(
+        project=project,
+    ).exclude(user_id=project.owner_id).select_related('user').order_by('user_id'))
+    grants = {row.user_id: row for row in AccessGrant.objects.select_for_update().filter(
+        content_type=ct, object_id=project.pk,
+    ).exclude(user_id=project.owner_id)}
+    if mode == 'private' or policy.visibility == ObjectPolicy.Visibility.PRIVATE:
+        # Legacy share tokens can exist on child content, so also prohibit
+        # privacy changes while the project's public-link feature is enabled.
+        if members or grants or project.platform_profile.allow_public_links:
+            return error('project_access_cleanup_required', 409)
+        # Shared project and child tokens must be cleaned up first. Resolve
+        # their object relationship using the same project mapping as ACLs.
+        from .platform_access import _project
+        for link in ShareLink.objects.filter(active=True).select_related('content_type'):
+            obj = link.content_object
+            target_project = _project(obj) if obj is not None else None
+            if target_project is not None and target_project.pk == project.pk:
+                return error('project_access_cleanup_required', 409)
+    elif mode == 'specific':
+        # Specific uses explicit AccessGrant, unlike legacy membership-only
+        # policies. Preserve the existing role exactly; never promote an
+        # ambiguous, suspended, external or expiring grant.
+        if set(grants) - {member.user_id for member in members}:
+            return error('project_access_cleanup_required', 409)
+        for member in members:
+            if not WorkspaceMembership.objects.filter(
+                workspace=workspace, user=member.user, user__is_active=True,
+            ).exists() or core_role(member.user, workspace) is None:
+                return error('project_access_cleanup_required', 409)
+            grant = grants.get(member.user_id)
+            if not _studio_target_editable(project, request.user, member.user, member, grant):
+                return error('project_access_cleanup_required', 409)
+            if not grant:
+                role = _STUDIO_PROJECT_ROLES['manager' if member.role == 'owner' else member.role]
+                if effective_role(member.user, project) != role:
+                    return error('project_access_cleanup_required', 409)
+                grant_role(project, member.user, role, granted_by=request.user)
+    old = policy.visibility
+    policy.visibility = mode
+    policy.save(update_fields=['visibility', 'updated_at'])
+    _audit(project, request.user, 'studio_project_visibility_changed', project,
+           previous_visibility=old, visibility=mode)
+    return JsonResponse({'ok': True, 'id': project.pk, 'visibility': mode})
+
+
+def _studio_project_access(request, workspace, project_id):
+    """Report the actual project ACL, not the user's general Core role.
+
+    This is a read-only projection of committed permissions. An unauthorized
+    caller gets no project existence, member names, or grant information.
+    """
+    project = _projects_for_workspace(workspace).filter(pk=project_id).first()
+    if not project or not can_view(request.user, project):
+        return error('project_not_found', 404)
+    if not can_manage(request.user, project):
+        return error('permission_denied', 403)
+    policy = policy_for(project)
+    memberships = {row.user_id: row for row in ProjectMembership.objects.filter(project=project)}
+    grants = {row.user_id: row for row in AccessGrant.objects.filter(
+        content_type=content_type_for(project), object_id=project.pk,
+    )}
+    editable = _studio_access_editable(project, workspace, policy)
+    team = WorkspaceMembership.objects.filter(
+        workspace=workspace, user__is_active=True,
+    ).select_related('user').order_by('user__first_name', 'user_id')
+    people = []
+    for row in team:
+        enabled = core_role(row.user, workspace) is not None
+        with access_batch(row.user, [project]):
+            role = effective_role(row.user, project) if enabled else None
+            inherited_admin = enabled and studio_core_admin(row.user, project)
+        membership, grant = memberships.get(row.user_id), grants.get(row.user_id)
+        people.append({
+            'id': row.user_id,
+            'name': row.user.get_full_name() or row.user.get_username(),
+            'core_role': row.role,
+            'project_role': membership.role if membership else None,
+            'effective_role': role,
+            'is_owner': row.user_id == project.owner_id,
+            'inherited_admin': inherited_admin,
+            'editable': bool(editable and enabled and not inherited_admin and _studio_target_editable(
+                project, request.user, row.user, membership, grant,
+            )),
+            'expected': _access_snapshot(membership, grant),
+        })
+    # Never label the historical WORKSPACE policy "Team": the canonical
+    # Research project rule deliberately requires individual membership.
+    visibility = policy.visibility if policy else None
+    return JsonResponse({
+        'ok': True, 'id': project.pk, 'visibility': visibility,
+        'owner_id': project.owner_id, 'people': people,
+        'can_change_visibility': request.user.pk == project.owner_id and _studio_access_editable(
+            project, workspace, policy, allow_private=True,
+        ),
+    })
+
+
+@require_http_methods(['GET', 'POST', 'PATCH'])
 @studio_access
 @transaction.atomic
 def studio_project(request, workspace, project_id=None):
+    if request.method == 'GET':
+        if project_id is None:
+            return error('project_not_found', 404)
+        return _studio_project_access(request, workspace, project_id)
     data = _body(request) or {}
     action = data.get('action')
     user = request.user
     admin = core_role(user, workspace) in ('owner', 'admin')
     if request.method == 'POST' and project_id is None and action == 'create':
         if not admin:
-            return error('permission_denied', 403)
+            process_id = data.get('process_id')
+            if type(process_id) is not int:
+                return error('permission_denied', 403)
+            Workspace.objects.select_for_update().get(pk=workspace.pk)
+            if not OperatingProcess.objects.select_for_update().filter(
+                workspace=workspace, pk=process_id, active=True, owner_id=user.pk,
+            ).exists():
+                return error('permission_denied', 403)
         return _create_project(request, workspace, data)
     if request.method != 'PATCH' or project_id is None:
         return error('invalid_project_action', 400)
-    project = _projects_for_workspace(workspace).select_for_update(of=('self',)).filter(pk=project_id).first()
+    project = _projects_for_workspace(workspace).select_for_update(
+        of=('self',), no_key=action in ('kpis', 'report', 'post_update', 'resolve_decision', 'move_area'),
+    ).filter(pk=project_id).first()
+    if action == 'access':
+        return _studio_change_project_access(request, workspace, project, data)
+    if action == 'access_bulk':
+        return _studio_bulk_project_access(request, workspace, project, data)
+    if action == 'access_policy':
+        return _studio_project_visibility(request, workspace, project, data)
     own_decision = action == 'resolve_decision' and project and can_view(user, project)
     if not own_decision and not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
     studio, _ = WorkspaceStudioProject.objects.get_or_create(project=project)
     if type(data.get('revision')) is not int or data['revision'] != studio.revision:
         return error('project_changed_elsewhere', 409)
-    if action == 'edit':
+    if action in ('edit', 'move_area'):
         if project.archived or not (admin or project.owner_id == user.pk):
             return error('permission_denied', 403)
-        if not _text(data.get('title'), 220, True) or not _text(data.get('description', ''), 6000):
+        if action == 'edit' and (not _text(data.get('title'), 220, True)
+                                 or not _text(data.get('description', ''), 6000)):
             return error('invalid_project_fields', 400)
+        if action == 'move_area' and 'process_id' not in data:
+            return error('invalid_work_area', 400)
         if data.get('owner_id') != project.owner_id:
             return error('project_owner_change_requires_native_transfer', 400)
         if 'process_id' in data:
@@ -94,9 +416,10 @@ def studio_project(request, workspace, project_id=None):
             ).exists()):
                 return error('invalid_work_area', 400)
             studio.process_id = process_id
-        project.title = data['title'].strip()
-        project.description = data.get('description', '').strip()
-        project.save(update_fields=('title', 'description', 'updated_at'))
+        if action == 'edit':
+            project.title = data['title'].strip()
+            project.description = data.get('description', '').strip()
+            project.save(update_fields=('title', 'description', 'updated_at'))
     elif action == 'kpis' and not project.archived:
         if not (admin or project.owner_id == user.pk):
             return error('permission_denied', 403)
@@ -168,9 +491,19 @@ def studio_project(request, workspace, project_id=None):
     else:
         return error('invalid_project_action', 400)
     studio.revision += 1
-    studio.save()
-    _audit(project, user, f'studio_project_{action}', project)
-    return JsonResponse({'ok': True, 'id': project.pk, 'revision': studio.revision})
+    # Save only the Studio fields being changed. A provisioner may update
+    # its lease independently while this write is in flight.
+    fields = {
+        'edit': ('process',), 'move_area': ('process',), 'kpis': ('kpis',), 'report': ('report',),
+        'post_update': ('updates',), 'resolve_decision': ('updates',),
+        'done': ('report', 'outcome', 'completions'), 'failed': ('report', 'outcome', 'completions'),
+        'reopen': ('outcome',),
+    }
+    studio.save(update_fields=('revision', *fields[action]))
+    pending = studio_audit(project, user, f'studio_project_{action}', project)
+    fields = {'kpis': studio.kpis} if action == 'kpis' else {'report': studio.report} if action == 'report' else {}
+    return JsonResponse({'ok': True, 'id': project.pk, 'revision': studio.revision, **fields,
+                         **({'canonical_sync': 'pending'} if pending else {})})
 
 
 @require_http_methods(['POST', 'PATCH'])
@@ -193,7 +526,7 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         item = OperatingMilestone.objects.select_for_update(of=('self',)).filter(
             workspace=workspace, project=project, pk=milestone_id,
         ).first()
-        if not item or not can_edit(user, item):
+        if not item or is_trashed(workspace, 'milestone', item.pk) or not can_edit(user, item):
             return error('milestone_not_found', 404)
         if data.get('expected_updated_at') != item.updated_at.isoformat():
             return error('milestone_changed_elsewhere', 409)
@@ -239,8 +572,9 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         WorkspaceStudioResultLink.objects.filter(project=project, milestone=item).exclude(result_id__in=result_ids).delete()
         for result in results:
             WorkspaceStudioResultLink.objects.get_or_create(project=project, milestone=item, result=result)
-    _audit(project, user, 'studio_milestone_saved', item)
-    return JsonResponse({'ok': True, 'id': item.pk}, status=201 if milestone_id is None else 200)
+    pending = studio_audit(project, user, 'studio_milestone_saved', item)
+    return JsonResponse({'ok': True, 'id': item.pk, **({'canonical_sync': 'pending'} if pending else {})},
+                        status=201 if milestone_id is None else 200)
 
 
 def _create_project(request, workspace, data, private=False):
@@ -263,7 +597,7 @@ def _create_project(request, workspace, data, private=False):
     if not target:
         return error('research_workspace_required', 409)
     Workspace.objects.select_for_update().get(pk=workspace.pk)
-    if _projects_for_workspace(workspace).filter(title__iexact=title.strip()).exists():
+    if _projects_for_workspace(workspace, include_trashed=True).filter(title__iexact=title.strip()).exists():
         return error('project_name_exists', 409)
     project = ResearchProject.objects.create(workspace=target, owner=member.user, title=title.strip(), description=description.strip())
     ProjectMembership.objects.create(project=project, user=member.user, role=ProjectMembership.Role.OWNER)
@@ -274,6 +608,10 @@ def _create_project(request, workspace, data, private=False):
     ensure_project_folder_structure(project, user)
     WorkspaceStudioProject.objects.create(project=project, process=process, kpis=kpis)
     WorkspaceStudioCanvas.objects.create(project=project, canvas={'start_date': start.isoformat()})
+    if not private:
+        from .workspace_studio_workflow_review import create_workflow_draft
+
+        create_workflow_draft(project)
     if data.get('template') and not _materialize_template(workspace, project, user, data['template'], data.get('duration')):
         transaction.set_rollback(True)
         return error('invalid_workflow_template', 400)
@@ -366,30 +704,43 @@ def studio_notebook(request, workspace):
             day = date.fromisoformat(data['date'])
         except (KeyError, TypeError, ValueError):
             return error('invalid_notebook_date', 400)
-        Workspace.objects.select_for_update().get(pk=workspace.pk)
-        entry, _ = WorkspaceStudioNotebook.objects.get_or_create(user=user, date=day)
+        entry, _ = WorkspaceStudioNotebook.objects.select_for_update().get_or_create(user=user, date=day)
+        if is_trashed(workspace, 'notebook', entry.pk):
+            return error('notebook_in_trash', 409)
         actual = entry.revision
     if revision != actual:
         return error('notebook_changed_elsewhere', 409)
-    tasks = list(OperatingTask.objects.filter(workspace=workspace).filter(project_id=project_id) if project_id
-                 else OperatingTask.objects.filter(workspace=workspace))
-    with access_batch(user, tasks):
-        visible = {str(task.pk) for task in tasks if can_view(user, task) and (not task.project_id or can_view(user, task.project))}
-    images = WorkspaceStudioNotebookImage.objects.filter(project_id=project_id)
+    if not isinstance(blocks, list) or len(blocks) > 250 or not all(isinstance(block, dict) for block in blocks):
+        return error('invalid_notebook_block', 400)
     previous = entry.notebook.get('blocks', []) if project_id else entry.blocks
+    images = WorkspaceStudioNotebookImage.objects.filter(project_id=project_id)
     if not project_id:
         images = images.filter(author=user, date=day)
-    image_ids = {str(pk) for pk in images.values_list('pk', flat=True)}
-    event_values = set()
-    if isinstance(blocks, list):
-        event_values = {int(value) for block in blocks if isinstance(block, dict) and block.get('type') == 'activity'
-                        and isinstance(value := block.get('event'), str) and len(value) <= 16 and value.isdecimal()}
+    image_ids = {str(pk) for pk in images.values_list('pk', flat=True)} if any(
+        block.get('type') == 'image' for block in blocks
+    ) else set()
+
+    def reference_ids(rows, kind, key):
+        return {value for row in rows if row.get('type') == kind and isinstance(value := row.get(key), str)
+                and value.isascii() and value.isdecimal() and len(value) <= 18}
+
     events = ActivityEvent.objects.filter(
-        layer=ActivityEvent.Layer.CORE, object_type='operating_task', object_id__in=visible, pk__in=event_values,
+        layer=ActivityEvent.Layer.CORE, object_type='operating_task',
+        pk__in=reference_ids(blocks, 'activity', 'event'),
     )
     if not project_id:
         events = events.filter(actor=user)
-    event_ids = {str(pk) for pk in events.values_list('pk', flat=True)}
+    candidates = [(str(pk), task_id) for pk, task_id in events.values_list('pk', 'object_id')]
+    task_ids = reference_ids([*blocks, *previous], 'task', 'task') | {
+        task_id for _, task_id in candidates if task_id.isascii() and task_id.isdecimal() and len(task_id) <= 18
+    }
+    tasks = exclude_trashed(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids), workspace, 'task')
+    tasks = tasks.select_related('project', 'workspace')
+    if project_id:
+        tasks = tasks.filter(project_id=project_id)
+    with access_batch(user, tasks):
+        visible = {str(task.pk) for task in tasks if can_view(user, task) and (not task.project_id or can_view(user, task.project))}
+    event_ids = {event_id for event_id, task_id in candidates if task_id in visible}
     if not _valid_blocks(blocks, visible, image_ids, event_ids):
         return error('invalid_notebook_block', 400)
     incoming = {block['id'] for block in blocks}
@@ -410,56 +761,141 @@ def studio_notebook(request, workspace):
     return JsonResponse({'ok': True, 'revision': actual + 1})
 
 
-@require_http_methods(['POST'])
+@require_http_methods(['POST', 'PATCH'])
+@studio_save_timing('studio_note')
 @studio_access
-@transaction.atomic
-def studio_project_note(request, workspace, project_id):
+def studio_project_note(request, workspace, project_id, note_id=None):
+    from uuid import UUID
+
+    from .canonical_models import CanonicalStudioExport
     from .models import KnowledgeResource
+    from .platform_access import INHERIT_VISIBILITY, ROLE_RANK
 
     user = request.user
-    project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
-    if not project or not can_view(user, project):
+    project = _projects_for_workspace(workspace).select_for_update(
+        of=('self',), no_key=True,
+    ).filter(pk=project_id, archived=False).first()
+    role = effective_role(user, project) if project else None
+    if role is None:
         return error('project_not_found', 404)
-    from .platform_access import can_comment
-    if not can_comment(user, project):
+    if ROLE_RANK.get(role, 0) < ROLE_RANK['comment']:
         return error('permission_denied', 403)
     data = _body(request) or {}
-    body, parent_id = data.get('body'), data.get('parent_id')
-    if not _text(body, 1500, True) or (parent_id is not None and type(parent_id) is not int):
+    if request.method == 'PATCH' and note_id is not None:
+        return _edit_project_note(request, workspace, project, note_id, data)
+    if request.method != 'POST' or note_id is not None:
+        return error('method_not_allowed', 405)
+    body, parent_id, client_id = data.get('body'), data.get('parent_id'), data.get('client_id')
+    if not _text(body, 1500, True) or (parent_id is not None and (type(parent_id) is not int or parent_id < 1)):
         return error('invalid_note', 400)
+    if client_id is not None:
+        try:
+            client_id = str(UUID(client_id))
+        except (AttributeError, TypeError, ValueError):
+            return error('invalid_note', 400)
+    body = body.strip()
     if parent_id:
         parent = project.resources.filter(pk=parent_id, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True).first()
-        if not parent or not can_view(user, parent):
+        if not parent or is_trashed(workspace, 'project-note', parent.pk) or not can_view(user, parent):
             return error('note_not_found', 404)
-    note = KnowledgeResource.objects.create(
-        workspace=project.workspace, project=project, owner=user, kind=KnowledgeResource.Kind.NOTE,
-        title='Project discussion · ' + body.strip().splitlines()[0][:100], body=body.strip(),
-        metadata={'studio_note': True, 'studio_parent_id': parent_id},
-    )
-    from .platform_access import INHERIT_VISIBILITY
-    policy_for(note, create=True, created_by=user, default_visibility=INHERIT_VISIBILITY)
-    _audit(project, user, 'studio_project_note', note)
-    return JsonResponse({'ok': True, 'id': note.pk}, status=201)
+    notes = project.resources.filter(kind=KnowledgeResource.Kind.NOTE, owner=user, metadata__studio_note=True)
+    note = notes.filter(metadata__studio_client_id=client_id).first() if client_id else None
+    if note:
+        if is_trashed(workspace, 'project-note', note.pk) or not can_view(user, note):
+            return error('note_not_found', 404)
+        if note.body != body or note.metadata.get('studio_parent_id') != parent_id:
+            return error('note_retry_conflict', 409)
+        pending = CanonicalStudioExport.objects.filter(
+            project=project, object_type='KnowledgeResource', object_id=note.pk,
+        ).exists()
+        return _note_saved(note, parent_id, pending, status=200)
+    metadata = {'studio_note': True, 'studio_parent_id': parent_id}
+    if client_id:
+        metadata['studio_client_id'] = client_id
+    with suppress():
+        note = KnowledgeResource.objects.create(
+            workspace=project.workspace, project=project, owner=user, kind=KnowledgeResource.Kind.NOTE,
+            title='Project discussion · ' + body.splitlines()[0][:100], body=body, metadata=metadata,
+        )
+        policy_for(note, create=True, created_by=user, default_visibility=INHERIT_VISIBILITY)
+    pending = queue_studio_export(note)
+    _update_project_note_mentions(workspace, note, user)
+    studio_audit(project, user, 'studio_project_note', note)
+    return _note_saved(note, parent_id, pending, status=201)
 
 
-def _project_notes(user, projects):
+def _update_project_note_mentions(workspace, note, user):
+    from .workspace_studio_mentions import notify_studio_members, studio_mentioned_users
+
+    previous = set(note.metadata.get('studio_mentions', []))
+    if not previous and '@' not in note.body:
+        return
+    users = studio_mentioned_users(workspace, note.body, lambda member: can_view(member, note.project) and can_view(member, note))
+    identities = [member.pk for member in users]
+    if previous != set(identities):
+        note.metadata = {**note.metadata, 'studio_mentions': identities}
+        with suppress():
+            note.save(update_fields=['metadata'])
+    notify_studio_members(workspace, user, [member for member in users if member.pk not in previous],
+                          event_key=f'project-note:{note.pk}:{note.updated_at.isoformat()}', event_type='project-note',
+                          context={'type': 'project', 'id': note.project_id}, title='Mention in a project note',
+                          target=f'/workspace-v2#page=area&project={note.project_id}&view=project-notes')
+
+
+def _edit_project_note(request, workspace, project, note_id, payload):
+    row = exclude_trashed(project.resources.select_for_update().filter(
+        pk=note_id, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
+    ), workspace, 'project-note').first()
+    user = request.user
+    if not row or not can_view(user, row):
+        return error('note_not_found', 404)
+    if row.owner_id != user.pk and not can_manage(user, project):
+        return error('permission_denied', 403)
+    if payload.get('expected_updated_at') != row.updated_at.isoformat():
+        return error('note_revision_changed', 409)
+    body = payload.get('body')
+    if not _text(body, 1500, True):
+        return error('invalid_note', 400)
+    body = body.strip()
+    pending = False
+    if body != row.body:
+        row.title = 'Project discussion · ' + body.splitlines()[0][:100]
+        row.body = body
+        with suppress():
+            row.save(update_fields=['title', 'body', 'updated_at'])
+        _update_project_note_mentions(workspace, row, user)
+        pending = queue_studio_export(row)
+        studio_audit(project, user, 'studio_project_note_updated', row)
+    return _note_saved(row, row.metadata.get('studio_parent_id'), pending, status=200)
+
+
+def _note_projection(note, parent_id):
+    return {'id': str(note.pk), 'actor': str(note.owner_id), 'body': note.body, 'at': note.created_at.isoformat(),
+            'updatedAt': note.updated_at.isoformat(), 'mentions': list(map(str, note.metadata.get('studio_mentions', []))),
+            'parentId': str(parent_id) if parent_id else None}
+
+
+def _note_saved(note, parent_id, pending, *, status):
+    return JsonResponse({'ok': True, 'id': note.pk, 'note': _note_projection(note, parent_id),
+                         **({'canonical_sync': 'pending'} if pending else {})}, status=status)
+
+
+def _project_notes(user, projects, *, trashed=()):
     from collections import defaultdict
     from .models import KnowledgeResource
 
     notes = list(KnowledgeResource.objects.filter(
         project_id__in=projects, kind=KnowledgeResource.Kind.NOTE, metadata__studio_note=True,
-    ).select_related('project', 'owner').order_by('created_at', 'pk'))
+    ).exclude(pk__in=trashed).select_related('project', 'owner').order_by('created_at', 'pk'))
     result = defaultdict(list)
     with access_batch(user, notes):
         visible = {note.pk for note in notes if can_view(user, note)}
         for note in notes:
             if note.pk in visible:
                 parent_id = note.metadata.get('studio_parent_id')
-                result[note.project_id].append({
-                    'id': str(note.pk), 'actor': str(note.owner_id), 'body': note.body,
-                    'at': note.created_at.isoformat(), 'mentions': [],
-                    'parentId': str(parent_id) if type(parent_id) is int and parent_id in visible else None,
-                })
+                result[note.project_id].append(_note_projection(
+                    note, parent_id if type(parent_id) is int and parent_id in visible else None,
+                ))
     return result
 
 
@@ -469,10 +905,12 @@ def _project_notes(user, projects):
 def studio_result(request, workspace, result_id):
     from decimal import Decimal, InvalidOperation
     from .models import WorkspaceStudioCheckIn, WorkspaceStudioResultLink
-    from .operating_models import KeyResult, OperatingMilestone
+    from .operating_models import KeyResult
 
-    result = KeyResult.objects.select_for_update().filter(pk=result_id, objective__workspace=workspace).first()
-    if not result:
+    result = KeyResult.objects.select_for_update(of=('self',)).filter(
+        pk=result_id, objective__workspace=workspace,
+    ).exclude(status=WorkStatus.ARCHIVED).exclude(objective__status=WorkStatus.ARCHIVED).first()
+    if not result or is_trashed(workspace, 'result', result.pk) or is_trashed(workspace, 'objective', result.objective_id):
         return error('key_result_not_found', 404)
     user = request.user
     admin = core_role(user, workspace) in ('owner', 'admin')
@@ -482,30 +920,28 @@ def studio_result(request, workspace, result_id):
     action = data.get('action')
     if action == 'check_in':
         text = data.get('note', '')
-        if not _text(text, 1600):
+        raw_value = data.get('value')
+        if not _text(text, 1600, required=raw_value is None):
             return error('invalid_check_in', 400)
         try:
-            value = Decimal(str(data.get('value')))
+            value = None if raw_value is None else Decimal(str(raw_value))
             baseline = None if data.get('baseline') is None else Decimal(str(data['baseline']))
-            if any(not number.is_finite() or not 0 <= number < 10**12 or number.as_tuple().exponent < -4
+            if any(not number.is_finite() or not -10**12 < number < 10**12 or number.as_tuple().exponent < -4
                    for number in (value, baseline) if number is not None):
                 raise InvalidOperation
         except (InvalidOperation, ValueError):
             return error('invalid_check_in', 400)
-        result.current_value = value
-        result.baseline_value = baseline
+        if value is not None:
+            result.current_value = value
+        if 'baseline' in data:
+            result.baseline_value = baseline
         result.save(update_fields=('current_value', 'baseline_value', 'updated_at'))
         WorkspaceStudioCheckIn.objects.create(result=result, actor=user, value=value, note=text.strip())
     elif action in ('link', 'unlink'):
-        project_id, milestone_id = data.get('project_id'), data.get('milestone_id')
-        if type(project_id) is not int or (milestone_id is not None and type(milestone_id) is not int):
-            return error('invalid_link', 400)
-        project = _projects_for_workspace(workspace).filter(pk=project_id).first()
-        if not project or not can_view(user, project):
-            return error('project_not_found', 404)
-        if milestone_id and not OperatingMilestone.objects.filter(workspace=workspace, project=project, pk=milestone_id).exists():
-            return error('milestone_not_found', 404)
-        fields = {'result':result, 'project':project, 'milestone_id':milestone_id}
+        fields, message = _okr_work_reference(request, workspace, data)
+        if message:
+            return message
+        fields['result'] = result
         if action == 'link':
             WorkspaceStudioResultLink.objects.get_or_create(**fields)
         else:
@@ -513,6 +949,35 @@ def studio_result(request, workspace, result_id):
     else:
         return error('invalid_result_action', 400)
     return JsonResponse({'ok': True})
+
+
+def _okr_work_reference(request, workspace, data):
+    from .operating_models import OperatingMilestone
+    from .workspace_studio_api import _task_for
+
+    targets = {key: data.get(key) for key in ('area_id', 'task_id', 'project_id', 'milestone_id')}
+    if any(type(value) is not int or not 0 < value < 2**63 for value in targets.values() if value is not None):
+        return None, error('invalid_link', 400)
+    area_id, task_id, project_id, milestone_id = targets.values()
+    if sum(value is not None for value in (area_id, task_id, project_id)) != 1 or (milestone_id and not project_id):
+        return None, error('invalid_link', 400)
+    if area_id:
+        if not OperatingProcess.objects.filter(pk=area_id, active=True, workspace=workspace).exists():
+            return None, error('area_not_found', 404)
+    elif task_id:
+        _, task = _task_for(request, task_id)
+        if not task or (task.project_id and not can_view(request.user, task.project)):
+            return None, error('task_not_found', 404)
+    else:
+        project = _projects_for_workspace(workspace).filter(pk=project_id).first()
+        if not project or not can_view(request.user, project):
+            return None, error('project_not_found', 404)
+        if milestone_id:
+            milestone = OperatingMilestone.objects.filter(workspace=workspace, project=project, pk=milestone_id).exclude(
+                status=WorkStatus.ARCHIVED).first()
+            if not milestone or is_trashed(workspace, 'milestone', milestone_id) or not can_view(request.user, milestone):
+                return None, error('milestone_not_found', 404)
+    return targets, None
 
 
 @require_http_methods(['POST', 'PATCH'])
@@ -543,10 +1008,12 @@ def studio_idea(request, workspace, idea_id=None):
     entry = WorkspaceStudioIdea.objects.select_for_update(of=('self',)).select_related('project', 'process').filter(
         workspace=workspace, pk=idea_id,
     ).first()
-    if not entry or not entry.project_id or not can_view(user, entry.project):
+    if (not entry or not entry.project_id or is_trashed(workspace, 'idea', entry.pk)
+            or is_trashed(workspace, 'project', entry.project_id) or not can_view(user, entry.project)):
         return error('idea_not_found', 404)
-    Workspace.objects.select_for_update().get(pk=workspace.pk)
-    project = ResearchProject.objects.select_for_update().get(pk=entry.project_id)
+    if action != 'note':
+        Workspace.objects.select_for_update().get(pk=workspace.pk)
+    project = ResearchProject.objects.select_for_update(no_key=action == 'note').get(pk=entry.project_id)
     if action == 'note':
         from .platform_access import can_comment
         if not can_comment(user, project) or not _text(data.get('body'), 1600, True) or len(entry.notes) >= 300:
@@ -596,16 +1063,21 @@ def studio_idea(request, workspace, idea_id=None):
     else:
         return error('invalid_idea_action', 400)
     entry.save()
-    _audit(project, user, f'studio_idea_{action}', project)
+    pending = studio_audit(project, user, 'studio_idea_note', project) if action == 'note' else False
+    if action != 'note':
+        _audit(project, user, f'studio_idea_{action}', project)
     if action == 'promote':
         queue_team_folder(project.pk)
-    return JsonResponse({'ok': True, 'id': entry.pk, 'project_id': entry.project_id})
+    return JsonResponse({'ok': True, 'id': entry.pk, 'project_id': entry.project_id,
+                         **({'canonical_sync': 'pending'} if pending else {})})
 
 
 @require_http_methods(['POST'])
 @studio_access
 @transaction.atomic
 def studio_review(request, workspace, project_id):
+    from .canonical_task_outbox import queue_task_sync
+    from .studio_storage import team_folder_pending
     from .workspace_studio_api import _predecessors
     from .studio_canvas import incomplete_project_handoff
     from .task_board_api import _log
@@ -654,18 +1126,23 @@ def studio_review(request, workspace, project_id):
         or not by_id[key].studio_duration_days or by_id[key].status == WorkStatus.ARCHIVED for key in sequence
     ):
         return error('review_path_unavailable', 409)
+    sync_pending = team_folder_pending(project.pk) or active(project)
     for key in sequence:
         item = by_id[key]
         item.status = WorkStatus.ACTIVE if key == loop['to'] else WorkStatus.READY
         item.completed_at = None
-        item.save(update_fields=['status','completed_at','updated_at'])
-        item.checklist_items.update(is_completed=False, completed_at=None)
+        with suppress():
+            item.save(update_fields=['status','completed_at','updated_at'])
+        if sync_pending:
+            queue_task_sync(item)
+        item.checklist_items.update(is_completed=False, completed_at=None, completed_by=None)
         _log(request,item,'studio_review_returned',{'review_task_id':review.pk})
     loop['count'] += 1
     layout.revision += 1
     layout.save(update_fields=['canvas','revision'])
     review.board_comments.create(author=user, body=f"Pass {loop['count']}/{loop['target']}\n{data['findings'].strip()}")
-    return JsonResponse({'ok': True, 'task_id': int(loop['to'])})
+    return JsonResponse({'ok': True, 'task_id': int(loop['to']),
+                         **({'canonical_sync': 'pending'} if sync_pending else {})})
 
 
 @require_http_methods(['PATCH'])
@@ -742,7 +1219,7 @@ def studio_template_version(request, workspace, template_id, number):
     from .models import WorkspaceStudioTemplate
 
     template = WorkspaceStudioTemplate.objects.filter(workspace=workspace, author=request.user, pk=template_id).first()
-    if not template:
+    if not template or is_trashed(workspace, 'template', template.pk):
         return error('template_not_found', 404)
     version = None if number == template.revision else template.past_revisions.filter(number=number).first()
     if not version and number != template.revision:
@@ -759,7 +1236,32 @@ def studio_template(request, workspace):
 
     data = _body(request) or {}
     user = request.user
+    from django.core.exceptions import ValidationError
+    from .workflow_portable import SCHEMA, document_fits, validate_portable_workflow, portable_ids
+
+    action = data.get('action')
+    if action == 'import_markdown':
+        document = data.get('document')
+        if (not isinstance(document, dict) or set(document) != {'schema', 'name', 'description', 'workflow'}
+                or document['schema'] != SCHEMA or not document_fits(document)
+                or not _text(document['name'], 120, True) or not _text(document['description'], 1600)):
+            return error('invalid_workflow_document', 400)
+        try:
+            snapshot = portable_ids(validate_portable_workflow(document['workflow']))
+        except ValidationError:
+            return error('invalid_workflow_document', 400)
+        template, created = WorkspaceStudioTemplate.objects.get_or_create(
+            workspace=workspace, author=user, name=document['name'].strip(),
+            defaults={'description': document['description'], 'snapshot': snapshot},
+        )
+        if not created:
+            return error('template_name_exists', 409)
+        return JsonResponse({'ok': True, 'id': f'saved-{template.pk}-r1'}, status=201)
+    if action not in (None, 'export_markdown'):
+        return error('invalid_workflow_document', 400)
     template_id = data.get('template_id')
+    if action == 'export_markdown' and (template_id is not None or not _text(data.get('name'), 120, True)):
+        return error('invalid_workflow_document', 400)
     if (template_id is None and not _text(data.get('name'), 120, True)) or not _text(data.get('description', ''), 1600):
         return error('invalid_workflow_template', 400)
     template = None
@@ -769,7 +1271,7 @@ def studio_template(request, workspace):
         template = WorkspaceStudioTemplate.objects.select_for_update().filter(
             workspace=workspace, author=user, pk=template_id,
         ).first()
-        if not template:
+        if not template or is_trashed(workspace, 'template', template.pk):
             return error('template_not_found', 404)
         if data['expected_revision'] != template.revision:
             return error('template_revision_conflict', 409)
@@ -779,11 +1281,17 @@ def studio_template(request, workspace):
     project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
     if not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
-    candidates = list(OperatingTask.objects.filter(workspace=workspace,project=project).exclude(
-        status=WorkStatus.ARCHIVED).select_related('project','workspace').order_by('board_order','pk'))
+    candidates = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace,project=project), workspace, 'task').exclude(
+        status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
+            'checklist_items',
+        ).order_by('board_order','pk'))
     with access_batch(user, candidates):
         rows = [task for task in candidates if can_view(user, task)
                 and getattr(policy_for(task), 'visibility', None) not in ('private', 'specific')]
+    if action == 'export_markdown' and len(rows) != len(candidates):
+        return error('workflow_export_restricted_tasks', 409)
+    if not rows and action == 'export_markdown':
+        return error('workflow_export_empty', 400)
     if not 1 <= len(rows) <= 120:
         return error('invalid_workflow_template_size', 400)
     ids = {str(task.pk) for task in rows}
@@ -794,10 +1302,12 @@ def studio_template(request, workspace):
     groups = [group for group in canvas.get('groups', []) if set(group['members']) <= ids]
     frames = canvas.get('frames', [])
     shapes = ids | {f"frame:{frame['id']}" for frame in frames} | {f"group:{group['id']}" for group in groups}
+    trash_checklist = {int(pk) for pk in WorkspaceStudioTrash.objects.filter(workspace=workspace, kind='checklist')
+                       .values_list('object_id', flat=True)}
     snapshot = {
         'tasks': [{'id':str(task.pk),'title':task.title,'description':task.description,'icon':'circle',
                    'durationDays':task.studio_duration_days,'dod':[task.definition_of_done],
-                   'checklist':list(task.checklist_items.values_list('title',flat=True)),
+                   'checklist':[item.title for item in task.checklist_items.all() if item.pk not in trash_checklist],
                    'importance':5,'idea':task.status==WorkStatus.DRAFT,
                    **positions.get(str(task.pk),{'x':100,'y':100})} for task in rows],
         'edges': [[str(source),str(target)] for target,sources in predecessors.items()
@@ -807,6 +1317,24 @@ def studio_template(request, workspace):
         'layoutArrows': [arrow for arrow in canvas.get('arrows', []) if {arrow['from'], arrow['to']} <= shapes],
         'loops': [{**loop,'count':0} for loop in canvas.get('loops',[]) if {loop['from'],loop['to']} <= ids],
     }
+    if action == 'export_markdown':
+        # Do not silently omit linked projects or cross-project prerequisites.
+        if canvas.get('nodes') or canvas.get('handoffs') or any(
+            str(source) not in ids for sources in predecessors.values() for source in sources
+        ):
+            return error('workflow_export_external_links', 409)
+        for item, task in zip(snapshot['tasks'], rows):
+            item['importance'] = {'p0': 9, 'p1': 7, 'p2': 5, 'p3': 2}.get(task.priority, 5)
+        document = {'schema': SCHEMA, 'name': data['name'].strip(),
+                    'description': data.get('description', '').strip(), 'workflow': snapshot}
+        try:
+            validate_portable_workflow(snapshot)
+        except ValidationError:
+            return error('invalid_workflow_document', 400)
+        document['workflow'] = portable_ids(snapshot)
+        if not document_fits(document):
+            return error('invalid_workflow_document', 400)
+        return JsonResponse({'ok': True, 'document': document})
     description = data.get('description', '').strip()
     if template:
         if template.snapshot != snapshot or template.description != description:
@@ -836,7 +1364,7 @@ def _materialize_template(workspace, project, author, template, duration):
     if saved:
         from .models import WorkspaceStudioTemplate
         stored = WorkspaceStudioTemplate.objects.filter(pk=saved[1],workspace=workspace,author=author).first()
-        if not stored:
+        if not stored or is_trashed(workspace, 'template', stored.pk):
             return False
         number = int(saved[2]) if saved[2] else stored.revision
         if number == stored.revision:
@@ -894,24 +1422,49 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
         allowed = {'task':task_ids, 'workflow':project_ids, 'idea':idea_ids}
         return [ref for ref in refs if int(ref.split(':')[1]) in allowed.get(ref.split(':')[0], ())]
 
-    meetings = OperatingMeeting.objects.filter(workspace=workspace).select_related('studio_details')
+    live_series = list(exclude_trashed(
+        WorkspaceStudioMeetingSeries.objects.filter(first__workspace=workspace), workspace, 'series',
+    ))
+    series_ids = {row.pk for row in live_series}
+    meetings = (exclude_trashed(OperatingMeeting.objects.filter(workspace=workspace), workspace, 'meeting')
+                .exclude(studio_google_event__sync_error='google_event_not_shared')
+                .select_related('studio_details', 'studio_google_event'))
     result = []
     for meeting in meetings:
         details = getattr(meeting, 'studio_details', None)
-        studio_key = (f'weekly:{details.series_id}:{details.slot.isoformat()}'
-                      if details and details.series_id and details.slot else str(meeting.pk))
+        external = getattr(meeting, 'studio_google_event', None)
+        series_id = details.series_id if details and details.series_id in series_ids else None
+        studio_key = (f'weekly:{series_id}:{details.slot.isoformat()}'
+                      if series_id and details.slot else str(meeting.pk))
         result.append({
             'id':studio_key, 'real_id':meeting.pk, 'title':meeting.title, 'scheduled_for':meeting.scheduled_for,
             'duration_minutes':meeting.duration_minutes, 'owner':{'id':meeting.owner_id},
-            'notes':meeting.notes, 'status':meeting.status, 'seriesId':str(details.series_id) if details and details.series_id else '',
+            'participant_ids':details.participant_ids if details else [],
+            'google': {'meet_url':external.meet_url, 'cancelled':external.cancelled,
+                       'all_day':external.all_day, 'recurring':external.recurring,
+                       'sync_error':external.sync_error} if external else None,
+            'notes':meeting.notes, 'decisions':meeting.decisions, 'process_id':meeting.process_id,
+            'status':meeting.status, 'seriesId':str(series_id) if series_id else '',
             'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
         })
+    excluded_slots = {}
+    if series_ids:
+        from .models import WorkspaceStudioMeetingDetails
+        from django.db.models import CharField, Exists, OuterRef
+        from django.db.models.functions import Cast
+
+        removed = WorkspaceStudioTrash.objects.filter(
+            workspace=workspace, kind='meeting', object_id=Cast(OuterRef('meeting_id'), output_field=CharField()),
+        )
+        for series_id, slot in WorkspaceStudioMeetingDetails.objects.filter(
+                series_id__in=series_ids, slot__isnull=False).filter(Exists(removed)).values_list('series_id', 'slot'):
+            excluded_slots.setdefault(series_id, []).append(slot.isoformat())
     series = [
         {'id':str(row.pk),'firstId':f'weekly:{row.pk}:{row.start.isoformat()}','start':row.start.isoformat(),
          'endDate':row.end.isoformat() if row.end else '', **row.defaults,
-         'refs':references(row.defaults.get('refs', []))}
-        for row in WorkspaceStudioMeetingSeries.objects.filter(first__workspace=workspace)
+         'refs':references(row.defaults.get('refs', [])), 'excluded_dates':excluded_slots.get(row.pk, [])}
+        for row in live_series
     ]
     return result, series
 
@@ -923,17 +1476,24 @@ def studio_meeting_series(request, workspace, series_id):
     from .models import WorkspaceStudioMeetingSeries
 
     series = WorkspaceStudioMeetingSeries.objects.select_for_update().filter(pk=series_id,first__workspace=workspace).first()
-    if not series:
+    if not series or is_trashed(workspace, 'series', series.pk):
         return error('series_not_found', 404)
     if int(series.defaults['owner']) != request.user.pk and core_role(request.user, workspace) not in ('admin','owner'):
         return error('permission_denied',403)
-    raw = (_body(request) or {}).get('end_date')
+    payload = _body(request) or {}
+    raw = payload.get('end_date')
     try:
         end = date.fromisoformat(raw) if raw else None
+        original = payload.get('original_end_date')
+        original_end = date.fromisoformat(original) if original else None
     except (ValueError, TypeError):
         return error('invalid_series_end',400)
     if end and end < series.start:
         return error('invalid_series_end',400)
+    if 'original_end_date' in payload and series.end != original_end:
+        if end == original_end or end == series.end:
+            return JsonResponse({'ok': True})
+        return error('meeting_series_changed', 409)
     series.end=end
     series.save(update_fields=['end'])
     return JsonResponse({'ok':True})
@@ -946,7 +1506,8 @@ def studio_meeting_record(workspace, key):
     from .operating_models import OperatingMeeting
 
     if str(key).isdecimal():
-        return OperatingMeeting.objects.select_for_update().filter(workspace=workspace,pk=key).first()
+        return exclude_trashed(OperatingMeeting.objects.select_for_update().filter(workspace=workspace,pk=key),
+                               workspace, 'meeting').first()
     match = re.fullmatch(r'weekly:(\d+):(\d{4}-\d{2}-\d{2})',str(key))
     if not match:
         return None
@@ -955,12 +1516,14 @@ def studio_meeting_record(workspace, key):
     except ValueError:
         return None
     series = WorkspaceStudioMeetingSeries.objects.select_for_update().filter(pk=match[1],first__workspace=workspace).first()
-    if not series:
+    if not series or is_trashed(workspace, 'series', series.pk):
         return None
-    entry = WorkspaceStudioMeetingDetails.objects.filter(series=series,slot=slot).select_related('meeting').first()
+    entry = WorkspaceStudioMeetingDetails.objects.filter(series=series,slot=slot).first()
     if entry:
-        return entry.meeting
-    if slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end):
+        return exclude_trashed(OperatingMeeting.objects.select_for_update().filter(workspace=workspace, pk=entry.meeting_id),
+                               workspace, 'meeting').first()
+    if (slot < series.start or (slot-series.start).days % 7 or (series.end and slot > series.end)
+            or (series.defaults.get('retired_from') and match[2] >= series.defaults['retired_from'])):
         return None
     defaults = series.defaults
     moment = datetime.fromisoformat(f"{slot.isoformat()}T{defaults['time']}").replace(tzinfo=ZoneInfo('Asia/Tehran'))
@@ -968,9 +1531,11 @@ def studio_meeting_record(workspace, key):
         workspace=workspace, owner_id=int(defaults['owner']), title=defaults['title'],
         scheduled_for=moment, duration_minutes=defaults['duration'], kind=OperatingMeeting.Kind.WEEKLY,
     )
+    agenda_authors = defaults.get('agenda_authors', {})
     WorkspaceStudioMeetingDetails.objects.create(
-        meeting=meeting, series=series, slot=slot, agenda=[{'text':text,'done':False} for text in defaults['agenda']],
-        references=defaults['refs'],
+        meeting=meeting, series=series, slot=slot,
+        agenda=[{'text':text,'done':False, **agenda_authors.get(text, {})} for text in defaults['agenda']],
+        references=defaults['refs'], participant_ids=defaults.get('participant_ids', []),
     )
     return meeting
 
@@ -983,10 +1548,11 @@ def meeting_visible_reference(workspace, user, ref):
         return False
     kind, identity = match.groups()
     if kind == 'task':
-        item = OperatingTask.objects.filter(workspace=workspace,pk=identity).first()
+        item = exclude_trashed(OperatingTask.objects.filter(workspace=workspace,pk=identity), workspace, 'task').first()
         return bool(item and can_view(user,item) and (not item.project_id or can_view(user,item.project)))
     if kind == 'idea':
-        idea = WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity).select_related('project').first()
+        idea = exclude_trashed(WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity),
+                               workspace, 'idea').select_related('project').first()
         return bool(idea and idea.project and can_view(user,idea.project))
     project = _projects_for_workspace(workspace).filter(pk=identity).first()
     return bool(project and can_view(user,project))

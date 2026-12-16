@@ -338,7 +338,7 @@ class TopicEssayPublicationTests(TestCase):
         self.assertEqual(result.json()['links'][0]['href'], TOPIC_URL + '#essay')
         prompt = model.call_args.kwargs['user']
         self.assertIn('Published material from Nextcloud.', prompt)
-        self.assertIn('Synchronized public page copy', prompt)
+        self.assertIn('Retrieved published evidence', prompt)
         self.assertIn('Is AI reliable in research?', prompt)
         self.assertNotIn('Obsolete Topic', prompt)
         self.assertNotIn('The dangerous answer from an AI assistant', prompt)

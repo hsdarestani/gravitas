@@ -505,3 +505,27 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) :is(.page-head,.g-f
  #lab-experiences.learning-split.companion-collapsed .lab-chat-name small {display:none}
  #lab-experiences.learning-split.companion-collapsed .lab-chat-avatar {width:25px;height:25px}
 }
+
+.lab-controller-log {
+  display: grid;
+  gap: 0.6rem;
+  max-height: 24rem;
+  overflow: auto;
+  margin-block: 0.7rem;
+}
+.lab-controller-message {
+  border-inline-start: 2px solid var(--g-border);
+  padding: 0.45rem 0.65rem;
+  background: var(--g-surface-sunken);
+}
+.lab-controller-message p {
+  margin: 0.18rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.lab-controller-sources {
+  display: grid;
+  gap: 0.25rem;
+  margin-block-start: 0.8rem;
+  font-size: 0.85rem;
+}

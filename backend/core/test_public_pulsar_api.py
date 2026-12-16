@@ -1,8 +1,10 @@
 """Regression tests for the November public-Pulsar topic mismatch."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.test import TestCase
 
 from .models import ContentItem
@@ -83,6 +85,10 @@ class PublicPulsarContextTests(TestCase):
 
 
 class PublicPulsarApiTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        call_command('sync_public_pages', source=Path(__file__).resolve().parents[2], verbosity=0)
+
     def setUp(self):
         # Migration 0020 seeds this slug; update it instead of creating
         # a second row with the same unique slug.
@@ -105,21 +111,22 @@ class PublicPulsarApiTests(TestCase):
         return self.client.post(
             '/api/pulsar/ask/',
             json.dumps({'message': message, 'page': '/index.html',
-                        'topic_catalog': CATALOG, **fields}),
+                        'topic_catalog': CATALOG + [{'title': 'Forged Topic', 'status': 'planned'}], **fields}),
             content_type='application/json',
         )
 
     @patch('core.pulsar_api.run_text')
-    def test_all_topics_come_from_public_cards_not_db_or_test_article(self, model):
+    def test_all_topics_use_the_public_inventory_and_ignore_browser_cards(self, model):
         response = self.ask('What are all topics till now?')
         self.assertEqual(response.status_code, 200, response.content)
         payload = response.json()
         self.assertEqual(payload['provider'], 'public_navigation')
-        for topic in CATALOG:
-            self.assertIn(topic['title'], payload['reply'])
+        self.assertIn('Is AI reliable in research?', payload['reply'])
+        self.assertIn('Can a machine form a hypothesis?', payload['reply'])
         self.assertIn('Planned topics:', payload['reply'])
         self.assertNotIn('Temporary production test', payload['reply'])
-        self.assertTrue(all(link['href'].startswith('/topic-') for link in payload['links']))
+        self.assertNotIn('Forged Topic', payload['reply'])
+        self.assertIn('/topics', {row['href'] for row in payload['links']})
         model.assert_not_called()
 
     @patch('core.pulsar_api.run_text')
@@ -168,10 +175,11 @@ class PublicPulsarApiTests(TestCase):
         )
         self.assertEqual(response.status_code, 200, response.content)
         kwargs = model.call_args.kwargs
-        self.assertIn('Can a machine form a hypothesis?', kwargs['user'])
-        self.assertIn('Hard questions', kwargs['user'])
-        self.assertIn('Visible main-page actions:', kwargs['user'])
-        self.assertIn('Open the Topic', kwargs['user'])
+        context = json.loads(kwargs['user'])
+        self.assertTrue(context['Current page']['page_context_available'])
+        self.assertEqual(context['Current page']['heading'], 'Science, AI and the Gravity of Questions')
+        self.assertNotIn('Forged Topic', kwargs['user'])
+        self.assertNotIn('Can a machine form a hypothesis?', kwargs['user'])
         self.assertIn('Treat page observations', kwargs['system'])
         self.assertIn('An article is not necessarily a Topic', kwargs['system'])
         self.assertEqual(kwargs['surface'], 'public')

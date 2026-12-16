@@ -43,6 +43,15 @@ def render(current, previous, release, *, keep_workspace_routes=False):
     ]
     if not keep_workspace_routes:
         routes.append('    location = /workspace.html { return 302 /workspace; }')
+    if (Path(release) / 'support.html').is_file():
+        routes.extend([
+            '    location = /support {',
+            '        proxy_set_header Host $host;',
+            '        proxy_set_header X-Forwarded-Proto https;',
+            '        proxy_pass http://127.0.0.1:18000;',
+            '    }',
+            '    location = /support/ { return 308 /support; }',
+        ])
     for name in PAGES:
         if name in ('account', 'workspace'):
             continue

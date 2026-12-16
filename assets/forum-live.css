@@ -76,3 +76,6 @@
 .gq-forum-signout .g-btn {
   min-block-size: 44px;
 }
+
+/* Bones in the number columns sit centred, like the figures they stand for. */
+.fm-c-n .skel__line{margin-inline:auto}

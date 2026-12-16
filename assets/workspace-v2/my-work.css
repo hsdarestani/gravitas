@@ -1,0 +1,69 @@
+.my-work-personal {display:grid;gap:14px}
+.my-work-quick {
+  display:grid;gap:8px;padding:12px 14px;border:1px solid var(--border);border-radius:11px;background:var(--surface);
+}
+.my-work-quick-top,.my-work-toolbar,.my-work-selection,.my-work-card header,.my-work-card footer,.my-work-card-actions {
+  display:flex;align-items:center;gap:8px;
+}
+.my-work-quick-top input {flex:1;min-width:0;padding:8px 11px}
+.my-work-quick summary {color:var(--subtle);cursor:pointer;font-size:.86rem}
+.my-work-quick-fields {display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));margin-block:8px}
+.my-work-consent {display:flex;align-items:flex-start;gap:8px;font-size:.9rem}
+.my-work-consent input {margin-block-start:5px}
+.my-work-toolbar,.my-work-selection {flex-wrap:wrap}
+.my-work-toolbar input,.my-work-toolbar select,.my-work-card-actions select {padding:6px 9px;min-height:36px;max-width:100%}
+.my-work-toolbar label {min-width:0}
+.my-work-toolbar label:first-child {flex:1}
+.my-work-toolbar input {width:100%;min-width:170px}
+.my-work-selection {
+  padding:7px 10px;margin-bottom:10px;border:1px solid var(--border);border-radius:9px;background:var(--surface);
+}
+.my-work-selection > span {margin-inline-end:auto}
+.my-work-board {
+  display:grid;grid-template-columns:repeat(5,minmax(195px,1fr));align-items:start;gap:10px;overflow-x:auto;
+  padding:4px 2px 12px;scroll-padding:4px;scrollbar-width:thin;
+}
+.my-work-lane {
+  display:grid;gap:8px;min-width:0;min-height:136px;padding:8px;border:1px solid var(--border);border-radius:11px;
+  background:var(--well);scroll-snap-align:start;
+}
+.my-work-lane.drop-active {outline:2px solid var(--accent);outline-offset:-2px;background:var(--raised)}
+.my-work-lane h2 {display:flex;align-items:center;gap:6px;padding:4px;font-size:.89rem;overflow-wrap:anywhere}
+.my-work-lane h2 .ico {width:15px;height:15px;color:var(--accent-text)}
+.my-work-lane h2 span {margin-inline-start:auto;color:var(--subtle);font-family:var(--mono);font-size:.76rem}
+.my-work-empty {padding:7px 5px;font-size:.86rem}
+.my-work-card {
+  display:grid;gap:6px;padding:9px 10px;border:1px solid var(--border);border-radius:9px;background:var(--surface);min-width:0;
+}
+.my-work-card[draggable=true] {cursor:grab}
+.my-work-card[draggable=true]:active {cursor:grabbing}
+.my-work-card header {justify-content:space-between}
+.my-work-title {
+  display:block;min-width:0;padding:2px 0;border:0;border-radius:4px;background:none;color:var(--text);font-weight:730;
+  text-align:start;overflow-wrap:anywhere;
+}
+.my-work-title:hover {color:var(--accent-text);text-decoration:underline}
+.my-work-project {display:flex;align-items:center;gap:4px;color:var(--subtle);font-size:.79rem;overflow-wrap:anywhere}
+.my-work-project .ico {width:13px;height:13px}
+.my-work-signals,.my-work-labels {display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.my-work-signals:empty {display:none}
+.my-work-labels,.my-work-column-settings,.my-work-chosen {margin:0;padding:0;list-style:none}
+.my-work-labels li {padding:1px 5px;border:1px solid var(--border);border-radius:6px;color:var(--muted);font-size:.76rem;overflow-wrap:anywhere}
+.my-work-card footer {justify-content:space-between;flex-wrap:wrap}
+.my-work-card footer .priority.p0,.my-work-card footer .priority.p1 {color:var(--warning)}
+.my-work-card-actions {justify-content:space-between;border-top:1px solid var(--border);padding-top:6px}
+.my-work-card-actions select {min-width:0;min-height:32px;font-size:.8rem}
+.my-work-card-menu summary {color:var(--muted);cursor:pointer;font-size:.8rem}
+.my-work-card-menu > div {display:grid;justify-items:start;gap:2px;margin-top:3px}
+.my-work-card-menu .btn {padding:3px 4px;min-height:27px;font-size:.78rem}
+.my-work-card-menu .ico {width:14px;height:14px}
+.my-work-column-settings {display:grid;gap:7px;margin-block:0 12px}
+.my-work-column-settings li {display:flex;gap:6px}
+.my-work-column-settings input {flex:1;min-width:0;padding:6px 9px}
+.my-work-chosen {display:grid;gap:4px;padding-block:4px 10px}
+.my-work-chosen li {padding:4px 7px;border-radius:5px;background:var(--well);overflow-wrap:anywhere}
+@media (max-width:700px) {
+  .my-work-board {grid-template-columns:repeat(5,minmax(215px,75vi));scroll-snap-type:x proximity}
+  .my-work-toolbar label:first-child {flex-basis:100%}
+  .my-work-quick-fields {grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}
+}

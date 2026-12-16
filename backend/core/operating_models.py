@@ -67,9 +67,10 @@ class OperatingProcess(models.Model):
 
 class StrategicObjective(models.Model):
     workspace = models.ForeignKey('core.Workspace', on_delete=models.CASCADE, related_name='strategic_objectives')
+    code = models.CharField(max_length=32, blank=True, default='', db_default='')
     title = models.CharField(max_length=240)
     description = models.TextField(blank=True)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='gravitas_objectives_owned')
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='gravitas_objectives_owned')
     quarter = models.CharField(max_length=32, blank=True)
     source_locked = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0, db_index=True)
@@ -82,12 +83,18 @@ class StrategicObjective(models.Model):
 
     class Meta:
         ordering = ['-updated_at']
+        constraints = [models.UniqueConstraint(fields=('workspace', 'code'), condition=~Q(code=''),
+                                               name='okr_unique_objective_code')]
 
 
 class KeyResult(models.Model):
     objective = models.ForeignKey(StrategicObjective, on_delete=models.CASCADE, related_name='key_results')
+    code = models.CharField(max_length=32, blank=True, default='', db_default='')
     title = models.CharField(max_length=240)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='gravitas_key_results_owned')
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='gravitas_key_results_owned')
+    description = models.TextField(blank=True, default='', db_default='')
+    target_text = models.TextField(blank=True, default='', db_default='')
+    priority = models.TextField(blank=True, default='', db_default='')
     metric_name = models.CharField(max_length=120, blank=True)
     source_locked = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0, db_index=True)
@@ -104,6 +111,23 @@ class KeyResult(models.Model):
 
     class Meta:
         ordering = ['objective_id', 'id']
+        constraints = [models.UniqueConstraint(fields=('objective', 'code'), condition=~Q(code=''),
+                                               name='okr_unique_result_code')]
+
+
+class KeyResultMilestone(models.Model):
+    result = models.ForeignKey(KeyResult, on_delete=models.CASCADE, related_name='monthly_milestones')
+    month = models.PositiveSmallIntegerField()
+    title = models.TextField()
+    due_date = models.DateField(blank=True, null=True)
+    completed = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['sort_order', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=Q(month__gte=1, month__lte=6), name='okr_milestone_month_in_cycle'),
+        ]
 
 
 class Initiative(models.Model):
@@ -267,6 +291,7 @@ class OperatingTask(models.Model):
     definition_of_done = models.TextField()
     studio_contributors = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='studio_contributions')
     studio_duration_days = models.PositiveSmallIntegerField(blank=True, null=True)
+    studio_labels = models.JSONField(default=list, blank=True, db_default=models.Value([], output_field=models.JSONField()))
     dependency = models.ForeignKey('self', on_delete=models.SET_NULL, related_name='dependants', blank=True, null=True)
     parent = models.ForeignKey('self', on_delete=models.PROTECT, related_name='subtasks', blank=True, null=True)
     workflow_state = models.CharField(max_length=8, choices=WorkflowState.choices, default='', editable=False)
@@ -630,6 +655,13 @@ class OperatingTaskChecklistItem(models.Model):
         related_name='gravitas_operating_task_checklist_items',
     )
     completed_at = models.DateTimeField(blank=True, null=True)
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+')
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='+')
+    edited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='+')
+    edited_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

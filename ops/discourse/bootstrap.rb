@@ -15,6 +15,9 @@ SiteSetting.enable_discourse_connect = true
 SiteSetting.discourse_connect_csrf_protection = true
 SiteSetting.discourse_connect_overrides_avatar = true
 SiteSetting.auth_overrides_name = true
+# graviquest.com reads notifications and bookmarks with the member's Forum
+# session (header bell and Saved drawer, 2026-11-26); only that origin.
+SiteSetting.cors_origins = "https://graviquest.com"
 SiteSetting.logout_redirect = "https://graviquest.com/api/forum/signed-out/"
 SiteSetting.enable_local_logins = false
 SiteSetting.enable_local_logins_via_email = false

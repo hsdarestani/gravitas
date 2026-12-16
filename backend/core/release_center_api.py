@@ -10,10 +10,11 @@ from django.views.decorators.http import require_http_methods
 
 from .operating_models import OperatingTask
 from .platform_access import can_view
-from .platform_runtime_v3 import core_access
+from .platform_runtime_v3 import _canonical_workspace, core_access, core_role
+from .platform_models import WorkspaceProfile
 from .release_evidence import health, staging_metadata, verified_ci
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision, VisualRehearsalPage
-from .visual_registry import FIELDS, LINKS, PAGES, fields_for, preview, validate_edits, values_for
+from .visual_registry import LINKS, PAGES, fields_for, preview, spec_for, validate_edits, values_for
 
 
 State = ReleaseChange.State
@@ -43,12 +44,16 @@ def grants(request):
         return {}, reply('authentication_required', 401)
     if not core_access(user):
         return {}, reply('release_center_forbidden', 403)
-    allowed = {name: user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
+    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+    core_admin = bool(user.is_active and core is not None and core_role(user, core) in ('owner', 'admin'))
+    # Release Center changes are versioned staging proposals and rehearsal only.
+    # Independent reviewer checks and protected production deployment remain.
+    allowed = {name: core_admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
     return (allowed, None) if any(allowed.values()) else (allowed, reply('release_center_forbidden', 403))
 
 
 def data_from(request):
-    if len(request.body) > 20_000:
+    if len(request.body) > 128_000:
         raise ValueError('request_too_large')
     data = json.loads(request.body or '{}')
     if not isinstance(data, dict):
@@ -280,8 +285,8 @@ def visual_catalog(request):
     if denied:
         return denied
     return reply(pages=[{'id': key, 'label': page[0], 'fields': [
-        {'id': field, 'label': FIELDS[field][0], 'type': FIELDS[field][1], 'limit': FIELDS[field][2]}
-        for field in fields_for(key)
+        {'id': field, 'label': label, 'type': kind, 'limit': limit}
+        for field in fields_for(key) for label, kind, limit in [spec_for(key, field)]
     ]} for key, page in PAGES.items()], links=LINKS, capabilities=allowed)
 
 
@@ -294,7 +299,7 @@ def visual_preview(request, page):
     if page not in PAGES:
         return reply('unknown_page', 404)
     overrides = {}
-    if request.GET.get('target') == 'rehearsal':
+    if request.GET.get('target') == 'rehearsal' or page == 'support':
         target = VisualRehearsalPage.objects.filter(page=page).first()
         overrides = target.values if target else {}
     if identifier := request.GET.get('change'):
@@ -303,7 +308,7 @@ def visual_preview(request, page):
         change = ReleaseChange.objects.filter(pk=int(identifier), page=page, kind=Kind.VISUAL).first()
         if not change or not visible(request.user, change, allowed):
             return reply('release_change_not_found', 404)
-        overrides = change.revisions.get(number=change.revision).payload['after']
+        overrides = {**overrides, **change.revisions.get(number=change.revision).payload['after']}
     result = HttpResponse(preview(page, overrides))
     result['Content-Security-Policy'] = (
         "sandbox allow-same-origin; default-src 'none'; style-src 'self' 'unsafe-inline'; "

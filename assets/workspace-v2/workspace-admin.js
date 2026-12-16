@@ -222,7 +222,7 @@ export function administrationUI({data,ui,upcomingMeetings,esc,symbol,button,ico
           <div class="admin-index-meta">${stamp?`<small>Updated ${esc(shortTime(stamp))}</small>`:''}
             <small>${measured}/${flow.kpis.length} KPI results${outside?' · '+outside+' outside target':''}</small></div>
           <div class="admin-row-status">${projectStateChip(flow)}${status(filed?'Closing report filed':ready?'Ready to close':close?'Closing draft':notebook?'Work report started':'Report pending',filed||ready?'done':'quiet')}</div>
-          <div class="admin-index-actions">${next('Work report','admin-open-notebook','journal',flow.id)}${next('KPIs & closing','open-project-summary','target',flow.id)}</div>
+          <div class="admin-index-actions">${next('Work report','admin-open-notebook','journal',flow.id)}${next('Workflow report','preview-report','flow','workflow-report/'+flow.id)}${next('KPIs & closing','open-project-summary','target',flow.id)}</div>
         </article>`;
       }).join('')||empty('No reports match these filters.')}</section>`;
   }

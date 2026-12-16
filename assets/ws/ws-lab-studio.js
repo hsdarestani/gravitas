@@ -49,8 +49,12 @@ function tabs(names) {
 
 export async function renderLabStudio(host) {
   K.loading(host,'Lab Studio',{tiles:0,cards:[4,8]});
-  let labs=[];
-  try { labs=(await P.adminLabs()).labs||[]; }
+  let labs=[],canPublishBrainMap=false;
+  try {
+    const result=await P.adminLabs();
+    labs=result.labs||[];
+    canPublishBrainMap=result.can_publish_brain_map;
+  }
   catch(e) { K.failure(host,'Lab Studio',e,()=>renderLabStudio(host));return; }
   const root=K.page(host,{
     title:'Lab Studio',
@@ -69,7 +73,23 @@ export async function renderLabStudio(host) {
   let selected=labs[0]||null;
   const listing=el('div','ls-list');
   const add=K.button('New Lab',()=>{selected=null;drawList();drawEditor(null);},{solid:true,tiny:true});
-  catalog.body.append(add,listing);
+  catalog.body.append(add);
+  if(canPublishBrainMap&&!labs.some(lab=>lab.slug==='brain-map')){
+    const publication=K.button('Publish Brain Map on staging',async()=>{
+      publication.disabled=true;
+      try{
+        await P.call('/platform/admin/labs/brain-map/install/', {method:'POST',body:{}});
+        await renderLabStudio(host);
+      }catch(error){
+        publication.disabled=false;
+        status.textContent=error.message||'Brain Map could not be published.';
+      }
+    },{tiny:true});
+    const status=el('p');
+    status.setAttribute('role','status');
+    catalog.body.append(publication,status);
+  }
+  catalog.body.append(listing);
   function drawList(){
     listing.replaceChildren();
     if(!labs.length)listing.append(K.empty('No published or draft Labs yet. Create a draft to begin.'));
