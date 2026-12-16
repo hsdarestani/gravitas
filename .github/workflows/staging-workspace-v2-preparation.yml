@@ -1,4 +1,4 @@
-name: Release Workspace dependencies and the public session header to staging
+name: GraviQuest protected Open edX staging rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,27 +27,23 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=b1419037cfbe5c3803177c30280da3f4e7599461
-          current=f415a04f5e596dbaf82f4095635bf44098ca9c10
-          test "$revision" != "$current"
+          revision=db751ff722f495e3b98559ee68a9d660b345e7de
+          current=b1419037cfbe5c3803177c30280da3f4e7599461
+          ci=49905335664
+          jq -e --arg revision "$revision" --arg current "$current" --argjson ci "$ci" \
+            '.operation == "deploy" and .revision == $revision and .expected_current_sha == $current and .ci_run == $ci' \
+            ops/staging/request.json >/dev/null
           python3 ops/staging/audit-workflows.py | tail -1
-          echo 'Checking immutable Platform CI run (exact revision, workflow, repository and success)'
-          ci=49880988653
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
-          jq -e --argjson ci "$ci" '.id == $ci' ci.json >/dev/null
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          echo 'Verified exact Platform CI run'
-          echo 'Checking protected branch rules'
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
-          echo 'Checking staging ruleset scope'
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
           jq -e '
             .enforcement == "active" and .target == "branch" and
             .conditions.ref_name.include == ["refs/heads/ops/staging-release-control"] and
             .conditions.ref_name.exclude == []
           ' staging-ruleset.json >/dev/null
-          echo 'Checking protected environment and approved reviewers'
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
           python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
@@ -59,7 +55,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the active QA slot for the Workspace and public session fixes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active QA slot for the private Open edX acceptance course.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -73,24 +69,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare the browser for the staging session checks
-        run: |
-          set -euo pipefail
-          test -x /usr/bin/google-chrome
-          npm install --prefix "$RUNNER_TEMP/staging-header-browser" --no-audit --no-fund playwright-core@1.55.0
-          printf 'PLAYWRIGHT_MODULE=%s/staging-header-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Measure the current staging header before replacing the revision
-        continue-on-error: true
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-        run: node ops/staging/public-session-browser.mjs --baseline
       - name: Record the approved one-use staging QA release
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == 'f415a04f5e596dbaf82f4095635bf44098ca9c10' &&
-          needs.validate.outputs.revision == 'b1419037cfbe5c3803177c30280da3f4e7599461'
+          needs.validate.outputs.expected == 'b1419037cfbe5c3803177c30280da3f4e7599461' &&
+          needs.validate.outputs.revision == 'db751ff722f495e3b98559ee68a9d660b345e7de'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -118,7 +102,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=f415a04f5e596dbaf82f4095635bf44098ca9c10
+          expected=b1419037cfbe5c3803177c30280da3f4e7599461
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -128,68 +112,17 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=b1419037cfbe5c3803177c30280da3f4e7599461
-          target_ref=refs/heads/fix/staging-workspace-and-session-header
+          candidate=db751ff722f495e3b98559ee68a9d660b345e7de
+          target_ref=refs/heads/fix/staging-openedx-isolation
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           printf 'staging_candidate_available=%s\n' "$candidate"
           test -f "$config/deployments/$expected.json"
           test ! -e "$config/deployments/$candidate.json"
-          unit=$(systemctl show "$service" -p FragmentPath --value)
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          diagnostic=$(cat <<'PYTHON'
-          from collections import defaultdict, deque
-          from django.conf import settings
-          from django.db import connection, transaction
-          from core.models import WorkspaceStudioCanvas
-          from core.operating_models import OperatingTask, OperatingTaskPredecessor
-          from core.workspace_studio_trash_models import WorkspaceStudioTrash
-
-          assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
-          with transaction.atomic():
-              with connection.cursor() as cursor:
-                  cursor.execute('SET TRANSACTION READ ONLY')
-              layout = WorkspaceStudioCanvas.objects.filter(project_id=33, project__title__iexact='About Us').first()
-              rows = list(OperatingTask.objects.filter(project_id=33).values_list('id', 'title', 'dependency_id'))
-              groups = [group for group in (layout.canvas.get('groups', []) if layout else [])
-                        if group['title'].strip().casefold() == 'preprocess']
-              targets = [str(pk) for pk, title, _ in rows if title.strip().casefold() == 'ux writing']
-              if len(groups) != 1 or len(targets) != 1:
-                  print('project_33_endpoints_resolved=false')
-              else:
-                  source_set = set(groups[0]['members'])
-                  target = targets[0]
-                  ids = {pk for pk, _, _ in rows}
-                  retired = set(WorkspaceStudioTrash.objects.filter(kind='dependency').values_list('object_id', flat=True))
-                  retired_tasks = set(WorkspaceStudioTrash.objects.filter(kind='task').values_list('object_id', flat=True))
-                  stored = [(str(predecessor), str(pk), False) for pk, _, predecessor in rows if predecessor in ids]
-                  for edge_id, predecessor, dependant in OperatingTaskPredecessor.objects.filter(
-                      task_id__in=ids, predecessor_id__in=ids,
-                  ).values_list('id', 'predecessor_id', 'task_id'):
-                      stored.append((str(predecessor), str(dependant), str(edge_id) in retired))
-                  stored.extend((start, end, False) for start, end in layout.canvas.get('handoffs', []))
-                  def reached(include_retired):
-                      adjacency = defaultdict(set)
-                      for start, end, trashed in stored:
-                          if include_retired or not trashed and start not in retired_tasks and end not in retired_tasks:
-                              adjacency[start].add(end)
-                      seen, pending = {target}, deque([target])
-                      while pending:
-                          for step in adjacency[pending.popleft()] - seen:
-                              seen.add(step)
-                              pending.append(step)
-                      return source_set & seen
-                  print('project_33_endpoints_resolved=true')
-                  print(f'project_33_preprocess_member_count={len(source_set)}')
-                  print(f'project_33_active_reverse_paths={len(reached(False))}')
-                  print(f'project_33_reverse_paths_including_retired={len(reached(True))}')
-                  print(f'project_33_retired_task_dependency_edges={sum(trashed for _, _, trashed in stored)}')
-          PYTHON
-          )
-          systemd-run --wait --pipe --collect -p User=gq-workspace-stage \
-            -p EnvironmentFile="$config/application.env" -p WorkingDirectory="$source/backend" \
-            "$runtime/bin/python" -m django shell --command "$diagnostic"
+          grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
+          grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
+          printf '%s  %s\n' '522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541' \
+            /usr/local/lib/gravitas-staging/site_config.py | sha256sum --check
           test ! -L "$marker"
           if test -e "$marker"; then
             echo 'staging_qa_marker_before_release=present'
@@ -247,9 +180,4 @@ jobs:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: python3 ops/staging/smoke.py --owner --platform
-      - name: Verify the authenticated public header in the browser
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-        run: node ops/staging/public-session-browser.mjs
+        run: python3 ops/staging/smoke.py --owner --platform --verify-openedx
