@@ -12,13 +12,14 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: '53b914eaa23eacfd6e303df03bb1798f0032cada493c70bda0df99138072213f',
+    PREPARATION: 'cf0be18b7532432d349a62f7a7ab5b587165049eafb0f10f6616d86988b18536',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
     'ops/staging/prepare-workspace-v2.sh': '31be9b4c1a1c70f18e086ab414f4eec0ab78f7b1fad65846ddd38ade84f0f650',
     'ops/staging/workspace-v2-schema.py': '3155a8e67270e1762c5ab5648829c14a43808ddd3440804c877071cdb184a880',
     'ops/staging/repair-workspace-v2-homepage.sh': 'f745e77883bbcb5cc2ba0672f70be619a3a564a62833908307d469ab568cbce4',
     'ops/staging/public_pages.py': 'a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f',
     'ops/staging/release.sh': 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd',
+    'ops/staging/check_target.py': 'd33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c',
 }
 STAGING_FORUM_PROVISION = '.github/workflows/staging-isolated-discourse.yml'
 REVIEWED_STAGING_FORUM_FILES = {

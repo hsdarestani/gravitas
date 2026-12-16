@@ -86,6 +86,9 @@ jobs:
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          check_target_b64=$(base64 -w0 ops/staging/check_target.py)
+          check_target_sha=$(sha256sum ops/staging/check_target.py | cut -d' ' -f1)
+          test "$check_target_sha" = 'd33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c'
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
@@ -97,9 +100,12 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command $GITHUB_RUN_ID" <<'STAGING'
+            "$remote_command $GITHUB_RUN_ID $check_target_b64 $check_target_sha" <<'STAGING'
           set -euo pipefail
           umask 077
+          run_id=$1
+          check_target_b64=$2
+          check_target_sha=$3
           service=gravitas-workspace-staging
           config=/etc/$service
           expected=b1419037cfbe5c3803177c30280da3f4e7599461
@@ -107,7 +113,7 @@ jobs:
           marker=$config/qa-release
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
-          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
+          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$run_id" ops/staging-release-control
           exec 9>"/run/lock/$service.lock"
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
@@ -123,6 +129,21 @@ jobs:
           grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
           printf '%s  %s\n' '522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541' \
             /usr/local/lib/gravitas-staging/site_config.py | sha256sum --check
+          guard=/usr/local/lib/gravitas-staging/check_target.py
+          guard_sha=$(sha256sum "$guard" | cut -d' ' -f1)
+          case "$guard_sha" in
+            '38b9ce94d5826bf10da75b3c4d01f3d87247b3d6584a932e2754ec50f0899eab'|"$check_target_sha") ;;
+            *) echo 'Unexpected staging integration guard checksum.' >&2; exit 1 ;;
+          esac
+          guard_tmp=$(mktemp /usr/local/lib/gravitas-staging/.check-target.XXXXXX)
+          trap 'rm -f -- "$guard_tmp"' EXIT
+          printf '%s' "$check_target_b64" | base64 -d > "$guard_tmp"
+          printf '%s  %s\n' "$check_target_sha" "$guard_tmp" | sha256sum --check --status
+          chown root:root "$guard_tmp"
+          chmod 0644 "$guard_tmp"
+          mv -T -- "$guard_tmp" "$guard"
+          printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
+          trap - EXIT
           test ! -L "$marker"
           if test -e "$marker"; then
             echo 'staging_qa_marker_before_release=present'
