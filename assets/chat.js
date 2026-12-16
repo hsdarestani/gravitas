@@ -551,7 +551,7 @@
           topic_slug: location.pathname === '/topic' ? new URLSearchParams(location.search).get('slug') : '',
           page_context: publicPageContext(), topic_catalog: catalog
         })
-      }, 25000);
+      }, location.hostname === 'staging.graviquest.com' ? 55000 : 25000);
     }).then(function (r) {
       return r.json().catch(function () {
         console.warn('Pulsar request failed', {status: r.status, code: 'invalid_response'});
@@ -564,7 +564,9 @@
             'cloudflare_ai_authentication_failed', 'cloudflare_ai_timeout',
             'cloudflare_ai_failed', 'cloudflare_ai_network_error',
             'cloudflare_ai_invalid_response', 'cloudflare_ai_empty_response',
-            'pulsar_provider_not_configured', 'pulsar_unavailable'];
+            'pulsar_provider_not_configured', 'pulsar_unavailable',
+            'staging_cloudflare_timeout', 'staging_cloudflare_network_error',
+            'staging_cloudflare_rate_limited', 'staging_ai_budget_exhausted'];
           console.warn('Pulsar request failed', {
             status: r.status,
             code: d && codes.indexOf(d.error) !== -1 ? d.error : 'http_error',

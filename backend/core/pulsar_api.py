@@ -56,6 +56,7 @@ def _unavailable(error, started):
         'cloudflare_ai_rate_limited': 'Pulsar’s AI provider is temporarily limiting requests. Please wait before trying again.',
         'cloudflare_ai_authentication_failed': 'Pulsar’s AI connection needs attention from the site team. Please try again later.',
         'cloudflare_ai_timeout': 'Pulsar’s AI provider took too long to respond. Please try again later.',
+        'staging_cloudflare_timeout': 'Pulsar’s AI provider took too long to respond after retrying. Please try again later.',
         'staging_ai_budget_exhausted': 'Pulsar has reached its staging AI budget. Try again later.',
         'gemini_rate_limited': 'Pulsar’s AI provider is limiting requests. Try again later.',
     }.get(code, 'Pulsar could not answer just now. Please try your question again in a moment.')
