@@ -1,0 +1,88 @@
+name: Deploy and activate the isolated staging annotation bridge
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-annotation-forum.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+env:
+  CURRENT: b1419037cfbe5c3803177c30280da3f4e7599461
+  CANDIDATE: 41f40adae2b278c29e21dc4e9b4070251b9eb794
+
+jobs:
+  verify:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 ops/staging/audit-workflows.py | tail -1
+          bash -n ops/staging/services/activate-annotation-forum.sh
+          ci=49885925004
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
+          python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$CANDIDATE"
+          curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+  stage-annotation:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Apply the reviewed additive migrations, deploy, and activate stage synchronization
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          STAGE_HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          STAGE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          STAGE_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          STAGE_KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          admin_port=${ADMIN_PORT:-22}
+          stage_port=${STAGE_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$admin_port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$STAGE_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$STAGE_KEY" && -n "$STAGE_KNOWN_HOSTS" && "$stage_port" =~ ^[0-9]{1,5}$ ]]
+          [[ "$CURRENT" =~ ^[a-f0-9]{40}$ && "$CANDIDATE" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/admin-key"
+          printf '%s\n' "$STAGE_KEY" > "$credentials/stage-key"
+          printf '%s\n' "$STAGE_KNOWN_HOSTS" > "$credentials/stage-known-hosts"
+          unset ADMIN_KEY STAGE_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/admin-known-hosts"
+          test "$(ssh-keygen -lf "$credentials/admin-known-hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          root_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then root_command='sudo -n bash -s --'; fi
+          common=(-F /dev/null -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          admin_ssh=(ssh "${common[@]}" -p "$admin_port" -i "$credentials/admin-key" -o UserKnownHostsFile="$credentials/admin-known-hosts" "$ADMIN_USER@$ADMIN_HOST")
+          stage_ssh=(ssh "${common[@]}" -p "$stage_port" -i "$credentials/stage-key" -o UserKnownHostsFile="$credentials/stage-known-hosts" "gq-stage-deploy@$STAGE_HOST")
+          "${stage_ssh[@]}" "inspect $CURRENT $CURRENT $GITHUB_RUN_ID ops/staging-release-control" | tee stage-preflight.log
+          grep -Fxq "staging_live_revision=$CURRENT" stage-preflight.log
+          "${admin_ssh[@]}" "$root_command prepare $CURRENT $CANDIDATE $GITHUB_RUN_ID" < ops/staging/services/activate-annotation-forum.sh
+          "${stage_ssh[@]}" "deploy $CANDIDATE $CURRENT $GITHUB_RUN_ID ops/staging-release-control" | tee stage-annotation.log
+          grep -Fxq "staging_live_revision=$CANDIDATE" stage-annotation.log
+          "${admin_ssh[@]}" "$root_command activate $CURRENT $CANDIDATE $GITHUB_RUN_ID" < ops/staging/services/activate-annotation-forum.sh
+      - name: Verify the website now uses only the staging forum
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://staging.graviquest.com/api/forum/config/ |
+            jq -e '.ok and .url == "https://forum-staging.graviquest.com"' >/dev/null
+          curl -fsS --max-time 15 https://graviquest.com/api/health/ | jq -e '.database == "ok"' >/dev/null
