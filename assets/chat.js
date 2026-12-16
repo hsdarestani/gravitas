@@ -544,6 +544,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          simulation: window.GraviLabSession?.snapshot(),
           message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
@@ -638,6 +639,7 @@
   function isOpen() { return root.classList.contains('is-open'); }
 
   function setOpen(open) {
+    if (open) window.GraviLabSession?.interrupt();
     if (open) {
       if (!isOpen()) {
         root.classList.add('is-open');
