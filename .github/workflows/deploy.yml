@@ -56,6 +56,15 @@ jobs:
           bootstrap=.github/workflows/staging-operator-bootstrap.yml
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          openedx_maintenance=.github/workflows/openedx-maintenance.yml
+          openedx_host=ops/maintenance/shared-openedx.sh
+          openedx_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$openedx_maintenance" "$openedx_host")
+          if [[ "$changes" == "$openedx_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 6a168542a999e2b9e93bbca71c95357a1213123e ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == d2f1f024409c5236f68c9643bccd05f672a622e1 ]]; then
+            echo '::notice::Production application deployment and downstream production checks blocked for shared Open edX maintenance registration.'
+            exit 1
+          fi
           readly=.github/workflows/readly-infrastructure.yml
           readly_preflight=ops/readly/preflight.py
           readly_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$readly" "$readly_preflight")
