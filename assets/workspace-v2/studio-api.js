@@ -68,6 +68,7 @@ const messages = {
   workflow_finish_steps: 'Finish the workflow steps before submitting QA.',
   workflow_preview_required: 'Add a preview or evidence URL before submitting.',
   workflow_changed: 'The workflow changed elsewhere. Reopen it and try again.',
+  parallel_group_dependency: 'This dependency would make two tasks in a parallel group wait on one another.',
   dependency_cycle: 'This dependency would create a cycle.',
   title_and_done_definition_required: 'Enter a task name and Definition of Done.',
   task_requires_title_owner_priority_and_done_definition: 'Check the task name, owner, priority and Definition of Done.',
