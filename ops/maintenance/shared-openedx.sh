@@ -16,9 +16,10 @@ from pathlib import Path
 
 text = Path(sys.argv[1]).read_text()
 names = {name for row in re.findall(r'(?m)^\s*server_name\s+([^;]+);', text) for name in row.split()}
-expected = {'learn.graviquest.com', 'studio.graviquest.com', 'apps.learn.graviquest.com'}
-if names != expected or not re.search(r'(?m)^\s*proxy_pass\s+http://127\.0\.0\.1:8181\s*;', text):
-    raise SystemExit('Existing Open edX vhost does not match the reviewed names and loopback origin.')
+expected = {'learn.gravitasplus.com', 'studio.gravitasplus.com', 'apps.learn.gravitasplus.com'}
+origins = re.findall(r'(?m)^\s*proxy_pass\s+([^;]+);', text)
+if names != expected or origins != ['http://127.0.0.1:8181']:
+    raise SystemExit('Existing Open edX vhost does not match the confirmed legacy ingress.')
 PY
 
 targets=(learn.graviquest.com/heartbeat studio.graviquest.com/heartbeat apps.learn.graviquest.com/catalog/)
@@ -45,12 +46,112 @@ check_tls() {
 active=$(systemctl show -p WorkingDirectory --value gravitas-workspace-staging.service)
 test "$active" = /opt/gravitas-workspace-staging/releases/4e329d6759283065465d2375f392794820f4079d/source/backend
 
-nginx -t
-if ! check_tls; then
-  certbot --nginx --non-interactive --cert-name gravitas-openedx --redirect \
+repair_tls() (
+  set -euo pipefail
+  local_name=gravitas-openedx-graviquest
+  available=/etc/nginx/sites-available/$local_name
+  enabled=/etc/nginx/sites-enabled/$local_name
+  cert=/etc/letsencrypt/live/gravitas-openedx
+  legacy_sha=$(sha256sum "$site")
+
+  # Stop before assigning the names if another loaded vhost already owns one.
+  python3 - "$enabled" <<'PY'
+import re
+import subprocess
+import sys
+
+enabled = sys.argv[1]
+names = {'learn.graviquest.com', 'studio.graviquest.com', 'apps.learn.graviquest.com'}
+config = subprocess.run(['/usr/sbin/nginx', '-T'], check=True, capture_output=True, text=True)
+for source in re.split(r'(?m)(?=^# configuration file )', config.stdout):
+    if source.startswith(f'# configuration file {enabled}:'):
+        continue
+    for row in re.findall(r'(?m)^\s*server_name\s+([^;]+);', source):
+        if names.intersection(row.replace('"', '').replace("'", '').split()):
+            raise SystemExit('A canonical Open edX hostname already belongs to another Nginx vhost.')
+PY
+  if [[ -e "$available" || -L "$available" || -e "$enabled" || -L "$enabled" ]]; then
+    test -f "$available" && test ! -L "$available"
+    test "$(readlink "$enabled")" = "$available"
+    test "$(head -n 1 "$available")" = '# Managed GraviQuest Open edX canonical ingress'
+    check_tls
+    exit
+  fi
+
+  temp=$(mktemp /etc/nginx/sites-available/.gravitas-openedx-graviquest.XXXXXXXX)
+  installed=false
+  trap '
+    rc=$?
+    rm -f -- "$temp"
+    if [[ "$installed" == true ]]; then
+      rm -f -- "$enabled" "$available"
+      nginx -t && systemctl reload nginx || rc=1
+    fi
+    exit "$rc"
+  ' EXIT
+  cat > "$temp" <<'NGINX'
+# Managed GraviQuest Open edX canonical ingress
+server {
+    listen 80;
+    listen [::]:80;
+    server_name learn.graviquest.com studio.graviquest.com apps.learn.graviquest.com;
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+NGINX
+  chmod 0644 "$temp"
+  mv -T -- "$temp" "$available"
+  installed=true
+  ln -s -- "$available" "$enabled"
+  nginx -t
+  systemctl reload nginx
+
+  certbot certonly --nginx --non-interactive --keep-until-expiring --cert-name gravitas-openedx \
     -d learn.graviquest.com -d studio.graviquest.com -d apps.learn.graviquest.com
-fi
-check_tls
+  test -s "$cert/fullchain.pem"
+  test -s "$cert/privkey.pem"
+
+  cp --preserve=mode "$available" "$temp"
+  cat >> "$temp" <<'NGINX'
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name learn.graviquest.com studio.graviquest.com apps.learn.graviquest.com;
+
+    ssl_certificate /etc/letsencrypt/live/gravitas-openedx/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/gravitas-openedx/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 500m;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+
+    location / {
+        proxy_pass http://127.0.0.1:8181;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+NGINX
+  mv -T -- "$temp" "$available"
+  nginx -t
+  systemctl reload nginx
+  check_tls
+  test "$legacy_sha" = "$(sha256sum "$site")"
+  installed=false
+)
+
+nginx -t
+repair_tls
 echo 'Open edX TLS verified on the existing Nginx ingress.'
 # Only this new synthetic author may be created. Preserve any existing eligible
 # account and never send the password through argv, SSH output, or Actions logs.

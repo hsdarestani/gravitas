@@ -65,6 +65,13 @@ jobs:
             echo '::notice::Production application deployment and downstream production checks blocked for shared Open edX maintenance registration.'
             exit 1
           fi
+          openedx_ingress_fix=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_host")
+          if [[ "$changes" == "$openedx_ingress_fix" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$openedx_host")" == d2f1f024409c5236f68c9643bccd05f672a622e1 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == c48df3daf9d0001a4ce4c5662f5d21b712ef712f ]]; then
+            echo '::notice::Production application deployment and downstream production checks blocked for Open edX ingress maintenance.'
+            exit 1
+          fi
           readly=.github/workflows/readly-infrastructure.yml
           readly_preflight=ops/readly/preflight.py
           readly_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$readly" "$readly_preflight")
