@@ -19,7 +19,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .errors import PulsarProviderError
-from .observation import dispatch
+from .observation import current, dispatch
 from .providers import ManagedGeminiProvider, ModelGateway, _response
 
 
@@ -111,8 +111,25 @@ class StagingCloudflareGateway:
         model = model_override or models.get(tier) or models['general']
         if not self._allowed(model):
             raise PulsarProviderError('staging_cloudflare_model_not_allowed', provider=self.name)
-        _consume_budget(self.name)
         started = time.monotonic()
+        # The same model and prompt are used on both attempts. Each attempt has
+        # its own signed nonce and is charged against the shared staging budget.
+        # Two (4s connect + 20s read) windows fit within the public chat deadline.
+        for attempt in range(2):
+            try:
+                return self._complete_once(system=system, user=user, max_tokens=max_tokens,
+                                           temperature=temperature, model=model, started=started)
+            except PulsarProviderError as exc:
+                if attempt or str(exc) not in ('staging_cloudflare_timeout',
+                                               'staging_cloudflare_network_error'):
+                    raise
+                trace = current.get()
+                if trace:
+                    trace.step('inference', status='retrying', provider=self.name,
+                               model=model, error=str(exc), attempt=2)
+
+    def _complete_once(self, *, system, user, max_tokens, temperature, model, started):
+        _consume_budget(self.name)
         body = json.dumps({
             'model': model, 'nonce': uuid4().hex,
             'messages': [{'role': 'system', 'content': str(system)},
@@ -138,7 +155,7 @@ class StagingCloudflareGateway:
                 settings.GQ_STAGING_PULSAR_CF_WORKER_URL,
                 headers={'Content-Type': 'application/json',
                          'X-Pulsar-Timestamp': stamp, 'X-Pulsar-Signature': signature},
-                data=body, timeout=(8, 40), allow_redirects=False)
+                data=body, timeout=(4, 20), allow_redirects=False)
         except requests.Timeout:
             raise PulsarProviderError('staging_cloudflare_timeout', provider=self.name) from None
         except requests.RequestException:

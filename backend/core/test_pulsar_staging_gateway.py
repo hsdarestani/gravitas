@@ -1,6 +1,7 @@
 """Staging gateway contract; no real inference or production credentials in CI."""
 import base64
 import json
+import requests
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -92,3 +93,26 @@ class StagingGatewayTests(SimpleTestCase):
         with self.assertRaisesRegex(PulsarProviderError, 'cloudflare_ai_quota_exhausted') as err:
             self.complete()
         self.assertNotIn('private', str(err.exception.diagnostics()))
+
+    @patch('core.pulsar_runtime.staging_provider.requests.post')
+    def test_transient_timeout_retries_same_model_once_with_fresh_nonce(self, post):
+        success = Mock(status_code=200)
+        success.json.return_value = {'success': True, 'result': {'response': 'OK'}}
+        post.side_effect = [requests.ReadTimeout(), success]
+        self.assertEqual(self.complete().text, 'OK')
+        self.assertEqual(post.call_count, 2)
+        first, second = [json.loads(call.kwargs['data']) for call in post.call_args_list]
+        self.assertNotEqual(first.pop('nonce'), second.pop('nonce'))
+        self.assertEqual(first, second)
+        self.assertEqual(first['model'], '@cf/google/gemma-4-26b-a4b-it')
+        self.assertEqual(post.call_args.kwargs['timeout'], (4, 20))
+        with self.assertRaisesRegex(PulsarProviderError, 'staging_ai_budget_exhausted'):
+            self.complete()
+        self.assertEqual(post.call_count, 2)
+
+    @patch('core.pulsar_runtime.staging_provider.requests.post')
+    def test_two_timeouts_stop_without_a_third_call(self, post):
+        post.side_effect = requests.ReadTimeout()
+        with self.assertRaisesRegex(PulsarProviderError, 'staging_cloudflare_timeout'):
+            self.complete()
+        self.assertEqual(post.call_count, 2)
