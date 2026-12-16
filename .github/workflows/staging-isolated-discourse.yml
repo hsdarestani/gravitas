@@ -1,4 +1,4 @@
-name: Resume the isolated GraviQuest staging forum activation
+name: Repair TLS for the isolated GraviQuest staging forum
 on:
   push:
     branches: [ops/staging-release-control]
