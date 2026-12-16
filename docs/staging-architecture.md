@@ -55,6 +55,32 @@ Both GraviQuest environments use the existing LMS at `https://learn.graviquest.c
 4. In staging LMS Admin select **Import Course**, choose an approved run, upload a standard Studio OLX `.tar.gz` up to 20 MiB and confirm replacement of that QA run. GraviQuest enforces privacy in the transferred course policy and locks imported assets. When Studio reports success, the course opens as a private draft in GraviQuest with its course key and course-specific Studio and learner URLs. The GraviQuest staging bridge has no enrollment write path on the shared LMS. Invite a synthetic learner from the approved run’s Open edX instructor controls.
 5. For acceptance use a disposable staging run and an OLX export containing a unit and a static file. Confirm correct key association, edit a unit in Studio, and confirm the synthetic learner can see it. Use a separate signed-out or unenrolled session to confirm the public catalog omits the run and its course, outline, and locked asset are inaccessible. Check the bridge sees the approved course and is denied Studio access on a read-only request to a course outside its role. Record the evidence and remove only the disposable run and its associated QA records using the approved operator path. Recheck the course privacy settings after Studio edits.
 
+### Shared Open edX recovery and staging preparation
+
+The [read-only host check](https://github.com/hsdarestani/gravitas/actions/runs/49816382735) found the existing Tutor project running, with HTTP 200 on loopback for all three routes. Public DNS had no addresses, and local Nginx returned a certificate that failed verification for those names.
+
+1. In STRATO **Domains → Domainverwaltung → graviquest.com**, restore only the existing Open edX destinations `learn.graviquest.com`, `studio.graviquest.com`, and `apps.learn.graviquest.com`. Confirm the existing origin in STRATO first. When the verified origin remains the shared GraviQuest IPv4 address, use A records to `82.165.94.28` for all three. Check public DNS before installing the certificate.
+2. On the existing production Open edX host, the Nginx/certificate operator runs the targeted certificate command after verifying the enabled `gravitas-openedx` vhost owns those names. This uses the existing Nginx and Certbot installation.
+
+   ```sh
+   sudo nginx -t
+   sudo certbot --nginx --non-interactive --cert-name gravitas-openedx --redirect \
+     -d learn.graviquest.com -d studio.graviquest.com -d apps.learn.graviquest.com
+   curl -fsS https://learn.graviquest.com/heartbeat
+   curl -fsS https://studio.graviquest.com/heartbeat
+   curl -fsS -o /dev/null https://apps.learn.graviquest.com/catalog/
+   ```
+
+3. In a checkout of the reviewed PR revision **on the same production Open edX host**, prepare the private course and bridge with the existing Tutor management shell. Enter the username of the dedicated Open edX QA author when prompted. Use a fresh run identifier beginning with `QA`. The command verifies native LMS OAuth and Studio access on loopback before writing the protected staging environment. The root-only receipt lets the operator retry the same preparation without rotating credentials.
+
+   ```sh
+   read -r -p 'Open edX QA author username: ' qa_author
+   sudo python3 ops/staging/shared_openedx.py --qa-author "$qa_author" --run QA20261216
+   ```
+
+4. Use the existing protected release-control process on `ops/staging-release-control`. Use a candidate based on the active staging application, with its own successful Platform CI run. The QA owner releases the slot, the protected staging workflow checks the active SHA and applies the prepared staging environment, and the staging smoke test verifies the new revision. For this release the stage host operator also installs the reviewed import upload route in the existing staging vhost renderer at `/usr/local/lib/gravitas-staging/site_config.py` so GraviQuest accepts OLX archives up to its 20 MiB application limit.
+5. Run the authenticated acceptance checks in step 5 of the previous section. The temporary run is `course-v1:GraviQuestStaging+OLXAcceptance+QA20261216` if you used the example command. Use the course key to scope all editing, enrollment and cleanup.
+
 ### Approved course promotion
 
 1. After stage acceptance, export the approved staging run via **Studio → Tools → Export**. Record its full staging key, the archive SHA-256, QA evidence and reviewer in the existing development task. An independent production course owner approves that exact archive and intended production course identifier.
