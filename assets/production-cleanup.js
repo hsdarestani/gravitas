@@ -80,11 +80,12 @@
       input.minLength = 10;
     });
 
-    fetch('/api/auth/me/', {
+    var session = window.GQPublicSession;
+    var read = session ? session.get() : fetch('/api/auth/me/', {
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' }
-    }).then(function (res) { return res.ok ? res.json() : null; })
-      .then(function (data) {
+    }).then(function (res) { return res.ok ? res.json() : null; });
+    read.then(function (data) {
         if (!data || !data.authenticated || !data.user || accountCard.querySelector('[data-live-account]')) return;
         var panel = document.createElement('div');
         panel.className = 'callout g-mt-md';
@@ -101,7 +102,7 @@
         button.addEventListener('click', function () {
           button.disabled = true;
           apiPost('/api/auth/logout/', {})
-            .then(function () { location.href = '/login#in'; location.reload(); })
+            .then(function () { if (session) session.changed(); location.assign('/login#in'); })
             .catch(function () { button.disabled = false; });
         });
 

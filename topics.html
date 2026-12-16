@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>(function(){var m=document.cookie.match(/(?:^|;\s*)__Host-gq-session-ui=(guest|[a-f0-9]{24})\.(\d{10})(?:;|$)/);
+document.documentElement.dataset.publicSession=m&&Number(m[2])*1000>Date.now()?(m[1]==='guest'?'guest':'member'):'pending';})();</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>
@@ -25,7 +27,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="stylesheet" href="assets/landing.css?v=20261108-lp14">
 
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
-<link rel="stylesheet" href="assets/production-overrides.css?v=up-f706806e3a02-g1df6ff09-rl8">
+<link rel="stylesheet" href="assets/production-overrides.css?v=20261216-session">
   <link rel="canonical" href="https://graviquest.com/topics">
 </head>
 <body class="is-overview">
@@ -156,6 +158,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <script src="assets/topics-hero.js?v=20261122-lens1"></script>
 <script src="assets/cms-live.js?v=20261215-skel1" defer></script>
 <script src="assets/chat.js?v=20261210-pulsar11" defer></script>
-<script src="assets/production-bridge.js?v=20261215-skel1" defer></script>
+<script src="/assets/public-session.js?v=20261216-session" defer></script>
+<script src="assets/production-bridge.js?v=20261216-session" defer></script>
 </body>
 </html>
