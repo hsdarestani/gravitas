@@ -1,11 +1,13 @@
 """Synchronize website discussions outside request and database lock lifetimes."""
 
+import base64
 import hashlib
+import hmac
 import logging
 import re
 import secrets
 from datetime import timedelta
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import uuid4
 
 import requests
@@ -16,7 +18,7 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .annotation_forum import ACTION_EVENTS, SECTIONS, content_target, from_forum, schedule_post
+from .annotation_forum import ACTION_EVENTS, SECTIONS, content_target, from_forum, public_reply_chain, schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost
 from .email_verification import is_email_verified
 from .forum import external_id
@@ -104,9 +106,22 @@ class Forum:
             raise SyncError('website_author_unavailable', delay=300)
         identity = external_id(user)
         if identity not in self.users:
-            data = self.request('GET', '/u/by-external/' + quote(identity, safe='') + '.json', missing=True)
+            path = '/u/by-external/' + quote(identity, safe='') + '.json'
+            data = self.request('GET', path, missing=True)
             if not data:
-                raise SyncError('forum_author_needs_sso', delay=300)
+                secret = settings.GRAVITAS_DISCOURSE_CONNECT_SECRET
+                if len(secret) < 32 or not user.email:
+                    raise SyncError('forum_author_needs_sso', delay=300)
+                # Reuse the native Connect identity with a website-verified
+                # email. Existing SSO continues to own group and staff roles.
+                fields = {
+                    'external_id': identity, 'email': user.email, 'username': f'gq_{user.pk}',
+                    'name': user.get_full_name() or f'Member {user.pk}', 'require_activation': 'false',
+                }
+                encoded = base64.b64encode(urlencode(fields).encode()).decode()
+                signature = hmac.new(secret.encode(), encoded.encode(), hashlib.sha256).hexdigest()
+                self.request('POST', '/admin/users/sync_sso.json', payload={'sso': encoded, 'sig': signature})
+                data = self.request('GET', path, missing=True) or {}
             record = data.get('user') or {}
             username = record.get('username')
             if not username:
@@ -179,11 +194,23 @@ def _source_url(topic, comment, section):
     essay = re.search(r'-essay-(\d+)', comment.content_key)
     anchor = f'essay-{essay[1]}' if essay else {'video': 'video', 'discussion': 'community'}.get(section, section)
     separator = '&' if '?' in path else '?'
-    return f'{settings.PUBLIC_BASE_URL}{path}{separator}annotation={comment.pk}#{anchor}'
+    level = (comment.anchor or {}).get('level', '') if isinstance(comment.anchor, dict) else ''
+    query = f'annotation={comment.pk}' + ('&level=' + quote(level, safe='') if level else '')
+    return f'{settings.PUBLIC_BASE_URL}{path}{separator}{query}#{anchor}'
 
 
 def _marker(comment_id):
-    return f'\n\n<!-- gq-annotation-{comment_id} -->'
+    check = hmac.new(settings.GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET.encode(),
+                     f'gq-annotation:{comment_id}'.encode(), hashlib.sha256).hexdigest()[:32]
+    return f'\n\n<!-- gq-annotation-{comment_id}-{check} -->'
+
+
+def _website_marker(raw):
+    for match in re.finditer(r'<!-- gq-annotation-([1-9][0-9]{0,18})-[a-f0-9]{32} -->', raw):
+        pk = int(match[1])
+        if pk < 2**63 and hmac.compare_digest(_marker(pk).strip(), match[0]):
+            return pk
+    return None
 
 
 def _raw(topic, comment, section):
@@ -281,25 +308,12 @@ def _ensure_post(forum, topic, section, comment, raw, event):
     return result
 
 
-def _published_chain(comment):
-    visited = {comment.pk}
-    while comment.parent_id:
-        if comment.parent_id in visited:
-            return False
-        visited.add(comment.parent_id)
-        comment = Comment.objects.filter(pk=comment.parent_id, status=Comment.Status.PUBLISHED,
-                                         content_key=comment.content_key).only('parent_id', 'content_key').first()
-        if not comment:
-            return False
-    return True
-
-
 def synchronize_post(forum, event):
     comment_id = event.payload['id']
     comment = Comment.objects.filter(pk=comment_id).first()
     mapping = AnnotationForumPost.objects.filter(comment_id=comment_id).first()
     topic, section = content_target(comment.content_key) if comment else (None, None)
-    if not topic or comment.status != Comment.Status.PUBLISHED or not _published_chain(comment):
+    if not topic or comment.status != Comment.Status.PUBLISHED or not public_reply_chain(comment):
         if mapping:
             _withdraw(forum, mapping)
         return
@@ -398,6 +412,31 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
         author_id = forum.website_user(remote.get('user_id'))
         if not get_user_model().objects.filter(pk=author_id, is_active=True).exists():
             raise SyncError('website_author_unavailable', delay=300)
+    original = _website_marker(raw) if mapping is None else None
+    if original:
+        item = Comment.objects.filter(pk=original, author_id=author_id).first()
+        if not item or item.status != Comment.Status.PUBLISHED or not public_reply_chain(item):
+            raise SyncError('unpublished_website_origin', permanent=True)
+        origin_topic, section = content_target(item.content_key)
+        if (not origin_topic or origin_topic.pk != topic.pk or section != category.section
+                or item.parent_id != (parent.comment_id if parent else None)):
+            raise SyncError('forum_origin_conflict', permanent=True)
+        # Bind a post approved from Discourse's native queue back to its
+        # original website comment, rather than importing a second root.
+        with from_forum(), transaction.atomic():
+            locked = Comment.objects.select_for_update().filter(pk=original, status=Comment.Status.PUBLISHED).first()
+            if not locked:
+                raise SyncError('unpublished_website_origin', permanent=True)
+            record, _ = AnnotationForumPost.objects.get_or_create(
+                comment_id=original, defaults={'website_topic_id': topic.pk, 'discourse_topic_id': native_topic,
+                    'discourse_post_id': native_id, 'post_number': number, 'root': number == 1,
+                    'digest': _digest(raw), 'remote_revision': remote.get('version') or 0},
+            )
+            if record.discourse_post_id != native_id:
+                raise SyncError('forum_origin_already_bound', permanent=True)
+            if raw != _raw(topic, locked, section):
+                schedule_post(original)
+        return
     body = _comment_body(raw, mapping)
     if not body or len(body) > 5000 or '\x00' in body:
         raise SyncError('forum_body_outside_website_limits', permanent=True)
@@ -406,7 +445,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
             if AnnotationForumPost.objects.filter(discourse_post_id=native_id).exists():
                 return
             parent_item = Comment.objects.filter(pk=parent.comment_id, status=Comment.Status.PUBLISHED).first() if parent else None
-            if parent and (not parent_item or not _published_chain(parent_item)):
+            if parent and (not parent_item or not public_reply_chain(parent_item)):
                 raise SyncError('waiting_for_parent', delay=1)
             item = Comment.objects.create(
                 author_id=author_id, content_key=parent_item.content_key if parent_item else _comment_key(topic, category),
@@ -427,7 +466,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
             if item and mapping.digest != _digest(raw):
                 raise SyncError('concurrent_website_edit', permanent=True)
             return
-        if not _published_chain(item):
+        if not public_reply_chain(item):
             return
         if mapping.digest != _digest(raw) or item.status != Comment.Status.PUBLISHED:
             item.body = body
@@ -445,7 +484,7 @@ def _inherit_reaction(forum, mapping, forum_user):
     liked = any(row.get('id') == 2 and row.get('acted') for row in remote.get('actions_summary', []))
     with from_forum(), transaction.atomic():
         item = Comment.objects.select_for_update().filter(pk=mapping.comment_id, status=Comment.Status.PUBLISHED).first()
-        if not item or not _published_chain(item) or _pending_local('reaction', f'reaction:{item.pk}:{user_id}'):
+        if not item or not public_reply_chain(item) or _pending_local('reaction', f'reaction:{item.pk}:{user_id}'):
             return
         if liked:
             CommentLike.objects.update_or_create(comment=item, user_id=user_id, defaults={'value': CommentLike.Value.LIKE})

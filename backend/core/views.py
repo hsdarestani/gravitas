@@ -93,6 +93,7 @@ def _comment_json(comment, user=None, reactions=None):
         'dislike_count': dislikes,
         'viewer_liked': reaction == CommentLike.Value.LIKE,
         'viewer_reaction': reaction,
+        **({'discourse_url': comment.discourse_url} if hasattr(comment, 'discourse_url') else {}),
     }
 
 
@@ -660,6 +661,11 @@ def comments(request, content_key):
     waiting for a moderator, marked `status: pending`, so what they wrote
     does not seem to vanish between posting it and its review. Nobody else
     sees a pending comment."""
+    from .annotation_forum import content_target, enabled, public_reply_chain, visible_thread_rows
+
+    topic = content_target(content_key, published=False)[0] if enabled() else None
+    if topic and topic.status != topic.Status.PUBLISHED:
+        return JsonResponse({'ok': False, 'error': 'topic_not_published'}, status=404)
     if request.method == 'GET':
         visible = Q(status=Comment.Status.PUBLISHED)
         if request.user.is_authenticated:
@@ -669,6 +675,20 @@ def comments(request, content_key):
             .filter(visible, content_key=content_key)
             .select_related('author')
         ).order_by('created_at')[:COMMENT_LIST_LIMIT])
+        if topic:
+            from .annotation_forum_models import AnnotationForumPost
+
+            queryset = list(visible_thread_rows(queryset, content_key))
+            post_links = {
+                post.comment_id: f'{settings.GRAVITAS_FORUM_URL}/t/{post.discourse_topic_id}/{post.post_number}'
+                for post in AnnotationForumPost.objects.filter(
+                    comment_id__in=[item.pk for item in queryset if item.status == Comment.Status.PUBLISHED],
+                    withdrawn=False,
+                )
+            }
+            for item in queryset:
+                if item.pk in post_links:
+                    item.discourse_url = post_links[item.pk]
         reactions = _viewer_reactions(request.user, queryset)
         return JsonResponse({'ok': True, 'comments': [_comment_json(item, request.user, reactions) for item in queryset]})
 
@@ -691,7 +711,7 @@ def comments(request, content_key):
                 content_key=content_key,
                 status=Comment.Status.PUBLISHED,
             ).first()
-            if parent is None:
+            if parent is None or topic and not public_reply_chain(parent):
                 return JsonResponse({'ok': False, 'error': 'invalid_parent'}, status=400)
 
         comment = Comment.objects.create(
@@ -725,7 +745,7 @@ def comment_detail(request, content_key, comment_id):
         return JsonResponse({'ok': False, 'error': 'method_not_allowed'}, status=405)
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
-    comment = Comment.objects.filter(
+    comment = Comment.objects.select_for_update().filter(
         pk=comment_id, content_key=content_key, author=request.user,
     ).exclude(status=Comment.Status.HIDDEN).first()
     if comment is None:
@@ -770,7 +790,16 @@ def _react(request, comment, value):
 
 
 def _published_comment(content_key, comment_id):
-    return Comment.objects.filter(pk=comment_id, content_key=content_key, status=Comment.Status.PUBLISHED).first()
+    from .annotation_forum import content_target, enabled, public_reply_chain
+
+    comment = Comment.objects.select_for_update().filter(
+        pk=comment_id, content_key=content_key, status=Comment.Status.PUBLISHED,
+    ).first()
+    if comment and enabled():
+        topic = content_target(content_key, published=False)[0]
+        if topic and (topic.status != topic.Status.PUBLISHED or not public_reply_chain(comment)):
+            return None
+    return comment
 
 
 @transaction.atomic

@@ -74,6 +74,59 @@ def content_target(key, *, published=True):
     return topic, source_sections[topic.slug]
 
 
+def public_reply_chain(comment):
+    """A reply cannot outlive the visibility of one of its parent comments."""
+    visited = {comment.pk}
+    key = comment.content_key
+    while comment.parent_id:
+        if comment.parent_id in visited:
+            return False
+        visited.add(comment.parent_id)
+        comment = Comment.objects.filter(
+            pk=comment.parent_id, content_key=key, status=Comment.Status.PUBLISHED,
+        ).only('parent_id').first()
+        if comment is None:
+            return False
+    return True
+
+
+def visible_thread_rows(comments, content_key):
+    """Resolve missing parents in batches, including rows outside this page."""
+    by_id = {comment.pk: (comment.parent_id, comment.status) for comment in comments}
+    missing = {parent for parent, _ in by_id.values() if parent and parent not in by_id}
+    sought = set()
+    while missing:
+        sought.update(missing)
+        rows = list(Comment.objects.filter(pk__in=missing, content_key=content_key)
+                    .values_list('pk', 'parent_id', 'status'))
+        by_id.update({pk: (parent, status) for pk, parent, status in rows})
+        missing = {parent for _, parent, _ in rows if parent and parent not in by_id and parent not in sought}
+
+    allowed = {}
+    for comment in comments:
+        trail, seen = [], set()
+        parent = comment.parent_id
+        valid = True
+        while parent:
+            if parent in allowed:
+                valid = allowed[parent]
+                break
+            if parent in seen:
+                valid = False
+                break
+            upstream = by_id.get(parent)
+            if not upstream or upstream[1] != Comment.Status.PUBLISHED:
+                valid = False
+                break
+            seen.add(parent)
+            trail.append(parent)
+            parent = upstream[0]
+        for pk in trail:
+            allowed[pk] = valid
+        if valid:
+            yield comment
+
+
 def wake_worker():
     if connection.vendor == 'postgresql':
         with connection.cursor() as cursor:

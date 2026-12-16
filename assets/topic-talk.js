@@ -21,9 +21,8 @@
    - Signed out, the field still takes text. Posting keeps the draft on this
      device and says what to do; nothing typed is lost to a sign-in.
 
-   A reply is attached to the thread's first comment and names the person it
-   answers (@Name), so a thread is one level deep however long it runs. That
-   is how the review drew it, and it keeps a narrow column readable.
+   Replies retain the exact parent for synchronization. The conversation lays
+   them out at a single indentation to keep a narrow column readable.
    ========================================================================= */
 (function () {
   'use strict';
@@ -102,33 +101,58 @@
     }
     return cache[key];
   }
+  function updateList(key, update) {
+    if (cache[key]) cache[key] = cache[key].then(update);
+    notify(key);
+  }
+
+  function storeComment(key, comment) {
+    updateList(key, function (rows) {
+      if (!rows.some(function (row) { return row.id === comment.id; })) return rows.concat(comment);
+      return rows.map(function (row) { return row.id === comment.id ? comment : row; });
+    });
+  }
+
   function post(key, body, opts) {
     opts = opts || {};
     var payload = { body: body };
     if (opts.parent) payload.parent_id = opts.parent;
     if (opts.anchor) payload.anchor = opts.anchor;
     return request(API + encodeURIComponent(key) + '/', 'POST', payload).then(function (data) {
-      delete cache[key];
-      notify(key);
+      storeComment(key, data.comment);
       return data.comment;
     });
   }
   function edit(key, id, body) {
     return request(API + encodeURIComponent(key) + '/' + id + '/', 'PATCH', { body: body }).then(function (data) {
-      delete cache[key];
-      notify(key);
+      storeComment(key, data.comment);
       return data.comment;
     });
   }
   function remove(key, id) {
     return request(API + encodeURIComponent(key) + '/' + id + '/', 'DELETE').then(function () {
-      delete cache[key];
-      notify(key);
+      updateList(key, function (rows) {
+        var removed = new Set([id]);
+        var children = new Map();
+        rows.forEach(function (row) {
+          if (!children.has(row.parent_id)) children.set(row.parent_id, []);
+          children.get(row.parent_id).push(row.id);
+        });
+        removed.forEach(function (parent) {
+          (children.get(parent) || []).forEach(function (child) { removed.add(child); });
+        });
+        return rows.filter(function (row) { return !removed.has(row.id); });
+      });
     });
   }
   function react(key, id, value) {
     return request(API + encodeURIComponent(key) + '/' + id + '/reaction/', 'POST', { value: value }).then(function (data) {
-      delete cache[key];
+      updateList(key, function (rows) {
+        return rows.map(function (row) {
+          return row.id === id ? Object.assign({}, row, { viewer_reaction: data.reaction,
+            viewer_liked: data.liked, like_count: data.like_count, dislike_count: data.dislike_count }) : row;
+        });
+      });
       return data;
     });
   }
@@ -244,7 +268,9 @@
       : '';
     var acts = editing ? '' : '<footer class="tk-acts">' + reactions(c) +
       (pending ? '' : '<button class="tk-link" type="button" data-tk-reply>Reply</button>') +
-      '<button class="tk-link" type="button" data-tk-copy>Copy</button>' + own + '</footer>';
+      '<button class="tk-link" type="button" data-tk-copy>Copy</button>' +
+      (/^https:\/\/forum(?:-staging)?\.graviquest\.com\/t\/\d+\/\d+$/.test(c.discourse_url || '')
+        ? '<a class="tk-link" href="' + esc(c.discourse_url) + '">Open in Forum</a>' : '') + own + '</footer>';
     return '<' + (isReply ? 'div class="tk-reply' : 'article class="tk-thread') + (pending ? ' is-pending' : '') + (c.mine ? ' is-mine' : '') + (ctx.active === c.id ? ' is-on' : '') + '" data-tk-id="' + c.id + '" id="tk-c-' + c.id + '">' +
       head + anchor + body + note + acts + '<div class="tk-rbox" data-tk-rbox="' + c.id + '"></div>' +
       (isReply ? '</div>' : '');
@@ -308,8 +334,20 @@
     function roots() {
       return state.all.filter(function (c) { return !c.parent_id && (!o.filter || o.filter(c)); });
     }
+    var children = new Map();
     function repliesOf(c) {
-      return state.all.filter(function (r) { return r.parent_id === c.id; });
+      var replies = [];
+      var seen = new Set([c.id]);
+      function visit(id) {
+        (children.get(id) || []).forEach(function (reply) {
+          if (seen.has(reply.id)) return;
+          seen.add(reply.id);
+          replies.push(reply);
+          visit(reply.id);
+        });
+      }
+      visit(c.id);
+      return replies;
     }
     function visible() {
       var q = state.query;
@@ -359,7 +397,15 @@
 
     function load(force) {
       return list(o.key, force).then(function (rows) {
-        state.all = rows; state.loaded = true; state.failed = false; draw();
+        state.all = rows;
+        children = new Map();
+        rows.forEach(function (row) {
+          if (!children.has(row.parent_id)) children.set(row.parent_id, []);
+          children.get(row.parent_id).push(row);
+        });
+        state.loaded = true;
+        state.failed = false;
+        draw();
         return rows;
       }).catch(function () { state.failed = true; draw(); return []; });
     }
@@ -395,7 +441,7 @@
             var q = host.querySelector('[data-tk-q]'); if (q) q.value = '';
             if (o.composeExtra) { var extra = form.querySelector('[data-tk-extra]'); if (extra) extra.innerHTML = o.composeExtra(); }
             toast('Sent. It shows here for you now, and for everyone once a moderator has read it.');
-            return load(true).then(function () {
+            return load(false).then(function () {
               var node = document.getElementById('tk-c-' + comment.id);
               if (node) node.scrollIntoView({ block: 'nearest', behavior: reduce() ? 'auto' : 'smooth' });
             });
@@ -492,9 +538,8 @@
       var replyBtn = t.closest('[data-tk-reply]');
       if (replyBtn) {
         var holder = replyBtn.closest('.tk-reply, .tk-thread');
-        var rootNode = replyBtn.closest('.tk-thread');
-        var rootId = Number(rootNode.getAttribute('data-tk-id'));
-        var target = find(idOf(replyBtn));
+        var rootId = idOf(replyBtn);
+        var target = find(rootId);
         var box = holder.querySelector(':scope > [data-tk-rbox]');
         var to = holder.classList.contains('tk-reply') && target ? target.author : '';
         box.innerHTML = '<form class="tk-compose tk-compose--reply" data-tk-reply-form="' + rootId + '" data-tk-to="' + esc(to) + '">' +
@@ -513,7 +558,7 @@
         if (state.arming === did) {
           clearTimeout(state.armTimer);
           state.arming = 0;
-          remove(o.key, did).then(function () { toast('Deleted.'); return load(true); }).catch(function (error) { toast(failure(error, 'delete')); });
+          remove(o.key, did).then(function () { toast('Deleted.'); return load(false); }).catch(function (error) { toast(failure(error, 'delete')); });
           return;
         }
         state.arming = did;
@@ -536,7 +581,7 @@
       }
     });
 
-    on(o.key, function () { load(false); });
+    on(o.key, function () { if (host.isConnected) load(false); });
     load(false);
 
     return {

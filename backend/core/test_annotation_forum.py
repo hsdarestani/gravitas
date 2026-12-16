@@ -1,7 +1,9 @@
+import base64
 import hashlib
 import hmac
 import json
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
@@ -10,7 +12,8 @@ from django.utils import timezone
 
 from .annotation_forum import schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost
-from .annotation_forum_worker import _claim, _finish, _raw, SyncError, synchronize_post
+from .annotation_forum_worker import _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
+from .email_verification import mark_email_verified
 from .models import Comment, ContentItem
 
 
@@ -44,6 +47,20 @@ class AnnotationForumTests(TestCase):
         comment.save(update_fields=['status', 'updated_at'])
         event = AnnotationForumEvent.objects.get(kind='post')
         self.assertEqual(event.payload, {'id': comment.pk})
+
+    def test_hidden_root_and_its_descendants_stay_out_of_public_discussion(self):
+        root = Comment.objects.create(author=self.author, content_key=self.key, body='Hidden root',
+                                      status=Comment.Status.HIDDEN)
+        child = Comment.objects.create(author=self.author, content_key=self.key, body='Formerly visible reply',
+                                       parent=root, status=Comment.Status.PUBLISHED)
+        Comment.objects.create(author=self.author, content_key=self.key, body='Nested reply', parent=child,
+                               status=Comment.Status.PUBLISHED)
+        route = f'/api/community/comments/{self.key}/'
+        self.assertEqual(self.client.get(route).json()['comments'], [])
+        reply = self.client.post(route, {'body': 'Do not reply', 'parent_id': child.pk}, content_type='application/json')
+        self.assertEqual(reply.status_code, 400)
+        reaction = self.client.post(f'{route}{child.pk}/reaction/', {'value': 'like'}, content_type='application/json')
+        self.assertEqual(reaction.status_code, 404)
 
     def test_write_and_event_rollback_together(self):
         with self.assertRaises(RuntimeError), transaction.atomic():
@@ -84,6 +101,38 @@ class AnnotationForumTests(TestCase):
         _finish(claimed)
         self.assertIsNone(AnnotationForumEvent.objects.get(pk=claimed.pk).finished_at)
         self.assertEqual(_claim().version, claimed.version + 1)
+
+    @override_settings(GRAVITAS_DISCOURSE_CONNECT_SECRET='isolated-discourse-connect-key-12345')
+    def test_background_identity_provisioning_uses_verified_native_connect(self):
+        self.author.email = 'forum-author@example.test'
+        self.author.save(update_fields=['email'])
+        mark_email_verified(self.author)
+        forum = Forum()
+        self.addCleanup(forum.close)
+        with patch.object(forum, 'request', side_effect=[None, {}, {'user': {'username': 'gq_author'}}]) as request:
+            self.assertEqual(forum.actor(self.author.pk), 'gq_author')
+        operation = request.call_args_list[1]
+        self.assertEqual(operation.args, ('POST', '/admin/users/sync_sso.json'))
+        data = operation.kwargs['payload']
+        details = parse_qs(base64.b64decode(data['sso']).decode())
+        self.assertEqual(details['external_id'], [f'graviquest:{self.author.pk}'])
+        self.assertNotIn('admin', details)
+        self.assertNotIn('moderator', details)
+
+    def test_native_approval_reconciles_the_original_post_without_duplicate(self):
+        category = AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='essay', discourse_id=31)
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Approved annotation',
+                                         status=Comment.Status.PUBLISHED)
+        remote = {
+            'id': 42, 'topic_id': 9, 'user_id': 12, 'post_number': 1, 'post_type': 1,
+            'raw': _raw(self.topic, comment, 'essay'), 'version': 1,
+        }
+        api = Mock()
+        api.request.return_value = remote
+        api.website_user.return_value = self.author.pk
+        _import_post(api, {'id': 9}, remote, category, self.topic, None)
+        self.assertEqual(Comment.objects.filter(content_key=self.key).count(), 1)
+        self.assertEqual(AnnotationForumPost.objects.get(discourse_post_id=42).comment_id, comment.pk)
 
     def test_export_preserves_original_author_timestamp_passage_and_source(self):
         AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='', discourse_id=30)
