@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=b2ff60a04a850a244260497cbd4d887555c8deb7
-          current=4e329d6759283065465d2375f392794820f4079d
-          ci=49849615905
+          revision=db751ff722f495e3b98559ee68a9d660b345e7de
+          current=b1419037cfbe5c3803177c30280da3f4e7599461
+          ci=49905335664
           jq -e --arg revision "$revision" --arg current "$current" --argjson ci "$ci" \
             '.operation == "deploy" and .revision == $revision and .expected_current_sha == $current and .ci_run == $ci' \
             ops/staging/request.json >/dev/null
@@ -73,8 +73,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '4e329d6759283065465d2375f392794820f4079d' &&
-          needs.validate.outputs.revision == 'b2ff60a04a850a244260497cbd4d887555c8deb7'
+          needs.validate.outputs.expected == 'b1419037cfbe5c3803177c30280da3f4e7599461' &&
+          needs.validate.outputs.revision == 'db751ff722f495e3b98559ee68a9d660b345e7de'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -102,7 +102,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=4e329d6759283065465d2375f392794820f4079d
+          expected=b1419037cfbe5c3803177c30280da3f4e7599461
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -112,7 +112,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=b2ff60a04a850a244260497cbd4d887555c8deb7
+          candidate=db751ff722f495e3b98559ee68a9d660b345e7de
           target_ref=refs/heads/fix/staging-openedx-isolation
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"

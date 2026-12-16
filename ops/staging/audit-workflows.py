@@ -12,13 +12,27 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: '3c9e0b594cf4ae6d0e3d5e8f4d27c85ce54b422ff5fd92d2c17e5abf324d475e',
+    PREPARATION: '53b914eaa23eacfd6e303df03bb1798f0032cada493c70bda0df99138072213f',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
     'ops/staging/prepare-workspace-v2.sh': '31be9b4c1a1c70f18e086ab414f4eec0ab78f7b1fad65846ddd38ade84f0f650',
     'ops/staging/workspace-v2-schema.py': '3155a8e67270e1762c5ab5648829c14a43808ddd3440804c877071cdb184a880',
     'ops/staging/repair-workspace-v2-homepage.sh': 'f745e77883bbcb5cc2ba0672f70be619a3a564a62833908307d469ab568cbce4',
     'ops/staging/public_pages.py': 'a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f',
     'ops/staging/release.sh': 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd',
+}
+STAGING_FORUM_PROVISION = '.github/workflows/staging-isolated-discourse.yml'
+REVIEWED_STAGING_FORUM_FILES = {
+    STAGING_FORUM_PROVISION: '173d8cbc6134d9ee19ad1bab0f289f7efce843d850bac7aa95be5c4db9320071',
+    'ops/staging/services/install-isolated-discourse.sh': '32c80c7809edc5b1dd66730d04cb7c6504e168305b5c1700a993c6d44cb46098',
+    'ops/staging/services/seed-isolated-discourse.rb': 'bd24a0470fe7ff1eb8c438b72c96839fece25410680b48636ccb2dcc0ab55a5e',
+    'ops/staging/services/discourse.py': '130a11df218a387f7025469d072ad779b060410868b59a7e20fac759325be3c1',
+    'ops/discourse/render_config.py': 'abe8c39a419bfee465f6aedd8d6248f3775a22cc5f27d904e41977cd6d568cd4',
+}
+STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
+REVIEWED_STAGING_ANNOTATION_FILES = {
+    STAGING_ANNOTATION_ACTIVATION: '7c90501da32de32f12c857705940a8d0b089f3fb16dadc2b6a1530c1c7350952',
+    'ops/staging/services/activate-annotation-forum.sh': 'c12e72c203612fdba4f202fa8713200b2aecc8bb35b31212237000ba47ce339e',
+    'ops/staging/services/check-annotation-forum.py': 'b104028384fbabb54cd85379be6e3c68892afaccd06540e3caae5f685844a737',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
@@ -37,6 +51,16 @@ def audit():
             for name, digest in REVIEWED_STAGING_FILES.items()
         ):
             kind = 'reviewed one-time staging operator preparation'
+        elif path == ROOT / STAGING_FORUM_PROVISION and all(
+            (ROOT / name).is_file() and sha256((ROOT / name).read_bytes()).hexdigest() == digest
+            for name, digest in REVIEWED_STAGING_FORUM_FILES.items()
+        ):
+            kind = 'reviewed isolated staging forum provisioning'
+        elif path == ROOT / STAGING_ANNOTATION_ACTIVATION and all(
+            (ROOT / name).is_file() and sha256((ROOT / name).read_bytes()).hexdigest() == digest
+            for name, digest in REVIEWED_STAGING_ANNOTATION_FILES.items()
+        ):
+            kind = 'reviewed isolated staging annotation activation'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
