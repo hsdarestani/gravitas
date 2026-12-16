@@ -1,4 +1,4 @@
-name: Complete staging forum TLS on the existing runtime
+name: Finish staging forum TLS after Nginx reload
 on:
   push:
     branches: [ops/staging-release-control]
