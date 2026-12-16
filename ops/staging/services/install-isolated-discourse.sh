@@ -30,7 +30,11 @@ same_host_health() {
     curl --noproxy '*' -fsS --max-time 12 --resolve forum.graviquest.com:443:127.0.0.1       https://forum.graviquest.com/srv/status >/dev/null
 }
 same_host_health
-python3 - "$host" <<'PY'
+existing_running=false
+if test "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || true)" = true; then
+    existing_running=true
+fi
+python3 - "$host" "$existing_running" <<'PY'
 import os, shutil, socket, sys
 from pathlib import Path
 
@@ -41,6 +45,7 @@ expected = addresses("staging.graviquest.com")
 actual = addresses(sys.argv[1])
 if not actual or not actual <= expected:
     raise SystemExit("The staging forum DNS does not target the existing staging host.")
+resuming_running = sys.argv[2] == "true"
 stat = {k: int(v.split()[0]) for k, v in (
     line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines()
 ) if v.strip().endswith("kB")}
@@ -48,9 +53,13 @@ available = stat["MemAvailable"] // 1024
 disk_gib = shutil.disk_usage("/var/lib").free // 2**30
 docker_gib = shutil.disk_usage("/var/lib/docker").free // 2**30
 load = os.getloadavg()[0]
-print(f"Shared host budget: {available} MiB available RAM, {disk_gib} GiB state filesystem free, "
+mode = "existing runtime resume" if resuming_running else "capped bootstrap"
+print(f"Shared host budget ({mode}): {available} MiB available RAM, {disk_gib} GiB state filesystem free, "
       f"{docker_gib} GiB Docker free, {os.cpu_count()} CPUs, one-minute load {load:.2f}.")
-if available < 2500 or min(disk_gib, docker_gib) < 14:
+minimum = 2050 if resuming_running else 2500
+if available < minimum or min(disk_gib, docker_gib) < 14:
+    if resuming_running:
+        raise SystemExit("The host lacks headroom to resume the existing capped staging forum runtime.")
     raise SystemExit("The host lacks headroom for the capped bootstrap plus production reserve.")
 if load >= (os.cpu_count() or 1) * 0.9:
     raise SystemExit("The host is busy. Retry the bounded staging bootstrap after load subsides.")
