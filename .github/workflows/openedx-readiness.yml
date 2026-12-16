@@ -68,8 +68,10 @@ jobs:
           echo '=== PORTS ==='
           ss -lnt | awk 'NR==1 || /:80 |:443 |:8000 |:5432 /'
           echo '=== EXISTING OPEN EDX PROJECT ==='
-          docker ps -a --filter label=com.docker.compose.project=gravitas_openedx_local \
-            --format '{{.Names}} {{.Status}} {{.Ports}}'
+          docker_args=(ps -a --filter label=com.docker.compose.project=gravitas_openedx_local
+            --format '{{.Names}} {{.Status}} {{.Ports}}')
+          docker "${docker_args[@]}" 2>/dev/null || sudo -n docker "${docker_args[@]}" 2>/dev/null ||
+            echo 'openedx_container_inventory=unavailable'
           if test -e /etc/nginx/sites-enabled/gravitas-openedx; then
             echo 'openedx_vhost=enabled'
           else
