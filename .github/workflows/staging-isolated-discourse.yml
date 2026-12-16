@@ -1,4 +1,4 @@
-name: Repair TLS for the isolated GraviQuest staging forum
+name: Complete staging forum TLS on the existing runtime
 on:
   push:
     branches: [ops/staging-release-control]
