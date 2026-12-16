@@ -669,7 +669,9 @@
 
   function loadCommunity(slug) {
     return Promise.all([
-      fetch('/api/auth/me/', {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : {authenticated: false}; }).catch(function () { return {authenticated: false}; }),
+      (window.GQPublicSession ? window.GQPublicSession.get() :
+        fetch('/api/auth/me/', {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : {authenticated: false}; })
+      ).catch(function () { return {authenticated: false}; }),
       fetch('/api/community/comments/' + encodeURIComponent(slug) + '/', {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : {comments: []}; }).catch(function () { return {comments: []}; })
     ]).then(function (rows) {
       renderComments(slug, rows[1].comments || [], !!rows[0].authenticated);

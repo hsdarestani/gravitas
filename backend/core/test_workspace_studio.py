@@ -816,6 +816,27 @@ class WorkspaceStudioTests(TestCase):
             self.assertEqual(export.call_args_list[0].args[0].pk, task.pk)
         self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=self.project).exists())
 
+    def test_parallel_connection_ignores_a_retired_reverse_dependency(self):
+        from .workspace_studio_trash_models import WorkspaceStudioTrash
+
+        research = ensure_platform_workspaces(self.admin)['research']
+        project = ResearchProject.objects.create(workspace=research, owner=self.admin, title='Parallel workflow')
+        first = self.task('Preprocess A', project=project)
+        second = self.task('Preprocess B', project=project)
+        writing = self.task('UX Writing', project=project)
+        retired = OperatingTaskPredecessor.objects.create(task=second, predecessor=writing)
+        marker = WorkspaceStudioTrash.objects.create(workspace=self.workspace, kind='dependency',
+                                                     object_id=str(retired.pk), actor=self.admin)
+        edges = [{'action': 'add', 'predecessor_id': task.pk, 'task_id': writing.pk} for task in (first, second)]
+        response = self.post('dependencies/', {'changes': edges})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(set(OperatingTaskPredecessor.objects.filter(task=writing)
+                             .values_list('predecessor_id', flat=True)), {first.pk, second.pk})
+        self.assertTrue(WorkspaceStudioTrash.objects.filter(pk=marker.pk).exists())
+        reverse = self.post('dependencies/', {'action': 'add', 'predecessor_id': writing.pk, 'task_id': first.pk})
+        self.assertEqual(reverse.status_code, 409, reverse.content)
+        self.assertEqual(reverse.json()['error'], 'dependency_cycle')
+
     def test_multiple_dependencies_merge_with_legacy_and_reject_cycles(self):
         first, second = self.task('First'), self.task('Second')
         target = self.task('Target', dependency=first)

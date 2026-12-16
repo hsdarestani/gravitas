@@ -56,6 +56,7 @@ def _unavailable(error, started):
         'cloudflare_ai_rate_limited': 'Pulsar’s AI provider is temporarily limiting requests. Please wait before trying again.',
         'cloudflare_ai_authentication_failed': 'Pulsar’s AI connection needs attention from the site team. Please try again later.',
         'cloudflare_ai_timeout': 'Pulsar’s AI provider took too long to respond. Please try again later.',
+        'staging_cloudflare_timeout': 'Pulsar’s AI provider took too long to respond after retrying. Please try again later.',
         'staging_ai_budget_exhausted': 'Pulsar has reached its staging AI budget. Try again later.',
         'gemini_rate_limited': 'Pulsar’s AI provider is limiting requests. Try again later.',
     }.get(code, 'Pulsar could not answer just now. Please try your question again in a moment.')
@@ -141,6 +142,8 @@ def public_pulsar_ask(request):
     pages = public_pages()
     topics = topic_inventory()
     labs = published_labs()
+    from .pulsar_runtime.demonstrations import public_observation
+    simulation = public_observation(data, key)
     snapshot = pages.get(key, {})
     slug = ''
     if key == '/topic':
@@ -155,7 +158,7 @@ def public_pulsar_ask(request):
                 for href, title in authoritative_links.items()]
                + [row for row in static_catalog if row['status'] == 'planned'])
     history = recent_history(data.get('history'))
-    if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
+    if not simulation and not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
         if trace:
             trace.row['error_code'] = 'public_context_missing'
             trace.step('assembly', status='missing_knowledge', page=key)
@@ -178,6 +181,8 @@ def public_pulsar_ask(request):
         r'(?:where (?:is|are|can i (?:find|open)) (?:the )?labs?|'
         r'can i (?:use|open|access) (?:the )?lab(?: now)?|(?:what|which) labs are available)', q,
     )
+    if simulation:
+        lab_links['/lab'] = 'Inclined plane'
     if lab_availability:
         links = [{'href': href, 'label': title} for href, title in list(lab_links.items())[:2]]
         if links and q.startswith('where'):
@@ -203,13 +208,13 @@ def public_pulsar_ask(request):
             'provider': 'public_navigation', 'version': 'public-guide-v2'})
     suggested = data.get('suggested') if isinstance(data.get('suggested'), list) else []
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
-    if progression:
+    if progression and not simulation:
         reply, links = progression
         return JsonResponse({'ok': True, 'reply': reply, 'links': links,
             'provider': 'public_progression', 'version': 'public-guide-v2'})
     answer = short_public_answer(message, page=key, observation=observation,
                                  catalog=catalog, history=history)
-    if answer is not None and route not in ('deep', 'evidence', 'science', 'page_explanation', 'follow_up'):
+    if not simulation and answer is not None and route not in ('deep', 'evidence', 'science', 'page_explanation', 'follow_up'):
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
             'links': [link for link in links if link['href'] in allowed],
@@ -290,6 +295,9 @@ def public_pulsar_ask(request):
         context['Recent conversation'] = recent
     if offered:
         context['Available destinations'] = offered
+    if simulation:
+        context['Live simulation'] = simulation
+        context['Verified availability']['current_interactive_preview'] = True
     prompt = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     if trace:
         included = {row['source_id'] for row in context.get('Retrieved published evidence', [])}

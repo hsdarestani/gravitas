@@ -33,6 +33,7 @@ from core.pulsar_agent_api import pulsar_agent_run
 from core.pulsar_schedule_api import pulsar_reminders, pulsar_reminder_detail
 from core.brain_map_install import publish_staging_brain_map
 from core.pulsar_lab_api import lab_controller
+from core.pulsar_lab import demonstration
 from core.lab_api import public_lab_detail, public_labs, run_lab_file, public_lab_coach
 from core.lab_knowledge import public_knowledge, public_scenarios, lab_snapshots
 from core.project_space_api import platform_projects_with_space
@@ -201,6 +202,7 @@ urlpatterns = [
     path('api/operating/roadmap-sync/', roadmap_okr_sync),
     path('api/platform/mindmaps/<int:map_id>/ai/', require_research_or_core(generate_mindmap_ai)),
     path('api/labs/', public_labs),
+    path('api/labs/<slug:slug>/demonstration/', demonstration),
     path('api/labs/<slug:slug>/knowledge/', public_knowledge),
     path('api/labs/<slug:slug>/knowledge/<slug:document>/', public_knowledge),
     path('api/labs/<slug:slug>/scenarios/', public_scenarios),

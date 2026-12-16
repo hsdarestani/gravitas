@@ -544,13 +544,14 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          simulation: window.GraviLabSession?.snapshot(),
           message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
           topic_slug: location.pathname === '/topic' ? new URLSearchParams(location.search).get('slug') : '',
           page_context: publicPageContext(), topic_catalog: catalog
         })
-      }, 25000);
+      }, location.hostname === 'staging.graviquest.com' ? 55000 : 25000);
     }).then(function (r) {
       return r.json().catch(function () {
         console.warn('Pulsar request failed', {status: r.status, code: 'invalid_response'});
@@ -563,7 +564,9 @@
             'cloudflare_ai_authentication_failed', 'cloudflare_ai_timeout',
             'cloudflare_ai_failed', 'cloudflare_ai_network_error',
             'cloudflare_ai_invalid_response', 'cloudflare_ai_empty_response',
-            'pulsar_provider_not_configured', 'pulsar_unavailable'];
+            'pulsar_provider_not_configured', 'pulsar_unavailable',
+            'staging_cloudflare_timeout', 'staging_cloudflare_network_error',
+            'staging_cloudflare_rate_limited', 'staging_ai_budget_exhausted'];
           console.warn('Pulsar request failed', {
             status: r.status,
             code: d && codes.indexOf(d.error) !== -1 ? d.error : 'http_error',
@@ -638,6 +641,7 @@
   function isOpen() { return root.classList.contains('is-open'); }
 
   function setOpen(open) {
+    if (open) window.GraviLabSession?.interrupt();
     if (open) {
       if (!isOpen()) {
         root.classList.add('is-open');

@@ -33,11 +33,11 @@ from .task_board_api import (
     task_board_detail,
 )
 from .task_consolidation import canonical_id
-from .task_dependencies import validate_dependency_graph
 from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
 from .task_notifications import enqueue_studio_task_notice, task_in_app_notifications
 from .pulsar_runtime.observation import enabled as pulsar_observations_enabled
-from .studio_canvas import incomplete_project_handoff, valid_position, validate_canvas, validate_links, visible_canvas
+from .studio_canvas import (incomplete_project_handoff, valid_position, validate_canvas,
+                            validate_dependency_addition, validate_links, visible_canvas)
 from .studio_scheduling import (
     WORKFLOW_FIELDS, changes_between, date_value, save_task_date_batch, schedule_date, task_schedule,
     validate_task_dates, validate_workflow_schedule,
@@ -798,9 +798,9 @@ def _change_dependency(request, workspace, payload):
         if target.status in (WorkStatus.ACTIVE, WorkStatus.DONE) and previous.status != WorkStatus.DONE:
             return error('task_already_started', 409)
         try:
-            validate_dependency_graph(workspace.pk, {target.pk: {*dependencies, previous_id}})
-        except ValidationError:
-            return error('dependency_cycle', 409)
+            validate_dependency_addition(workspace, target.project_id, previous_id, target_id)
+        except ValidationError as exc:
+            return error(exc.messages[0], 409)
         edge, _ = OperatingTaskPredecessor.objects.get_or_create(task=target, predecessor=previous)
         WorkspaceStudioTrash.objects.filter(workspace=workspace, kind='dependency', object_id=str(edge.pk)).delete()
     elif action == 'remove' and previous_id in dependencies:

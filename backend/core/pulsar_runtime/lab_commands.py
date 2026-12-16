@@ -50,6 +50,8 @@ def typed_arguments(adapter, command, arguments):
 
     def validate(value, kind):
         schema = manifest['parameter_types'][kind]
+        if schema['type'] == 'number':
+            return type(value) in (float, int) and schema['min'] <= value <= schema['max']
         if schema['type'] == 'boolean':
             return type(value) is bool
         if schema['type'] == 'string':
