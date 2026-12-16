@@ -228,19 +228,33 @@ restore_ingress() {
 }
 trap restore_ingress EXIT
 verify_acme_webroot() (
-    local probe path origin_status public_status
+    local attempt probe path origin_status public_status
     probe=$(mktemp "$acme/.well-known/acme-challenge/gq-preflight.XXXXXXXX")
     trap 'rm -f -- "$probe"' EXIT
     printf '%s\n' "$(basename "$probe")" > "$probe"
     chmod 0644 "$probe"
     path="/.well-known/acme-challenge/${probe##*/}"
-    if ! origin_status=$(curl --noproxy '*' -fsS --max-time 8 --resolve "$host:80:127.0.0.1" "http://$host$path") ||
-       [[ "$origin_status" != "${probe##*/}" ]]; then
+    origin_status=''
+    for attempt in {1..20}; do
+        if origin_status=$(curl --noproxy '*' -fsS --max-time 5 --resolve "$host:80:127.0.0.1" \
+               "http://$host$path" 2>/dev/null) && [[ "$origin_status" == "${probe##*/}" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+    if [[ "$origin_status" != "${probe##*/}" ]]; then
         echo "The staging Nginx worker could not serve the ACME webroot probe." >&2
         return 1
     fi
-    if ! public_status=$(curl --noproxy '*' -fsS --max-time 12 "http://$host$path") ||
-       [[ "$public_status" != "${probe##*/}" ]]; then
+    public_status=''
+    for attempt in {1..20}; do
+        if public_status=$(curl --noproxy '*' -fsS --max-time 8 "http://$host$path" 2>/dev/null) &&
+           [[ "$public_status" == "${probe##*/}" ]]; then
+            break
+        fi
+        sleep 0.5
+    done
+    if [[ "$public_status" != "${probe##*/}" ]]; then
         echo "The staging ACME webroot probe did not resolve through public DNS." >&2
         return 1
     fi
@@ -297,7 +311,15 @@ NGINX
 ln -sfn "$vhost" "$enabled"
 nginx -t
 systemctl reload nginx
-curl --noproxy '*' -fsS --max-time 15 --resolve "$host:443:127.0.0.1" "https://$host/site.json" >/dev/null
+https_ready=false
+for attempt in {1..20}; do
+    if curl --noproxy '*' -fsS --max-time 5 --resolve "$host:443:127.0.0.1" "https://$host/site.json" >/dev/null 2>&1; then
+        https_ready=true
+        break
+    fi
+    sleep 0.5
+done
+test "$https_ready" = true
 same_host_health
 trap - EXIT
 
