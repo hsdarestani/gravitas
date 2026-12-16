@@ -132,7 +132,7 @@ jobs:
           guard=/usr/local/lib/gravitas-staging/check_target.py
           guard_sha=$(sha256sum "$guard" | cut -d' ' -f1)
           case "$guard_sha" in
-            '38b9ce94d5826bf10da75b3c4d01f3d87247b3d6584a932e2754ec50f0899eab'|"$check_target_sha") ;;
+            '44b1223e1e672c148a8543feefa829c473c565ea7c7e3c63557fabb7dcbe8326'|"$check_target_sha") ;;
             *) echo 'Unexpected staging integration guard checksum.' >&2; exit 1 ;;
           esac
           guard_tmp=$(mktemp /usr/local/lib/gravitas-staging/.check-target.XXXXXX)
