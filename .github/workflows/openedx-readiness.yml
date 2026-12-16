@@ -67,4 +67,28 @@ jobs:
           systemctl is-active gravitas-backend || true
           echo '=== PORTS ==='
           ss -lnt | awk 'NR==1 || /:80 |:443 |:8000 |:5432 /'
+          echo '=== EXISTING OPEN EDX PROJECT ==='
+          docker ps -a --filter label=com.docker.compose.project=gravitas_openedx_local \
+            --format '{{.Names}} {{.Status}} {{.Ports}}'
+          if test -e /etc/nginx/sites-enabled/gravitas-openedx; then
+            echo 'openedx_vhost=enabled'
+          else
+            echo 'openedx_vhost=absent'
+          fi
+
+          for target in 'learn.graviquest.com/heartbeat' 'studio.graviquest.com/heartbeat' 'apps.learn.graviquest.com/catalog/'; do
+            host=${target%%/*}
+            path=/${target#*/}
+            loopback_status=$(curl --noproxy '*' -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+              -H "Host: $host" -H 'X-Forwarded-Proto: https' "http://127.0.0.1:8181$path" 2>/dev/null) || loopback_status=unreachable
+            if https_status=$(curl --noproxy '*' -sS --max-time 8 -o /dev/null -w '%{http_code}' \
+              --resolve "$host:443:127.0.0.1" "https://$host$path" 2>/dev/null); then
+              https_exit=0
+            else
+              https_exit=$?
+            fi
+            dns=$(getent ahosts "$host" | awk '{print $1}' | sort -u | paste -sd ',' -) || true
+            printf '%s tutor_http=%s local_https=%s curl_exit=%s dns=%s\n' \
+              "$host" "$loopback_status" "$https_status" "$https_exit" "${dns:-missing}"
+          done
           REMOTE
