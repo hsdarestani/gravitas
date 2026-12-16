@@ -67,8 +67,8 @@ jobs:
           fi
           openedx_ingress_fix=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_host")
           if [[ "$changes" == "$openedx_ingress_fix" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$openedx_host")" == d2f1f024409c5236f68c9643bccd05f672a622e1 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == c48df3daf9d0001a4ce4c5662f5d21b712ef712f ]]; then
+            [[ "$(git rev-parse "$BEFORE:$openedx_host")" == c48df3daf9d0001a4ce4c5662f5d21b712ef712f ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == c5079ba85553072350ab0367d489a9af9186ae13 ]]; then
             echo '::notice::Production application deployment and downstream production checks blocked for Open edX ingress maintenance.'
             exit 1
           fi

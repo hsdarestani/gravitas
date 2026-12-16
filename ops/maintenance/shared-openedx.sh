@@ -145,7 +145,15 @@ NGINX
   mv -T -- "$temp" "$available"
   nginx -t
   systemctl reload nginx
-  check_tls
+  # The reload returns after signalling the master, before its new workers are ready.
+  deadline=$((SECONDS + 15))
+  until check_tls 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      check_tls
+      break
+    fi
+    sleep 1
+  done
   test "$legacy_sha" = "$(sha256sum "$site")"
   installed=false
 )
