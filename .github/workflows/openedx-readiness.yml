@@ -2,69 +2,90 @@ name: Open edX Readiness
 
 on:
   push:
+    branches: [ops/openedx-ingress-readonly-check]
     paths:
       - '.github/workflows/openedx-readiness.yml'
-  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   readiness:
+    if: github.repository == 'hsdarestani/gravitas' && github.actor == 'hsdarestani'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-      CONFIGURED_USER: ${{ secrets.DEPLOY_USER || 'root' }}
+    timeout-minutes: 5
     steps:
-      - name: Prepare SSH
-        shell: bash
+      - name: Inspect only existing Open edX ingress and staging release marker
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
         run: |
           set -euo pipefail
-          test -n "${{ secrets.DEPLOY_HOST }}"
-          test -n "${{ secrets.DEPLOY_SSH_KEY }}"
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/gravitas_deploy
-          chmod 600 ~/.ssh/gravitas_deploy
-          ssh-keyscan -p "$DEPLOY_PORT" -H "${{ secrets.DEPLOY_HOST }}" >> ~/.ssh/known_hosts
-          SSH_OPTS=(-i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" -o BatchMode=yes -o ConnectTimeout=10)
-          if ssh "${SSH_OPTS[@]}" "$CONFIGURED_USER@${{ secrets.DEPLOY_HOST }}" true 2>/dev/null; then
-            echo "DEPLOY_USER=$CONFIGURED_USER" >> "$GITHUB_ENV"
-          elif [ "$CONFIGURED_USER" != "root" ] && ssh "${SSH_OPTS[@]}" "root@${{ secrets.DEPLOY_HOST }}" true 2>/dev/null; then
-            echo "DEPLOY_USER=root" >> "$GITHUB_ENV"
-          else
-            echo "SSH authentication failed"
-            exit 1
-          fi
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$work/key"
+          unset SSH_KEY
+          if [[ "$port" == 22 ]]; then host_entry="$SSH_HOST"; else host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$work/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$work/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='sudo -n /usr/bin/python3 -'
+          if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          ssh -F /dev/null -T -i "$work/key" -p "$port" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 \
+            -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes \
+            "$login@$SSH_HOST" "$remote" <<'PY'
+          from pathlib import Path
+          import re
+          import shlex
+          import stat
+          import subprocess
 
-      - name: Inspect Open edX host capacity
-        shell: bash
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          echo '=== OS ==='
-          . /etc/os-release
-          echo "$PRETTY_NAME"
-          echo '=== CPU ==='
-          nproc
-          echo '=== RAM_MB ==='
-          awk '/MemTotal/ {printf "%.0f\n", $2/1024}' /proc/meminfo
-          echo '=== ROOT_DISK ==='
-          df -BG / | awk 'NR==2 {print "size="$2,"used="$3,"avail="$4,"use="$5}'
-          echo '=== LOAD ==='
-          uptime
-          echo '=== DOCKER ==='
-          if command -v docker >/dev/null 2>&1; then
-            docker --version
-            docker compose version || true
-          else
-            echo 'docker:not-installed'
-          fi
-          echo '=== SERVICES ==='
-          systemctl is-active nginx || true
-          systemctl is-active postgresql || true
-          systemctl is-active gravitas-backend || true
-          echo '=== PORTS ==='
-          ss -lnt | awk 'NR==1 || /:80 |:443 |:8000 |:5432 /'
-          REMOTE
+          site = Path('/etc/nginx/sites-enabled/gravitas-openedx')
+          assert site.resolve() == Path('/etc/nginx/sites-available/gravitas-openedx')
+          canonical = {label + '.graviquest.com' for label in ('learn', 'studio', 'apps.learn')}
+          legacy = {label + '.gravitasplus.com' for label in ('learn', 'studio', 'apps.learn')}
+          known = canonical | legacy
+
+          def directives(text, name):
+              return [shlex.split(row, comments=True) for row in
+                      re.findall(r'(?m)^\s*' + name + r'\s+([^;]+);', text)]
+
+          text = site.read_text()
+          names = {name for row in directives(text, 'server_name') for name in row}
+          origins = directives(text, 'proxy_pass')
+          allowed_origins = {'http://127.0.0.1:8181', 'http://127.0.0.1:8181/'}
+          print('Open edX vhost known names:', sorted(names & known))
+          print('Open edX vhost other name count:', len(names - known))
+          print('Open edX proxy directives on expected loopback:', sum(row[0] in allowed_origins for row in origins if row), 'of', len(origins))
+          for fname in ('gravitas-openedx', 'learn.graviquest.com', 'learn.gravitasplus.com'):
+              print('Certbot lineage', fname, Path('/etc/letsencrypt/renewal', fname + '.conf').is_file())
+          nginx = subprocess.run(['/usr/sbin/nginx', '-T'], capture_output=True, text=True, timeout=15)
+          print('Effective Nginx configuration valid:', nginx.returncode == 0)
+          if nginx.returncode == 0:
+              for source in re.split(r'(?m)(?=^# configuration file )', nginx.stdout):
+                  selected = {name for row in directives(source, 'server_name') for name in row} & known
+                  if selected:
+                      main_site = source.startswith(('# configuration file ' + str(site) + ':',
+                                                     '# configuration file ' + str(site.resolve()) + ':'))
+                      print('Effective Open edX names', 'in the Open edX vhost' if main_site else 'in another vhost', sorted(selected))
+          marker = Path('/etc/gravitas-workspace-staging/qa-release')
+          active = subprocess.run(['systemctl', 'show', '-p', 'WorkingDirectory', '--value',
+                                   'gravitas-workspace-staging.service'], capture_output=True, text=True, check=True).stdout.strip()
+          expected = '4e329d6759283065465d2375f392794820f4079d'
+          print('Staging is on the expected baseline:', active == f'/opt/gravitas-workspace-staging/releases/{expected}/source/backend')
+          try:
+              info = marker.lstat()
+          except FileNotFoundError:
+              print('QA release marker exists: False')
+          else:
+              ready = stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600
+              print('QA release marker matches this baseline:', ready and marker.read_text().strip() == expected)
+          PY
