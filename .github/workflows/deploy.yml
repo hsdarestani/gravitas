@@ -75,7 +75,7 @@ jobs:
           openedx_diagnostic=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_maintenance")
           if [[ "$changes" == "$openedx_diagnostic" ]] &&
             [[ "$(git rev-parse "$BEFORE:$openedx_maintenance")" == 6a168542a999e2b9e93bbca71c95357a1213123e ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == f1bb25aaacb53a6e0ee8ec0b061416e01a4af59c ]]; then
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 4716dbcbb9bda791a391e5e4dd343406dfbc7866 ]]; then
             echo '::notice::Production application deployment blocked for the protected Open edX diagnostic registration.'
             exit 1
           fi

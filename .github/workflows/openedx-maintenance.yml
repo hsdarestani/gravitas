@@ -28,8 +28,10 @@ jobs:
       - name: Confirm production reviewer, branch protection, and reviewed CI
         env:
           GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
+          case "$OPERATION" in maintain|diagnose) ;; *) exit 2 ;; esac
           endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
           gh api "$endpoint" | jq -e '
             .can_admins_bypass == false and
@@ -46,7 +48,7 @@ jobs:
             .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
             .conclusion == "success" and .head_sha == "a3cff1124c4461b7328c4bfefd41720eea1c0a4a"
           ' >/dev/null
-          if [[ "${{ inputs.operation }}" == diagnose ]]; then
+          if [[ "$OPERATION" == diagnose ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/openedx-maintenance.yml/runs?event=workflow_dispatch&branch=main&status=success&per_page=100" \
               --paginate --jq '.workflow_runs[].display_title' > "$RUNNER_TEMP/openedx-completed-runs"
             if grep -Fxq 'Open edX preparation exception diagnostic' "$RUNNER_TEMP/openedx-completed-runs"; then
