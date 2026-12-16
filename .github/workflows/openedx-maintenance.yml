@@ -44,10 +44,10 @@ jobs:
             .branch_policies[0].type == "branch"
           ' >/dev/null
           if [[ "$OPERATION" == resume-oauth ]]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=b2ff60a04a850a244260497cbd4d887555c8deb7&status=success" | jq -e '
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=db751ff722f495e3b98559ee68a9d660b345e7de&status=success" | jq -e '
               any(.workflow_runs[]; .name == "GraviQuest Platform CI" and
                 .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
-                .conclusion == "success" and .head_sha == "b2ff60a04a850a244260497cbd4d887555c8deb7")
+                .conclusion == "success" and .head_sha == "db751ff722f495e3b98559ee68a9d660b345e7de")
             ' >/dev/null
           else
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/49818325337" | jq -e '
@@ -80,7 +80,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         if: inputs.operation != 'diagnose'
         with:
-          ref: ${{ inputs.operation == 'resume-oauth' && 'b2ff60a04a850a244260497cbd4d887555c8deb7' || 'a3cff1124c4461b7328c4bfefd41720eea1c0a4a' }}
+          ref: ${{ inputs.operation == 'resume-oauth' && 'db751ff722f495e3b98559ee68a9d660b345e7de' || 'a3cff1124c4461b7328c4bfefd41720eea1c0a4a' }}
           persist-credentials: false
           path: reviewed
           sparse-checkout: ops/staging
@@ -189,7 +189,7 @@ jobs:
           candidate=a3cff1124c4461b7328c4bfefd41720eea1c0a4a
           helper_sha=ea36c5c1ade1883fe457f3ecf53591cda7bdefaa8d3b4991cadfe8d544564d23
           if [[ "$OPERATION" == resume-oauth ]]; then
-            candidate=b2ff60a04a850a244260497cbd4d887555c8deb7
+            candidate=db751ff722f495e3b98559ee68a9d660b345e7de
             helper_sha=5f1a3ecd624c04ed08a0ff66d8f370413060fc8aa96d01afcc73a7a83a017a96
           else
             test "$OPERATION" = maintain
@@ -210,7 +210,9 @@ jobs:
               trap '\''rm -rf -- "$work"'\'' EXIT;
               tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work";
               active=$(systemctl show -p WorkingDirectory --value gravitas-workspace-staging.service);
-              test "$active" = /opt/gravitas-workspace-staging/releases/4e329d6759283065465d2375f392794820f4079d/source/backend;
+              if [[ "$active" != /opt/gravitas-workspace-staging/releases/b1419037cfbe5c3803177c30280da3f4e7599461/source/backend ]]; then
+                echo "The staging revision changed since this OAuth resume was reviewed." >&2; exit 1;
+              fi;
               python3 ops/staging/shared_openedx.py --qa-author graviquest_qa_author --run QA20261216 --resume-oauth;
               flock -n /run/lock/gravitas-workspace-staging.lock install -o root -g root -m 0644 ops/staging/site_config.py /usr/local/lib/gravitas-staging/site_config.py;
               echo "Scoped staging OAuth, private QA course, and upload renderer are ready.";'
