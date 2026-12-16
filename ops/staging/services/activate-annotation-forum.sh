@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# Prepare additive staging-only schema and activate the isolated annotation consumer.
+set -Eeuo pipefail
+umask 077
+mode=${1:?operation}
+previous=${2:?previous stage revision}
+revision=${3:?candidate revision}
+run_id=${4:?workflow run}
+[[ "$previous" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ && "$run_id" =~ ^[0-9]{1,20}$ ]]
+[[ "$mode" == prepare || "$mode" == activate ]]
+test "$(id -u)" -eq 0
+service=gravitas-workspace-staging
+identity=gq-workspace-stage
+root=/opt/$service
+config=/etc/$service
+candidate=$root/releases/$revision/source
+forum=graviquest-forum-stage
+forum_env=$config/forum-stage.env
+source_url=https://github.com/hsdarestani/gravitas.git
+test "$(cat "$config/created-by")" = "$service"
+test "$(systemctl show "$service" -p User --value)" = "$identity"
+test -f "$forum_env" && test ! -L "$forum_env" && test "$(stat -c '%u:%a' "$forum_env")" = '0:600'
+test "$(docker inspect -f '{{index .Config.Labels "graviquest.scope"}}' "$forum")" = staging-forum
+curl --noproxy '*' -fsS --max-time 12 --resolve forum-staging.graviquest.com:443:127.0.0.1 \
+    https://forum-staging.graviquest.com/site.json >/dev/null
+unit=$(systemctl show "$service" -p FragmentPath --value)
+test "$unit" = "/etc/systemd/system/$service.service"
+runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+[[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+test -x "$runtime/bin/python"
+exec 9>"/run/lock/$service.lock"
+flock -n 9
+
+if [[ "$mode" == prepare ]]; then
+    test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
+    test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
+    test "$(git ls-remote --exit-code "$source_url" refs/heads/feat/staging-topic-annotation-forum)" = \
+      "$(printf '%s\trefs/heads/feat/staging-topic-annotation-forum' "$revision")"
+    install -d -m 0755 "$candidate"
+    test ! -L "$candidate"
+    if ! test -d "$candidate/.git"; then
+        git -C "$candidate" init -q
+        git -C "$candidate" fetch --quiet --no-tags --depth=1 "$source_url" "$revision"
+        git -C "$candidate" checkout --quiet --detach FETCH_HEAD
+        chmod -R a+rX "$candidate"
+    fi
+    test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
+    test -z "$(git -C "$candidate" status --porcelain --untracked-files=no)"
+    cmp -s "$root/releases/$previous/source/backend/requirements.txt" "$candidate/backend/requirements.txt"
+    postgres=$service-postgres
+    test "$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$postgres")" = '127.0.0.1:15432'
+    store=/var/backups/gravitas-workspace-staging/annotation-forum
+    install -d -m 0700 "$store"
+    checkpoint="$store/$run_id.dump"
+    if ! test -f "$checkpoint"; then
+        pending=$(mktemp "$store/_pending.XXXXXX")
+        docker exec -u postgres "$postgres" pg_dump -U postgres -Fc gravitas_workspace_staging > "$pending"
+        docker exec -i -u postgres "$postgres" pg_restore --list < "$pending" >/dev/null
+        mv -T -- "$pending" "$checkpoint"
+    fi
+    # Append stage-only feature values to a separate private EnvironmentFile.
+    # The existing application.env and all production files are untouched.
+    env_tmp=$(mktemp "$config/.annotation-stage.XXXXXX")
+    "$runtime/bin/python" - "$forum_env" "$env_tmp" <<'PY'
+from pathlib import Path
+import sys
+source, target = map(Path, sys.argv[1:])
+values = dict(line.split('=', 1) for line in source.read_text().splitlines() if line)
+assert values['GQ_STAGING_FORUM_URL'] == 'https://forum-staging.graviquest.com'
+values['GQ_STAGING_ANNOTATION_FORUM_API_KEY'] = values.pop('GQ_STAGING_DISCOURSE_API_KEY')
+values['GQ_STAGING_ANNOTATION_FORUM_ENABLED'] = '1'
+assert all(value and not any(char.isspace() for char in value) for value in values.values())
+target.write_text(''.join(f'{key}={value}\n' for key, value in values.items()))
+PY
+    mv -T -- "$env_tmp" "$config/annotation-stage.env"
+    migration=$(cat <<'PY'
+from django.conf import settings
+from django.core.management import call_command
+from django.db import connection, migrations
+from django.db.migrations.executor import MigrationExecutor
+
+assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
+assert settings.DATABASES['default']['PORT'] in (15432, '15432')
+reviewed = ('0144_annotation_forum_sync', '0145_annotation_forum_publication_recovery', '0146_annotation_forum_votes')
+executor = MigrationExecutor(connection)
+planned = executor.migration_plan(executor.loader.graph.leaf_nodes())
+expected = tuple(name for name in reviewed if ('core', name) not in executor.loader.applied_migrations)
+allowed = (migrations.CreateModel, migrations.AddField, migrations.AddIndex, migrations.AddConstraint)
+assert tuple(item.name for item, _ in planned) == expected
+assert all(item.app_label == 'core' and not backwards and all(isinstance(op, allowed) for op in item.operations)
+           for item, backwards in planned)
+call_command('migrate', interactive=False)
+PY
+)
+    systemd-run --wait --pipe --collect -p "User=$identity" -p "WorkingDirectory=$candidate/backend" \
+      -p "EnvironmentFile=$config/application.env" -p "EnvironmentFile=$config/annotation-stage.env" \
+      "$runtime/bin/python" -m django shell --command "$migration"
+    install -d -m 0755 "/etc/systemd/system/$service.service.d"
+    cat > "/etc/systemd/system/$service.service.d/annotation-forum.conf" <<UNIT
+[Service]
+EnvironmentFile=$config/annotation-stage.env
+UNIT
+    systemctl daemon-reload
+    marker=$config/qa-release
+    test ! -L "$marker"
+    if test -e "$marker"; then
+        test "$(stat -c '%u:%a' "$marker")" = 0:600
+        test "$(cat "$marker")" = "$previous"
+    else
+        pending=$(mktemp "$config/.qa-release.XXXXXX")
+        printf '%s\n' "$previous" > "$pending"
+        mv -T -- "$pending" "$marker"
+    fi
+    echo "Verified isolated additive staging migrations and recorded the approved QA window."
+    exit 0
+fi
+
+test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/backend"
+test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
+curl --noproxy '*' -fsS --max-time 15 --resolve staging.graviquest.com:443:127.0.0.1 \
+  https://staging.graviquest.com/api/forum/config/ | python3 -c \
+  'import json,sys; r=json.load(sys.stdin); assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
+
+plug=/var/www/discourse/plugins/graviquest-annotation-webhooks/plugin.rb
+expected=$(sha256sum "$candidate/ops/discourse/annotation-webhooks-plugin.rb" | cut -d' ' -f1)
+actual=$(docker exec "$forum" sha256sum "$plug" 2>/dev/null | cut -d' ' -f1 || true)
+if [[ "$actual" != "$expected" ]]; then
+    docker exec -u root "$forum" mkdir -p "$(dirname "$plug")"
+    docker cp "$candidate/ops/discourse/annotation-webhooks-plugin.rb" "$forum:$plug"
+    docker exec "$forum" ruby -c "$plug"
+    docker restart "$forum" >/dev/null
+    for attempt in {1..30}; do
+        if curl --noproxy '*' -fsS --max-time 5 --resolve forum-staging.graviquest.com:443:127.0.0.1 \
+          https://forum-staging.graviquest.com/site.json >/dev/null 2>&1; then break; fi
+        sleep 4
+    done
+    curl --noproxy '*' -fsS --max-time 10 --resolve forum-staging.graviquest.com:443:127.0.0.1 \
+      https://forum-staging.graviquest.com/site.json >/dev/null
+fi
+
+worker=gravitas-staging-annotation-forum
+cat > "/etc/systemd/system/$worker.service" <<UNIT
+[Unit]
+Description=GraviQuest staging-only annotation synchronization worker
+After=$service.service network-online.target
+PartOf=$service.service
+
+[Service]
+User=$identity
+Group=$identity
+WorkingDirectory=$candidate/backend
+EnvironmentFile=$config/application.env
+EnvironmentFile=$config/annotation-stage.env
+ExecCondition=/usr/bin/bash -c 'test "\$(systemctl show $service -p WorkingDirectory --value)" = "$candidate/backend"'
+ExecStart=$runtime/bin/python -m django process_annotation_forum --watch --expected-origin=https://staging.graviquest.com
+Restart=on-failure
+RestartSec=10
+CPUQuota=30%
+MemoryMax=300M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now "$worker.service"
+systemctl is-active --quiet "$worker.service"
+docker exec -u discourse -w /var/www/discourse "$forum" bundle exec rails runner \
+  'abort unless Discourse.base_url == "https://forum-staging.graviquest.com"; hook=WebHook.find_by!(payload_url: "https://staging.graviquest.com/api/forum/annotation-webhook/"); abort unless hook.verify_certificate; hook.update!(active: true)'
+echo "Staging annotation worker and native signed webhook are active."
