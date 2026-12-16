@@ -46,6 +46,7 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'core.public_session.PublicSessionMiddleware',
     'core.execution_history.ExecutionActorMiddleware',
     'core.canonical_middleware.CanonicalProjectMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',

@@ -1,6 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<script>(function(){var m=document.cookie.match(/(?:^|;\s*)__Host-gq-session-ui=(guest|[a-f0-9]{24})\.(\d{10})(?:;|$)/);
+document.documentElement.dataset.publicSession=m&&Number(m[2])*1000>Date.now()?(m[1]==='guest'?'guest':'member'):'pending';})();</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ item.title }} — GraviQuest</title>
@@ -12,6 +14,7 @@
 <link rel="stylesheet" href="/assets/gravitas.css">
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="stylesheet" href="/assets/cms-public.css">
+<link rel="stylesheet" href="/assets/production-overrides.css?v=20261216-session">
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -24,7 +27,7 @@
       <a class="g-nav__link" href="/learn">Learn</a>
       <a class="g-nav__link" href="/community">Community</a>
     </nav>
-    <div class="gh-actions"><a class="g-btn g-btn--ghost g-btn--sm gh-signin" href="/login#in">Sign in</a></div>
+    <div class="gh-actions"><a class="g-btn g-btn--ghost g-btn--sm lp-header__cta" href="/login#in" data-account-link>Sign in</a></div>
   </div>
 </header>
 <main id="main">
@@ -41,5 +44,7 @@
 </main>
 <footer class="g-footer"><div class="g-container"><div class="g-footer__legal"><span>&copy; 2026 GraviQuest</span><a href="/about">About</a><a href="/community#newsletter">Newsletter</a></div></div></footer>
 <script src="/assets/site.js"></script>
+<script src="/assets/public-session.js?v=20261216-session" defer></script>
+<script src="/assets/production-bridge.js?v=20261216-session" defer></script>
 </body>
 </html>

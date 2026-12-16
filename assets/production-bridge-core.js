@@ -140,6 +140,7 @@
 
   function setAccountLink(signedIn) {
     [].forEach.call(document.querySelectorAll('[data-account-link]'), function (link) {
+      link.toggleAttribute('data-session-member', signedIn);
       link.setAttribute('aria-label', signedIn ? 'Enter Forum' : 'Create your account');
       setButton(link, signedIn ? 'Forum' : 'Join Us', signedIn ? FORUM_HOME : '/signup',
         signedIn ? FORUM_ICON : (JOIN_ICONS.has(link) ? 'join' : null));
@@ -226,6 +227,7 @@
     apiPost('/api/auth/logout/', {})
       .then(function () {
         // The same page, signed out; on the account page, its sign-in tab.
+        if (window.GQPublicSession) window.GQPublicSession.changed();
         if (document.getElementById('p-in')) location.hash = 'in';
         location.reload();
       })
@@ -256,7 +258,8 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = 'https://forum.graviquest.com';
+  var FORUM_ORIGIN = location.hostname === 'staging.graviquest.com'
+    ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from
@@ -309,7 +312,29 @@
 
   function mountAccountControls(user) {
     var actions = document.querySelector('.gh-actions');
-    if (!actions || actions.querySelector('.gh-account')) return;
+    if (!actions) return;
+    var existing = actions.querySelector('.gh-account');
+    if (existing) {
+      if (!user || !user.email) return;
+      var name = user.name || user.email;
+      var avatar = existing.querySelector('.gh-avatar');
+      avatar.title = name;
+      var initial = avatar.querySelector('span');
+      if (initial) initial.textContent = name.trim().charAt(0).toUpperCase();
+      existing.querySelector('.gh-account__head b').textContent = user.name || '';
+      existing.querySelector('.gh-account__head span').textContent = user.email;
+      var sheetName = document.querySelector('.g-nav__me-name');
+      if (sheetName) sheetName.textContent = name;
+      var sheetNames = document.querySelector('.g-nav__names');
+      if (sheetNames) {
+        sheetNames.querySelector('b').textContent = user.name || '';
+        sheetNames.querySelector('small').textContent = user.email;
+      }
+      document.querySelectorAll('.g-nav__face:not(.has-picture)').forEach(function (face) {
+        face.textContent = name.trim().charAt(0).toUpperCase();
+      });
+      return;
+    }
     actions.classList.add('is-member');
 
     /* The bell. */
@@ -754,6 +779,7 @@
         keep: !!(form.elements.keep && form.elements.keep.checked)
       }).then(function (data) {
         try { localStorage.removeItem(PENDING_EMAIL); } catch (err) {}
+        if (window.GQPublicSession) window.GQPublicSession.changed();
         markAccount(data.user && data.user.email, data.user);
         setNote(form, 'Welcome back. Opening the Forum…');
         return adoptReaderLibrary().then(function (adopted) {
@@ -867,48 +893,62 @@
     if (button.form) button.form.dataset.authReady = 'true';
   });
 
-  fetch('/api/auth/me/', {
-    credentials: 'same-origin',
-    headers: { 'Accept': 'application/json' }
-  }).then(function (res) {
-    return res.ok ? res.json() : null;
-  }).then(function (data) {
-    if (data && data.authenticated) {
+  var publicSession = window.GQPublicSession;
+  var sessionState;
+  var sessionProfileLoaded = false;
+  var sessionKey;
+
+  function applyPublicSession(state) {
+    if (sessionState === 'member' && state === 'guest') {
+      // A shared session changed in another tab. Rebuild the account controls
+      // and the library together so a different user's data cannot remain.
+      location.reload();
+      return;
+    }
+    if (state !== 'pending' || !sessionState) sessionState = state;
+    if (state === 'guest') readerSignedOut();
+    if (state === 'member' && !sessionProfileLoaded) {
+      markAccount();
+      adoptReaderLibrary().then(function () { libPaint(); forumSavedLoad(); });
+    }
+  }
+
+  function validatePublicAccount() {
+    var read = publicSession ? publicSession.get() : fetch('/api/auth/me/', {
+      credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }
+    }).then(function (response) { return response.ok ? response.json() : null; });
+    return read.then(function (data) {
+      if (!data) return;
+      if (!data.authenticated) return applyPublicSession('guest');
+      sessionProfileLoaded = true;
       markAccount(data.user && data.user.email, data.user);
-      // A member on the create-account tab has nothing to do there, and is
-      // usually one who pressed Workspace before this answer re-pointed it.
-      // Sent on to the Forum, as a sign-in would be. The reset and
-      // sign-in tabs are left alone: those are reached on purpose.
       var signupPanel = document.getElementById('p-up');
       var onSignup = signupPanel && !signupPanel.hidden && !resetUid && !params.get('email_verified');
-      // Any page load is a chance to finish a handover that failed earlier, and
-      // for a reader who signed in on another tab it is the only chance.
-      adoptReaderLibrary().then(function (adopted) {
-        if (onSignup) location.replace(FORUM_HOME);
-        else { libPaint(); forumSavedLoad(); }
-      }).catch(function () {
-        if (onSignup) location.replace(FORUM_HOME);
-      });
-    } else {
-      readerSignedOut();
+      if (onSignup) location.replace(FORUM_HOME);
+    }).catch(function () {});
+  }
+
+  function initPublicSession() {
+    var state = document.documentElement.dataset.publicSession || 'pending';
+    var hint = publicSession && publicSession.hint();
+    if (hint && sessionKey && sessionKey !== hint.key && state === 'member' && sessionState === 'member') {
+      location.reload();
+      return;
     }
-    // A failed request is left alone deliberately: it cannot tell a signed-out
-    // reader from a dropped connection, and discarding the cache on a flaky
-    // network would be the worse of the two mistakes.
-  }).catch(function () {
-    /* The wording is still owed an answer. A browser that has never held a
-       signed-in mirror has never had an account on it, so the guest note is
-       safe to show; one that has could belong to a signed-in reader on a bad
-       connection, and there the note stays blank rather than guess wrong.
-       `libAuthed` is untouched either way — nothing is written to a session
-       we have not confirmed. */
-    var mirror = false;
-    try { mirror = !!localStorage.getItem(LIB_MIRROR); } catch (err) {}
-    if (mirror) return;
-    libAuthKnown = true;
-    libPaint();
-    libMountAuthNote();
+    if (hint) sessionKey = hint.key;
+    if (sessionState !== state) applyPublicSession(state);
+    if (state === 'pending' || document.getElementById('p-in')) validatePublicAccount();
+  }
+
+  window.addEventListener('gq-public-session', initPublicSession);
+  window.addEventListener('storage', function (event) {
+    if (event.key === 'gq-session-change') location.reload();
   });
+  document.addEventListener('click', function (event) {
+    if (event.target.closest('.gh-avatar, .g-nav__me') && !sessionProfileLoaded) validatePublicAccount();
+  }, true);
+  // Library state is declared later in this script.
+  queueMicrotask(initPublicSession);
 
   if (params.get('email_verified') === '1') {
     var ev1 = document.querySelector('[data-form-note]');
