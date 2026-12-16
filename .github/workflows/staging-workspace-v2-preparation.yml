@@ -1,4 +1,4 @@
-name: GraviQuest protected staging synchronization
+name: GraviQuest protected Open edX staging rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,13 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=4e329d6759283065465d2375f392794820f4079d
-          current=09d707c37e391c20726ce712a417b8f6cb7ebc9d
-          test "$revision" != "$current"
+          revision=a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          current=4e329d6759283065465d2375f392794820f4079d
+          ci=49818325337
+          jq -e --arg revision "$revision" --arg current "$current" --argjson ci "$ci" \
+            '.operation == "deploy" and .revision == $revision and .expected_current_sha == $current and .ci_run == $ci' \
+            ops/staging/request.json >/dev/null
           python3 ops/staging/audit-workflows.py | tail -1
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
-            | jq -e --arg sha "$revision" '.workflow_runs | map(select(.head_sha == $sha and .conclusion == "success")) | first' > ci.json
-          ci=$(jq -er .id ci.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
@@ -54,7 +55,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the active QA slot for the deployed public improvements and Visual Editor repair.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active QA slot for the private Open edX acceptance course.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -72,8 +73,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '09d707c37e391c20726ce712a417b8f6cb7ebc9d' &&
-          needs.validate.outputs.revision == '4e329d6759283065465d2375f392794820f4079d'
+          needs.validate.outputs.expected == '4e329d6759283065465d2375f392794820f4079d' &&
+          needs.validate.outputs.revision == 'a3cff1124c4461b7328c4bfefd41720eea1c0a4a'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -101,7 +102,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=09d707c37e391c20726ce712a417b8f6cb7ebc9d
+          expected=4e329d6759283065465d2375f392794820f4079d
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -111,13 +112,21 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=4e329d6759283065465d2375f392794820f4079d
-          target_ref=refs/heads/fix/staging-production-sync-visual-editor
+          candidate=a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          target_ref=refs/heads/fix/staging-openedx-isolation
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           printf 'staging_candidate_available=%s\n' "$candidate"
           test -f "$config/deployments/$expected.json"
           test ! -e "$config/deployments/$candidate.json"
+          grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
+          grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
+          printf '%s  %s\n' '522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541' \
+            /usr/local/lib/gravitas-staging/site_config.py | sha256sum --check
+          for target in learn.graviquest.com/heartbeat studio.graviquest.com/heartbeat apps.learn.graviquest.com/catalog/; do
+            status=$(curl --noproxy '*' -fsS --connect-timeout 8 --max-time 15 -o /dev/null -w '%{http_code}' "https://$target")
+            test "$status" = 200
+          done
           test ! -L "$marker"
           if test -e "$marker"; then
             echo 'staging_qa_marker_before_release=present'
