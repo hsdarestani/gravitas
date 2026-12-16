@@ -249,6 +249,7 @@ def _course_json(course, user=None, *, include_structure=False):
     course_key = course.openedx_course_key
     staging = getattr(settings, 'GRAVIQUEST_STAGING', False)
     if staging:
+        is_openedx = is_openedx and openedx_bridge.staging_course_allowed(course_key)
         course_key = quote(course_key, safe=':+')
     learner_url = f'{settings.OPENEDX_LMS_URL}/courses/{course_key}/course/' if is_openedx else ''
     studio_url = course.openedx_studio_url
@@ -576,6 +577,14 @@ def _course_relation_fields(course, data):
     if 'openedx_studio_url' in data:
         course.openedx_studio_url = _safe_http_url(data.get('openedx_studio_url'))
 
+    if course.provider == Course.Provider.OPENEDX and getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
+        if not openedx_bridge.staging_course_allowed(course.openedx_course_key):
+            raise ValueError('openedx_staging_course_required')
+        if course.status == Course.Status.PUBLISHED:
+            raise ValueError('openedx_staging_course_private')
+        course.openedx_course_url = ''
+        course.openedx_studio_url = ''
+
     for field, expected in (
         ('registration_schema', list),
         ('payment_config', dict),
@@ -896,7 +905,8 @@ def publish_scheduled_course_revisions(now=None):
 def _openedx_sync_enrollment(enrollment):
     course = enrollment.course
     if (
-        course.provider != Course.Provider.OPENEDX
+        getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False)
+        or course.provider != Course.Provider.OPENEDX
         or not course.openedx_course_key
         or not openedx_bridge.configured()
     ):
@@ -941,7 +951,14 @@ def _openedx_sync_enrollment(enrollment):
 def lms_courses(request):
     if request.method == 'GET':
         admin = _is_core_admin(request.user)
-        qs = _catalog(Course.objects.all() if admin and request.GET.get('all') == '1' else Course.objects.filter(status=Course.Status.PUBLISHED))
+        courses = Course.objects.filter(status=Course.Status.PUBLISHED).exclude(
+            openedx_course_key__istartswith=openedx_bridge.STAGING_COURSE_PREFIX,
+        )
+        if admin and request.GET.get('all') == '1':
+            courses = Course.objects.all()
+        elif getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
+            courses = courses.exclude(provider=Course.Provider.OPENEDX)
+        qs = _catalog(courses)
         return JsonResponse({
             'ok': True,
             'courses': [_course_json(course, request.user) for course in qs],

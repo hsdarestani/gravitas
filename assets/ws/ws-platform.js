@@ -581,7 +581,7 @@ export const adminLmsAnalytics = (params = {}) => {
 };
 export const adminOpenEdxStatus = () => call('/platform/admin/lms/openedx/');
 const openEdxImportPath = '/platform/admin/lms/openedx/import/';
-export const adminOpenEdxImportCourses = (page) => call(`${openEdxImportPath}?page=${page}`);
+export const adminOpenEdxImportCourses = () => call(openEdxImportPath);
 export const adminStartOpenEdxImport = (form) => upload(openEdxImportPath, form, { timeoutMs: 120000 });
 export const adminCheckOpenEdxImport = (receipt) => call(openEdxImportPath, { method: 'POST', body: { receipt } });
 export const adminValidateOpenEdxCourse = (courseId) => call('/platform/admin/lms/openedx/', { method: 'POST', body: { course_id: courseId } });

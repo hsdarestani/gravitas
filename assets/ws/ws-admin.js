@@ -1004,8 +1004,8 @@ function lmsAnalytics(courses, analytics) {
   return [K.bento([box.box]), content];
 }
 
-function openEdxImportPanel(host, studioUrl, ready, go) {
-  const box = section('Import Course', 'Upload an OLX archive to a destination course run in Staging Studio.');
+function openEdxImportPanel(host, ready, go) {
+  const box = section('Import Course', 'Upload an OLX archive to an approved private staging course.');
   if (!ready) {
     box.body.append(K.empty('The staging Open edX OAuth connection must be healthy to import a course.'));
     return box.box;
@@ -1019,12 +1019,9 @@ function openEdxImportPanel(host, studioUrl, ready, go) {
   const status = K.status();
   const storageKey = 'graviquest.staging.openedx.import';
   let receipt = sessionStorage.getItem(storageKey);
-  let page = 1;
   let polling = false;
-  const more = K.button('Load more courses', () => loadCourses(), { tiny: true });
   const check = K.button('Check import status', () => poll(false), { tiny: true });
   check.hidden = !receipt;
-  more.hidden = true;
 
   const start = K.button('Upload and import', async () => {
     if (!destination.value || !archive.files.length || !replace.input.checked) {
@@ -1041,7 +1038,7 @@ function openEdxImportPanel(host, studioUrl, ready, go) {
     form.set('archive', file);
     form.set('replace', 'yes');
     start.disabled = true;
-    K.setStatus(status, 'Uploading to Staging Studio…');
+    K.setStatus(status, 'Uploading to Open edX Studio…');
     try {
       ({ receipt } = await P.adminStartOpenEdxImport(form));
       sessionStorage.setItem(storageKey, receipt);
@@ -1055,19 +1052,14 @@ function openEdxImportPanel(host, studioUrl, ready, go) {
   start.disabled = Boolean(receipt);
 
   async function loadCourses() {
-    more.disabled = true;
     try {
-      const result = await P.adminOpenEdxImportCourses(page);
+      const result = await P.adminOpenEdxImportCourses();
       for (const course of result.courses) {
-        destination.add(new Option(`${course.name} (${course.key})`, course.key));
+        destination.add(new Option(course.key, course.key));
       }
-      more.hidden = !result.has_next;
-      page += 1;
+      if (!result.courses.length) K.setStatus(status, 'No staging courses are approved for import.');
     } catch (error) {
-      more.hidden = false;
       K.setStatus(status, `Could not load staging courses. ${error.message}`, 'bad');
-    } finally {
-      more.disabled = false;
     }
   }
 
@@ -1112,8 +1104,6 @@ function openEdxImportPanel(host, studioUrl, ready, go) {
     K.fields([K.field('Destination course run', destination), K.field('OLX archive', archive, 'Up to 20 MB')]),
     replace.wrap,
     K.cardActions([
-      K.anchor('Create a course run in Studio', studioUrl),
-      more,
       start,
       check,
     ], status),
@@ -1144,7 +1134,7 @@ export async function renderAdminLms(host, { go }) {
     const showImport = () => {
       importHost.hidden = false;
       if (!importHost.firstChild) {
-        importHost.append(K.bento([openEdxImportPanel(importHost, studioUrl, engineState.oauth === true, go)]));
+        importHost.append(K.bento([openEdxImportPanel(importHost, engineState.oauth === true, go)]));
       }
       importHost.scrollIntoView({ block: 'nearest' });
       importHost.querySelector('select')?.focus();
@@ -1181,7 +1171,9 @@ export async function renderAdminLms(host, { go }) {
             K.badge(engineState.configured ? 'OAuth configured' : 'OAuth pending', engineState.configured ? '' : 'warn'),
             engineState.oauth ? K.badge('OAuth OK', 'ok') : null,
           ]),
-          K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '') || 'Unavailable'], ['Studio', studioUrl.replace(/^https?:\/\//, '') || 'Unavailable']]),
+          openedx.olx_import
+            ? el('p', 'v-note', 'Open Studio from an approved stage course in the Course Builder.')
+            : K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '') || 'Unavailable'], ['Studio', studioUrl.replace(/^https?:\/\//, '') || 'Unavailable']]),
           K.cardActions([
             lmsUrl ? K.anchor('Open learner LMS', lmsUrl, { tiny: true }) : null,
             studioUrl ? K.anchor('Open Studio', studioUrl, { tiny: true }) : null,
@@ -1536,7 +1528,11 @@ export async function renderAdminCourseEditor(host, id, { go, authorMode = false
           setStatus(openedxStatus, error?.message || 'Open edX mapping is not reachable yet.', 'bad');
         } finally { validate.disabled = false; }
       });
-      openedx.body.append(K.cardActions([validate], openedxStatus));
+      openedx.body.append(K.cardActions([
+        validate,
+        course.openedx_studio_url ? K.anchor('Open Studio', course.openedx_studio_url) : null,
+        course.openedx_launch_url ? K.anchor('Open learner course', course.openedx_launch_url) : null,
+      ], openedxStatus));
     }
 
     /* People & forms ------------------------------------------------------ */

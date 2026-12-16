@@ -47,7 +47,7 @@ class WorkspaceStagingSettingsTests(SimpleTestCase):
         with self.assertRaises(ImproperlyConfigured):
             self.settings_for(GQ_STAGING_NEXTCLOUD_PUBLIC_URL='https://cloud.graviquest.com')
 
-    def test_openedx_uses_only_staging_urls_and_credentials(self):
+    def test_shared_openedx_uses_only_staging_credentials_and_approved_keys(self):
         config = self.settings_for(
             OPENEDX_ENABLED='1',
             OPENEDX_CLIENT_ID='production-client',
@@ -57,16 +57,21 @@ class WorkspaceStagingSettingsTests(SimpleTestCase):
         self.assertFalse(config['OPENEDX_ENABLED'])
         self.assertEqual(config['OPENEDX_CLIENT_ID'], '')
         self.assertEqual(config['OPENEDX_CLIENT_SECRET'], '')
-        self.assertEqual(config['OPENEDX_INTERNAL_URL'], 'https://learn-staging.graviquest.com')
-        self.assertEqual(config['OPENEDX_CMS_URL'], 'https://studio-staging.graviquest.com')
+        self.assertEqual(config['OPENEDX_INTERNAL_URL'], 'https://learn.graviquest.com')
+        self.assertEqual(config['OPENEDX_CMS_URL'], 'https://studio.graviquest.com')
 
         with self.assertRaisesMessage(ImproperlyConfigured, 'GQ_STAGING_OPENEDX_CLIENT_ID'):
             self.settings_for(GQ_STAGING_OPENEDX_ENABLED='1')
-        config = self.settings_for(
-            GQ_STAGING_OPENEDX_ENABLED='1',
-            GQ_STAGING_OPENEDX_CLIENT_ID='stage-client',
-            GQ_STAGING_OPENEDX_CLIENT_SECRET='stage-secret',
-        )
+        credentials = {
+            'GQ_STAGING_OPENEDX_ENABLED': '1',
+            'GQ_STAGING_OPENEDX_CLIENT_ID': 'stage-client',
+            'GQ_STAGING_OPENEDX_CLIENT_SECRET': 'stage-secret',
+        }
+        with self.assertRaisesMessage(ImproperlyConfigured, 'GQ_STAGING_OPENEDX_COURSE_KEYS'):
+            self.settings_for(**credentials, GQ_STAGING_OPENEDX_COURSE_KEYS='course-v1:GraviQuest+Live+2026')
+        key = 'course-v1:GraviQuestStaging+Test+2026'
+        config = self.settings_for(**credentials, GQ_STAGING_OPENEDX_COURSE_KEYS=key)
+        self.assertEqual(config['OPENEDX_STAGING_COURSE_KEYS'], {key})
         self.assertTrue(config['OPENEDX_ENABLED'])
         self.assertEqual(config['OPENEDX_CLIENT_ID'], 'stage-client')
         self.assertEqual(config['OPENEDX_CLIENT_SECRET'], 'stage-secret')

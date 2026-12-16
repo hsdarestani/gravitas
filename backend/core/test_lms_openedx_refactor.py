@@ -1,5 +1,7 @@
+import base64
 import io
 import json
+import tarfile
 import tempfile
 from datetime import timedelta
 from pathlib import Path
@@ -10,7 +12,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, SimpleTestCase, override_settings
 from django.utils import timezone
 
-from . import cloud
+from . import cloud, openedx_bridge
 from .lms_models import (
     Course,
     CourseEvent,
@@ -27,6 +29,26 @@ from .lms_api import publish_scheduled_course_revisions
 
 
 User = get_user_model()
+STAGE_KEY = 'course-v1:GraviQuestStaging+OLX+Test'
+
+
+def _open_olx():
+    result = io.BytesIO()
+    files = {
+        'course/course.xml': b'<course org="Source" course="OLX" url_name="Test"/>',
+        'course/course/Test.xml': b'<course display_name="Test course"/>',
+        'course/policies/Test/policy.json': json.dumps({
+            'course/Test': {'catalog_visibility': 'both', 'course_visibility': 'public',
+                            'invitation_only': False, 'allow_public_wiki_access': True},
+        }).encode(),
+        'course/static/material.pdf': b'test material',
+    }
+    with tarfile.open(fileobj=result, mode='w:gz') as archive:
+        for name, data in files.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    return SimpleUploadedFile('course.tar.gz', result.getvalue(), 'application/gzip')
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -472,24 +494,32 @@ class OpenEdXLmsRefactorTests(TestCase):
         unlocked = next(item for item in reopened['modules'][0]['lessons'] if item['id'] == gated['id'])
         self.assertFalse(unlocked['locked'])
 
-    @override_settings(GRAVIQUEST_STAGING=True)
+    @override_settings(GRAVIQUEST_STAGING=True, OPENEDX_STAGING_COURSE_KEYS={STAGE_KEY})
     @patch('core.lms_extended_api.openedx_bridge.studio_import')
-    @patch('core.lms_extended_api.openedx_bridge.catalog_course')
+    @patch('core.lms_extended_api.openedx_bridge.staging_course_details')
     @patch('core.lms_extended_api.openedx_bridge.configured', return_value=True)
     def test_staff_import_associates_course_only_after_studio_succeeds(
-        self, configured, catalog_course, studio_import,
+        self, configured, staging_course_details, studio_import,
     ):
         path = '/api/platform/admin/lms/openedx/import/'
-        key = 'course-v1:GraviQuest+OLX+Test'
-        catalog_course.return_value = {'id': key, 'name': 'OLX test course'}
-        studio_import.side_effect = [
-            {'task_id': '4b357bb3-2a1e-441d-9f6c-2210cf76606f'},
-            {'state': 'In Progress'},
-            {'state': 'Succeeded'},
-            {'state': 'Succeeded'},
-        ]
-        archive = SimpleUploadedFile('course.tar.gz', b'\x1f\x8bOLX', 'application/gzip')
-        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': archive})
+        key = STAGE_KEY
+        staging_course_details.return_value = {'title': 'OLX test course'}
+
+        def inspect_upload(method, course_key, *, files):
+            self.assertEqual((method, course_key), ('POST', key))
+            with tarfile.open(fileobj=files['course_data'][1], mode='r:gz') as archive:
+                policy = json.load(archive.extractfile('course/policies/Test/policy.json'))['course/Test']
+                self.assertEqual(policy['catalog_visibility'], 'none')
+                self.assertEqual(policy['course_visibility'], 'private')
+                self.assertTrue(policy['invitation_only'])
+                self.assertFalse(policy['allow_public_wiki_access'])
+                assets = json.load(archive.extractfile('course/policies/assets.json'))
+                self.assertTrue(assets['material.pdf']['locked'])
+            return {'task_id': '4b357bb3-2a1e-441d-9f6c-2210cf76606f'}
+
+        studio_import.side_effect = inspect_upload
+        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': _open_olx()})
+        studio_import.side_effect = [{'state': 'Verifying'}, {'state': 'Succeeded'}, {'state': 'Succeeded'}]
         self.assertEqual(response.status_code, 202, response.content)
         receipt = response.json()['receipt']
         self.assertEqual(studio_import.call_args.args, ('POST', key))
@@ -508,20 +538,55 @@ class OpenEdXLmsRefactorTests(TestCase):
         self.assertEqual(self.post_json(path, {'receipt': receipt}).json()['course_id'], course.pk)
         self.assertEqual(Course.objects.filter(openedx_course_key=key).count(), 1)
 
-    @override_settings(GRAVIQUEST_STAGING=True)
+    @override_settings(GRAVIQUEST_STAGING=True, OPENEDX_STAGING_COURSE_KEYS={STAGE_KEY})
     @patch('core.lms_extended_api.openedx_bridge.configured', return_value=True)
     @patch('core.lms_extended_api.openedx_bridge.studio_import')
     def test_olx_import_requires_core_admin_and_a_gzip_archive(self, studio_import, configured):
         path = '/api/platform/admin/lms/openedx/import/'
-        key = 'course-v1:GraviQuest+OLX+Test'
+        key = STAGE_KEY
         self.client.force_login(self.learner)
         self.assertEqual(self.client.get(path).status_code, 403)
         self.client.force_login(self.admin)
+        for disallowed in ('course-v1:GraviQuest+Live+2026', 'course-v1:GraviQuestStaging+Other+Test'):
+            denied = self.client.post(path, {'course_key': disallowed, 'replace': 'yes', 'archive': _open_olx()})
+            self.assertEqual(denied.status_code, 400, denied.content)
+        self.assertEqual(
+            [option['key'] for option in self.client.get(path).json()['courses']], [STAGE_KEY],
+        )
         archive = SimpleUploadedFile('course.tar.gz', b'not gzip', 'application/gzip')
         response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': archive})
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(response.json()['error'], 'olx_archive_required')
         studio_import.assert_not_called()
+
+    @override_settings(GRAVIQUEST_STAGING=True, OPENEDX_STAGING_COURSE_KEYS={STAGE_KEY})
+    @patch('core.openedx_bridge.requests.request')
+    def test_shared_stage_bridge_cannot_use_production_course_or_enrollment_endpoints(self, request):
+        live_key = 'course-v1:GraviQuest+Live+2026'
+        with self.assertRaisesMessage(openedx_bridge.OpenEdXError, 'openedx_staging_course_required'):
+            openedx_bridge.studio_import('POST', live_key)
+        with self.assertRaisesMessage(openedx_bridge.OpenEdXError, 'openedx_staging_enrollment_disabled'):
+            openedx_bridge.enroll_by_email(email='learner@example.test', course_key=STAGE_KEY)
+        request.assert_not_called()
+
+    @override_settings(OPENEDX_SERVICE_USERNAME='gravitas_staging_bridge')
+    def test_shared_openedx_rejects_global_staff_and_non_staging_tokens(self):
+        claims = {
+            'preferred_username': 'gravitas_staging_bridge',
+            'grant_type': 'client-credentials',
+            'administrator': False,
+            'superuser': False,
+        }
+
+        def token(payload):
+            body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip('=')
+            return f'header.{body}.signature'
+
+        openedx_bridge._check_staging_identity(token(claims))
+        for overrides in ({'administrator': True}, {'superuser': True},
+                          {'preferred_username': 'gravitas_bridge'}):
+            with self.assertRaisesMessage(openedx_bridge.OpenEdXError, 'openedx_staging_identity_invalid'):
+                openedx_bridge._check_staging_identity(token({**claims, **overrides}))
 
     @patch('core.lms_api.openedx_bridge.enroll_by_email', return_value={'is_active': True})
     @patch('core.lms_api.openedx_bridge.allow_enrollment')

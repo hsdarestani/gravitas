@@ -4,6 +4,7 @@ import json
 import mimetypes
 import os
 import re
+import tarfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -24,6 +25,7 @@ from django.utils.html import strip_tags
 from django.utils.text import slugify
 from django.views.decorators.http import require_http_methods
 from docx import Document
+from lxml import etree
 
 from . import cloud, nextcloud_bridge, openedx_bridge
 from .lms_models import (
@@ -42,6 +44,7 @@ from .lms_models import (
     SourceConnection,
 )
 from .lms_interaction_api import pulsar_project_context
+from .openedx_olx import OLX_MAX_BYTES, private_olx_archive
 from .platform_runtime_v3 import core_role, ensure_platform_workspaces
 from .pulsar import PulsarError, PulsarPermissionError, run_text
 from .pulsar_runtime.context import PulsarContextEngine
@@ -1412,8 +1415,8 @@ def admin_openedx_status(request):
         return JsonResponse({
             'ok': True,
             'openedx': openedx_bridge.health(),
-            'lms_url': settings.OPENEDX_LMS_URL,
-            'cms_url': settings.OPENEDX_CMS_URL,
+            'lms_url': '' if getattr(settings, 'GRAVIQUEST_STAGING', False) else settings.OPENEDX_LMS_URL,
+            'cms_url': '' if getattr(settings, 'GRAVIQUEST_STAGING', False) else settings.OPENEDX_CMS_URL,
             'olx_import': getattr(settings, 'GRAVIQUEST_STAGING', False),
         })
     data = _json_body(request)
@@ -1429,38 +1432,22 @@ def admin_openedx_status(request):
     return JsonResponse({'ok': True, 'course_details': details})
 
 
-OLX_MAX_BYTES = 20 * 1024 * 1024
-OLX_RECEIPT_SALT = 'lms.openedx.olx'
-OLX_COURSE_KEY = re.compile(r'course-v1:[\w.-]+\+[\w.-]+\+[\w.-]+', re.ASCII)
+OLX_RECEIPT_SALT = 'lms.openedx.staging-olx'
 
 
-def _valid_olx_course_key(value):
-    return isinstance(value, str) and len(value) <= 255 and OLX_COURSE_KEY.fullmatch(value)
-
-
-def _olx_catalog(request):
-    try:
-        page = int(request.GET.get('page', '1'))
-    except ValueError:
-        return _error('invalid_page')
-    if not 1 <= page <= 1000:
-        return _error('invalid_page')
-    result = openedx_bridge.course_catalog(page)
-    if not isinstance(result, dict) or not isinstance(result.get('results'), list):
-        return _error('openedx_invalid_catalog', 502)
-    courses = []
-    for row in result['results']:
-        key = row.get('id') or row.get('course_id')
-        if _valid_olx_course_key(key):
-            courses.append({'key': key, 'name': row.get('name') or key})
-    info = result.get('pagination') or result
-    return JsonResponse({'ok': True, 'courses': courses, 'has_next': bool(info.get('next'))})
+def _olx_catalog():
+    # Keep the shared public catalog out of the staging picker.
+    return JsonResponse({'ok': True, 'courses': [
+        {'key': key, 'name': key}
+        for key in sorted(settings.OPENEDX_STAGING_COURSE_KEYS)
+        if openedx_bridge.staging_course_allowed(key)
+    ]})
 
 
 def _start_olx_import(request):
     key = request.POST.get('course_key')
     archive = request.FILES.get('archive')
-    if not _valid_olx_course_key(key) or request.POST.get('replace') != 'yes':
+    if not openedx_bridge.staging_course_allowed(key) or request.POST.get('replace') != 'yes':
         return _error('openedx_destination_required')
     if not archive or not archive.name.lower().endswith('.tar.gz'):
         return _error('olx_archive_required')
@@ -1469,14 +1456,16 @@ def _start_olx_import(request):
     if archive.read(2) != b'\x1f\x8b':
         return _error('olx_archive_required')
     archive.seek(0)
-    # Verify the selected run on the staging LMS before forwarding the archive.
-    course = openedx_bridge.catalog_course(key)
-    if not isinstance(course, dict) or (course.get('id') or course.get('course_id')) != key:
-        return _error('openedx_destination_unverified', 502)
     filename = f'gravitas-{uuid.uuid4()}.tar.gz'
-    result = openedx_bridge.studio_import('POST', key, files={
-        'course_data': (filename, archive, 'application/gzip'),
-    })
+    try:
+        with private_olx_archive(archive) as normalized:
+            result = openedx_bridge.studio_import('POST', key, files={
+                'course_data': (filename, normalized, 'application/gzip'),
+            })
+    except (OSError, EOFError, tarfile.TarError, etree.XMLSyntaxError, UnicodeError, json.JSONDecodeError):
+        return _error('olx_invalid_archive')
+    except ValueError as exc:
+        return _error(str(exc), 413 if str(exc) == 'olx_archive_too_large' else 400)
     try:
         task_id = str(uuid.UUID(str(result.get('task_id'))))
     except ValueError:
@@ -1499,6 +1488,8 @@ def _complete_olx_import(request):
     if task['user'] != request.user.pk:
         return _error('invalid_olx_receipt', 403)
     key = task['key']
+    if not openedx_bridge.staging_course_allowed(key):
+        return _error('openedx_staging_course_required', 403)
     try:
         result = openedx_bridge.studio_import('GET', key, params={
             'task_id': task['task_id'], 'filename': task['filename'],
@@ -1514,17 +1505,15 @@ def _complete_olx_import(request):
             raise exc from None
         return JsonResponse({'ok': True, 'state': 'pending'})
     state = str(result.get('state') or '').strip().lower()
-    if state in {'pending', 'in progress', 'in_progress', 'retrying'}:
+    if state in {'pending', 'in progress', 'in_progress', 'retrying', 'unpacking', 'verifying', 'updating'}:
         return JsonResponse({'ok': True, 'state': 'pending'})
     if state in {'failed', 'canceled', 'cancelled'}:
         return JsonResponse({'ok': True, 'state': 'failed'})
     if state != 'succeeded':
         return _error('openedx_import_unknown_state', 502)
 
-    details = openedx_bridge.catalog_course(key)
-    if not isinstance(details, dict) or (details.get('id') or details.get('course_id')) != key:
-        return _error('openedx_destination_unverified', 502)
-    title = str(details.get('name') or key)[:240]
+    details = openedx_bridge.staging_course_details(key)
+    title = str(details.get('title') or key)[:240]
     existing = Course.objects.filter(provider=Course.Provider.OPENEDX, openedx_course_key=key).order_by('pk').first()
     if existing is None:
         # A deterministic unique slug keeps retries and parallel status requests idempotent.
@@ -1535,6 +1524,7 @@ def _complete_olx_import(request):
                 'title': title,
                 'provider': Course.Provider.OPENEDX,
                 'openedx_course_key': key,
+                'access_type': Course.AccessType.LOCKED,
                 'created_by': request.user,
             },
         )
@@ -1551,7 +1541,7 @@ def admin_openedx_import(request):
         return _error('openedx_import_unavailable', 503)
     try:
         if request.method == 'GET':
-            return _olx_catalog(request)
+            return _olx_catalog()
         if request.content_type == 'multipart/form-data':
             return _start_olx_import(request)
         return _complete_olx_import(request)
