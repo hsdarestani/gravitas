@@ -22,6 +22,7 @@ from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_targ
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
 from .forum import external_id
+from .forum_models import ForumDiscussion
 from .models import Comment, CommentLike, ContentItem
 from .topic_public_url import is_dedicated_topic, topic_public_path
 
@@ -142,11 +143,30 @@ class Forum:
 
 
 def _category_rows(forum, *, parent=None):
+    root = forum.request('GET', '/categories.json?include_subcategories=true')
+    categories = root.get('category_list', {}).get('categories', [])
     if parent is None:
-        root = forum.request('GET', '/categories.json?include_subcategories=true')
-        return root.get('category_list', {}).get('categories', [])
-    root = forum.request('GET', f'/c/{parent}/show.json')
-    return root.get('category', {}).get('subcategory_list', [])
+        return [row for row in categories if not row.get('parent_category_id')]
+    row = next((row for row in categories if row.get('id') == parent), {})
+    return [{**child, 'parent_category_id': child.get('parent_category_id', parent)}
+            for child in row.get('subcategory_list', [])]
+
+
+def _linked_public_category(topic, rows):
+    # Legacy forum links are production data. An isolated staging database
+    # may contain a snapshot with ids from the production forum.
+    if settings.GRAVITAS_FORUM_URL != 'https://forum.graviquest.com':
+        return None
+    existing = ForumDiscussion.objects.filter(content=topic, content_key=topic.slug, is_public=True).first()
+    if not existing:
+        return None
+    identity = existing.discourse_category_id
+    if (ForumDiscussion.objects.filter(discourse_category_id=identity, content__isnull=False)
+            .exclude(content=topic).exists()):
+        return None
+    if AnnotationForumCategory.objects.filter(discourse_id=identity).exclude(topic_id=topic.pk).exists():
+        return None
+    return next((row for row in rows if row.get('id') == identity and row.get('read_restricted') is False), None)
 
 
 def _category(forum, topic, section, parent=None):
@@ -157,6 +177,8 @@ def _category(forum, topic, section, parent=None):
     label = SECTIONS[section] if section else topic.title
     rows = _category_rows(forum, parent=parent)
     record = next((row for row in rows if row.get('slug') == slug and row.get('parent_category_id') == parent), None)
+    if record is None and parent is None:
+        record = _linked_public_category(topic, rows)
     if record is None:
         fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
         if parent:

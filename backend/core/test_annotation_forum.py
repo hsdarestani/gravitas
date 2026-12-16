@@ -12,8 +12,9 @@ from django.utils import timezone
 
 from .annotation_forum import schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
-from .annotation_forum_worker import _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
+from .annotation_forum_worker import _category, _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
 from .email_verification import mark_email_verified
+from .forum_models import ForumDiscussion
 from .models import Comment, ContentItem
 
 
@@ -181,3 +182,22 @@ class AnnotationForumTests(TestCase):
         self.assertIn('> Selected passage', arguments['payload']['raw'])
         self.assertIn(f'?annotation={comment.pk}#essay-1', arguments['payload']['raw'])
         self.assertEqual(AnnotationForumPost.objects.get(comment_id=comment.pk).discourse_topic_id, 200)
+
+    def test_category_retry_recovers_the_existing_native_subcategory(self):
+        api = Mock()
+        api.request.return_value = {'category_list': {'categories': [{
+            'id': 30, 'subcategory_list': [{'id': 31, 'slug': f'gq-topic-{self.topic.pk}-essay'}],
+        }]}}
+        self.assertEqual(_category(api, self.topic, 'essay', 30), 31)
+        api.request.assert_called_once_with('GET', '/categories.json?include_subcategories=true')
+
+    @override_settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com', PUBLIC_BASE_URL='https://graviquest.com')
+    def test_category_reuses_a_verified_unshared_native_room(self):
+        ForumDiscussion.objects.create(content=self.topic, content_key=self.topic.slug, is_public=True,
+                                       discourse_topic_id=156, discourse_category_id=6)
+        api = Mock()
+        api.request.return_value = {
+            'category_list': {'categories': [{'id': 6, 'slug': 'ai-in-research', 'read_restricted': False}]},
+        }
+        self.assertEqual(_category(api, self.topic, ''), 6)
+        api.request.assert_called_once_with('GET', '/categories.json?include_subcategories=true')
