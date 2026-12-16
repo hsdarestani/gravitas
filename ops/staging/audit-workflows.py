@@ -22,9 +22,9 @@ REVIEWED_STAGING_FILES = {
 }
 STAGING_FORUM_PROVISION = '.github/workflows/staging-isolated-discourse.yml'
 REVIEWED_STAGING_FORUM_FILES = {
-    STAGING_FORUM_PROVISION: '366e56290836ed2984ef93df1e8cc6933ecb708afb8bf1bf1d449d33b8a6dc6d',
-    'ops/staging/services/install-isolated-discourse.sh': '475b891245bdeb0f49ad545392b904458394bd543d12e5acdd31bda95d38f11e',
-    'ops/staging/services/seed-isolated-discourse.rb': '7a6e7179dd8dc0646e3a4e0c180002b64632cc171356621f886695268d419eb2',
+    STAGING_FORUM_PROVISION: '173d8cbc6134d9ee19ad1bab0f289f7efce843d850bac7aa95be5c4db9320071',
+    'ops/staging/services/install-isolated-discourse.sh': '32c80c7809edc5b1dd66730d04cb7c6504e168305b5c1700a993c6d44cb46098',
+    'ops/staging/services/seed-isolated-discourse.rb': 'bd24a0470fe7ff1eb8c438b72c96839fece25410680b48636ccb2dcc0ab55a5e',
     'ops/staging/services/discourse.py': '130a11df218a387f7025469d072ad779b060410868b59a7e20fac759325be3c1',
     'ops/discourse/render_config.py': 'abe8c39a419bfee465f6aedd8d6248f3775a22cc5f27d904e41977cd6d568cd4',
 }

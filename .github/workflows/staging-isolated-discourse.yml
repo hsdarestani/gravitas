@@ -1,4 +1,4 @@
-name: Provision the isolated GraviQuest staging forum
+name: Resume the isolated GraviQuest staging forum activation
 on:
   push:
     branches: [ops/staging-release-control]

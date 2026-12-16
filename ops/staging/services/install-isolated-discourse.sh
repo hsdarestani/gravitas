@@ -188,8 +188,14 @@ for attempt in {1..36}; do
     sleep 5
 done
 test "$ready" = true
-docker exec -u discourse -w /var/www/discourse "$name" bundle exec rails runner     /shared/graviquest-stage-integration/seed.rb >> "$log" 2>&1
+seed_log=$(mktemp "$base/private/seed.XXXXXX")
+if ! docker exec -u discourse -w /var/www/discourse "$name" bundle exec rails runner \
+    /shared/graviquest-stage-integration/seed.rb > "$seed_log" 2>&1; then
+    sed -nE 's/^.*\(([A-Z][A-Za-z0-9_:]{1,90})\)$/Staging seed exception: \1/p; /^Staging seed step: [a-z-]+$/p' "$seed_log" | tail -10 >&2
+    exit 1
+fi
 test -s "$integration/annotation-api-key"
+test -s "$integration/logout-api-key"
 
 nginx_checkpoint=$(mktemp -d "$base/private/ingress.XXXXXX")
 if test -f "$vhost"; then cp -a "$vhost" "$nginx_checkpoint/vhost"; fi
@@ -270,7 +276,8 @@ config, base, native = map(Path, sys.argv[1:])
 values = {
     "GQ_STAGING_FORUM_URL": "https://forum-staging.graviquest.com",
     "GQ_STAGING_DISCOURSE_CONNECT_SECRET": (base / "private/connect-secret").read_text().strip(),
-    "GQ_STAGING_DISCOURSE_API_KEY": (native / "annotation-api-key").read_text().strip(),
+    "GQ_STAGING_ANNOTATION_FORUM_API_KEY": (native / "annotation-api-key").read_text().strip(),
+    "GQ_STAGING_DISCOURSE_LOGOUT_API_KEY": (native / "logout-api-key").read_text().strip(),
     "GQ_STAGING_DISCOURSE_API_USERNAME": "system",
     "GQ_STAGING_ANNOTATION_FORUM_WEBHOOK_SECRET": (native / "webhook-secret").read_text().strip(),
 }
