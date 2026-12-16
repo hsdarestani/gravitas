@@ -96,12 +96,23 @@ GRAVITAS_TELEGRAM_BOT_TOKEN = ''
 GRAVITAS_TELEGRAM_WEBHOOK_SECRET = ''
 GRAVITAS_PROJECT_GITHUB_TOKENS = {}
 
-# The QA environment has no permission to send to external providers by default.
-GRAVITAS_FORUM_URL = ''
-GRAVITAS_DISCOURSE_CONNECT_SECRET = ''
-GRAVITAS_DISCOURSE_API_KEY = ''
-GRAVITAS_DISCOURSE_API_USERNAME = ''
-GRAVITAS_FORUM_MODERATION_TOKEN = ''
+# Staging never inherits a production Discourse destination or credential.
+GRAVITAS_FORUM_URL = os.environ.get('GQ_STAGING_FORUM_URL', '').strip().rstrip('/')
+if GRAVITAS_FORUM_URL and GRAVITAS_FORUM_URL != 'https://forum-staging.graviquest.com':
+    raise ImproperlyConfigured('The staged forum must use the isolated forum hostname.')
+GRAVITAS_DISCOURSE_CONNECT_SECRET = os.environ.get('GQ_STAGING_DISCOURSE_CONNECT_SECRET', '').strip()
+GRAVITAS_DISCOURSE_API_KEY = os.environ.get('GQ_STAGING_DISCOURSE_LOGOUT_API_KEY', '').strip()
+GRAVITAS_DISCOURSE_API_USERNAME = 'system'
+GRAVITAS_FORUM_MODERATION_TOKEN = os.environ.get('GQ_STAGING_FORUM_MODERATION_TOKEN', '').strip()
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_ENABLED') == '1'
+GRAVITAS_ANNOTATION_FORUM_API_KEY = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_API_KEY', '').strip()
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_WEBHOOK_SECRET', '').strip()
+if GRAVITAS_ANNOTATION_FORUM_ENABLED and (
+    not GRAVITAS_FORUM_URL or not GRAVITAS_ANNOTATION_FORUM_API_KEY
+    or len(GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) < 32 or len(GRAVITAS_DISCOURSE_CONNECT_SECRET) < 32
+    or GRAVITAS_DISCOURSE_CONNECT_SECRET == GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET
+):
+    raise ImproperlyConfigured('Staging annotation sync requires independent Connect, webhook and API credentials.')
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
                       'LOCATION': 'gravitas-workspace-staging'}}
 MIDDLEWARE = [
