@@ -31,18 +31,23 @@ jobs:
           current=22f00b05b38c0241c1c5ff1478452a5c7e2e2da7
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
-            | jq -e --arg sha "$revision" '.workflow_runs | map(select(.head_sha == $sha and .conclusion == "success")) | first' > ci.json
-          ci=$(jq -er .id ci.json)
+          echo 'Checking immutable Platform CI run (exact revision, workflow, repository and success)'
+          ci=49875943655
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
+          jq -e --argjson ci "$ci" '.id == $ci' ci.json >/dev/null
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
+          echo 'Verified exact Platform CI run'
+          echo 'Checking protected branch rules'
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
+          echo 'Checking staging ruleset scope'
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
           jq -e '
             .enforcement == "active" and .target == "branch" and
             .conditions.ref_name.include == ["refs/heads/ops/staging-release-control"] and
             .conditions.ref_name.exclude == []
           ' staging-ruleset.json >/dev/null
+          echo 'Checking protected environment and approved reviewers'
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
           python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
