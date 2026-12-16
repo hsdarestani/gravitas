@@ -74,8 +74,8 @@ jobs:
           fi
           openedx_oauth_resume=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_maintenance")
           if [[ "$changes" == "$openedx_oauth_resume" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$openedx_maintenance")" == 4716dbcbb9bda791a391e5e4dd343406dfbc7866 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 13542f41a37bc02e5f9d40dab479ce1101e91680 ]]; then
+            [[ "$(git rev-parse "$BEFORE:$openedx_maintenance")" == 13542f41a37bc02e5f9d40dab479ce1101e91680 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 3d07d6d92553476f514e2c7852ac6f9b1e986b48 ]]; then
             echo '::notice::Production application deployment blocked for the protected Open edX OAuth resume registration.'
             exit 1
           fi
