@@ -94,6 +94,7 @@ urlpatterns = [
     path('api/forum/feed/', forum.forum_feed),
     path('api/forum/discussions/<slug:content_key>/', forum.forum_discussion),
     path('api/forum/annotation-webhook/', annotation_forum.webhook),
+    path('api/forum/annotations/<int:comment_id>/vote/', annotation_forum.vote),
     path('api/forum/sso/', forum.forum_sso),
     path('api/forum/resume/', forum.forum_resume),
     path('api/forum/avatar/<str:token>/', forum.forum_avatar),

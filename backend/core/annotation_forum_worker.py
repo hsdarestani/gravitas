@@ -18,8 +18,8 @@ from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
-from .annotation_forum import ACTION_EVENTS, SECTIONS, content_target, from_forum, public_reply_chain, schedule_post
-from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost
+from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_target, from_forum, public_reply_chain, schedule_post
+from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
 from .forum import external_id
 from .models import Comment, CommentLike, ContentItem
@@ -62,7 +62,7 @@ class Forum:
     def request(self, method, path, *, payload=None, actor=None, public=False, missing=False, redirect=False):
         headers = {'Accept': 'application/json'}
         if not public:
-            headers.update({'Api-Key': settings.GRAVITAS_DISCOURSE_API_KEY,
+            headers.update({'Api-Key': settings.GRAVITAS_ANNOTATION_FORUM_API_KEY,
                             'Api-Username': actor or settings.GRAVITAS_DISCOURSE_API_USERNAME})
         try:
             client = self.anonymous if public else self.http
@@ -161,6 +161,7 @@ def _category(forum, topic, section, parent=None):
         fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
         if parent:
             fields['parent_category_id'] = parent
+            fields['custom_fields'] = {'enable_topic_voting': True}
         record = forum.request('POST', '/categories.json', payload=fields).get('category') or {}
     identity = _positive_id(record.get('id'))
     return AnnotationForumCategory.objects.get_or_create(
@@ -229,8 +230,8 @@ def _raw(topic, comment, section):
     return comment.body + _marker(comment.pk) + ('\n\n' + suffix if suffix else '')
 
 
-def _topic(forum, topic_id, *, public=False):
-    return forum.request('GET', f'/t/{topic_id}.json', public=public, missing=True)
+def _topic(forum, topic_id, *, public=False, actor=None):
+    return forum.request('GET', f'/t/{topic_id}.json', public=public, actor=actor, missing=True)
 
 
 def _post(forum, post_id, *, public=False, actor=None):
@@ -283,12 +284,12 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         parent = AnnotationForumPost.objects.filter(comment_id=comment.parent_id, withdrawn=False).first()
         if not parent:
             raise SyncError('waiting_for_parent', delay=1)
-        if event.attempts and (existing := _locate_reply(forum, parent.discourse_topic_id, comment)):
+        if event.publication_started_at and (existing := _locate_reply(forum, parent.discourse_topic_id, comment)):
             return existing
         body.update(topic_id=parent.discourse_topic_id, reply_to_post_number=parent.post_number)
     else:
         identity = f'gq-annotation-{comment.pk}'
-        if event.attempts:
+        if event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
                 topic_data = _topic(forum, _positive_id(existing.get('id'))) or existing
@@ -300,6 +301,11 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         category = _category(forum, topic, section, parent_category)
         body.update(title=f'{SECTIONS[section]} — GraviQuest annotation {comment.pk}',
                     category=category, external_id=identity)
+    # Keep this marker across lease failures, admin retries and coalesced
+    # updates. Next time, reconcile any authoritative remote identity first.
+    AnnotationForumEvent.objects.filter(pk=event.pk, publication_started_at__isnull=True).update(
+        publication_started_at=timezone.now(),
+    )
     result = forum.request('POST', '/posts.json', payload=body, actor=username)
     if not result.get('id'):
         # Discourse may accept the submission into its review queue instead of
@@ -323,7 +329,8 @@ def synchronize_post(forum, event):
         AnnotationForumPost.objects.create(
             comment_id=comment_id, website_topic_id=topic.pk, discourse_topic_id=_positive_id(remote.get('topic_id')),
             discourse_post_id=_positive_id(remote.get('id')), post_number=_positive_id(remote.get('post_number')),
-            root=not comment.parent_id, digest=_digest(raw), remote_revision=remote.get('version') or 0,
+            root=not comment.parent_id, votable=not comment.parent_id and remote.get('can_vote') is True,
+            digest=_digest(raw), remote_revision=remote.get('version') or 0,
         )
         return
     if mapping.withdrawn:
@@ -430,6 +437,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
             record, _ = AnnotationForumPost.objects.get_or_create(
                 comment_id=original, defaults={'website_topic_id': topic.pk, 'discourse_topic_id': native_topic,
                     'discourse_post_id': native_id, 'post_number': number, 'root': number == 1,
+                    'votable': number == 1 and remote_topic.get('can_vote') is True,
                     'digest': _digest(raw), 'remote_revision': remote.get('version') or 0},
             )
             if record.discourse_post_id != native_id:
@@ -458,6 +466,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
             AnnotationForumPost.objects.create(
                 comment_id=item.pk, website_topic_id=topic.pk, discourse_topic_id=native_topic,
                 discourse_post_id=native_id, post_number=number, root=number == 1, digest=_digest(raw),
+                votable=number == 1 and remote_topic.get('can_vote') is True,
                 remote_revision=remote.get('version') or 0,
             )
             return
@@ -492,6 +501,38 @@ def _inherit_reaction(forum, mapping, forum_user):
             CommentLike.objects.filter(comment=item, user_id=user_id, value=CommentLike.Value.LIKE).delete()
 
 
+def synchronize_vote(forum, payload):
+    mapping = AnnotationForumPost.objects.filter(pk=payload['post'], root=True, withdrawn=False).first()
+    if not mapping or not mapping.votable:
+        return
+    if not Comment.objects.filter(pk=mapping.comment_id, status=Comment.Status.PUBLISHED).exists():
+        return
+    user_id = payload['user']
+    actor = forum.actor(user_id)
+    current = _topic(forum, mapping.discourse_topic_id, actor=actor)
+    if not _public_topic(current) or not current.get('can_vote'):
+        return
+    selected = AnnotationForumVote.objects.filter(post=mapping, user_id=user_id).exists()
+    if selected != bool(current.get('user_voted')):
+        operation = 'vote' if selected else 'unvote'
+        forum.request('POST', f'/voting/{operation}', actor=actor, payload={'topic_id': mapping.discourse_topic_id})
+
+
+def _inherit_vote(forum, mapping, forum_user):
+    user_id = forum.website_user(forum_user)
+    current = _topic(forum, mapping.discourse_topic_id, actor=forum.actor(user_id))
+    if not _public_topic(current) or not current.get('can_vote'):
+        return
+    with transaction.atomic():
+        published = Comment.objects.select_for_update().filter(pk=mapping.comment_id, status=Comment.Status.PUBLISHED).exists()
+        if not published or _pending_local('vote', f'vote:{mapping.pk}:{user_id}'):
+            return
+        if current.get('user_voted'):
+            AnnotationForumVote.objects.get_or_create(post=mapping, user_id=user_id)
+        else:
+            AnnotationForumVote.objects.filter(post=mapping, user_id=user_id).delete()
+
+
 def _apply_webhook(forum, payload):
     if 'category' in payload:
         topic_id = AnnotationForumCategory.objects.filter(discourse_id=payload['category']).values_list('topic_id', flat=True).first()
@@ -521,9 +562,17 @@ def _apply_webhook(forum, payload):
     if not topic:
         _visibility(mapped_root, False)
         return
+    if mapped_root:
+        supported = public_topic.get('can_vote') is True
+        if mapped_root.votable != supported:
+            AnnotationForumPost.objects.filter(pk=mapped_root.pk).update(votable=supported)
     if payload['event'] in ACTION_EVENTS:
         if mapping:
             _inherit_reaction(forum, mapping, payload['user'])
+        return
+    if payload['event'] in VOTE_EVENTS:
+        if mapped_root and public_topic.get('can_vote') is True:
+            _inherit_vote(forum, mapped_root, payload['user'])
         return
     if 'post' not in payload:
         remote_post = _first_post(public_topic)
@@ -591,6 +640,8 @@ def drain(limit=20):
                     synchronize_topic(forum, event.payload['id'])
                 elif event.kind == 'reaction':
                     synchronize_reaction(forum, event.payload)
+                elif event.kind == 'vote':
+                    synchronize_vote(forum, event.payload)
                 elif event.kind == 'webhook':
                     _apply_webhook(forum, event.payload)
                 else:

@@ -19,7 +19,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from .annotation_forum_models import AnnotationForumEvent, AnnotationForumPost
+from .annotation_forum_models import AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .models import Comment, CommentLike, ContentItem
 
 
@@ -35,6 +35,7 @@ POST_EVENTS = {'post_created', 'post_edited', 'post_destroyed', 'post_recovered'
 TOPIC_EVENTS = {'topic_created', 'topic_edited', 'topic_destroyed', 'topic_recovered',
                 'topic_revised', 'topic_status_updated', 'topic_visible_status_updated'}
 ACTION_EVENTS = {'like_created', 'like_destroyed'}
+VOTE_EVENTS = {'topic_upvote', 'topic_unvote'}
 
 
 
@@ -46,7 +47,7 @@ def enabled():
         settings.GRAVITAS_ANNOTATION_FORUM_ENABLED and website.scheme == forum.scheme == 'https'
         and website.netloc in expected and forum.netloc == expected[website.netloc]
         and forum.path in ('', '/') and not (forum.query or forum.fragment)
-        and bool(settings.GRAVITAS_DISCOURSE_API_KEY)
+        and bool(settings.GRAVITAS_ANNOTATION_FORUM_API_KEY)
         and len(settings.GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) >= 32
     )
 
@@ -161,6 +162,32 @@ def schedule_reaction(comment_id, user_id):
     schedule('reaction', f'reaction:{comment_id}:{user_id}', {'id': comment_id, 'user': user_id})
 
 
+@require_POST
+@transaction.atomic
+def vote(request, comment_id):
+    if not enabled():
+        return JsonResponse({'ok': False}, status=404)
+    if not request.user.is_authenticated:
+        return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
+    try:
+        selected = json.loads(request.body)['selected']
+        if type(selected) is not bool:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        return JsonResponse({'ok': False, 'error': 'invalid_vote'}, status=400)
+    post = AnnotationForumPost.objects.filter(comment_id=comment_id, root=True, votable=True, withdrawn=False).first()
+    comment = Comment.objects.select_for_update().filter(pk=comment_id, status=Comment.Status.PUBLISHED).first()
+    if not post or not comment or not content_target(comment.content_key)[0]:
+        return JsonResponse({'ok': False, 'error': 'discussion_unavailable'}, status=404)
+    if selected:
+        _, changed = AnnotationForumVote.objects.get_or_create(post=post, user=request.user)
+    else:
+        changed, _ = AnnotationForumVote.objects.filter(post=post, user=request.user).delete()
+    if changed:
+        schedule('vote', f'vote:{post.pk}:{request.user.pk}', {'post': post.pk, 'user': request.user.pk})
+    return JsonResponse({'ok': True, 'selected': selected, 'vote_count': post.votes.count()})
+
+
 def queue_comment(comment, deleted=False):
     if not enabled() or inbound.get():
         return
@@ -240,6 +267,10 @@ def webhook(request):
             post, user = action['post'], action['user']
             payload = {'event': event, 'topic': _positive(post.get('topic_id')),
                        'post': _positive(post.get('id')), 'user': _positive(user.get('id'))}
+        elif event in VOTE_EVENTS:
+            native_vote = data['topic_voting']
+            payload = {'event': event, 'topic': _positive(native_vote.get('topic_id')),
+                       'user': _positive(native_vote.get('voter_id'))}
         elif event in {'reviewable_transitioned_to', 'reviewable_updated'}:
             reviewable = data['reviewable']
             payload = {'event': event, 'topic': _positive(reviewable.get('topic_id'))}

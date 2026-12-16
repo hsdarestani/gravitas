@@ -94,6 +94,7 @@ def _comment_json(comment, user=None, reactions=None):
         'viewer_liked': reaction == CommentLike.Value.LIKE,
         'viewer_reaction': reaction,
         **({'discourse_url': comment.discourse_url} if hasattr(comment, 'discourse_url') else {}),
+        **({'forum_vote': comment.forum_vote} if hasattr(comment, 'forum_vote') else {}),
     }
 
 
@@ -676,19 +677,26 @@ def comments(request, content_key):
             .select_related('author')
         ).order_by('created_at')[:COMMENT_LIST_LIMIT])
         if topic:
-            from .annotation_forum_models import AnnotationForumPost
+            from .annotation_forum_models import AnnotationForumPost, AnnotationForumVote
 
             queryset = list(visible_thread_rows(queryset, content_key))
             post_links = {
-                post.comment_id: f'{settings.GRAVITAS_FORUM_URL}/t/{post.discourse_topic_id}/{post.post_number}'
-                for post in AnnotationForumPost.objects.filter(
+                post.comment_id: post for post in AnnotationForumPost.objects.filter(
                     comment_id__in=[item.pk for item in queryset if item.status == Comment.Status.PUBLISHED],
                     withdrawn=False,
-                )
+                ).annotate(vote_count=Count('votes'))
             }
+            voted = set()
+            if request.user.is_authenticated:
+                voted = set(AnnotationForumVote.objects.filter(
+                    post_id__in=[post.pk for post in post_links.values() if post.votable], user=request.user,
+                ).values_list('post_id', flat=True))
             for item in queryset:
-                if item.pk in post_links:
-                    item.discourse_url = post_links[item.pk]
+                post = post_links.get(item.pk)
+                if post:
+                    item.discourse_url = f'{settings.GRAVITAS_FORUM_URL}/t/{post.discourse_topic_id}/{post.post_number}'
+                    if post.votable:
+                        item.forum_vote = {'count': post.vote_count, 'selected': post.pk in voted}
         reactions = _viewer_reactions(request.user, queryset)
         return JsonResponse({'ok': True, 'comments': [_comment_json(item, request.user, reactions) for item in queryset]})
 

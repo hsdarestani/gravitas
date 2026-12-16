@@ -1,5 +1,6 @@
 """Environment-local mappings and durable work for website Topic discussions."""
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -21,6 +22,7 @@ class AnnotationForumPost(models.Model):
     discourse_post_id = models.PositiveBigIntegerField(unique=True)
     post_number = models.PositiveIntegerField()
     root = models.BooleanField(default=False)
+    votable = models.BooleanField(default=False)
     remote_revision = models.PositiveIntegerField(default=0)
     digest = models.CharField(max_length=64, blank=True)
     withdrawn = models.BooleanField(default=False)
@@ -42,9 +44,18 @@ class AnnotationForumEvent(models.Model):
     lease = models.UUIDField(null=True)
     lease_until = models.DateTimeField(null=True)
     finished_at = models.DateTimeField(null=True)
+    publication_started_at = models.DateTimeField(null=True)
     attempts = models.PositiveSmallIntegerField(default=0)
     error = models.CharField(max_length=64, blank=True)
 
     class Meta:
         indexes = [models.Index(fields=('available_at', 'id'), condition=models.Q(finished_at__isnull=True),
                                 name='annotation_forum_due')]
+
+
+class AnnotationForumVote(models.Model):
+    post = models.ForeignKey(AnnotationForumPost, on_delete=models.CASCADE, related_name='votes')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('post', 'user'), name='annotation_forum_vote_user')]

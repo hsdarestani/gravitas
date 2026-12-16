@@ -11,7 +11,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from .annotation_forum import schedule_post
-from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost
+from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .annotation_forum_worker import _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
 from .email_verification import mark_email_verified
 from .models import Comment, ContentItem
@@ -24,7 +24,7 @@ FORUM = 'https://forum-staging.graviquest.com'
 @override_settings(
     GRAVITAS_ANNOTATION_FORUM_ENABLED=True, GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET=SECRET,
     GRAVITAS_FORUM_URL=FORUM, PUBLIC_BASE_URL='https://staging.graviquest.com',
-    GRAVITAS_DISCOURSE_API_KEY='staging-test-api-key',
+    GRAVITAS_ANNOTATION_FORUM_API_KEY='staging-test-api-key',
 )
 class AnnotationForumTests(TestCase):
     def setUp(self):
@@ -61,6 +61,23 @@ class AnnotationForumTests(TestCase):
         self.assertEqual(reply.status_code, 400)
         reaction = self.client.post(f'{route}{child.pk}/reaction/', {'value': 'like'}, content_type='application/json')
         self.assertEqual(reaction.status_code, 404)
+
+    def test_supported_vote_commits_locally_and_retries_idempotently(self):
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Votable',
+                                         status=Comment.Status.PUBLISHED)
+        post = AnnotationForumPost.objects.create(
+            comment_id=comment.pk, website_topic_id=self.topic.pk, discourse_topic_id=11,
+            discourse_post_id=12, post_number=1, root=True, votable=True,
+        )
+        with patch('requests.sessions.Session.request', side_effect=AssertionError('Foreground remote call')):
+            for _ in range(2):
+                response = self.client.post(f'/api/forum/annotations/{comment.pk}/vote/', {'selected': True},
+                                            content_type='application/json')
+                self.assertEqual(response.json(), {'ok': True, 'selected': True, 'vote_count': 1})
+        self.assertEqual(AnnotationForumVote.objects.filter(post=post).count(), 1)
+        self.assertTrue(AnnotationForumEvent.objects.filter(kind='vote', payload__post=post.pk).exists())
+        row = self.client.get(f'/api/community/comments/{self.key}/').json()['comments'][0]
+        self.assertEqual(row['forum_vote'], {'count': 1, 'selected': True})
 
     def test_write_and_event_rollback_together(self):
         with self.assertRaises(RuntimeError), transaction.atomic():
@@ -101,6 +118,16 @@ class AnnotationForumTests(TestCase):
         _finish(claimed)
         self.assertIsNone(AnnotationForumEvent.objects.get(pk=claimed.pk).finished_at)
         self.assertEqual(_claim().version, claimed.version + 1)
+
+    def test_coalescing_preserves_evidence_of_an_ambiguous_remote_create(self):
+        schedule_post(10)
+        before = timezone.now()
+        event = AnnotationForumEvent.objects.get(key='post:10')
+        AnnotationForumEvent.objects.filter(pk=event.pk).update(publication_started_at=before, attempts=4)
+        schedule_post(10)
+        event.refresh_from_db()
+        self.assertEqual(event.attempts, 0)
+        self.assertEqual(event.publication_started_at, before)
 
     @override_settings(GRAVITAS_DISCOURSE_CONNECT_SECRET='isolated-discourse-connect-key-12345')
     def test_background_identity_provisioning_uses_verified_native_connect(self):

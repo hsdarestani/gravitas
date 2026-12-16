@@ -266,9 +266,12 @@
     var own = c.mine
       ? '<button class="tk-link" type="button" data-tk-edit>Edit</button><button class="tk-link is-danger" type="button" data-tk-del>' + (ctx.arming === c.id ? 'Sure? Delete' : 'Delete') + '</button>'
       : '';
+    var vote = !pending && c.forum_vote
+      ? '<button class="tk-link" type="button" data-tk-vote aria-pressed="' + c.forum_vote.selected +
+        '">Vote · ' + Number(c.forum_vote.count) + '</button>' : '';
     var acts = editing ? '' : '<footer class="tk-acts">' + reactions(c) +
       (pending ? '' : '<button class="tk-link" type="button" data-tk-reply>Reply</button>') +
-      '<button class="tk-link" type="button" data-tk-copy>Copy</button>' +
+      vote + '<button class="tk-link" type="button" data-tk-copy>Copy</button>' +
       (/^https:\/\/forum(?:-staging)?\.graviquest\.com\/t\/\d+\/\d+$/.test(c.discourse_url || '')
         ? '<a class="tk-link" href="' + esc(c.discourse_url) + '">Open in Forum</a>' : '') + own + '</footer>';
     return '<' + (isReply ? 'div class="tk-reply' : 'article class="tk-thread') + (pending ? ' is-pending' : '') + (c.mine ? ' is-mine' : '') + (ctx.active === c.id ? ' is-on' : '') + '" data-tk-id="' + c.id + '" id="tk-c-' + c.id + '">' +
@@ -505,6 +508,26 @@
         host.querySelector('.tk-main').hidden = !state.open;
         host.classList.toggle('is-shut', !state.open);
         draw();
+        return;
+      }
+      var voteBtn = t.closest('[data-tk-vote]');
+      if (voteBtn) {
+        var voteId = idOf(voteBtn);
+        voteBtn.disabled = true;
+        request('/api/forum/annotations/' + voteId + '/vote/', 'POST', {
+          selected: voteBtn.getAttribute('aria-pressed') !== 'true'
+        }).then(function (result) {
+          updateList(o.key, function (rows) {
+            return rows.map(function (row) {
+              return row.id === voteId ? Object.assign({}, row, {
+                forum_vote: { count: result.vote_count, selected: result.selected }
+              }) : row;
+            });
+          });
+        }).catch(function (error) {
+          if (error && error.status === 401) toast('Sign in to vote.', { href: '/login', label: 'Sign in' });
+          else toast(failure(error, 'save your vote'));
+        }).finally(function () { voteBtn.disabled = false; });
         return;
       }
       var reactBtn = t.closest('[data-tk-react]');
