@@ -56,7 +56,8 @@ if load >= (os.cpu_count() or 1) * 0.9:
     raise SystemExit("The host is busy. Retry the bounded staging bootstrap after load subsides.")
 PY
 
-for target in "$base" "$shared" "$image" "$vhost" "$etc/forum-stage.env"; do
+for target in "$base" "$shared" "$image" "$vhost" "$etc/forum-stage.env" \
+    "$acme" "$acme/.well-known" "$acme/.well-known/acme-challenge"; do
     test ! -L "$target"
 done
 if test -e "$vhost"; then grep -Fxq '# Managed GraviQuest isolated staging forum' "$vhost"; fi
@@ -68,7 +69,10 @@ else
     docker network create --label graviquest.scope=staging-forum "$network" >/dev/null
 fi
 
-install -d -m 0755 /var/lib/graviquest-staging "$shared" "$base" "$acme/.well-known/acme-challenge"
+install -d -m 0755 /var/lib/graviquest-staging "$shared" "$base"
+# Nginx runs unprivileged. Set each public directory explicitly, including
+# directories left by an earlier attempt with a private umask.
+install -d -m 0755 -o root -g root "$acme" "$acme/.well-known" "$acme/.well-known/acme-challenge"
 install -d -m 0700 "$base/private"
 if ! test -e "$image"; then
     (set -o noclobber; : > "$image")
@@ -214,20 +218,42 @@ restore_ingress() {
     fi
 }
 trap restore_ingress EXIT
+verify_acme_webroot() (
+    local probe path origin_status public_status
+    probe=$(mktemp "$acme/.well-known/acme-challenge/gq-preflight.XXXXXXXX")
+    trap 'rm -f -- "$probe"' EXIT
+    printf '%s\n' "$(basename "$probe")" > "$probe"
+    chmod 0644 "$probe"
+    path="/.well-known/acme-challenge/${probe##*/}"
+    if ! origin_status=$(curl --noproxy '*' -fsS --max-time 8 --resolve "$host:80:127.0.0.1" "http://$host$path") ||
+       [[ "$origin_status" != "${probe##*/}" ]]; then
+        echo "The staging Nginx worker could not serve the ACME webroot probe." >&2
+        return 1
+    fi
+    if ! public_status=$(curl --noproxy '*' -fsS --max-time 12 "http://$host$path") ||
+       [[ "$public_status" != "${probe##*/}" ]]; then
+        echo "The staging ACME webroot probe did not resolve through public DNS." >&2
+        return 1
+    fi
+    echo "The staging ACME webroot is readable through local and public HTTP."
+)
 if ! test -f "$cert/fullchain.pem"; then
     cat > "$vhost" <<NGINX
 # Managed GraviQuest isolated staging forum
 server {
     listen 80;
     server_name $host;
-    location /.well-known/acme-challenge/ { root $acme; }
+    location ^~ /.well-known/acme-challenge/ { root $acme; }
     location / { return 503; }
 }
 NGINX
     ln -sfn "$vhost" "$enabled"
     nginx -t
     systemctl reload nginx
-    certbot certonly --webroot -w "$acme" -d "$host" --non-interactive --keep-until-expiring
+    verify_acme_webroot
+    # Certbot's webroot files must be readable by the Nginx worker. Its
+    # account directories and private keys retain Certbot's own permissions.
+    (umask 022; certbot certonly --webroot -w "$acme" -d "$host" --non-interactive --keep-until-expiring)
 fi
 test -s "$cert/fullchain.pem"
 test -s "$cert/privkey.pem"
@@ -236,7 +262,7 @@ cat > "$vhost" <<'NGINX'
 server {
     listen 80;
     server_name forum-staging.graviquest.com;
-    location /.well-known/acme-challenge/ { root /var/www/graviquest-forum-stage-acme; }
+    location ^~ /.well-known/acme-challenge/ { root /var/www/graviquest-forum-stage-acme; }
     location / { return 301 https://forum-staging.graviquest.com$request_uri; }
 }
 server {
