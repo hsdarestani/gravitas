@@ -45,8 +45,8 @@ jobs:
           revision=$(jq -er .revision "$request")
           current=$(jq -er .expected_current_sha "$request")
           ci=$(jq -er .ci_run "$request")
-          if [[ "$action" == deploy && "$revision" == a3cff1124c4461b7328c4bfefd41720eea1c0a4a &&
-                "$current" == 4e329d6759283065465d2375f392794820f4079d && "$ci" == 49818325337 ]]; then
+          if [[ "$action" == deploy && "$revision" == b2ff60a04a850a244260497cbd4d887555c8deb7 &&
+                "$current" == 4e329d6759283065465d2375f392794820f4079d && "$ci" == 49849615905 ]]; then
             echo 'The protected preparation workflow owns this Open edX staging request.'
             exit 0
           fi
