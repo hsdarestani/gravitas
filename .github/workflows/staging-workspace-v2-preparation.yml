@@ -27,8 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=22f00b05b38c0241c1c5ff1478452a5c7e2e2da7
-          current=4e329d6759283065465d2375f392794820f4079d
+          revision=f415a04f5e596dbaf82f4095635bf44098ca9c10
+          current=22f00b05b38c0241c1c5ff1478452a5c7e2e2da7
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
@@ -54,7 +54,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the active QA slot for the Pulsar guided Lab and inclined plane.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active QA slot for the same-model Pulsar timeout recovery.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -72,8 +72,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '4e329d6759283065465d2375f392794820f4079d' &&
-          needs.validate.outputs.revision == '22f00b05b38c0241c1c5ff1478452a5c7e2e2da7'
+          needs.validate.outputs.expected == '22f00b05b38c0241c1c5ff1478452a5c7e2e2da7' &&
+          needs.validate.outputs.revision == 'f415a04f5e596dbaf82f4095635bf44098ca9c10'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -101,7 +101,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=4e329d6759283065465d2375f392794820f4079d
+          expected=22f00b05b38c0241c1c5ff1478452a5c7e2e2da7
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -111,8 +111,8 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=22f00b05b38c0241c1c5ff1478452a5c7e2e2da7
-          target_ref=refs/heads/feat/guided-lab-stage
+          candidate=f415a04f5e596dbaf82f4095635bf44098ca9c10
+          target_ref=refs/heads/fix/staging-pulsar-transient-retry
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           printf 'staging_candidate_available=%s\n' "$candidate"
