@@ -1,4 +1,4 @@
-name: GraviQuest protected staging synchronization
+name: Workspace dependency correction on protected staging
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,8 +27,8 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=4e329d6759283065465d2375f392794820f4079d
-          current=09d707c37e391c20726ce712a417b8f6cb7ebc9d
+          revision=f3e5360371d85dbab0f922c93d73a043fea5da00
+          current=4e329d6759283065465d2375f392794820f4079d
           test "$revision" != "$current"
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
@@ -54,7 +54,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the active QA slot for the deployed public improvements and Visual Editor repair.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active QA slot for the Workspace parallel dependency correction only.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -72,8 +72,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '09d707c37e391c20726ce712a417b8f6cb7ebc9d' &&
-          needs.validate.outputs.revision == '4e329d6759283065465d2375f392794820f4079d'
+          needs.validate.outputs.expected == '4e329d6759283065465d2375f392794820f4079d' &&
+          needs.validate.outputs.revision == 'f3e5360371d85dbab0f922c93d73a043fea5da00'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -101,7 +101,7 @@ jobs:
           umask 077
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=09d707c37e391c20726ce712a417b8f6cb7ebc9d
+          expected=4e329d6759283065465d2375f392794820f4079d
           source=/opt/$service/releases/$expected/source
           marker=$config/qa-release
           test "$(id -u)" -eq 0
@@ -111,13 +111,68 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=4e329d6759283065465d2375f392794820f4079d
-          target_ref=refs/heads/fix/staging-production-sync-visual-editor
+          candidate=f3e5360371d85dbab0f922c93d73a043fea5da00
+          target_ref=refs/heads/fix/workspace-parallel-dependency
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           printf 'staging_candidate_available=%s\n' "$candidate"
           test -f "$config/deployments/$expected.json"
           test ! -e "$config/deployments/$candidate.json"
+          unit=$(systemctl show "$service" -p FragmentPath --value)
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          diagnostic=$(cat <<'PYTHON'
+          from collections import defaultdict, deque
+          from django.conf import settings
+          from django.db import connection, transaction
+          from core.models import WorkspaceStudioCanvas
+          from core.operating_models import OperatingTask, OperatingTaskPredecessor
+          from core.workspace_studio_trash_models import WorkspaceStudioTrash
+
+          assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute('SET TRANSACTION READ ONLY')
+              layout = WorkspaceStudioCanvas.objects.filter(project_id=33, project__title__iexact='About Us').first()
+              rows = list(OperatingTask.objects.filter(project_id=33).values_list('id', 'title', 'dependency_id'))
+              groups = [group for group in (layout.canvas.get('groups', []) if layout else [])
+                        if group['title'].strip().casefold() == 'preprocess']
+              targets = [str(pk) for pk, title, _ in rows if title.strip().casefold() == 'ux writing']
+              if len(groups) != 1 or len(targets) != 1:
+                  print('project_33_endpoints_resolved=false')
+              else:
+                  source_set = set(groups[0]['members'])
+                  target = targets[0]
+                  ids = {pk for pk, _, _ in rows}
+                  retired = set(WorkspaceStudioTrash.objects.filter(kind='dependency').values_list('object_id', flat=True))
+                  retired_tasks = set(WorkspaceStudioTrash.objects.filter(kind='task').values_list('object_id', flat=True))
+                  stored = [(str(predecessor), str(pk), False) for pk, _, predecessor in rows if predecessor in ids]
+                  for edge_id, predecessor, dependant in OperatingTaskPredecessor.objects.filter(
+                      task_id__in=ids, predecessor_id__in=ids,
+                  ).values_list('id', 'predecessor_id', 'task_id'):
+                      stored.append((str(predecessor), str(dependant), str(edge_id) in retired))
+                  stored.extend((start, end, False) for start, end in layout.canvas.get('handoffs', []))
+                  def reached(include_retired):
+                      adjacency = defaultdict(set)
+                      for start, end, trashed in stored:
+                          if include_retired or not trashed and start not in retired_tasks and end not in retired_tasks:
+                              adjacency[start].add(end)
+                      seen, pending = {target}, deque([target])
+                      while pending:
+                          for step in adjacency[pending.popleft()] - seen:
+                              seen.add(step)
+                              pending.append(step)
+                      return source_set & seen
+                  print('project_33_endpoints_resolved=true')
+                  print(f'project_33_preprocess_member_count={len(source_set)}')
+                  print(f'project_33_active_reverse_paths={len(reached(False))}')
+                  print(f'project_33_reverse_paths_including_retired={len(reached(True))}')
+                  print(f'project_33_retired_task_dependency_edges={sum(trashed for _, _, trashed in stored)}')
+          PYTHON
+          )
+          systemd-run --wait --pipe --collect -p User=gq-workspace-stage \
+            -p EnvironmentFile="$config/application.env" -p WorkingDirectory="$source/backend" \
+            "$runtime/bin/python" -m django shell --command "$diagnostic"
           test ! -L "$marker"
           if test -e "$marker"; then
             echo 'staging_qa_marker_before_release=present'
