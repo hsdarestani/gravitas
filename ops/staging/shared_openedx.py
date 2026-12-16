@@ -35,9 +35,12 @@ from oauth2_provider.models import get_application_model
 from opaque_keys.edx.keys import CourseKey
 from openedx.core.djangoapps.oauth_dispatch.models import ApplicationAccess
 from common.djangoapps.student.auth import has_course_author_access
-from common.djangoapps.student.models import CourseAccessRole
+from common.djangoapps.student.models import CourseAccessRole, CourseEnrollment, UserProfile
 from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, get_authz_compat_course_access_roles_for_user
+from cms.djangoapps.contentstore.toggles import default_enable_flexible_peer_openassessments
+from cms.djangoapps.contentstore.utils import add_instructor, initialize_permissions, update_course_discussions_settings
 from cms.djangoapps.contentstore.views.course import create_new_course
+from organizations.api import add_organization_course, ensure_organization
 from xmodule.modulestore.django import modulestore
 
 if not __debug__:
@@ -64,6 +67,12 @@ settings = {
 email = f"{username}+{config['client_id'][-12:]}@example.test"
 
 with transaction.atomic():
+    if not UserProfile.objects.filter(user=author).exists():
+        assert author.username == 'graviquest_qa_author' and author.email == 'graviquest_qa_author@example.test', (
+            'Only the dedicated synthetic QA author may receive a missing profile.'
+        )
+        UserProfile.objects.get_or_create(user=author, defaults={'name': 'GraviQuest QA Author'})
+
     user, created = User.objects.get_or_create(username=username, defaults={'email': email})
     if created:
         user.set_unusable_password()
@@ -92,9 +101,29 @@ with transaction.atomic():
         course = create_new_course(author, key.org, key.course, key.run, dict(settings))
     else:
         assert course.display_name == settings['display_name'], 'This course was not created by this preparation.'
-        assert CourseInstructorRole(key).has_user(author), 'The QA author does not own this run.'
     for field in ('catalog_visibility', 'course_visibility', 'invitation_only', 'allow_public_wiki_access'):
         assert getattr(course, field) == settings[field], 'Unexpected course privacy setting: ' + field
+
+    if not (CourseInstructorRole(key).has_user(author) and CourseEnrollment.is_enrolled(author, key)):
+        # Studio creates the Mongo course before enrolling the author in SQL.
+        # Resume only the empty private run created by this receipt and author.
+        assert author.username == 'graviquest_qa_author'
+        origin = store.default_modulestore.get_course_index_info(key)
+        assert origin and origin['edited_by'] == author.pk, 'The QA author did not create this run.'
+        assert not course.children, 'The original private QA run is no longer empty.'
+        for role in (CourseInstructorRole(key), CourseStaffRole(key)):
+            assert all(member.pk in {author.pk, user.pk} for member in role.users_with_role()), (
+                'The QA run has another course team member.'
+            )
+        add_instructor(key, author, author)
+        initialize_permissions(key, author)
+        add_organization_course(ensure_organization(key.org), key)
+        update_course_discussions_settings(course)
+        if default_enable_flexible_peer_openassessments(key):
+            course.force_on_flexible_peer_openassessments = True
+            store.update_item(course, course.published_by)
+        assert CourseInstructorRole(key).has_user(author), 'The QA author does not own this run.'
+        assert CourseEnrollment.is_enrolled(author, key), 'The QA author was not enrolled in this run.'
 
     if not CourseStaffRole(key).has_user(user):
         CourseStaffRole(key).add_users(user)
@@ -197,22 +226,26 @@ def verify_bridge(config):
         raise SystemExit(f'Shared Open edX OAuth or Studio verification failed ({status or type(exc).__name__}).') from None
 
 
-def prepare(author, run):
+def prepare(author, run, *, resume_oauth=False):
     if os.getuid() != 0 or not __debug__:
         raise SystemExit('Run this command as the authorized root operator with normal Python assertions.')
     if (STAGING / 'created-by').read_text().strip() != 'gravitas-workspace-staging':
         raise SystemExit('The staging host identity did not match.')
     if checked_run(TUTOR + ['config', 'printvalue', 'LOCAL_PROJECT_NAME'], capture_output=True).stdout.strip() != 'gravitas_openedx_local':
         raise SystemExit('The existing production Tutor project did not match.')
-    for host in ('learn.graviquest.com', 'studio.graviquest.com'):
-        status = checked_run(
-            ['curl', '--noproxy', '*', '--silent', '--show-error', '--max-time', '8', '--output', '/dev/null',
-             '--write-out', '%{http_code}', '-H', f'Host: {host}', '-H', 'X-Forwarded-Proto: https',
-             'http://127.0.0.1:8181/heartbeat'],
-            capture_output=True,
-        ).stdout.strip()
-        if status != '200':
-            raise SystemExit(f'The Tutor loopback check failed for {host}.')
+    if resume_oauth:
+        if not RECEIPT.is_file():
+            raise SystemExit('OAuth resume requires the existing root-only staging bridge receipt.')
+    else:
+        for host in ('learn.graviquest.com', 'studio.graviquest.com'):
+            status = checked_run(
+                ['curl', '--noproxy', '*', '--silent', '--show-error', '--max-time', '8', '--output', '/dev/null',
+                 '--write-out', '%{http_code}', '-H', f'Host: {host}', '-H', 'X-Forwarded-Proto: https',
+                 'http://127.0.0.1:8181/heartbeat'],
+                capture_output=True,
+            ).stdout.strip()
+            if status != '200':
+                raise SystemExit(f'The Tutor loopback check failed for {host}.')
 
     lock = '/run/lock/gravitas-workspace-staging.lock'
     with open(lock, 'a', encoding='utf-8') as lockfile:
@@ -257,7 +290,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qa-author', required=True, help='Existing dedicated Open edX QA author username')
     parser.add_argument('--run', required=True, help='Unique QA run identifier, such as QA20261216')
+    parser.add_argument('--resume-oauth', action='store_true', help='Resume preparation from the existing receipt')
     args = parser.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9_.@+-]{1,150}', args.qa_author) or not re.fullmatch(r'QA[A-Za-z0-9_-]{1,50}', args.run):
         parser.error('Supply a valid QA author and a run identifier beginning with QA.')
-    prepare(args.qa_author, args.run)
+    prepare(args.qa_author, args.run, resume_oauth=args.resume_oauth)
