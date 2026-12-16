@@ -89,13 +89,13 @@ async function confirmedJSON(res) {
   return data;
 }
 
-export async function upload(path, formData, { method = 'POST', timeout } = {}) {
+export async function upload(path, formData, { method = 'POST', timeoutMs } = {}) {
   invalidateReads();
-  try { return await uncachedCall(path, { method, formData, timeout }); }
+  try { return await uncachedCall(path, { method, formData, timeoutMs }); }
   finally { invalidateReads(); }
 }
 
-async function uncachedCall(path, { method = 'GET', body, formData, timeout: deadlineMs } = {}) {
+async function uncachedCall(path, { method = 'GET', body, formData, timeoutMs } = {}) {
   const verb = String(method || 'GET').toUpperCase();
   const unsafe = !['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(verb);
   const headers = { Accept: 'application/json' };
@@ -142,7 +142,7 @@ async function uncachedCall(path, { method = 'GET', body, formData, timeout: dea
           : 'The server is taking too long to respond. Please retry.');
         timeout.code = 'request_timeout';
         reject(timeout);
-      }, deadlineMs ?? (unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000)));
+      }, timeoutMs ?? (unsafe ? 25000 : (boundedTaskRead ? 22000 : 18000)));
     });
     try {
       const readRequest = taskSignal ? { ...request, signal: taskSignal } : request;
@@ -582,7 +582,7 @@ export const adminLmsAnalytics = (params = {}) => {
 export const adminOpenEdxStatus = () => call('/platform/admin/lms/openedx/');
 const openEdxImportPath = '/platform/admin/lms/openedx/import/';
 export const adminOpenEdxImportCourses = (page) => call(`${openEdxImportPath}?page=${page}`);
-export const adminStartOpenEdxImport = (form) => upload(openEdxImportPath, form, { timeout: 120000 });
+export const adminStartOpenEdxImport = (form) => upload(openEdxImportPath, form, { timeoutMs: 120000 });
 export const adminCheckOpenEdxImport = (receipt) => call(openEdxImportPath, { method: 'POST', body: { receipt } });
 export const adminValidateOpenEdxCourse = (courseId) => call('/platform/admin/lms/openedx/', { method: 'POST', body: { course_id: courseId } });
 export const adminCoursePayments = (params = {}) => {
