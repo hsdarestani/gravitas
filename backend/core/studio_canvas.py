@@ -117,6 +117,50 @@ def validate_canvas(canvas, task_ids, project_ids=frozenset()):
             raise ValidationError('invalid_canvas_start_date') from None
 
 
+def validate_dependency_addition(workspace, project_id, source_id, target_id):
+    """Check the paths the new edge creates, including stored canvas handoffs."""
+    from .models import WorkspaceStudioCanvas
+    from .operating_models import OperatingTask, OperatingTaskPredecessor
+
+    canvas = WorkspaceStudioCanvas.objects.filter(project_id=project_id).values_list('canvas', flat=True).first() or {}
+    from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
+
+    active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
+    rows = dict(active.values_list('pk', 'dependency_id'))
+    edges = [(str(predecessor), str(task)) for task, predecessor in rows.items() if predecessor in rows]
+    stored = OperatingTaskPredecessor.objects.filter(task__in=active, predecessor__in=active)
+    edges.extend((str(predecessor), str(task)) for predecessor, task in
+                 exclude_trashed(stored, workspace, 'dependency').values_list('predecessor_id', 'task_id'))
+    node_ids = {node['id'] for node in canvas.get('nodes', [])}
+    live_endpoints = node_ids | {str(task_id) for task_id in rows}
+    edges.extend(edge for edge in canvas.get('handoffs', []) if set(edge) <= live_endpoints)
+    forward, reverse = {}, {}
+    for predecessor, task in edges:
+        forward.setdefault(predecessor, set()).add(task)
+        reverse.setdefault(task, set()).add(predecessor)
+
+    def reached(graph, start):
+        todo, visited = [start], {start}
+        for node in todo:
+            for adjacent in graph.get(node, ()):
+                if adjacent not in visited:
+                    todo.append(adjacent)
+                    visited.add(adjacent)
+        return visited
+
+    source, target = str(source_id), str(target_id)
+    downstream = reached(forward, target)
+    if source in downstream:
+        raise ValidationError('dependency_cycle')
+    upstream = reached(reverse, source)
+    for group in canvas.get('groups', []):
+        members = set(group['members'])
+        for member in members & upstream:
+            peers = (members & downstream) - {member}
+            if peers and peers - reached(forward, member):
+                raise ValidationError('parallel_group_dependency')
+
+
 def validate_links(project, workspace, canvas, rows, previous):
     from .models import WorkspaceStudioCanvas
     from .operating_models import OperatingMilestone, OperatingTaskPredecessor, WorkStatus
@@ -141,9 +185,11 @@ def validate_links(project, workspace, canvas, rows, previous):
 
     ids = {str(row.pk): row for row in rows}
     edges = [(str(row.dependency_id), str(row.pk)) for row in rows if str(row.dependency_id) in ids]
-    edges += [(str(source), str(target)) for source, target in OperatingTaskPredecessor.objects.filter(
-        task_id__in=ids, predecessor_id__in=ids,
-    ).values_list('predecessor_id', 'task_id')]
+    from .workspace_studio_trash_models import exclude_trashed
+
+    stored = OperatingTaskPredecessor.objects.filter(task_id__in=ids, predecessor_id__in=ids)
+    edges += [(str(source), str(target)) for source, target in
+              exclude_trashed(stored, workspace, 'dependency').values_list('predecessor_id', 'task_id')]
     plain = list(edges)
     edges += [tuple(edge) for edge in canvas.get('handoffs', [])]
     outgoing = {}

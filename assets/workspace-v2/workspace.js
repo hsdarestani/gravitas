@@ -44,7 +44,7 @@ import { completionRecord, initializeProjectRecords, reportReady, upgradeProject
 import { eventsForDay, markRead, noteRecipients, notifications, recipientsFor, threadNotes } from './journal.js';
 
 import { mountGravityGrid } from './gravity-header.js';
-import { captureTemplate, materializeTemplate, milestoneScheduleImpact, reachable, starterTemplate, workflowStages } from './planning.js';
+import { captureTemplate, dependencyChanges, materializeTemplate, milestoneScheduleImpact, reachable, starterTemplate, workflowStages } from './planning.js?v=parallel-dependencies';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -2892,9 +2892,9 @@ function graphParts(flow,items,showFrames=true) {
     const from = nodes.get(start), to = nodes.get(end);
     if (!from || !to) continue;
     const sourceGroup=groupsByMember.get(start), destinationGroup=groupsByMember.get(end);
-    if (sourceGroup && sourceGroup===destinationGroup) continue;
-    const fromGroup=sourceGroup?.members.every(id=>edgePairs.has(id+'/'+end)) ? sourceGroup : null;
-    const toGroup=destinationGroup?.members.every(id=>edgePairs.has(start+'/'+id)) ? destinationGroup : null;
+    const sameGroup = sourceGroup && sourceGroup===destinationGroup;
+    const fromGroup=!sameGroup && sourceGroup?.members.every(id=>edgePairs.has(id+'/'+end)) ? sourceGroup : null;
+    const toGroup=!sameGroup && destinationGroup?.members.every(id=>edgePairs.has(start+'/'+id)) ? destinationGroup : null;
     const id = `${fromGroup?.id || start}/${toGroup?.id || end}`;
     const hot = from.status==='done' && to.status==='doing' && to.owners.includes(ui.actor);
     const entry=visEdges.get(id);
@@ -4030,23 +4030,22 @@ function shapeTitle(flow,key) {
   const item=workflowShape(flow,key);
   return item?.project===flow.id&&!item.archived&&item.status!=='idea'?item.title:undefined;
 }
-function connectShapes(flow,from,to) {
+function connectShapes(flow,from,to,form=null) {
   if (!canEdit(flow.id)||!shapeTitle(flow,from)||!shapeTitle(flow,to)) return;
   if (shapeKind(from)==='frame'||shapeKind(to)==='frame') {
     if (from===to || flow.layoutArrows.some(arrow=>arrow.from===from&&arrow.to===to)) return;
     flow.layoutArrows.push({id:newId(),from,to});
     return persistCanvas(flow,()=>{ui.linkStart=null;});
   }
-  const result=connectEdges(flow,endpointMembers(flow,from),endpointMembers(flow,to));
-  if (result.error) return announce(result.error,'danger');
+  const result=dependencyChanges(flow,endpointMembers(flow,from),endpointMembers(flow,to),
+    id=>workflowShape(flow,id),hasBlockers);
+  if (result.error) return form ? formError(form,result.error) : announce(result.error,'danger');
+  const done=()=>{ui.linkStart=null;if (form) dialog.close();};
   if (linkedNode(flow,from)||linkedNode(flow,to)) {
     flow.edges=result.edges;
-    return persistCanvas(flow,()=>{ui.linkStart=null;});
+    return persistCanvas(flow,done,form);
   }
-  const edges=result.edges.filter(([a,b])=>!flow.edges.some(([prior,next])=>prior===a&&next===b));
-  runWrite(()=>workspaceApi.dependencies(edges.map(([a,b])=>({from:a,to:b,action:'add'}))),()=>{
-    ui.linkStart=null;
-  });
+  return runWrite(()=>workspaceApi.dependencies(result.added.map(([a,b])=>({from:a,to:b,action:'add'}))),done,form);
 }
 function showLayoutArrows() {
   const flow=currentProject();
@@ -4088,22 +4087,6 @@ function saveCanvasTask(form,fields,flow) {
   render();
   document.querySelector(`.node[data-value="${created.id}"]`)?.focus({preventScroll:true});
   announce('Task circle added.');
-}
-function connectEdges(flow,from,to) {
-  const next={...flow,edges:flow.edges.slice()};
-  for (const start of from) for (const end of to) {
-    const fromItem=workflowShape(flow,start),toItem=workflowShape(flow,end);
-    if (fromItem?.project!==flow.id||toItem?.project!==flow.id) return {error:'Choose two steps in this workflow.'};
-    if (reachable(next,end).has(start)) return {error:'This dependency would create a cycle. Use a review loop for repeated work.'};
-    if (next.edges.some(([a,b])=>a===start&&b===end)) continue;
-    if (!toItem.targetProjectId&&['doing','done'].includes(toItem.status)&&(fromItem.status!=='done'||hasBlockers(fromItem))) return {error:'A task already started cannot gain an unfinished prerequisite.'};
-    next.edges.push([start,end]);
-  }
-  if (next.edges.length===flow.edges.length) return {error:'These tasks are already connected.'};
-  if (flow.groups.some(group=>group.members.some(id=>group.members.some(other=>other!==id&&reachable(next,id).has(other))))) {
-    return {error:'This dependency makes two tasks in a parallel group wait on one another.'};
-  }
-  return {edges:next.edges};
 }
 function selectBuilderShape(id,extend=false) {
   const flow=currentProject();
@@ -4535,19 +4518,20 @@ function saveGroup(form,fields,flow) {
 }
 function saveDependency(form,fields,flow) {
   const remove=fields.get('remove');
-  const from=endpointMembers(flow,fields.get('from'));
-  const to=endpointMembers(flow,fields.get('to'));
-  if (remove && (from.length || to.length)) return formError(form,'Add or remove a dependency in a single change.');
-  const edge=remove ? flow.edges[Number(remove)] : null;
-  if (!edge && (!from.length || !to.length)) return formError(form,'Choose both endpoints or an existing dependency to remove.');
-  const changes=edge ? [{from:edge[0],to:edge[1],action:'remove'}]
-    : from.flatMap(a=>to.map(b=>({from:a,to:b,action:'add'})));
-  if (changes.every(change=>linkedNode(flow,change.from)||linkedNode(flow,change.to))) {
-    if (edge) flow.edges=flow.edges.filter(item=>item!==edge);
-    else flow.edges=[...flow.edges,...changes.map(change=>[change.from,change.to])];
-    return persistCanvas(flow,()=>{ui.linkStart=null;dialog.close();},form);
+  const from=fields.get('from'),to=fields.get('to');
+  if (remove && (from || to)) return formError(form,'Add or remove a dependency in a single change.');
+  if (!remove) {
+    if (!from || !to) return formError(form,'Choose both endpoints or an existing dependency to remove.');
+    return connectShapes(flow,from,to,form);
   }
-  return runWrite(()=>workspaceApi.dependencies(changes),()=>{ui.linkStart=null;dialog.close();},form);
+  const edge=flow.edges[Number(remove)];
+  if (!edge) return formError(form,'Choose an existing dependency to remove.');
+  const done=()=>{ui.linkStart=null;dialog.close();};
+  if (edge.some(id=>linkedNode(flow,id))) {
+    flow.edges=flow.edges.filter(item=>item!==edge);
+    return persistCanvas(flow,done,form);
+  }
+  return runWrite(()=>workspaceApi.dependencies([{from:edge[0],to:edge[1],action:'remove'}]),done,form);
 }
 function saveLoop(form,fields,flow) {
   const existing=flow.loops.find(loop=>loop.id===fields.get('id'));

@@ -124,7 +124,7 @@ export function workspaceData(payload) {
     workflowReview:row.workflow_review,
     kpis:row.kpis||[], draftReport:row.draft_report, completions:row.completions||[],
     revision:row.revision||0, workReport:row.work_report,
-    edges:row.canvas.handoffs||[], groups:row.canvas.groups, frames:row.canvas.frames, layoutArrows:row.canvas.arrows,
+    edges:(row.canvas.handoffs||[]).map(edge=>edge.slice()), groups:row.canvas.groups, frames:row.canvas.frames, layoutArrows:row.canvas.arrows,
     canvasRevision:row.canvas_revision, positions:row.canvas.positions, scheduleStart:row.canvas.start_date,
     scheduleDeadline:row.canvas.deadline || '', scheduleDuration:row.canvas.duration_days ?? null,
     savedCanvas:row.canvas,
