@@ -2,14 +2,55 @@ import { isDuration } from './task-schedule.js';
 import { frameKey, groupKey } from './workflow-frames.js';
 
 export function reachable(flow, start, reverse=false) {
+  const adjacency=new Map();
+  for (const [from,to] of flow.edges) {
+    const source=reverse?to:from, target=reverse?from:to;
+    if (!adjacency.has(source)) adjacency.set(source,[]);
+    adjacency.get(source).push(target);
+  }
   const seen=new Set([start]), queue=[start];
   for (const id of queue) {
-    for (const [from,to] of flow.edges) {
-      const previous=reverse?to:from, next=reverse?from:to;
-      if (previous===id && !seen.has(next)) {seen.add(next);queue.push(next);}
+    for (const next of adjacency.get(id)||[]) {
+      if (!seen.has(next)) {seen.add(next);queue.push(next);}
     }
   }
   return seen;
+}
+
+export function dependencyChanges(flow, sources, targets, shape, hasBlockers) {
+  if (!sources.length || !targets.length) return {error:'Choose two steps in this workflow.'};
+  if (sources.some(id=>targets.includes(id))) {
+    return {error:'Choose endpoints that do not share a task.'};
+  }
+  const graph={edges:[...flow.edges]};
+  const added=[];
+  for (const from of sources) for (const to of targets) {
+    const source=shape(from),target=shape(to);
+    if (source?.project!==flow.id||target?.project!==flow.id) {
+      return {error:'Choose two steps in this workflow.'};
+    }
+    if (graph.edges.some(([a,b])=>a===from&&b===to)) continue;
+    const downstream=reachable(graph,to);
+    if (downstream.has(from)) {
+      return {error:`This dependency would create a cycle. ${target.title} already leads to ${source.title}.`};
+    }
+    if (!target.targetProjectId&&['doing','done'].includes(target.status)&&(source.status!=='done'||hasBlockers(source))) {
+      return {error:'A task already started cannot gain an unfinished prerequisite.'};
+    }
+    const edge=[from,to];
+    graph.edges.push(edge);
+    added.push(edge);
+  }
+  for (const group of flow.groups) {
+    for (const member of group.members) {
+      const prior=reachable(flow,member), proposed=reachable(graph,member);
+      if (group.members.some(peer=>proposed.has(peer)&&!prior.has(peer))) {
+        return {error:`This dependency would make tasks in ${group.title} wait on one another.`};
+      }
+    }
+  }
+  if (!added.length) return {error:'These tasks are already connected.'};
+  return {edges:graph.edges,added};
 }
 
 export function workflowStages(flow, items) {

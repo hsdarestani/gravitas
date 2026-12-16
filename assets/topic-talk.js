@@ -75,7 +75,8 @@
   var accountIdentity = null;
   function me(force) {
     if (!mePromise || force) {
-      mePromise = request('/api/auth/me/').then(function (data) {
+      var read = window.GQPublicSession ? window.GQPublicSession.get(force) : request('/api/auth/me/');
+      mePromise = read.then(function (data) {
         var identity = data.authenticated && data.user ? 'member:' + data.user.id : 'guest';
         var changed = accountIdentity !== null && accountIdentity !== identity;
         accountIdentity = identity;
@@ -141,8 +142,11 @@
 
   // A user can sign out or switch accounts in another tab without reloading
   // this Topic. Revalidate identity when the tab becomes active again.
-  window.addEventListener('focus', function () { me(true); });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) me(true); });
+  window.addEventListener('gq-public-session', function () { me(true); });
+  window.addEventListener('focus', function () { if (!window.GQPublicSession) me(true); });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !window.GQPublicSession) me(true);
+  });
 
   /* ---- Small parts ---------------------------------------------------------- */
   var ICON = {

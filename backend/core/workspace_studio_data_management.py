@@ -30,7 +30,7 @@ from .operating_models import (
     GoogleTaskDeleteOutbox, Initiative, KeyResult, OperatingCycle, OperatingMeeting,
     OperatingMilestone, OperatingProcess, OperatingTask, OperatingTaskAttachment,
     OperatingTaskChecklistItem, OperatingTaskComment, OperatingTaskExternalLink,
-    OperatingTaskPredecessor, StrategicObjective,
+    OperatingTaskPredecessor, StrategicObjective, WorkStatus,
 )
 from .platform_access import access_batch, can_edit, can_manage, can_view, policy_for
 from .platform_models import ObjectPolicy, ProjectAuditEvent, ResearchProjectProfile
@@ -630,6 +630,20 @@ def _restore(request, workspace, entry, row):
     task_parent = row.parent_id if kind == 'task' else nontask_parent
     if task_parent and is_trashed(workspace, 'task', task_parent):
         raise DataConflict('restore_parent_first', 'Restore the parent task before restoring this record.')
+    if kind == 'dependency':
+        from .studio_canvas import validate_dependency_addition
+
+        if is_trashed(workspace, 'task', row.predecessor_id):
+            raise DataConflict('restore_parent_first', 'Restore the prerequisite task before restoring this dependency.')
+        if row.task.project_id != row.predecessor.project_id or row.task_id == row.predecessor_id:
+            raise DataConflict('invalid_dependency', 'Choose two different tasks in the same project.')
+        if row.task.status in (WorkStatus.ACTIVE, WorkStatus.DONE) and row.predecessor.status != WorkStatus.DONE:
+            raise DataConflict('task_already_started', 'A task already started cannot gain an unfinished prerequisite.')
+        Workspace.objects.select_for_update().get(pk=workspace.pk)
+        try:
+            validate_dependency_addition(workspace, row.task.project_id, row.predecessor_id, row.task_id)
+        except ValidationError as exc:
+            raise DataConflict(exc.messages[0], 'Restoring this dependency would conflict with the current workflow.') from exc
     if kind == 'result' and is_trashed(workspace, 'objective', row.objective_id):
         raise DataConflict('restore_parent_first', 'Restore the parent objective before restoring the key result.')
     if kind == 'meeting':
