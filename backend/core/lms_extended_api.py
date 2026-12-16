@@ -1,8 +1,10 @@
+import hashlib
 import io
 import json
 import mimetypes
 import os
 import re
+import tarfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -11,6 +13,7 @@ from xml.sax.saxutils import escape
 
 import requests
 from django.conf import settings
+from django.core import signing
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Avg, Count, Max, Q, Sum
@@ -19,8 +22,10 @@ from django.utils.http import content_disposition_header
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.html import strip_tags
+from django.utils.text import slugify
 from django.views.decorators.http import require_http_methods
 from docx import Document
+from lxml import etree
 
 from . import cloud, nextcloud_bridge, openedx_bridge
 from .lms_models import (
@@ -39,6 +44,7 @@ from .lms_models import (
     SourceConnection,
 )
 from .lms_interaction_api import pulsar_project_context
+from .openedx_olx import OLX_MAX_BYTES, private_olx_archive
 from .platform_runtime_v3 import core_role, ensure_platform_workspaces
 from .pulsar import PulsarError, PulsarPermissionError, run_text
 from .pulsar_runtime.context import PulsarContextEngine
@@ -1409,8 +1415,9 @@ def admin_openedx_status(request):
         return JsonResponse({
             'ok': True,
             'openedx': openedx_bridge.health(),
-            'lms_url': settings.OPENEDX_LMS_URL,
-            'cms_url': settings.OPENEDX_CMS_URL,
+            'lms_url': '' if getattr(settings, 'GRAVIQUEST_STAGING', False) else settings.OPENEDX_LMS_URL,
+            'cms_url': '' if getattr(settings, 'GRAVIQUEST_STAGING', False) else settings.OPENEDX_CMS_URL,
+            'olx_import': getattr(settings, 'GRAVIQUEST_STAGING', False),
         })
     data = _json_body(request)
     course = _course(data.get('course_id'))
@@ -1423,3 +1430,120 @@ def admin_openedx_status(request):
     except openedx_bridge.OpenEdXError as exc:
         return _error(str(exc), 502)
     return JsonResponse({'ok': True, 'course_details': details})
+
+
+OLX_RECEIPT_SALT = 'lms.openedx.staging-olx'
+
+
+def _olx_catalog():
+    # Keep the shared public catalog out of the staging picker.
+    return JsonResponse({'ok': True, 'courses': [
+        {'key': key, 'name': key}
+        for key in sorted(settings.OPENEDX_STAGING_COURSE_KEYS)
+        if openedx_bridge.staging_course_allowed(key)
+    ]})
+
+
+def _start_olx_import(request):
+    key = request.POST.get('course_key')
+    archive = request.FILES.get('archive')
+    if not openedx_bridge.staging_course_allowed(key) or request.POST.get('replace') != 'yes':
+        return _error('openedx_destination_required')
+    if not archive or not archive.name.lower().endswith('.tar.gz'):
+        return _error('olx_archive_required')
+    if archive.size > OLX_MAX_BYTES:
+        return _error('olx_archive_too_large', 413)
+    if archive.read(2) != b'\x1f\x8b':
+        return _error('olx_archive_required')
+    archive.seek(0)
+    filename = f'gravitas-{uuid.uuid4()}.tar.gz'
+    try:
+        with private_olx_archive(archive) as normalized:
+            result = openedx_bridge.studio_import('POST', key, files={
+                'course_data': (filename, normalized, 'application/gzip'),
+            })
+    except (OSError, EOFError, tarfile.TarError, etree.XMLSyntaxError, UnicodeError, json.JSONDecodeError):
+        return _error('olx_invalid_archive')
+    except ValueError as exc:
+        return _error(str(exc), 413 if str(exc) == 'olx_archive_too_large' else 400)
+    try:
+        task_id = str(uuid.UUID(str(result.get('task_id'))))
+    except ValueError:
+        return _error('openedx_import_id_missing', 502)
+    receipt = signing.dumps(
+        {'user': request.user.pk, 'key': key, 'task_id': task_id, 'filename': filename},
+        salt=OLX_RECEIPT_SALT,
+    )
+    return JsonResponse({'ok': True, 'receipt': receipt}, status=202)
+
+
+def _complete_olx_import(request):
+    receipt = _json_body(request).get('receipt')
+    if not isinstance(receipt, str) or len(receipt) > 2048:
+        return _error('invalid_olx_receipt')
+    try:
+        task = signing.loads(receipt, salt=OLX_RECEIPT_SALT, max_age=86400)
+    except signing.BadSignature:
+        return _error('invalid_olx_receipt')
+    if task['user'] != request.user.pk:
+        return _error('invalid_olx_receipt', 403)
+    key = task['key']
+    if not openedx_bridge.staging_course_allowed(key):
+        return _error('openedx_staging_course_required', 403)
+    try:
+        result = openedx_bridge.studio_import('GET', key, params={
+            'task_id': task['task_id'], 'filename': task['filename'],
+        })
+    except openedx_bridge.OpenEdXError as exc:
+        if str(exc) != 'openedx_studio_http_500':
+            raise
+        # Verawood returns 500 until the worker has created the task-status row.
+        # Briefly tolerate that specific response without treating failures as success.
+        try:
+            signing.loads(receipt, salt=OLX_RECEIPT_SALT, max_age=30)
+        except signing.SignatureExpired:
+            raise exc from None
+        return JsonResponse({'ok': True, 'state': 'pending'})
+    state = str(result.get('state') or '').strip().lower()
+    if state in {'pending', 'in progress', 'in_progress', 'retrying', 'unpacking', 'verifying', 'updating'}:
+        return JsonResponse({'ok': True, 'state': 'pending'})
+    if state in {'failed', 'canceled', 'cancelled'}:
+        return JsonResponse({'ok': True, 'state': 'failed'})
+    if state != 'succeeded':
+        return _error('openedx_import_unknown_state', 502)
+
+    details = openedx_bridge.staging_course_details(key)
+    title = str(details.get('title') or key)[:240]
+    existing = Course.objects.filter(provider=Course.Provider.OPENEDX, openedx_course_key=key).order_by('pk').first()
+    if existing is None:
+        # A deterministic unique slug keeps retries and parallel status requests idempotent.
+        digest = hashlib.sha256(key.encode()).hexdigest()[:20]
+        existing, _ = Course.objects.get_or_create(
+            slug=f'{slugify(key)[:145]}-{digest}',
+            defaults={
+                'title': title,
+                'provider': Course.Provider.OPENEDX,
+                'openedx_course_key': key,
+                'access_type': Course.AccessType.LOCKED,
+                'created_by': request.user,
+            },
+        )
+        if existing.provider != Course.Provider.OPENEDX or existing.openedx_course_key != key:
+            return _error('openedx_course_mapping_conflict', 409)
+    return JsonResponse({'ok': True, 'state': 'succeeded', 'course_id': existing.pk})
+
+
+@require_http_methods(['GET', 'POST'])
+def admin_openedx_import(request):
+    if not _admin(request.user):
+        return _error('core_admin_required', 403)
+    if not getattr(settings, 'GRAVIQUEST_STAGING', False) or not openedx_bridge.configured():
+        return _error('openedx_import_unavailable', 503)
+    try:
+        if request.method == 'GET':
+            return _olx_catalog()
+        if request.content_type == 'multipart/form-data':
+            return _start_olx_import(request)
+        return _complete_olx_import(request)
+    except openedx_bridge.OpenEdXError as exc:
+        return _error(str(exc), 502)

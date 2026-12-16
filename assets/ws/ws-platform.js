@@ -89,9 +89,9 @@ async function confirmedJSON(res) {
   return data;
 }
 
-export async function upload(path, formData, { method = 'POST' } = {}) {
+export async function upload(path, formData, { method = 'POST', timeoutMs } = {}) {
   invalidateReads();
-  try { return await uncachedCall(path, { method, formData }); }
+  try { return await uncachedCall(path, { method, formData, timeoutMs }); }
   finally { invalidateReads(); }
 }
 
@@ -580,6 +580,10 @@ export const adminLmsAnalytics = (params = {}) => {
   return call(`/platform/admin/lms/analytics/${query ? `?${query}` : ''}`);
 };
 export const adminOpenEdxStatus = () => call('/platform/admin/lms/openedx/');
+const openEdxImportPath = '/platform/admin/lms/openedx/import/';
+export const adminOpenEdxImportCourses = () => call(openEdxImportPath);
+export const adminStartOpenEdxImport = (form) => upload(openEdxImportPath, form, { timeoutMs: 120000 });
+export const adminCheckOpenEdxImport = (receipt) => call(openEdxImportPath, { method: 'POST', body: { receipt } });
 export const adminValidateOpenEdxCourse = (courseId) => call('/platform/admin/lms/openedx/', { method: 'POST', body: { course_id: courseId } });
 export const adminCoursePayments = (params = {}) => {
   const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value !== '' && value != null)).toString();

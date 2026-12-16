@@ -1,6 +1,9 @@
 import base64
+import binascii
+import json
 import threading
 import time
+from urllib.parse import quote
 
 import requests
 from django.conf import settings
@@ -12,6 +15,27 @@ class OpenEdXError(Exception):
 
 _lock = threading.Lock()
 _token = {'value': '', 'expires_at': 0.0}
+
+
+STAGING_COURSE_PREFIX = 'course-v1:GraviQuestStaging+'
+
+
+def is_staging_course_key(course_key):
+    return isinstance(course_key, str) and course_key.lower().startswith(STAGING_COURSE_PREFIX.lower())
+
+
+def staging_course_allowed(course_key):
+    return is_staging_course_key(course_key) and course_key in getattr(settings, 'OPENEDX_STAGING_COURSE_KEYS', ())
+
+
+def _require_staging_course(course_key):
+    if not getattr(settings, 'GRAVIQUEST_STAGING', False) or not staging_course_allowed(course_key):
+        raise OpenEdXError('openedx_staging_course_required')
+
+
+def _require_production_enrollment_bridge():
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        raise OpenEdXError('openedx_staging_enrollment_disabled')
 
 
 def configured():
@@ -33,6 +57,24 @@ def _host():
 
 def _timeout():
     return max(5, int(getattr(settings, 'OPENEDX_TIMEOUT', 30) or 30))
+
+
+def _check_staging_identity(token):
+    # This token came directly from the pinned HTTPS LMS token endpoint.
+    # Studio independently verifies its signature and the account's course role.
+    try:
+        _, payload, _ = token.split('.')
+        claims = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+    except (ValueError, binascii.Error) as exc:
+        raise OpenEdXError('openedx_staging_identity_invalid') from exc
+    if (
+        not isinstance(claims, dict)
+        or claims.get('preferred_username') != settings.OPENEDX_SERVICE_USERNAME
+        or claims.get('grant_type') != 'client-credentials'
+        or claims.get('administrator') is not False
+        or claims.get('superuser') is not False
+    ):
+        raise OpenEdXError('openedx_staging_identity_invalid')
 
 
 def _token_value():
@@ -58,8 +100,13 @@ def _token_value():
                     'Host': _host(),
                     'Accept': 'application/json',
                 },
-                data={'grant_type': 'client_credentials', 'token_type': 'jwt'},
+                data={
+                    'grant_type': 'client_credentials',
+                    'token_type': 'jwt',
+                    **({'scope': 'read write profile'} if getattr(settings, 'GRAVIQUEST_STAGING', False) else {}),
+                },
                 timeout=(5, _timeout()),
+                allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
             )
             response.raise_for_status()
             payload = response.json()
@@ -69,12 +116,16 @@ def _token_value():
         value = str(payload.get('access_token') or '').strip()
         if not value:
             raise OpenEdXError('openedx_token_failed')
+        if getattr(settings, 'GRAVIQUEST_STAGING', False):
+            _check_staging_identity(value)
         expires = max(120, int(payload.get('expires_in') or 3600))
         _token.update(value=value, expires_at=time.monotonic() + expires)
         return value
 
 
 def request(method, path, *, params=None, payload=None, authenticated=True, expected=(200,)):
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        raise OpenEdXError('openedx_staging_lms_api_disabled')
     headers = {'Host': _host(), 'Accept': 'application/json'}
     if authenticated:
         headers['Authorization'] = f'JWT {_token_value()}'
@@ -108,14 +159,22 @@ def health():
             _base() + '/heartbeat',
             headers={'Host': _host()},
             timeout=(3, 8),
+            allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
         )
-        reachable = 200 <= response.status_code < 500
+        reachable = (
+            response.status_code == 200 and not response.history
+            if getattr(settings, 'GRAVIQUEST_STAGING', False)
+            else 200 <= response.status_code < 500
+        )
     except requests.RequestException:
         reachable = False
     result = {'configured': configured(), 'reachable': reachable}
     if configured() and reachable:
         try:
-            _token_value()
+            if getattr(settings, 'GRAVIQUEST_STAGING', False):
+                staging_course_details(min(settings.OPENEDX_STAGING_COURSE_KEYS))
+            else:
+                _token_value()
             result['oauth'] = True
         except OpenEdXError:
             result['oauth'] = False
@@ -123,6 +182,9 @@ def health():
 
 
 def course_details(course_key):
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        details = staging_course_details(course_key)
+        return {'course_id': course_key, 'course_name': details.get('title') or course_key}
     return request(
         'GET',
         f'/api/enrollment/v1/course/{course_key}',
@@ -132,6 +194,7 @@ def course_details(course_key):
 
 
 def allow_enrollment(*, email, course_key):
+    _require_production_enrollment_bridge()
     return request(
         'POST',
         '/api/enrollment/v1/enrollment_allowed/',
@@ -147,6 +210,7 @@ def enroll_by_email(*, email, course_key):
     remains eligible. A missing Open edX account is represented explicitly
     instead of turning Gravitas enrollment into a hard failure.
     """
+    _require_production_enrollment_bridge()
     headers = {
         'Host': _host(),
         'Accept': 'application/json',
@@ -163,6 +227,7 @@ def enroll_by_email(*, email, course_key):
                 'is_active': True,
             },
             timeout=(5, _timeout()),
+            allow_redirects=not getattr(settings, 'GRAVIQUEST_STAGING', False),
         )
     except requests.RequestException as exc:
         raise OpenEdXError('openedx_unavailable') from exc
@@ -177,6 +242,7 @@ def enroll_by_email(*, email, course_key):
 
 
 def enrollment_rows(*, email=None, course_key=None):
+    _require_production_enrollment_bridge()
     params = {'page_size': 100}
     if email:
         params['email'] = str(email).strip().lower()
@@ -186,3 +252,41 @@ def enrollment_rows(*, email=None, course_key=None):
     if isinstance(data, dict):
         return data.get('results') or []
     return data if isinstance(data, list) else []
+
+
+def staging_course_details(course_key):
+    _require_staging_course(course_key)
+    encoded = quote(course_key, safe=':+')
+    return _studio_request('GET', f'/api/contentstore/v1/course_details/{encoded}')
+
+
+def studio_import(method, course_key, *, params=None, files=None):
+    """Use Studio's Verawood course import API with the bridge service identity."""
+    _require_staging_course(course_key)
+    encoded = quote(course_key, safe=':+')
+    return _studio_request(method, f'/api/courses/v0/import/{encoded}/', params=params, files=files)
+
+
+def _studio_request(method, path, *, params=None, files=None):
+    url = f'{settings.OPENEDX_CMS_URL}{path}'
+    try:
+        response = requests.request(
+            method,
+            url,
+            headers={'Accept': 'application/json', 'Authorization': f'JWT {_token_value()}'},
+            files=files,
+            params=params,
+            allow_redirects=False,
+            timeout=(5, _timeout()),
+        )
+    except requests.RequestException as exc:
+        raise OpenEdXError('openedx_studio_unavailable') from exc
+    if response.status_code != 200:
+        raise OpenEdXError(f'openedx_studio_http_{response.status_code}')
+    try:
+        result = response.json()
+    except ValueError as exc:
+        raise OpenEdXError('openedx_studio_invalid_response') from exc
+    if not isinstance(result, dict):
+        raise OpenEdXError('openedx_studio_invalid_response')
+    return result

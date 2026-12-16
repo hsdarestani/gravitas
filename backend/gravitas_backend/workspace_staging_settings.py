@@ -1,6 +1,7 @@
 """Settings for the Workspace V2 team preview on staging.graviquest.com."""
 
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -109,11 +110,22 @@ MIDDLEWARE = [
     'gravitas_backend.staging_metadata.staging_release_metadata',
     *MIDDLEWARE[MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1:],
 ]
-OPENEDX_ENABLED = False
-OPENEDX_LMS_URL = ''
-OPENEDX_CMS_URL = ''
-OPENEDX_CLIENT_ID = ''
-OPENEDX_CLIENT_SECRET = ''
+OPENEDX_ENABLED = os.environ.get('GQ_STAGING_OPENEDX_ENABLED') == '1'
+OPENEDX_LMS_URL = 'https://learn.graviquest.com'
+OPENEDX_CMS_URL = 'https://studio.graviquest.com'
+OPENEDX_INTERNAL_URL = OPENEDX_LMS_URL
+OPENEDX_CLIENT_ID = _required('GQ_STAGING_OPENEDX_CLIENT_ID') if OPENEDX_ENABLED else ''
+OPENEDX_CLIENT_SECRET = _required('GQ_STAGING_OPENEDX_CLIENT_SECRET') if OPENEDX_ENABLED else ''
+OPENEDX_SERVICE_USERNAME = 'gravitas_staging_bridge'
+OPENEDX_STAGING_COURSE_KEYS = frozenset(
+    key.strip() for key in _required('GQ_STAGING_OPENEDX_COURSE_KEYS').split(',') if key.strip()
+) if OPENEDX_ENABLED else frozenset()
+if OPENEDX_ENABLED and (
+    not OPENEDX_STAGING_COURSE_KEYS
+    or any(len(key) > 255 or not re.fullmatch(r'course-v1:GraviQuestStaging\+[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+', key)
+           for key in OPENEDX_STAGING_COURSE_KEYS)
+):
+    raise ImproperlyConfigured('GQ_STAGING_OPENEDX_COURSE_KEYS must contain approved GraviQuestStaging course keys.')
 CLOUDFLARE_AI_ACCOUNT_ID = ''
 CLOUDFLARE_AI_API_TOKEN = ''
 PULSAR_OPENAI_API_KEY = ''

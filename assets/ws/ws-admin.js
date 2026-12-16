@@ -1045,6 +1045,114 @@ function lmsAnalytics(courses, analytics) {
   return [K.bento([box.box]), content];
 }
 
+function openEdxImportPanel(host, ready, go) {
+  const box = section('Import Course', 'Upload an OLX archive to an approved private staging course.');
+  if (!ready) {
+    box.body.append(K.empty('The staging Open edX OAuth connection must be healthy to import a course.'));
+    return box.box;
+  }
+
+  const destination = K.select([['', 'Select a destination']], '');
+  const archive = el('input', 'v-input');
+  archive.type = 'file';
+  archive.accept = '.tar.gz,application/gzip';
+  const replace = K.toggle(false, 'Replace the selected run’s content');
+  const status = K.status();
+  const storageKey = 'graviquest.staging.openedx.import';
+  let receipt = sessionStorage.getItem(storageKey);
+  let polling = false;
+  const check = K.button('Check import status', () => poll(false), { tiny: true });
+  check.hidden = !receipt;
+
+  const start = K.button('Upload and import', async () => {
+    if (!destination.value || !archive.files.length || !replace.input.checked) {
+      K.setStatus(status, 'Select a destination and archive, then confirm content replacement.', 'bad');
+      return;
+    }
+    const file = archive.files[0];
+    if (!file.name.toLowerCase().endsWith('.tar.gz') || file.size > 20 * 1024 * 1024) {
+      K.setStatus(status, 'Choose an OLX .tar.gz archive up to 20 MB.', 'bad');
+      return;
+    }
+    const form = new FormData();
+    form.set('course_key', destination.value);
+    form.set('archive', file);
+    form.set('replace', 'yes');
+    start.disabled = true;
+    K.setStatus(status, 'Uploading to Open edX Studio…');
+    try {
+      ({ receipt } = await P.adminStartOpenEdxImport(form));
+      sessionStorage.setItem(storageKey, receipt);
+      check.hidden = false;
+      poll(true);
+    } catch (error) {
+      K.setStatus(status, `Upload was not confirmed. Check the destination in Studio before retrying. ${error.message}`, 'bad');
+      start.disabled = false;
+    }
+  }, { solid: true });
+  start.disabled = Boolean(receipt);
+
+  async function loadCourses() {
+    try {
+      const result = await P.adminOpenEdxImportCourses();
+      for (const course of result.courses) {
+        destination.add(new Option(course.key, course.key));
+      }
+      if (!result.courses.length) K.setStatus(status, 'No staging courses are approved for import.');
+    } catch (error) {
+      K.setStatus(status, `Could not load staging courses. ${error.message}`, 'bad');
+    }
+  }
+
+  async function poll(watch) {
+    if (polling || !receipt) return;
+    polling = true;
+    check.disabled = true;
+    try {
+      for (let attempt = 0; attempt < (watch ? 60 : 1); attempt += 1) {
+        if (!host.contains(box.box)) return;
+        const result = await P.adminCheckOpenEdxImport(receipt);
+        if (result.state === 'succeeded' || result.state === 'failed') {
+          sessionStorage.removeItem(storageKey);
+          receipt = null;
+          check.hidden = true;
+          start.disabled = false;
+          if (result.state === 'succeeded') {
+            go(`${ADMIN}/lms/courses/${result.course_id}`);
+          } else {
+            K.setStatus(status, 'Studio reported an import failure. Review the archive and retry.', 'bad');
+          }
+          return;
+        }
+        K.setStatus(status, 'Studio is processing the archive.');
+        if (watch) await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    } catch (error) {
+      if (error.message === 'invalid_olx_receipt') {
+        sessionStorage.removeItem(storageKey);
+        receipt = null;
+        check.hidden = true;
+        start.disabled = false;
+      }
+      K.setStatus(status, `Could not confirm import status. ${error.message}`, 'bad');
+    } finally {
+      polling = false;
+      check.disabled = false;
+    }
+  }
+
+  box.body.append(
+    K.fields([K.field('Destination course run', destination), K.field('OLX archive', archive, 'Up to 20 MB')]),
+    replace.wrap,
+    K.cardActions([
+      start,
+      check,
+    ], status),
+  );
+  loadCourses();
+  return box.box;
+}
+
 export async function renderAdminLms(host, { go }) {
   K.loading(host, 'LMS Admin', { tiles: 5 });
   try {
@@ -1060,18 +1168,30 @@ export async function renderAdminLms(host, { go }) {
     ]);
     const refresh = () => renderAdminLms(host, { go });
     const engineState = openedx.openedx || {};
-    const lmsUrl = openedx.lms_url || 'https://learn.graviquest.com';
-    const studioUrl = openedx.cms_url || 'https://studio.graviquest.com';
+    const lmsUrl = openedx.lms_url || '';
+    const studioUrl = openedx.cms_url || '';
+    const importHost = el('div');
+    importHost.hidden = true;
+    const showImport = () => {
+      importHost.hidden = false;
+      if (!importHost.firstChild) {
+        importHost.append(K.bento([openEdxImportPanel(importHost, engineState.oauth === true, go)]));
+      }
+      importHost.scrollIntoView({ block: 'nearest' });
+      importHost.querySelector('select')?.focus();
+    };
     const wrap = K.page(host, {
       title: 'LMS Admin',
       meta: 'Open edX-backed learning with GraviQuest AI, Lab, source management, exports and analytics.',
       actions: [
         link(go, 'New course', `${ADMIN}/lms/courses/new`, true),
-        K.anchor('Open learner LMS', lmsUrl),
-        K.anchor('Open Studio', studioUrl),
+        ...(openedx.olx_import ? [K.button('Import Course', showImport)] : []),
+        ...(lmsUrl ? [K.anchor('Open learner LMS', lmsUrl)] : []),
+        ...(studioUrl ? [K.anchor('Open Studio', studioUrl)] : []),
       ],
     });
 
+    wrap.append(importHost);
     const all = enrollments.enrollments || [];
     const pendingPayments = (payments.payments || []).filter((item) => item.status === 'pending').length;
     const pendingReviews = (repositories.repositories || []).filter((item) => (item.review_status || 'pending') === 'pending').length;
@@ -1092,8 +1212,13 @@ export async function renderAdminLms(host, { go }) {
             K.badge(engineState.configured ? 'OAuth configured' : 'OAuth pending', engineState.configured ? '' : 'warn'),
             engineState.oauth ? K.badge('OAuth OK', 'ok') : null,
           ]),
-          K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '')], ['Studio', studioUrl.replace(/^https?:\/\//, '')]]),
-          K.cardActions([K.anchor('Open learner LMS', lmsUrl, { tiny: true }), K.anchor('Open Studio', studioUrl, { tiny: true })]),
+          openedx.olx_import
+            ? el('p', 'v-note', 'Open Studio from an approved stage course in the Course Builder.')
+            : K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '') || 'Unavailable'], ['Studio', studioUrl.replace(/^https?:\/\//, '') || 'Unavailable']]),
+          K.cardActions([
+            lmsUrl ? K.anchor('Open learner LMS', lmsUrl, { tiny: true }) : null,
+            studioUrl ? K.anchor('Open Studio', studioUrl, { tiny: true }) : null,
+          ]),
         );
         const courseBox = section('Courses', 'Open a course to edit it in the Course Builder.', 8, [link(go, 'New course', `${ADMIN}/lms/courses/new`)]);
         courseBox.head.querySelector('.ws-btn')?.classList.add('ws-btn--tiny');
@@ -1444,7 +1569,11 @@ export async function renderAdminCourseEditor(host, id, { go, authorMode = false
           setStatus(openedxStatus, error?.message || 'Open edX mapping is not reachable yet.', 'bad');
         } finally { validate.disabled = false; }
       });
-      openedx.body.append(K.cardActions([validate], openedxStatus));
+      openedx.body.append(K.cardActions([
+        validate,
+        course.openedx_studio_url ? K.anchor('Open Studio', course.openedx_studio_url) : null,
+        course.openedx_launch_url ? K.anchor('Open learner course', course.openedx_launch_url) : null,
+      ], openedxStatus));
     }
 
     /* People & forms ------------------------------------------------------ */
