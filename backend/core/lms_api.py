@@ -3,7 +3,7 @@ import binascii
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -244,6 +244,19 @@ def _course_json(course, user=None, *, include_structure=False):
         except CourseRegistrationProfile.DoesNotExist:
             registration_complete = False
 
+    settings = openedx_bridge.settings
+    is_openedx = course.provider == Course.Provider.OPENEDX and bool(course.openedx_course_key)
+    course_key = course.openedx_course_key
+    staging = getattr(settings, 'GRAVIQUEST_STAGING', False)
+    if staging:
+        course_key = quote(course_key, safe=':+')
+    learner_url = f'{settings.OPENEDX_LMS_URL}/courses/{course_key}/course/' if is_openedx else ''
+    studio_url = course.openedx_studio_url
+    if staging:
+        studio_url = f'{settings.OPENEDX_CMS_URL}/course/{course_key}' if is_openedx else ''
+    else:
+        learner_url = course.openedx_course_url or learner_url
+
     data = {
         'id': course.pk,
         'slug': course.slug,
@@ -258,15 +271,8 @@ def _course_json(course, user=None, *, include_structure=False):
         'certificate_enabled': course.certificate_enabled,
         'provider': course.provider,
         'openedx_course_key': course.openedx_course_key if author else '',
-        'openedx_launch_url': (
-            course.openedx_course_url
-            or (
-                f"{openedx_bridge.settings.OPENEDX_LMS_URL}/courses/{course.openedx_course_key}/course/"
-                if course.provider == Course.Provider.OPENEDX and course.openedx_course_key
-                else ''
-            )
-        ) if entitled or admin else '',
-        'openedx_studio_url': course.openedx_studio_url if author else '',
+        'openedx_launch_url': learner_url if entitled or admin else '',
+        'openedx_studio_url': studio_url if author else '',
         'category': (
             {'id': course.category_id, 'slug': course.category.slug, 'name': course.category.name}
             if course.category_id else None

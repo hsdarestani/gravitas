@@ -1019,15 +1019,15 @@ export async function renderAdminLms(host, { go }) {
     ]);
     const refresh = () => renderAdminLms(host, { go });
     const engineState = openedx.openedx || {};
-    const lmsUrl = openedx.lms_url || 'https://learn.graviquest.com';
-    const studioUrl = openedx.cms_url || 'https://studio.graviquest.com';
+    const lmsUrl = openedx.lms_url || '';
+    const studioUrl = openedx.cms_url || '';
     const wrap = K.page(host, {
       title: 'LMS Admin',
       meta: 'Open edX-backed learning with GraviQuest AI, Lab, source management, exports and analytics.',
       actions: [
         link(go, 'New course', `${ADMIN}/lms/courses/new`, true),
-        K.anchor('Open learner LMS', lmsUrl),
-        K.anchor('Open Studio', studioUrl),
+        ...(lmsUrl ? [K.anchor('Open learner LMS', lmsUrl)] : []),
+        ...(studioUrl ? [K.anchor('Open Studio', studioUrl)] : []),
       ],
     });
 
@@ -1051,8 +1051,11 @@ export async function renderAdminLms(host, { go }) {
             K.badge(engineState.configured ? 'OAuth configured' : 'OAuth pending', engineState.configured ? '' : 'warn'),
             engineState.oauth ? K.badge('OAuth OK', 'ok') : null,
           ]),
-          K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '')], ['Studio', studioUrl.replace(/^https?:\/\//, '')]]),
-          K.cardActions([K.anchor('Open learner LMS', lmsUrl, { tiny: true }), K.anchor('Open Studio', studioUrl, { tiny: true })]),
+          K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '') || 'Unavailable'], ['Studio', studioUrl.replace(/^https?:\/\//, '') || 'Unavailable']]),
+          K.cardActions([
+            lmsUrl ? K.anchor('Open learner LMS', lmsUrl, { tiny: true }) : null,
+            studioUrl ? K.anchor('Open Studio', studioUrl, { tiny: true }) : null,
+          ]),
         );
         const courseBox = section('Courses', 'Open a course to edit it in the Course Builder.', 8, [link(go, 'New course', `${ADMIN}/lms/courses/new`)]);
         courseBox.head.querySelector('.ws-btn')?.classList.add('ws-btn--tiny');

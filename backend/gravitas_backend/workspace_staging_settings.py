@@ -104,11 +104,13 @@ MIDDLEWARE = [
     'gravitas_backend.staging_metadata.staging_release_metadata',
     *MIDDLEWARE[MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1:],
 ]
-OPENEDX_ENABLED = False
-OPENEDX_LMS_URL = ''
-OPENEDX_CMS_URL = ''
-OPENEDX_CLIENT_ID = ''
-OPENEDX_CLIENT_SECRET = ''
+OPENEDX_ENABLED = os.environ.get('GQ_STAGING_OPENEDX_ENABLED') == '1'
+OPENEDX_LMS_URL = 'https://learn-staging.graviquest.com'
+OPENEDX_CMS_URL = 'https://studio-staging.graviquest.com'
+OPENEDX_INTERNAL_URL = OPENEDX_LMS_URL
+OPENEDX_CLIENT_ID = _required('GQ_STAGING_OPENEDX_CLIENT_ID') if OPENEDX_ENABLED else ''
+OPENEDX_CLIENT_SECRET = _required('GQ_STAGING_OPENEDX_CLIENT_SECRET') if OPENEDX_ENABLED else ''
+OPENEDX_SERVICE_USERNAME = 'gravitas_staging_bridge'
 CLOUDFLARE_AI_ACCOUNT_ID = ''
 CLOUDFLARE_AI_API_TOKEN = ''
 PULSAR_OPENAI_API_KEY = ''

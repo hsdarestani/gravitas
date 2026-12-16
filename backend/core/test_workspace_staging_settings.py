@@ -46,3 +46,27 @@ class WorkspaceStagingSettingsTests(SimpleTestCase):
                 self.settings_for(GQ_STAGING_NEXTCLOUD_INTERNAL_URL=url)
         with self.assertRaises(ImproperlyConfigured):
             self.settings_for(GQ_STAGING_NEXTCLOUD_PUBLIC_URL='https://cloud.graviquest.com')
+
+    def test_openedx_uses_only_staging_urls_and_credentials(self):
+        config = self.settings_for(
+            OPENEDX_ENABLED='1',
+            OPENEDX_CLIENT_ID='production-client',
+            OPENEDX_CLIENT_SECRET='production-secret',
+            OPENEDX_INTERNAL_URL='http://127.0.0.1:8181',
+        )
+        self.assertFalse(config['OPENEDX_ENABLED'])
+        self.assertEqual(config['OPENEDX_CLIENT_ID'], '')
+        self.assertEqual(config['OPENEDX_CLIENT_SECRET'], '')
+        self.assertEqual(config['OPENEDX_INTERNAL_URL'], 'https://learn-staging.graviquest.com')
+        self.assertEqual(config['OPENEDX_CMS_URL'], 'https://studio-staging.graviquest.com')
+
+        with self.assertRaisesMessage(ImproperlyConfigured, 'GQ_STAGING_OPENEDX_CLIENT_ID'):
+            self.settings_for(GQ_STAGING_OPENEDX_ENABLED='1')
+        config = self.settings_for(
+            GQ_STAGING_OPENEDX_ENABLED='1',
+            GQ_STAGING_OPENEDX_CLIENT_ID='stage-client',
+            GQ_STAGING_OPENEDX_CLIENT_SECRET='stage-secret',
+        )
+        self.assertTrue(config['OPENEDX_ENABLED'])
+        self.assertEqual(config['OPENEDX_CLIENT_ID'], 'stage-client')
+        self.assertEqual(config['OPENEDX_CLIENT_SECRET'], 'stage-secret')
