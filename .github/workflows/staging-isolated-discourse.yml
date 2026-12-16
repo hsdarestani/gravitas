@@ -1,0 +1,67 @@
+name: Provision the isolated GraviQuest staging forum
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-isolated-discourse.yml]
+permissions:
+  contents: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 ops/staging/audit-workflows.py | tail -1
+          bash -n ops/staging/services/install-isolated-discourse.sh
+          ruby -c ops/staging/services/seed-isolated-discourse.rb
+          python3 -m unittest discover -s ops/staging -p test_service_configs.py
+  stage-forum:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: workspace-staging
+      url: https://forum-staging.graviquest.com/
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Provision only the staging forum using the protected operator
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          root_command=''
+          if [[ "$ADMIN_USER" != root ]]; then root_command='sudo -n '; fi
+          command="${root_command}bash -c 'set -euo pipefail; umask 077; stage_payload=\$(mktemp -d /var/tmp/gq-forum-stage.XXXXXX); cleanup() { rm -rf -- \"\$stage_payload\"; }; trap cleanup EXIT; tar -x --no-same-owner -C \"\$stage_payload\"; bash \"\$stage_payload/ops/staging/services/install-isolated-discourse.sh\" \"\$stage_payload\"'"
+          tar -cf - ops/discourse/render_config.py ops/staging/services/discourse.py \
+            ops/staging/services/install-isolated-discourse.sh ops/staging/services/seed-isolated-discourse.rb |
+            ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+              -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+              -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$command"
+      - name: Verify the new forum from outside the host
+        run: |
+          set -euo pipefail
+          curl --retry 4 --retry-delay 4 --retry-all-errors -fsS --max-time 12 \
+            https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+          curl -fsS --max-time 12 https://graviquest.com/api/health/ | jq -e '.database == "ok"' >/dev/null
