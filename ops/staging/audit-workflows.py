@@ -28,6 +28,12 @@ REVIEWED_STAGING_FORUM_FILES = {
     'ops/staging/services/discourse.py': '130a11df218a387f7025469d072ad779b060410868b59a7e20fac759325be3c1',
     'ops/discourse/render_config.py': 'abe8c39a419bfee465f6aedd8d6248f3775a22cc5f27d904e41977cd6d568cd4',
 }
+STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
+REVIEWED_STAGING_ANNOTATION_FILES = {
+    STAGING_ANNOTATION_ACTIVATION: '7c90501da32de32f12c857705940a8d0b089f3fb16dadc2b6a1530c1c7350952',
+    'ops/staging/services/activate-annotation-forum.sh': 'c12e72c203612fdba4f202fa8713200b2aecc8bb35b31212237000ba47ce339e',
+    'ops/staging/services/check-annotation-forum.py': 'b104028384fbabb54cd85379be6e3c68892afaccd06540e3caae5f685844a737',
+}
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'
@@ -50,6 +56,11 @@ def audit():
             for name, digest in REVIEWED_STAGING_FORUM_FILES.items()
         ):
             kind = 'reviewed isolated staging forum provisioning'
+        elif path == ROOT / STAGING_ANNOTATION_ACTIVATION and all(
+            (ROOT / name).is_file() and sha256((ROOT / name).read_bytes()).hexdigest() == digest
+            for name, digest in REVIEWED_STAGING_ANNOTATION_FILES.items()
+        ):
+            kind = 'reviewed isolated staging annotation activation'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
