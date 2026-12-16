@@ -88,4 +88,47 @@ jobs:
           else:
               ready = stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600
               print('QA release marker matches this baseline:', ready and marker.read_text().strip() == expected)
+          cert = '/etc/letsencrypt/live/gravitas-openedx/fullchain.pem'
+          for host in sorted(canonical):
+              probe = subprocess.run(['/usr/bin/openssl', 'x509', '-in', cert, '-noout', '-checkhost', host],
+                                     capture_output=True, text=True, timeout=10)
+              print('Issued certificate matches', host, ':', ' does match certificate' in probe.stdout)
+          listeners = subprocess.run(['ss', '-Hlnpt', 'sport = :443'], capture_output=True, text=True, timeout=10)
+          for listener in listeners.stdout.splitlines():
+              local = listener.split()[3]
+              if local in {'0.0.0.0:443', '*:443', '[::]:443', '127.0.0.1:443', '82.165.94.28:443'}:
+                  print('HTTPS listener', local, 'managed by Nginx:', 'nginx' in listener)
+              else:
+                  print('Additional HTTPS listener on another address')
+          print('Canonical vhost present after rollback:', Path('/etc/nginx/sites-enabled/gravitas-openedx-graviquest').is_symlink())
+          reload = subprocess.run(['systemctl', 'show', '-p', 'ExecReload', '--value', 'nginx'], capture_output=True,
+                                  text=True, timeout=10)
+          print('Nginx reload sends a signal:', bool(re.search(r'\b(?:kill|reload)\b', reload.stdout)))
+          cmd = ['/opt/gravitas-tutor/bin/tutor', '--root=/var/lib/openedx/tutor', 'local', 'dc', 'exec', '-T',
+                 'cms', './manage.py', 'cms', 'shell', '-c', 'import sys; exec(sys.stdin.read())']
+          cms = """
+          import inspect
+          from django.contrib.auth import get_user_model
+          from common.djangoapps.student.models import CourseAccessRole
+          from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole, get_authz_compat_course_access_roles_for_user
+          from common.djangoapps.student.auth import has_course_author_access
+          from cms.djangoapps.contentstore.views.course import create_new_course
+          from openedx.core.djangoapps.oauth_dispatch.models import ApplicationAccess
+          from oauth2_provider.models import get_application_model
+          from xmodule.modulestore.django import modulestore
+          print('QA imports and assertions available:', __debug__)
+          print('QA course create API:', inspect.signature(create_new_course))
+          print('QA Studio role API:', inspect.signature(has_course_author_access))
+          print('QA OAuth scopes API:', inspect.signature(ApplicationAccess.get_scopes))
+          print('QA course existence API:', inspect.signature(modulestore().has_course))
+          print('QA author exists:', get_user_model().objects.filter(username='graviquest_qa_author').exists())
+          """
+          api = subprocess.run(cmd, input=cms, capture_output=True, text=True, timeout=90)
+          print('Existing CMS command status:', api.returncode)
+          for line in api.stdout.splitlines():
+              if line.startswith('QA '):
+                  print(line)
+          for line in api.stderr.splitlines():
+              if re.match(r'^(ImportError|AttributeError|TypeError|ModuleNotFoundError): [A-Za-z0-9._ ()?,\x27"]{1,160}$', line):
+                  print(line)
           PY
