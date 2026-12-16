@@ -6,10 +6,10 @@ on:
       operation:
         description: Operation to run
         type: choice
-        options: [maintain, diagnose]
+        options: [maintain, diagnose, resume-oauth]
         default: maintain
 
-run-name: ${{ inputs.operation == 'diagnose' && 'Open edX preparation exception diagnostic' || 'Protected shared Open edX maintenance' }}
+run-name: ${{ inputs.operation == 'diagnose' && 'Open edX preparation exception diagnostic' || inputs.operation == 'resume-oauth' && 'Resume Open edX OAuth preparation' || 'Protected shared Open edX maintenance' }}
 
 permissions:
   contents: read
@@ -31,7 +31,7 @@ jobs:
           OPERATION: ${{ inputs.operation }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in maintain|diagnose) ;; *) exit 2 ;; esac
+          case "$OPERATION" in maintain|diagnose|resume-oauth) ;; *) exit 2 ;; esac
           endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
           gh api "$endpoint" | jq -e '
             .can_admins_bypass == false and
@@ -43,11 +43,19 @@ jobs:
             .total_count == 1 and .branch_policies[0].name == "main" and
             .branch_policies[0].type == "branch"
           ' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49818325337" | jq -e '
-            .name == "GraviQuest Platform CI" and
-            .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
-            .conclusion == "success" and .head_sha == "a3cff1124c4461b7328c4bfefd41720eea1c0a4a"
-          ' >/dev/null
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=b2ff60a04a850a244260497cbd4d887555c8deb7&status=success" | jq -e '
+              any(.workflow_runs[]; .name == "GraviQuest Platform CI" and
+                .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
+                .conclusion == "success" and .head_sha == "b2ff60a04a850a244260497cbd4d887555c8deb7")
+            ' >/dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/49818325337" | jq -e '
+              .name == "GraviQuest Platform CI" and
+              .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
+              .conclusion == "success" and .head_sha == "a3cff1124c4461b7328c4bfefd41720eea1c0a4a"
+            ' >/dev/null
+          fi
           if [[ "$OPERATION" == diagnose ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/workflows/openedx-maintenance.yml/runs?event=workflow_dispatch&branch=main&status=success&per_page=100" \
               --paginate --jq '.workflow_runs[].display_title' > "$RUNNER_TEMP/openedx-completed-runs"
@@ -65,14 +73,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'maintain'
+        if: inputs.operation != 'diagnose'
         with:
           persist-credentials: false
           sparse-checkout: ops/maintenance
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'maintain'
+        if: inputs.operation != 'diagnose'
         with:
-          ref: a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          ref: ${{ inputs.operation == 'resume-oauth' && 'b2ff60a04a850a244260497cbd4d887555c8deb7' || 'a3cff1124c4461b7328c4bfefd41720eea1c0a4a' }}
           persist-credentials: false
           path: reviewed
           sparse-checkout: ops/staging
@@ -178,18 +186,37 @@ jobs:
           PY
             exit
           fi
-          test "$OPERATION" = maintain
-          test "$(git -C reviewed rev-parse HEAD)" = a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          candidate=a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          helper_sha=ea36c5c1ade1883fe457f3ecf53591cda7bdefaa8d3b4991cadfe8d544564d23
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            candidate=b2ff60a04a850a244260497cbd4d887555c8deb7
+            helper_sha=5f1a3ecd624c04ed08a0ff66d8f370413060fc8aa96d01afcc73a7a83a017a96
+          else
+            test "$OPERATION" = maintain
+          fi
+          test "$(git -C reviewed rev-parse HEAD)" = "$candidate"
 
           mkdir -p "$work/bundle/ops/staging"
           install -m 0600 ops/maintenance/shared-openedx.sh "$work/bundle/host.sh"
           install -m 0600 reviewed/ops/staging/{shared_openedx.py,site_config.py} "$work/bundle/ops/staging/"
           (
             cd "$work/bundle"
-            printf '%s  %s\n' 'ea36c5c1ade1883fe457f3ecf53591cda7bdefaa8d3b4991cadfe8d544564d23' ops/staging/shared_openedx.py \
+            printf '%s  %s\n' "$helper_sha" ops/staging/shared_openedx.py \
               '522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541' ops/staging/site_config.py | sha256sum --check
           )
-          boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-openedx.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./host.sh;'
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            boot='set -euo pipefail; umask 077;
+              work=$(mktemp -d /var/tmp/gravitas-openedx.XXXXXXXX);
+              trap '\''rm -rf -- "$work"'\'' EXIT;
+              tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work";
+              active=$(systemctl show -p WorkingDirectory --value gravitas-workspace-staging.service);
+              test "$active" = /opt/gravitas-workspace-staging/releases/4e329d6759283065465d2375f392794820f4079d/source/backend;
+              python3 ops/staging/shared_openedx.py --qa-author graviquest_qa_author --run QA20261216 --resume-oauth;
+              flock -n /run/lock/gravitas-workspace-staging.lock install -o root -g root -m 0644 ops/staging/site_config.py /usr/local/lib/gravitas-staging/site_config.py;
+              echo "Scoped staging OAuth, private QA course, and upload renderer are ready.";'
+          else
+            boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-openedx.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./host.sh;'
+          fi
           quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$boot")
           remote='sudo -n /bin/bash'
           if [[ "$login" == root ]]; then remote='/bin/bash'; fi
@@ -200,6 +227,7 @@ jobs:
               -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes \
               "$login@$SSH_HOST" "$remote -c $quoted"
       - name: Verify the three existing public HTTPS routes
+        if: inputs.operation == 'maintain'
         run: |
           set -euo pipefail
           for target in learn.graviquest.com/heartbeat studio.graviquest.com/heartbeat apps.learn.graviquest.com/catalog/; do
