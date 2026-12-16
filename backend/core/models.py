@@ -1075,3 +1075,5 @@ class PrelaunchFeedback(models.Model):
 # Register Pulsar projections for migration discovery.
 from .pulsar_observation_models import PulsarObservation, PulsarProductionBudget  # noqa: E402,F401
 from .pulsar_feedback_models import PulsarFeedback  # noqa: E402,F401
+
+from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost  # noqa: E402,F401

@@ -682,36 +682,38 @@ def comments(request, content_key):
     if not body or len(body) > 5000:
         return JsonResponse({'ok': False, 'error': 'invalid_body'}, status=400)
 
-    parent = None
-    parent_id = payload.get('parent_id')
-    if parent_id:
-        parent = Comment.objects.filter(
-            pk=parent_id,
+    with transaction.atomic():
+        parent = None
+        parent_id = payload.get('parent_id')
+        if parent_id:
+            parent = Comment.objects.filter(
+                pk=parent_id,
+                content_key=content_key,
+                status=Comment.Status.PUBLISHED,
+            ).first()
+            if parent is None:
+                return JsonResponse({'ok': False, 'error': 'invalid_parent'}, status=400)
+
+        comment = Comment.objects.create(
+            author=request.user,
             content_key=content_key,
-            status=Comment.Status.PUBLISHED,
-        ).first()
-        if parent is None:
-            return JsonResponse({'ok': False, 'error': 'invalid_parent'}, status=400)
-
-    comment = Comment.objects.create(
-        author=request.user,
-        content_key=content_key,
-        parent=parent,
-        body=body,
-        anchor=clean_anchor(payload.get('anchor')),
-        status=Comment.Status.PENDING,
-    )
-    mark_topic_progress_by_slug(request.user, content_key, 'comment')
-    return JsonResponse(
-        {
-            'ok': True,
-            'moderation': 'pending',
-            'comment': _comment_json(comment, request.user, {}),
-        },
-        status=201,
-    )
+            parent=parent,
+            body=body,
+            anchor=clean_anchor(payload.get('anchor')),
+            status=Comment.Status.PENDING,
+        )
+        mark_topic_progress_by_slug(request.user, content_key, 'comment')
+        return JsonResponse(
+            {
+                'ok': True,
+                'moderation': 'pending',
+                'comment': _comment_json(comment, request.user, {}),
+            },
+            status=201,
+        )
 
 
+@transaction.atomic
 def comment_detail(request, content_key, comment_id):
     """A member editing or deleting a comment of their own.
 
@@ -771,6 +773,7 @@ def _published_comment(content_key, comment_id):
     return Comment.objects.filter(pk=comment_id, content_key=content_key, status=Comment.Status.PUBLISHED).first()
 
 
+@transaction.atomic
 def comment_like(request, content_key, comment_id):
     """The older toggle: a like on, or off. A dislike becomes a like."""
     if request.method != 'POST':
@@ -784,6 +787,7 @@ def comment_like(request, content_key, comment_id):
     return JsonResponse(_react(request, comment, '' if current == CommentLike.Value.LIKE else CommentLike.Value.LIKE))
 
 
+@transaction.atomic
 def comment_reaction(request, content_key, comment_id):
     """Like, dislike, or neither: {"value": "like" | "dislike" | ""}."""
     if request.method != 'POST':

@@ -340,3 +340,7 @@ GRAVITAS_CANONICAL_ADOPTION_ENABLED = os.environ.get('GRAVITAS_CANONICAL_ADOPTIO
 
 # Production Research Workspace project for the first public Topic.
 TOPIC_01_RESEARCH_PROJECT_ID = int(os.environ.get('TOPIC_01_RESEARCH_PROJECT_ID', '213'))
+
+# Enable only after separately provisioning and validating the paired forum.
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.getenv('GRAVITAS_ANNOTATION_FORUM_ENABLED') == '1'
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.getenv('GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET', '')
