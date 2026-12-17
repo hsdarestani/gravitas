@@ -12,7 +12,7 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: 'b1d6f5dcb90c75d393a46f3ac094f63b4e924f82618369d20c1fc55749bdcec9',
+    PREPARATION: '5d13d963694ee50fe67de06f6d00f58293abadc5b31c084925a2fc9fc7de4b3c',
     'ops/staging/topic01-event-operation.sh': '9b3875b64e8440b9dcdb2372c641895294dc76f5e01ec22bf9e42c74e4358576',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',

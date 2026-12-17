@@ -55,10 +55,10 @@ jobs:
               [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
-          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
+          curl -fsS --retry 4 --retry-delay 10 --retry-max-time 70 --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
           printf 'Approval authorizes alignment of the staging event worker with the deployed #618 revision, canonical essay refresh and filling empty staging cover slots from two hash-verified public images. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Requested staging %s for worker transition from `%s` to active `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
