@@ -1,0 +1,25 @@
+[Unit]
+Description=GraviQuest staging event-driven Nextcloud essay publication worker
+After=network-online.target gravitas-workspace-staging.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gq-workspace-stage
+Group=gq-workspace-stage
+WorkingDirectory=/opt/gravitas-workspace-staging/releases/RELEASE_SHA/source/backend
+EnvironmentFile=/etc/gravitas-workspace-staging/application.env
+Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings
+Environment=PYTHONPATH=/opt/gravitas-workspace-staging/releases/RELEASE_SHA/source/backend
+ExecStart=RUNTIME_VENV/bin/python -m django run_topic_essay_event_worker
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/gravitas-workspace-staging/topic-media
+
+[Install]
+WantedBy=multi-user.target

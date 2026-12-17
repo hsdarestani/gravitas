@@ -1,10 +1,10 @@
 <?xml version="1.0"?>
 <info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
   <id>gravitascanonical</id>
-  <name>Gravitas canonical ACL bridge</name>
-  <summary>Conditional writes for existing Gravitas Team Folder permissions</summary>
-  <description>Service-only compare-and-swap of GroupFolders ACLs inside a native database transaction.</description>
-  <version>1.0.0</version>
+  <name>Gravitas canonical workspace bridge</name>
+  <summary>Canonical Team Folder permissions and essay file-event delivery</summary>
+  <description>Service-only Team Folder ACL operations and native Nextcloud filesystem event delivery for versioned GraviQuest essay publication.</description>
+  <version>1.1.0</version>
   <licence>agpl</licence>
   <author>Gravitas</author>
   <namespace>GravitasCanonical</namespace>
