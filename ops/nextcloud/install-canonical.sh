@@ -12,3 +12,17 @@ docker exec gravitas-nextcloud chown -R www-data:www-data /var/www/html/custom_a
 docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/Controller/AclController.php
 docker exec -u www-data gravitas-nextcloud php occ app:enable gravitascanonical
 docker exec -u www-data gravitas-nextcloud php occ config:app:set gravitascanonical service_user --value="$NEXTCLOUD_ADMIN_USER" >/dev/null
+set -a
+. /etc/gravitas/backend.env
+set +a
+test "${#GRAVITAS_NEXTCLOUD_EVENT_SECRET}" -eq 64
+project_id="${TOPIC_01_RESEARCH_PROJECT_ID:-213}"
+endpoint="${PUBLIC_BASE_URL:-https://graviquest.com}/api/nextcloud/essay-events/"
+routes="$(python3 - "$project_id" "$endpoint" "$GRAVITAS_NEXTCLOUD_EVENT_SECRET" <<'PY'
+import json, sys
+project, endpoint, secret = sys.argv[1:]
+print(json.dumps({project: {'url': endpoint, 'secret': secret}}, separators=(',', ':')))
+PY
+)"
+docker exec -u www-data gravitas-nextcloud php occ config:app:set gravitascanonical essay_event_routes --value="$routes" >/dev/null
+unset GRAVITAS_NEXTCLOUD_EVENT_SECRET routes

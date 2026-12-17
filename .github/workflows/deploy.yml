@@ -582,6 +582,14 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
+          if ! grep -q '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=' /etc/gravitas/backend.env; then
+            event_secret="$(openssl rand -hex 32)"
+            printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\\n' "$event_secret" >> /etc/gravitas/backend.env
+            unset event_secret
+            chown root:gravitas /etc/gravitas/backend.env
+            chmod 640 /etc/gravitas/backend.env
+          fi
+          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-event-worker.service" /etc/systemd/system/gravitas-topic-essay-event-worker.service
           sudo systemctl daemon-reload
           # Only the first rollout of the new worker profile needs one hard
           # restart. Subsequent deployments use Gunicorn HUP, which gracefully
@@ -619,8 +627,17 @@ jobs:
           sudo systemctl enable --now gravitas-research-radar.timer
           sudo systemctl enable --now gravitas-task-notifications.timer
           sudo systemctl enable --now gravitas-canonical-task-sync.timer
+          sudo systemctl enable --now gravitas-topic-essay-event-worker.service
           sudo systemctl start gravitas-task-notifications.service || true
           REMOTE
+
+      - name: Verify the event-driven essay worker
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@\${{ secrets.DEPLOY_HOST }}" \
+            'sudo systemctl is-active --quiet gravitas-topic-essay-event-worker.service && sudo systemctl is-enabled --quiet gravitas-topic-essay-event-worker.service'
 
       - name: Synchronize public page content for Pulsar
         shell: bash
