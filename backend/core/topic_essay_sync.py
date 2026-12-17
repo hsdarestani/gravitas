@@ -11,7 +11,6 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from django.conf import settings
-from django.core.cache import cache
 from django.db import transaction, connection
 from django.utils import timezone
 
@@ -234,12 +233,10 @@ def sync_publication(publication_id, *, source_file_id=''):
         current.sync_error = ''
         current.save(update_fields=['sync_checked_at', 'sync_error'])
 
-    # The public endpoint is explicitly no-store; clear scoped adapter keys too.
-    cache.delete_many([
-        f'topic-essays:project:{project.pk}',
-        'topic-essays:public',
-        f'topic-essay:{publication.depth}',
-    ])
+    # Public essay APIs are decorated with Django's never_cache; JPG figures
+    # use SHA-256 content-addressed immutable URLs and SVGs are inlined in the
+    # no-store publication response. There is no stale server-side essay cache
+    # to purge, and no global cache flush is needed.
     return {'publication': publication_id, 'depth': publication.depth,
             'changed': content_changed or assets_changed, 'path_changed': path_changed,
             'figures': asset_count, 'rendered_bytes': len(rendered.encode('utf-8'))}
