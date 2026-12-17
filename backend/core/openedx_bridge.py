@@ -8,6 +8,8 @@ from urllib.parse import quote
 import requests
 from django.conf import settings
 
+from . import openedx_staging_provision
+
 
 class OpenEdXError(Exception):
     pass
@@ -25,7 +27,10 @@ def is_staging_course_key(course_key):
 
 
 def staging_course_allowed(course_key):
-    return is_staging_course_key(course_key) and course_key in getattr(settings, 'OPENEDX_STAGING_COURSE_KEYS', ())
+    return is_staging_course_key(course_key) and (
+        course_key in getattr(settings, 'OPENEDX_STAGING_COURSE_KEYS', ())
+        or openedx_staging_provision.approved(course_key)
+    )
 
 
 def _require_staging_course(course_key):

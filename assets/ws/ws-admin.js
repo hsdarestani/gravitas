@@ -1045,112 +1045,229 @@ function lmsAnalytics(courses, analytics) {
   return [K.bento([box.box]), content];
 }
 
-function openEdxImportPanel(host, ready, go) {
-  const box = section('Import Course', 'Upload an OLX archive to an approved private staging course.');
-  if (!ready) {
-    box.body.append(K.empty('The staging Open edX OAuth connection must be healthy to import a course.'));
-    return box.box;
-  }
+const OPENEDX_IMPORT_API = '/platform/admin/lms/openedx/import/';
+const importPhases = {
+  queued: 'Queued for the staging import worker',
+  associating: 'Verifying privacy and linking the course',
+  provisioning: 'Provisioning a private Open edX run',
+  uploading: 'Uploading archive to Studio',
+  pending: 'Waiting for Studio worker',
+  'in progress': 'Importing course structure and assets',
+  in_progress: 'Importing course structure and assets',
+  retrying: 'Studio is retrying',
+  unpacking: 'Unpacking archive',
+  verifying: 'Verifying archive',
+  updating: 'Updating course content',
+  succeeded: 'Import complete',
+  failed: 'Studio import failed',
+  reconcile: 'Needs operator reconciliation',
+};
+const importErrors = {
+  openedx_provisioner_unavailable: 'Automatic provisioning is not activated on staging. Ask the staging operator to enable the reviewed provisioner.',
+  openedx_import_submission_unconfirmed: 'The upstream response was not confirmed. Do not re-upload to this run; ask the staging operator to reconcile the Studio task.',
+  openedx_provisioning_requires_reconciliation: 'The private staging run or its permissions could not be verified. Ask the staging operator to reconcile it.',
+  openedx_import_failed: 'Studio rejected the archive. Check the course export, then import again as a new independent course.',
+  openedx_import_mode_required: 'Reload LMS Admin to use the new import or explicit replacement workflow.',
+  openedx_import_queue_full: 'The staging queue already holds the maximum number of archives. Wait for one import to advance.',
+  openedx_studio_http_403: 'Studio rejected the course-scoped identity. Ask the staging operator to verify the course team role.',
+  openedx_studio_unavailable: 'Studio could not be contacted. The worker will check status again; do not re-upload.',
+  openedx_import_unknown_state: 'Studio returned an unrecognized status. The worker will recheck without re-uploading.',
+  openedx_import_already_active: 'An import for this run is already active. Check its status before replacing any content.',
+  olx_invalid_archive: 'The archive could not be read. Export the course from Studio as OLX (.tar.gz) and try again.',
+  olx_archive_too_large: 'The archive exceeds the supported size limit.',
+  openedx_staging_course_private: 'This action requires a locked, private staging course.',
+};
+function importError(code) {
+  return importErrors[code] || String(code || 'Unknown import error').replaceAll('_', ' ');
+}
 
-  const destination = K.select([['', 'Select a destination']], '');
+export async function renderAdminOpenEdxImport(host, { go }) {
+  K.loading(host, 'Import Course', { tiles: 0 });
+  let info, health;
+  try {
+    [info, health] = await Promise.all([P.adminOpenEdxImportCourses(), P.adminOpenEdxStatus()]);
+  } catch (error) {
+    K.failure(host, 'Import Course', error, () => renderAdminOpenEdxImport(host, { go }));
+    return;
+  }
+  const wrap = K.page(host, {
+    title: 'Import Course',
+    meta: 'Open edX · private staging courses',
+    actions: [link(go, 'LMS Admin', `${ADMIN}/lms`)],
+  });
+  const box = section('Create or import a course',
+    'New imports receive their own private course run. Existing course content is never replaced unless you explicitly select replacement.');
+  const mode = K.select([['new', 'Import as a new course'], ['blank', 'Create an empty course'],
+    ['replace', 'Replace an existing course']], new URLSearchParams(location.search).get('mode') === 'blank' ? 'blank' : 'new');
   const archive = el('input', 'v-input');
   archive.type = 'file';
   archive.accept = '.tar.gz,application/gzip';
-  const replace = K.toggle(false, 'Replace the selected run’s content');
+  const destination = K.select([['', 'Select a private course run'], ...(info.courses || []).map(item => [item.key, item.name])], '');
+  const title = K.input('');
+  title.maxLength = 240;
+  const replace = K.toggle(false, 'I understand that replacement overwrites course content in the selected run.');
   const status = K.status();
+  const modeField = K.field('Action', mode);
+  const titleField = K.field('Course title', title);
+  const archiveField = K.field('OLX archive', archive, 'Studio export (.tar.gz), up to 20 MB');
+  const destField = K.field('Destination course run', destination);
   const storageKey = 'graviquest.staging.openedx.import';
-  let receipt = sessionStorage.getItem(storageKey);
+  let legacyReceipt = sessionStorage.getItem(storageKey);
+  let jobs = new Map((info.jobs || []).map(job => [job.id, job]));
+  let submitting = false;
   let polling = false;
-  const check = K.button('Check import status', () => poll(false), { tiny: true });
-  check.hidden = !receipt;
-
+  let watchTimer = null;
+  const history = section('Import history', 'Progress is reported by the staging provisioner and Open edX Studio.');
+  const listing = el('div');
+  history.body.append(listing);
+  const active = job => !['succeeded', 'failed', 'reconcile'].includes(job.state);
+  const ready = health.openedx?.oauth === true;
+  const refresh = K.button('Refresh history', async () => {
+    try {
+      const current = await P.adminOpenEdxImportCourses();
+      jobs = new Map((current.jobs || []).map(job => [job.id, job]));
+      drawJobs();
+      await poll();
+    } catch (error) { K.setStatus(status, importError(error.message), 'bad'); }
+  }, { tiny: true });
   const start = K.button('Upload and import', async () => {
-    if (!destination.value || !archive.files.length || !replace.input.checked) {
-      K.setStatus(status, 'Select a destination and archive, then confirm content replacement.', 'bad');
+    if (submitting || legacyReceipt) return;
+    if (mode.value === 'replace' && (!destination.value || !replace.input.checked)) {
+      K.setStatus(status, 'Choose a destination and explicitly confirm replacement.', 'bad');
       return;
     }
     const file = archive.files[0];
-    if (!file.name.toLowerCase().endsWith('.tar.gz') || file.size > 20 * 1024 * 1024) {
+    if (mode.value !== 'blank' && (!file || !file.name.toLowerCase().endsWith('.tar.gz') || file.size > 20 * 1024 * 1024)) {
       K.setStatus(status, 'Choose an OLX .tar.gz archive up to 20 MB.', 'bad');
       return;
     }
-    const form = new FormData();
-    form.set('course_key', destination.value);
-    form.set('archive', file);
-    form.set('replace', 'yes');
-    start.disabled = true;
-    K.setStatus(status, 'Uploading to Open edX Studio…');
-    try {
-      ({ receipt } = await P.adminStartOpenEdxImport(form));
-      sessionStorage.setItem(storageKey, receipt);
-      check.hidden = false;
-      poll(true);
-    } catch (error) {
-      K.setStatus(status, `Upload was not confirmed. Check the destination in Studio before retrying. ${error.message}`, 'bad');
-      start.disabled = false;
+    if (mode.value === 'blank' && !title.value.trim()) {
+      K.setStatus(status, 'Enter a course title.', 'bad'); return;
     }
-  }, { solid: true });
-  start.disabled = Boolean(receipt);
-
-  async function loadCourses() {
+    submitting = true;
+    syncMode();
+    K.setStatus(status, mode.value === 'replace' ? 'Uploading to Studio…' : 'Validating and provisioning a new private course…');
     try {
-      const result = await P.adminOpenEdxImportCourses();
-      for (const course of result.courses) {
-        destination.add(new Option(course.key, course.key));
-      }
-      if (!result.courses.length) K.setStatus(status, 'No staging courses are approved for import.');
-    } catch (error) {
-      K.setStatus(status, `Could not load staging courses. ${error.message}`, 'bad');
-    }
-  }
-
-  async function poll(watch) {
-    if (polling || !receipt) return;
-    polling = true;
-    check.disabled = true;
-    try {
-      for (let attempt = 0; attempt < (watch ? 60 : 1); attempt += 1) {
-        if (!host.contains(box.box)) return;
-        const result = await P.adminCheckOpenEdxImport(receipt);
-        if (result.state === 'succeeded' || result.state === 'failed') {
-          sessionStorage.removeItem(storageKey);
-          receipt = null;
-          check.hidden = true;
-          start.disabled = false;
-          if (result.state === 'succeeded') {
-            go(`${ADMIN}/lms/courses/${result.course_id}`);
-          } else {
-            K.setStatus(status, 'Studio reported an import failure. Review the archive and retry.', 'bad');
-          }
-          return;
+      let result;
+      if (mode.value === 'blank') {
+        result = await P.call(OPENEDX_IMPORT_API, { method: 'POST', body: { action: 'create_blank', title: title.value.trim() }, timeoutMs: 180000 });
+      } else {
+        const form = new FormData();
+        form.set('mode', mode.value);
+        form.set('archive', file);
+        if (mode.value === 'replace') {
+          form.set('course_key', destination.value);
+          form.set('replace', 'yes');
         }
-        K.setStatus(status, 'Studio is processing the archive.');
-        if (watch) await new Promise((resolve) => setTimeout(resolve, 3000));
+        result = await P.upload(OPENEDX_IMPORT_API, form, { timeoutMs: 180000 });
       }
+      jobs.set(result.job.id, result.job);
+      K.setStatus(status, importPhases[result.job.state] || result.job.state, result.job.state === 'reconcile' ? 'bad' : 'ok');
+      archive.value = '';
+      drawJobs();
+      schedulePoll();
     } catch (error) {
-      if (error.message === 'invalid_olx_receipt') {
-        sessionStorage.removeItem(storageKey);
-        receipt = null;
-        check.hidden = true;
-        start.disabled = false;
-      }
-      K.setStatus(status, `Could not confirm import status. ${error.message}`, 'bad');
-    } finally {
-      polling = false;
-      check.disabled = false;
+      K.setStatus(status, importError(error.message) + ' Refresh history before trying again.', 'bad');
+      try {
+        const current = await P.adminOpenEdxImportCourses();
+        for (const job of current.jobs || []) jobs.set(job.id, job);
+        drawJobs();
+      } catch {}
+    } finally { submitting = false; syncMode(); }
+  }, { solid: true });
+
+  function syncMode() {
+    for (const [field, hidden] of [[titleField, mode.value !== 'blank'], [archiveField, mode.value === 'blank'],
+      [destField, mode.value !== 'replace'], [replace.wrap, mode.value !== 'replace']]) {
+      field.hidden = hidden;
+      field.style.display = hidden ? 'none' : '';
+    }
+    start.textContent = mode.value === 'blank' ? 'Create private course' : mode.value === 'replace' ? 'Replace course content' : 'Upload and import';
+    start.disabled = submitting || Boolean(legacyReceipt) || !ready ||
+      (!info.provisioning_available) ||
+      (mode.value === 'replace' && [...jobs.values()].some(job => job.key === destination.value && job.state !== 'succeeded' && job.state !== 'failed'));
+    if (!submitting && !info.provisioning_available) {
+      K.setStatus(status, importError('openedx_provisioner_unavailable'), 'bad');
     }
   }
 
-  box.body.append(
-    K.fields([K.field('Destination course run', destination), K.field('OLX archive', archive, 'Up to 20 MB')]),
-    replace.wrap,
-    K.cardActions([
-      start,
-      check,
-    ], status),
-  );
-  loadCourses();
-  return box.box;
+  function drawJobs() {
+    listing.replaceChildren();
+    if (!jobs.size && !legacyReceipt) listing.append(K.empty('No recorded imports yet.'));
+    if (legacyReceipt) listing.append(el('p', 'v-note', 'An existing import receipt must be checked before submitting another archive.'));
+    for (const job of [...jobs.values()].sort((a,b) => b.updated_at.localeCompare(a.updated_at))) {
+      const entry = el('div', 'adm-import-result');
+      const heading = el('h3', '', job.title);
+      const phase = job.private_published ? 'Privately published' : job.mode === 'blank' && job.state === 'succeeded' ? 'Private course created' : importPhases[job.state] || job.state;
+      entry.append(heading, el('p', 'v-note', job.key), K.badge(phase, job.state === 'succeeded' ? 'ok' : job.state === 'failed' || job.state === 'reconcile' ? 'warn' : ''));
+      if (job.state === 'queued' && Date.now() - Date.parse(job.updated_at) > 5 * 60 * 1000) entry.append(el('p', 'v-note', 'Still waiting for the staging queue worker. Ask the operator to check the queue timer; do not submit the archive again.'));
+      if (job.source?.source_course) entry.append(el('p', 'v-note', 'Source: ' + [job.source.source_org, job.source.source_course, job.source.source_run].filter(Boolean).join(' / ')));
+      if (job.error) entry.append(el('p', 'v-note', importError(job.error)));
+      const actions = [];
+      if (job.course_id) {
+        actions.push(link(go, 'Course Builder', `${ADMIN}/lms/courses/${job.course_id}`));
+        if (job.studio_url) actions.push(K.anchor('Edit in Studio', job.studio_url, { tiny: true }));
+        if (job.learner_url) actions.push(K.anchor('Preview learner course', job.learner_url, { tiny: true }));
+        if (job.state === 'succeeded' && !job.private_published && job.key.includes('+Import')) {
+          actions.push(K.button('Publish privately', async () => {
+            if (!window.confirm('Release this course to invited learners only? Publish the course units in Studio first.')) return;
+            try {
+              const result = await P.call(OPENEDX_IMPORT_API, { method: 'POST', body: { action: 'publish_private', job_id: job.id }, timeoutMs: 120000 });
+              jobs.set(job.id, result.job);
+              drawJobs();
+            } catch (error) { K.setStatus(status, importError(error.message), 'bad'); }
+          }, { tiny: true }));
+        }
+      }
+      if (active(job) || job.state === 'reconcile') actions.push(K.button('Check status', async () => {
+        try {
+          const result = await P.call(OPENEDX_IMPORT_API, { method: 'POST', body: { action: 'poll', job_id: job.id }, timeoutMs: 120000 });
+          jobs.set(job.id, result.job); drawJobs(); schedulePoll();
+        } catch (error) { K.setStatus(status, importError(error.message), 'bad'); }
+      }, { tiny: true }));
+      if (actions.length) entry.append(K.cardActions(actions));
+      listing.append(entry);
+    }
+    syncMode();
+  }
+
+  async function poll() {
+    if (polling || !host.contains(wrap)) return;
+    polling = true;
+    try {
+      if (legacyReceipt) {
+        // Preserve the original signed receipt and check its actual status.
+        // Never discard an ambiguous legacy job or start another automatically.
+        const result = await P.adminCheckOpenEdxImport(legacyReceipt);
+        if (['succeeded', 'failed'].includes(result.state)) {
+          sessionStorage.removeItem(storageKey); legacyReceipt = null;
+          K.setStatus(status, result.state === 'succeeded' ? 'Previous import completed.' : 'Previous import failed; review the archive.', result.state === 'succeeded' ? 'ok' : 'bad');
+          if (result.course_id) history.body.append(link(go, 'Open previous import', `${ADMIN}/lms/courses/${result.course_id}`));
+        } else K.setStatus(status, 'Checking the previous Studio import…');
+      }
+      for (const job of jobs.values()) {
+        if (!active(job)) continue;
+        const result = await P.call(OPENEDX_IMPORT_API, { method: 'POST', body: { action: 'poll', job_id: job.id }, timeoutMs: 120000 });
+        jobs.set(job.id, result.job);
+      }
+      drawJobs();
+    } catch (error) {
+      K.setStatus(status, 'Status not confirmed. ' + importError(error.message), 'bad');
+    } finally { polling = false; schedulePoll(); }
+  }
+  function schedulePoll() {
+    clearTimeout(watchTimer);
+    if (host.contains(wrap) && (legacyReceipt || [...jobs.values()].some(active))) watchTimer = setTimeout(poll, 3500);
+  }
+  mode.addEventListener('change', () => { replace.input.checked = false; syncMode(); });
+  destination.addEventListener('change', () => { replace.input.checked = false; syncMode(); });
+  box.body.append(K.fields([modeField, titleField, archiveField, destField]), replace.wrap,
+    K.cardActions([start], status));
+  history.body.prepend(refresh);
+  wrap.append(K.bento([box.box, history.box]));
+  drawJobs();
+  if (!ready) K.setStatus(status, 'Open edX OAuth is not healthy. Ask the staging operator to check the connection.', 'bad');
+  schedulePoll();
 }
 
 export async function renderAdminLms(host, { go }) {
@@ -1170,33 +1287,22 @@ export async function renderAdminLms(host, { go }) {
     const engineState = openedx.openedx || {};
     const lmsUrl = openedx.lms_url || '';
     const studioUrl = openedx.cms_url || '';
-    const importHost = el('div');
-    importHost.hidden = true;
-    const showImport = () => {
-      importHost.hidden = false;
-      if (!importHost.firstChild) {
-        importHost.append(K.bento([openEdxImportPanel(importHost, engineState.oauth === true, go)]));
-      }
-      importHost.scrollIntoView({ block: 'nearest' });
-      importHost.querySelector('select')?.focus();
-    };
     const wrap = K.page(host, {
       title: 'LMS Admin',
       meta: 'Open edX-backed learning with GraviQuest AI, Lab, source management, exports and analytics.',
       actions: [
         link(go, 'New course', `${ADMIN}/lms/courses/new`, true),
-        ...(openedx.olx_import ? [K.button('Import Course', showImport)] : []),
+        ...(openedx.olx_import ? [link(go, 'Import Course', `${ADMIN}/lms/import`), link(go, 'New Open edX course', `${ADMIN}/lms/import?mode=blank`)] : []),
         ...(lmsUrl ? [K.anchor('Open learner LMS', lmsUrl)] : []),
         ...(studioUrl ? [K.anchor('Open Studio', studioUrl)] : []),
       ],
     });
 
-    wrap.append(importHost);
     const all = enrollments.enrollments || [];
     const pendingPayments = (payments.payments || []).filter((item) => item.status === 'pending').length;
     const pendingReviews = (repositories.repositories || []).filter((item) => (item.review_status || 'pending') === 'pending').length;
     wrap.append(K.tiles([
-      K.tile({ value: courses.courses.length, label: 'Courses', icon: 'course', featured: true, note: `${courses.courses.filter((c) => c.status === 'published').length} published` }),
+      K.tile({ value: courses.courses.length, label: 'Courses', icon: 'course', featured: true, note: `${courses.courses.filter((c) => c.status === 'published' || c.private_published).length} published` }),
       K.tile({ value: all.filter((item) => item.status === 'active').length, label: 'Active enrollments', icon: 'team', note: `${all.length} in total` }),
       K.tile({ value: all.filter((item) => item.status === 'completed').length, label: 'Completed', icon: 'certificate', note: `${all.filter((item) => item.certificate?.valid).length} with certificate` }),
       K.tile({ value: analytics.summary?.by_kind?.['ai.use']?.count || 0, label: 'AI Tutor uses', icon: 'pulsar', note: 'All courses' }),
@@ -1213,7 +1319,7 @@ export async function renderAdminLms(host, { go }) {
             engineState.oauth ? K.badge('OAuth OK', 'ok') : null,
           ]),
           openedx.olx_import
-            ? el('p', 'v-note', 'Open Studio from an approved stage course in the Course Builder.')
+            ? el('p', 'v-note', 'Import or create private Open edX courses, then open Studio from the Course Builder.')
             : K.defs([['Learner', lmsUrl.replace(/^https?:\/\//, '') || 'Unavailable'], ['Studio', studioUrl.replace(/^https?:\/\//, '') || 'Unavailable']]),
           K.cardActions([
             lmsUrl ? K.anchor('Open learner LMS', lmsUrl, { tiny: true }) : null,
@@ -1224,10 +1330,10 @@ export async function renderAdminLms(host, { go }) {
         courseBox.head.querySelector('.ws-btn')?.classList.add('ws-btn--tiny');
         const rows = courses.courses.map((course, index) => K.row({
           title: course.title,
-          meta: P.meta([label(course.access_type), label(course.provider || 'native'), course.category?.name || '', `${course.lesson_count} lessons`]),
+          meta: P.meta([label(course.access_type), label(course.provider || 'native'), course.category?.name || '', course.provider === 'openedx' ? 'Open edX content' : `${course.lesson_count} lessons`]),
           lead: K.avatar(course.title, { mark: 'course', series: (index % 4) + 1 }),
           badges: [
-            K.stateBadge(course.status),
+            course.private_published ? K.badge('Privately published', 'ok') : K.stateBadge(course.status),
             course.price ? K.badge(`${course.price} ${course.currency}`) : null,
             course.certificate_enabled ? K.badge('Certificate') : null,
             ...(course.tags || []).slice(0, 2).map((item) => K.badge(item.name)),
@@ -1487,7 +1593,7 @@ export async function renderAdminCourseEditor(host, id, { go, authorMode = false
       title: course?.title || 'New course',
       meta: course
         ? P.meta([
-            label(course.status),
+            course.private_published ? 'Privately published' : label(course.status),
             label(course.access_type),
             revisionData.revision ? label(revisionData.revision.status) + ' revision' : '',
             authorMode ? 'Instructor authoring' : `${enrolled.length} enrollment${enrolled.length === 1 ? '' : 's'}`,
@@ -1552,11 +1658,30 @@ export async function renderAdminCourseEditor(host, id, { go, authorMode = false
 
     /* Integration --------------------------------------------------------- */
     const openedx = section('Open edX mapping', 'Map this course to an Open edX course run while keeping the GraviQuest learner experience.');
+    if (id === 'new') {
+      const engine = await P.adminOpenEdxStatus().catch(() => ({}));
+      if (engine.olx_import) {
+        openedx.body.append(link(go, 'Create a private Open edX course or import OLX', `${ADMIN}/lms/import?mode=blank`));
+        provider.addEventListener('change', () => {
+          if (provider.value === 'openedx') go(`${ADMIN}/lms/import?mode=blank`);
+        });
+      }
+    }
     openedx.body.append(K.fields([
       K.field('Course key', openedxKey, 'Example: course-v1:GraviQuest+Research101+2026'),
       K.field('Learner URL', openedxUrl),
       K.field('Studio URL', openedxStudio),
     ]));
+    if (course?.openedx_course_key?.startsWith('course-v1:GraviQuestStaging+') && course.openedx_course_key.includes('+Import')) {
+      status.disabled = true;
+      accessType.disabled = true;
+      provider.disabled = true;
+      openedxKey.disabled = true;
+      openedxUrl.disabled = true;
+      openedxStudio.disabled = true;
+      openedx.body.append(el('p', 'v-note', 'This private stage mapping is managed by the import workflow. Edit and publish native units in Studio, then release the GraviQuest course privately.'),
+        link(go, 'Import history / private publication', `${ADMIN}/lms/import`));
+    }
     if (course) {
       const openedxStatus = statusLine();
       const validate = action('Validate Open edX mapping', async () => {

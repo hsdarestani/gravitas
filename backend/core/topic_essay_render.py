@@ -192,4 +192,3 @@ def _extract_title(tokens):
     title = ''.join(child.content for child in tokens[1].children or []
                     if child.type in {'text', 'code_inline'}).strip()
     return (title, tokens[3:]) if title else ('', tokens)
-
