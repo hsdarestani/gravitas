@@ -28,7 +28,7 @@ fi
 set -a
 . "$CONFIG"
 set +a
-test "${GRAVITAS_NEXTCLOUD_EVENT_SECRET}" =~ ^[0-9a-f]{64}$
+[[ "${GRAVITAS_NEXTCLOUD_EVENT_SECRET}" =~ ^[0-9a-f]{64}$ ]]
 
 docker inspect "$CONTAINER" >/dev/null
 docker exec -u www-data "$CONTAINER" php occ status --output=json |
