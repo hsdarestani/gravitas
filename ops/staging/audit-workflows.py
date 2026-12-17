@@ -31,9 +31,9 @@ REVIEWED_STAGING_FORUM_FILES = {
 }
 STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
 REVIEWED_STAGING_ANNOTATION_FILES = {
-    STAGING_ANNOTATION_ACTIVATION: '7c90501da32de32f12c857705940a8d0b089f3fb16dadc2b6a1530c1c7350952',
+    STAGING_ANNOTATION_ACTIVATION: '903763f14e7fbde0c21d4b3ae169412b776f33108af856136e2b723bd198c0bf',
     'ops/staging/services/activate-annotation-forum.sh': 'c12e72c203612fdba4f202fa8713200b2aecc8bb35b31212237000ba47ce339e',
-    'ops/staging/services/check-annotation-forum.py': 'b104028384fbabb54cd85379be6e3c68892afaccd06540e3caae5f685844a737',
+    'ops/staging/services/check-annotation-forum.py': 'da631da2559ad0a6aff99440d408a6fc9487574db34c7923ee3787ee992f5db8',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(

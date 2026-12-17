@@ -1,4 +1,4 @@
-name: Deploy and activate the isolated staging annotation bridge
+name: Resume the protected isolated staging annotation bridge
 on:
   push:
     branches: [ops/staging-release-control]
@@ -11,8 +11,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CURRENT: b1419037cfbe5c3803177c30280da3f4e7599461
-  CANDIDATE: 41f40adae2b278c29e21dc4e9b4070251b9eb794
+  CURRENT: db751ff722f495e3b98559ee68a9d660b345e7de
+  CANDIDATE: ac81246cea087925c3eae206c55317ebd61c06b5
 
 jobs:
   verify:
@@ -29,10 +29,13 @@ jobs:
           python3 ops/staging/audit-workflows.py | tail -1
           bash -n ops/staging/services/activate-annotation-forum.sh
           python3 -m py_compile ops/staging/services/check-annotation-forum.py
-          ci=49885925004
+          ci=50060745697
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$CANDIDATE"
           curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+          # The independently protected essay recovery must finish before changing the pinned stage revision.
+          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
+            jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
   stage-annotation:
     needs: verify
     runs-on: ubuntu-latest
