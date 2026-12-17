@@ -584,14 +584,6 @@ jobs:
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
           if ! sudo grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}
-            event_secret="$(openssl rand -hex 32)"
-            printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
-            unset event_secret
-            sudo chown root:gravitas /etc/gravitas/backend.env
-            sudo chmod 640 /etc/gravitas/backend.env
-          fi
-          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-event-worker.service" /etc/systemd/system/gravitas-topic-essay-event-worker.service
-          sudo systemctl daemon-reload
           # Only the first rollout of the new worker profile needs one hard
           # restart. Subsequent deployments use Gunicorn HUP, which gracefully
           # rotates workers while keeping the Nginx upstream socket alive.
@@ -640,7 +632,6 @@ jobs:
           HOST="${{ secrets.DEPLOY_HOST }}"
           ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
             'sudo systemctl is-active --quiet gravitas-topic-essay-event-worker.service && sudo systemctl is-enabled --quiet gravitas-topic-essay-event-worker.service'
-
       - name: Synchronize public page content for Pulsar
         shell: bash
         run: |
@@ -885,18 +876,8 @@ jobs:
           sudo systemctl enable --now gravitas-research-radar.timer
           sudo systemctl enable --now gravitas-task-notifications.timer
           sudo systemctl enable --now gravitas-canonical-task-sync.timer
-          sudo systemctl enable --now gravitas-topic-essay-event-worker.service
           sudo systemctl start gravitas-task-notifications.service || true
           REMOTE
-
-      - name: Verify the event-driven essay worker
-        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          HOST="${{ secrets.DEPLOY_HOST }}"
-          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
-            'sudo systemctl is-active --quiet gravitas-topic-essay-event-worker.service && sudo systemctl is-enabled --quiet gravitas-topic-essay-event-worker.service'
 
       - name: Synchronize public page content for Pulsar
         shell: bash
