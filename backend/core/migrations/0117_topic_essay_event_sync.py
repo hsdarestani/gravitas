@@ -70,6 +70,8 @@ class Migration(migrations.Migration):
                 ('source_file_id', models.CharField(blank=True, max_length=120)),
                 ('last_event_id', models.UUIDField(blank=True, null=True)),
                 ('last_error', models.CharField(blank=True, max_length=160)),
+                ('completed_at', models.DateTimeField(blank=True, null=True)),
+                ('last_latency_ms', models.PositiveIntegerField(default=0)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
                 ('publication', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='event_sync_queue', to='core.topicesessaypublication')),
             ],

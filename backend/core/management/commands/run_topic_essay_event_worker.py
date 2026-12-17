@@ -40,7 +40,8 @@ class Command(BaseCommand):
                         except (TypeError, ValueError):
                             self.stderr.write('Ignored invalid essay queue notification payload.')
                         except Exception:
-                            self.stderr.write('Essay event worker item failed; durable state retained.')
+                            self.stderr.write('Essay event worker item failed; reconnecting to recover durable jobs.')
+                            break
             except (psycopg.OperationalError, psycopg.InterfaceError):
                 self.stderr.write('Essay event listener connection lost; reconnecting.')
                 time.sleep(2)

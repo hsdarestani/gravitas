@@ -255,6 +255,7 @@ def process_queue_item(queue_id):
         generation = job.generation
         publication_id = job.publication_id
         file_id = job.source_file_id
+        event_id = job.last_event_id
         job.state = TopicEssaySyncQueue.State.PROCESSING
         job.attempts += 1
         job.last_error = ''
@@ -294,6 +295,10 @@ def process_queue_item(queue_id):
         else:
             job.processed_generation = max(job.processed_generation, generation)
             job.last_error = ''
+            if job.generation == generation:
+                event = TopicEssayFileEvent.objects.filter(pk=event_id).first() if event_id else None
+                job.completed_at = timezone.now()
+                job.last_latency_ms = max(0, int((job.completed_at - event.occurred_at).total_seconds() * 1000)) if event else 0
             TopicEssayPublication.objects.filter(pk=publication_id).update(
                 sync_checked_at=timezone.now(), sync_error='',
             )
@@ -303,14 +308,15 @@ def process_queue_item(queue_id):
             else:
                 job.state = TopicEssaySyncQueue.State.IDLE
         job.save(update_fields=[
-            'processed_generation', 'state', 'last_error', 'updated_at',
+            'processed_generation', 'state', 'last_error', 'completed_at', 'last_latency_ms', 'updated_at',
         ])
     if result is None:
         logger.error('Nextcloud essay event sync failed: publication=%s queue=%s error=%s',
                      publication_id, queue_id, error_code)
     else:
-        logger.info('Nextcloud essay event sync complete: publication=%s queue=%s changed=%s figures=%s',
-                    publication_id, queue_id, result['changed'], result['figures'])
+        logger.info('Nextcloud essay event sync complete: publication=%s queue=%s changed=%s figures=%s latency_ms=%s',
+                    publication_id, queue_id, result['changed'], result['figures'],
+                    TopicEssaySyncQueue.objects.filter(pk=queue_id).values_list('last_latency_ms', flat=True).first())
     return result is not None
 
 

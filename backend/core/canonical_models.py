@@ -105,6 +105,8 @@ class TopicEssaySyncQueue(models.Model):
     source_file_id = models.CharField(max_length=120, blank=True)
     last_event_id = models.UUIDField(null=True, blank=True)
     last_error = models.CharField(max_length=160, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    last_latency_ms = models.PositiveIntegerField(default=0)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

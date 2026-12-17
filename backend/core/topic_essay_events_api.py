@@ -8,13 +8,14 @@ from pathlib import PurePosixPath
 from datetime import datetime
 
 from django.conf import settings
-from django.db import IntegrityError, transaction, connection
+from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .canonical_models import TopicEssayFileEvent, TopicEssaySyncQueue
+from .topic_essay_sync import _notify_job
 from .models import ResearchProject, TopicEssayPublication
 from .topic_essay_figures import figure_dependencies
 from .topic_essay_sources import SOURCE_DIRECTORY
@@ -131,11 +132,11 @@ def nextcloud_essay_event(request):
                 job.attempts = 0
                 job.last_error = ''
                 job.last_event_id = receipt.pk
-                if file_id:
+                if file_id and (publication.source_path in paths or
+                                (publication.source_file_id and file_id == publication.source_file_id)):
                     job.source_file_id = file_id
                 job.save()
-                with connection.cursor() as cursor:
-                    cursor.execute('SELECT pg_notify(%s, %s)', ['topic_essay_sync', str(job.pk)])
+                _notify_job(job.pk)
                 queued.append(publication.pk)
     except IntegrityError:
         return JsonResponse({'ok': True, 'duplicate': True, 'queued': 0}, status=202)
