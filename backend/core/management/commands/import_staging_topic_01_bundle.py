@@ -35,6 +35,8 @@ class Command(BaseCommand):
                 or connection.settings_dict['NAME'] != 'gravitas_workspace_staging'
                 or settings.PUBLIC_BASE_URL != 'https://staging.graviquest.com'):
             raise CommandError('Not the isolated staging application')
+        if getattr(settings, 'TOPIC_ESSAY_SHARED_NEXTCLOUD_READER', None):
+            raise CommandError('The shared Nextcloud essay source is read-only on staging.')
         project_id = settings.TOPIC_01_RESEARCH_PROJECT_ID
         if project_id not in {16, 17}:
             raise CommandError('Resolve the existing Topic 01 project mapping first')

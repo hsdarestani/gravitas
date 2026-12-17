@@ -20,7 +20,9 @@ from .canonical_models import CanonicalFile
 from .canonical_projects import acl_object, decode, object_for
 from .models import ResearchProject, TopicEssayPublication, TopicEssayReaction
 from .platform_access import can_edit, can_manage, can_view, downloads_allowed
-from .topic_essay_sources import ESSAYS, SLOTS, SOURCE_FILES, SOURCE_PATHS, is_topic_essay_source, slot_label
+from .topic_essay_sources import (
+    ESSAYS, SLOTS, SOURCE_FILES, SOURCE_PATHS, is_topic_essay_source, shared_nextcloud_reader, slot_label,
+)
 from .topic_essay_render import render_essay
 from .topic_essay_versions import record_publication
 
@@ -30,7 +32,7 @@ MAX_CHANGE_NOTE = 1000
 
 
 def published_essays():
-    return {item.depth: item for item in TopicEssayPublication.objects.all()}
+    return {item.depth: item for item in TopicEssayPublication.objects.filter(depth__in=SLOTS)}
 
 
 def public_essay_label(item, fallback):
@@ -106,7 +108,7 @@ def _state(project, user, path):
     items = published_essays()
     return {
         'ok': True,
-        'can_bind': can_manage(user, project),
+        'can_bind': not shared_nextcloud_reader() and can_manage(user, project),
         'slots': {
             depth: {
                 'label': slot_label(depth),
@@ -159,6 +161,8 @@ def project_topic_essays(request, project_id):
         project = _project(request, project_id, edit=True)
         if request.method == 'GET':
             return JsonResponse(_state(project, request.user, clean_path(request.GET.get('path'))))
+        if shared_nextcloud_reader():
+            raise PermissionError('shared_essay_source_read_only')
         data = body(request)
         depth = data.get('depth')
         path = clean_path(data.get('path'))

@@ -83,6 +83,27 @@ class NextcloudEssayEventReceiverTests(TestCase):
         self.assertEqual(job.source_file_id, 'source-node-213')
         notify.assert_called_once_with(job.pk)
 
+    @override_settings(
+        TOPIC_01_RESEARCH_PROJECT_ID=17,
+        TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=('reader', 'test-credential'),
+    )
+    @patch('core.topic_essay_events_api._notify_job')
+    def test_shared_source_notifies_only_the_local_publication(self, notify):
+        local = ResearchProject.objects.create(pk=17, workspace=self.project.workspace,
+                                               owner=self.project.owner, title='Staging topic')
+        publication = TopicEssayPublication.objects.create(
+            depth='deep', project=local, source_path=SOURCE,
+            source_etag='"stage-1"', markdown=MARKDOWN, published_at=timezone.now(),
+        )
+        response, payload = self.send()
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(TopicEssayFileEvent.objects.get(pk=payload['event_id']).project_id, local.pk)
+        job = TopicEssaySyncQueue.objects.get()
+        self.assertEqual(job.publication_id, publication.pk)
+        notify.assert_called_once_with(job.pk)
+        invalid, _ = self.send(project_id=17, source_path=f'GRV-000017/{SOURCE}')
+        self.assertEqual(invalid.status_code, 403)
+
     @patch('core.topic_essay_events_api._notify_job')
     def test_duplicate_delivery_is_idempotent(self, notify):
         event_id = uuid.uuid4()
