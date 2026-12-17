@@ -71,7 +71,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Authorize the read-only reader and prepare the staging slot
+      - name: Verify read-only Nextcloud DAV permissions and prepare the staging slot
         id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
