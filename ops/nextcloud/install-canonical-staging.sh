@@ -60,4 +60,5 @@ install -d -m 0755 -o gq-workspace-stage -g gq-workspace-stage /var/lib/gravitas
 sed "s/RELEASE_SHA/$release_sha/g" "$SOURCE/ops/systemd/gravitas-topic-essay-event-worker-staging.service" |
   install -m 0644 /dev/stdin /etc/systemd/system/gravitas-workspace-staging-essay-event-worker.service
 systemctl daemon-reload
+systemctl restart gravitas-workspace-staging.service
 systemctl enable --now gravitas-workspace-staging-essay-event-worker.service
