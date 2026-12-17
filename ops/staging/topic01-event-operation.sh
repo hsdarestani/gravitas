@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 mode=$1 expected=$2 candidate=$3 run_id=$4
 [[ "$expected" == ab244d8d796e63f4588d99349e1020ebb31dda76 ]]
-[[ "$candidate" == 7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98 && "$run_id" =~ ^[0-9]{1,20}$ ]]
+[[ "$candidate" == 82411c833cfa6455e72e58e0540d31267625b431 && "$run_id" =~ ^[0-9]{1,20}$ ]]
 service=gravitas-workspace-staging
 config=/etc/$service
 state=/var/lib/$service

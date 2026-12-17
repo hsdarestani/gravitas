@@ -27,14 +27,16 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98
+          revision=82411c833cfa6455e72e58e0540d31267625b431
           current=ab244d8d796e63f4588d99349e1020ebb31dda76
-          ci=50140386667
+          ci=50141344032
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50141343658" |
+            jq -e --arg sha "$revision" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/topic-essay-event-validation.yml"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
@@ -93,7 +95,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command prepare ab244d8d796e63f4588d99349e1020ebb31dda76 7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command prepare ab244d8d796e63f4588d99349e1020ebb31dda76 82411c833cfa6455e72e58e0540d31267625b431 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Execute the verified stage-only server command
         if: needs.validate.outputs.operation == 'deploy'
         env:
@@ -156,7 +158,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 82411c833cfa6455e72e58e0540d31267625b431 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
         if: needs.validate.outputs.operation == 'deploy'
         env:
