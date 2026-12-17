@@ -1,4 +1,4 @@
-name: GraviQuest protected Topic 01 editorial bundle import
+name: GraviQuest protected Topic 01 native event acceptance
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=ab244d8d796e63f4588d99349e1020ebb31dda76
-          current=db751ff722f495e3b98559ee68a9d660b345e7de
-          ci=50102733226
+          revision=684c50fe104f83a18b0261d5a7bebe51eab51f8b
+          current=ab244d8d796e63f4588d99349e1020ebb31dda76
+          ci=50133639582
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -55,7 +55,7 @@ jobs:
           ' environment.json >/dev/null
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes only this staging QA-slot release, exact private bundle intake and publication of both recovered Topic 01 essays. No production or unrelated staged features.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes the exact staging-only candidate, backup, additive migration, native Nextcloud listener activation and reversible staging file acceptance. No production or unrelated staged features.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Open owner-approved staging slot and private intake
+      - name: Prepare owner-approved staging slot and additive event schema
         id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -93,7 +93,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command prepare db751ff722f495e3b98559ee68a9d660b345e7de ab244d8d796e63f4588d99349e1020ebb31dda76 $GITHUB_RUN_ID" < ops/staging/topic01-bundle-operation.sh
+            "$remote_command prepare ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -131,7 +131,7 @@ jobs:
             echo "::error::The installed staging command exited without confirming the requested revision."
             exit 1
           fi
-      - name: Receive and apply the exact editorial ZIP
+      - name: Activate native listener and measure real staging event latency
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -154,32 +154,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command import db751ff722f495e3b98559ee68a9d660b345e7de ab244d8d796e63f4588d99349e1020ebb31dda76 $GITHUB_RUN_ID" < ops/staging/topic01-bundle-operation.sh
-      - name: Close private intake and remove temporary transport data
-        if: always() && steps.prepare.outcome == 'success'
-        env:
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          port=${ADMIN_PORT:-22}
-          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
-          credentials=$(mktemp -d)
-          trap 'rm -rf -- "$credentials"' EXIT
-          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
-          unset ADMIN_KEY
-          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
-          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
-          remote_command='bash -s --'
-          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command cleanup db751ff722f495e3b98559ee68a9d660b345e7de ab244d8d796e63f4588d99349e1020ebb31dda76 $GITHUB_RUN_ID" < ops/staging/topic01-bundle-operation.sh
+            "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
