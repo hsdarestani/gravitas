@@ -11,8 +11,10 @@ try {
   for (const width of [1440,390]) {
     for (const colorScheme of ['light','dark']) {
       const page = await browser.newPage({viewport:{width,height:900},colorScheme,deviceScaleFactor:1});
+      await page.addInitScript(theme => localStorage.setItem('gravitas:theme', theme), colorScheme);
       await page.goto('https://staging.graviquest.com/topic-answer-that-looked-right#essay',{waitUntil:'domcontentloaded'});
       await page.locator('[data-essay-pick]').first().waitFor();
+      assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
       for (let index=0;index<2;index++) {
         await page.locator(`[data-essay-pick="${index}"]`).click();
         const depth = page.locator('[data-mode="depth"]');
