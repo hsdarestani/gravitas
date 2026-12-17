@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+selection=${1:-auto}
+case "$selection" in auto|16|17) ;; *) exit 2 ;; esac
 service=gravitas-workspace-staging
 cfg="/etc/$service"
 unit="/etc/systemd/system/$service.service"
@@ -39,7 +41,7 @@ printf '%s\n' 'Validating the existing staging mapping and publication sources.'
 systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
   -p "EnvironmentFile=$cfg/application.env" -p "WorkingDirectory=$backend" \
   -p "Environment=PYTHONPATH=$backend" -p MemoryMax=512M -p CPUQuota=50% \
-  -p TimeoutStartSec=600 "$runtime/bin/python" -c "$helper" recover < "$work/publications.json" | tee "$work/staging.log"
+  -p TimeoutStartSec=600 "$runtime/bin/python" -c "$helper" recover "$selection" < "$work/publications.json" | tee "$work/staging.log"
 project=$(sed -n 's/^staging_project_id=\(1[67]\)$/\1/p' "$work/staging.log")
 [[ "$project" =~ ^1[67]$ ]]
 grep -Eq '^staging_essay_publications=2 restored_sources=[0-2]$' "$work/staging.log"
