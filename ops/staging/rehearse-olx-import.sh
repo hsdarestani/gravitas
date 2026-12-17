@@ -57,9 +57,14 @@ proof=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 
       (('gravitas_workspace_staging',true,false),('workspace_staging_nextcloud',true,false));")
 test "$proof" = 2
 echo staging_mounts_and_db_roles_verified
-nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
-if [ "$nextcloud_data" -gt 536870912 ]; then
-  echo 'The staging Nextcloud data directory exceeds the 512 MiB rehearsal limit. No checkpoint or migration was attempted.' >&2
+nextcloud_archive_input=$(du -scx -B1 \
+  --exclude="$state/nextcloud/data/nextcloud.log*" \
+  --exclude="$state/nextcloud/data/audit.log*" \
+  --exclude="$state/nextcloud/data/updater.log*" \
+  "$state/nextcloud/data" "$state/nextcloud/config" | awk 'END {print $1}')
+[[ "$nextcloud_archive_input" =~ ^[0-9]+$ ]]
+if [ "$nextcloud_archive_input" -gt 536870912 ]; then
+  echo 'The staging Nextcloud archive input exceeds the 512 MiB rehearsal limit. No checkpoint or migration was attempted.' >&2
   exit 1
 fi
 

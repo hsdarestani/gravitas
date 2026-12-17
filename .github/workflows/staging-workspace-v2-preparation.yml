@@ -195,7 +195,7 @@ jobs:
             esac
           done <<< "$reviewed_plan"
           printf '%s' "$rehearsal_b64" | base64 -d > "$private/rehearse.sh"
-          printf '%s  %s\n' '8dbc64d8b42806133bb1b6caf9fb73b25245b1ce137ae63cac822eeb5f524281' "$private/rehearse.sh" | sha256sum --check --status
+          printf '%s  %s\n' '3d400b9589f7dcfa7c2baf29a93961caa77e13621cff649663f00a6dcceb5b42' "$private/rehearse.sh" | sha256sum --check --status
           bash "$private/rehearse.sh" "$expected" "$private/migration.sql"
           stage_python "$release/source" -m django migrate core 0147_merge_annotation_forum_staging_olx --noinput
           stage_python "$release/source" -m django migrate --check
