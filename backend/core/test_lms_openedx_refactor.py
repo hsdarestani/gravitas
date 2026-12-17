@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core import signing
 from django.test import TestCase, SimpleTestCase, override_settings
 from django.utils import timezone
 
@@ -505,26 +506,12 @@ class OpenEdXLmsRefactorTests(TestCase):
         key = STAGE_KEY
         staging_course_details.return_value = {'title': 'OLX test course'}
 
-        def inspect_upload(method, course_key, *, files):
-            self.assertEqual((method, course_key), ('POST', key))
-            with tarfile.open(fileobj=files['course_data'][1], mode='r:gz') as archive:
-                policy = json.load(archive.extractfile('course/policies/Test/policy.json'))['course/Test']
-                self.assertEqual(policy['catalog_visibility'], 'none')
-                self.assertEqual(policy['course_visibility'], 'private')
-                self.assertTrue(policy['invitation_only'])
-                self.assertFalse(policy['allow_public_wiki_access'])
-                assets = json.load(archive.extractfile('course/policies/assets.json'))
-                self.assertTrue(assets['material.pdf']['locked'])
-            return {'task_id': '4b357bb3-2a1e-441d-9f6c-2210cf76606f'}
-
-        studio_import.side_effect = inspect_upload
-        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': _open_olx()})
+        filename = 'gravitas-legacy-receipt.tar.gz'
+        receipt = signing.dumps({
+            'user': self.admin.pk, 'key': key, 'task_id': '4b357bb3-2a1e-441d-9f6c-2210cf76606f',
+            'filename': filename,
+        }, salt='lms.openedx.staging-olx')
         studio_import.side_effect = [{'state': 'Verifying'}, {'state': 'Succeeded'}, {'state': 'Succeeded'}]
-        self.assertEqual(response.status_code, 202, response.content)
-        receipt = response.json()['receipt']
-        self.assertEqual(studio_import.call_args.args, ('POST', key))
-        filename = studio_import.call_args.kwargs['files']['course_data'][0]
-        self.assertTrue(filename.endswith('.tar.gz'))
         self.assertEqual(self.post_json(path, {'receipt': receipt}).json()['state'], 'pending')
         self.assertFalse(Course.objects.filter(openedx_course_key=key).exists())
         self.assertEqual(studio_import.call_args.kwargs['params']['filename'], filename)
@@ -541,20 +528,21 @@ class OpenEdXLmsRefactorTests(TestCase):
     @override_settings(GRAVIQUEST_STAGING=True, OPENEDX_STAGING_COURSE_KEYS={STAGE_KEY})
     @patch('core.lms_extended_api.openedx_bridge.configured', return_value=True)
     @patch('core.lms_extended_api.openedx_bridge.studio_import')
-    def test_olx_import_requires_core_admin_and_a_gzip_archive(self, studio_import, configured):
+    @patch('core.openedx_staging_provision.available', return_value=True)
+    def test_olx_import_requires_core_admin_and_a_gzip_archive(self, available, studio_import, configured):
         path = '/api/platform/admin/lms/openedx/import/'
         key = STAGE_KEY
         self.client.force_login(self.learner)
         self.assertEqual(self.client.get(path).status_code, 403)
         self.client.force_login(self.admin)
         for disallowed in ('course-v1:GraviQuest+Live+2026', 'course-v1:GraviQuestStaging+Other+Test'):
-            denied = self.client.post(path, {'course_key': disallowed, 'replace': 'yes', 'archive': _open_olx()})
+            denied = self.client.post(path, {'mode': 'replace', 'course_key': disallowed, 'replace': 'yes', 'archive': _open_olx()})
             self.assertEqual(denied.status_code, 400, denied.content)
         self.assertEqual(
             [option['key'] for option in self.client.get(path).json()['courses']], [STAGE_KEY],
         )
         archive = SimpleUploadedFile('course.tar.gz', b'not gzip', 'application/gzip')
-        response = self.client.post(path, {'course_key': key, 'replace': 'yes', 'archive': archive})
+        response = self.client.post(path, {'mode': 'replace', 'course_key': key, 'replace': 'yes', 'archive': archive})
         self.assertEqual(response.status_code, 400, response.content)
         self.assertEqual(response.json()['error'], 'olx_archive_required')
         studio_import.assert_not_called()

@@ -1337,3 +1337,5 @@ class PrelaunchFeedback(models.Model):
 # Registered here with the other Core models for migration discovery.
 from .pulsar_observation_models import PulsarObservation  # noqa: E402,F401
 from .workspace_studio_trash_models import WorkspaceStudioTrash  # noqa: E402,F401
+
+from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote  # noqa: E402,F401

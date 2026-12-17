@@ -332,3 +332,8 @@
 .adm-course-preview__lessons { display:grid; gap:8px; margin-top:12px; }
 .adm-course-preview__lesson { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:9px; align-items:center; padding:10px 0; border-top:1px solid var(--g-hairline); }
 .adm-course-preview__lesson p { grid-column:2 / -1; margin:0; }
+
+/* Private OLX import journal: a readable full-width history with durable status. */
+.adm-import-result { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--g-hairline); overflow-wrap: anywhere; }
+.adm-import-result h3, .adm-import-result p { margin: 0; }
+.adm-import-result .adm-card-actions { justify-content: flex-start; }

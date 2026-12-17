@@ -44,7 +44,7 @@ def _policy(archive, files, name):
     return result
 
 
-def _privacy_policies(archive, files):
+def _privacy_policies(archive, files, metadata=None):
     roots = [name for name in files if name.name == 'course.xml']
     if len(roots) != 1:
         raise ValueError('olx_course_xml_required')
@@ -65,6 +65,28 @@ def _privacy_policies(archive, files):
     if not isinstance(course_settings, dict):
         raise ValueError('olx_invalid_policy')
     course_policy[course_id] = {**course_settings, **_PRIVATE_COURSE}
+    definition = root / 'course' / f'{run}.xml'
+    course_xml = pointer
+    if definition in files:
+        course_xml = etree.fromstring(_metadata(archive, files[definition]), parser)
+        if course_xml.tag != 'course' or course_xml.getroottree().docinfo.doctype:
+            raise ValueError('olx_invalid_course_xml')
+    if metadata is not None:
+        title = course_settings.get('display_name') or course_xml.get('display_name') or pointer.get('display_name')
+        code = pointer.get('course') or pointer.get('number') or run
+        metadata.update(title=' '.join(str(title or code).split())[:240],
+                        source_org=str(pointer.get('org') or '')[:120],
+                        source_course=str(code)[:120], source_run=str(run)[:120],
+                        summary=' '.join(str(course_settings.get('short_description') or course_xml.get('short_description') or '').split())[:1000],
+                        code=re.sub(r'[^A-Za-z0-9_-]', '-', str(code)).strip('-_')[:60] or 'Course')
+    # Both the pointer and the course definition may declare course settings.
+    # Remove conflicting attributes so the normalized policy is authoritative.
+    rewrites = {}
+    for name, element in ((roots[0], pointer), (definition, course_xml)):
+        if name in files and any(field in element.attrib for field in _PRIVATE_COURSE):
+            for field in _PRIVATE_COURSE:
+                element.attrib.pop(field, None)
+            rewrites[name] = etree.tostring(element, encoding='utf-8')
 
     assets_policy_path = root / 'policies' / 'assets.json'
     assets_policy = _policy(archive, files, assets_policy_path)
@@ -78,11 +100,19 @@ def _privacy_policies(archive, files):
         if not isinstance(existing, dict):
             raise ValueError('olx_invalid_policy')
         assets_policy[asset_key] = {**existing, 'locked': True}
-    return {modern: course_policy, assets_policy_path: assets_policy}
+    policies = {modern: course_policy, assets_policy_path: assets_policy}
+    if legacy in files:
+        legacy_policy = _policy(archive, files, legacy)
+        legacy_settings = legacy_policy.get(course_id, {})
+        if not isinstance(legacy_settings, dict):
+            raise ValueError('olx_invalid_policy')
+        legacy_policy[course_id] = {**legacy_settings, **_PRIVATE_COURSE}
+        policies[legacy] = legacy_policy
+    return policies, rewrites
 
 
 @contextmanager
-def private_olx_archive(upload):
+def private_olx_archive(upload, metadata=None):
     """Apply privacy settings before the archive reaches shared Studio."""
     with SpooledTemporaryFile(max_size=2 * 1024 * 1024) as raw:
         with gzip.GzipFile(fileobj=upload) as compressed:
@@ -101,13 +131,18 @@ def private_olx_archive(upload):
                 names.add(name)
                 if entry.isfile():
                     files[name] = entry
-            policies = _privacy_policies(archive, files)
+            policies, rewrites = _privacy_policies(archive, files, metadata)
             with SpooledTemporaryFile(max_size=2 * 1024 * 1024) as output:
                 with tarfile.open(fileobj=output, mode='w:gz') as normalized:
                     for name, entry in files.items():
                         if name not in policies:
-                            with archive.extractfile(entry) as source:
-                                normalized.addfile(entry, source)
+                            if name in rewrites:
+                                data = rewrites[name]
+                                entry.size = len(data)
+                                normalized.addfile(entry, io.BytesIO(data))
+                            else:
+                                with archive.extractfile(entry) as source:
+                                    normalized.addfile(entry, source)
                     for name, policy in policies.items():
                         data = json.dumps(policy).encode()
                         entry = tarfile.TarInfo(name.as_posix())
