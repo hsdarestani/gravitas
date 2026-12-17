@@ -3056,7 +3056,8 @@ function courseBadges(course) {
   const tags = el('div', 'fl-badges');
   if (course.enrolled && course.enrollment_status) tags.append(badge(label(course.enrollment_status), 'ok'));
   tags.append(badge(label(course.access_type)));
-  if (course.status && course.status !== 'published') tags.append(badge(label(course.status)));
+  if (course.private_published) tags.append(badge('Private course', 'ok'));
+  else if (course.status && course.status !== 'published') tags.append(badge(label(course.status)));
   if (course.certificate_enabled) tags.append(badge('GraviQuest Certificate'));
   (course.tags || []).forEach((item) => tags.append(badge(item.name)));
   return tags;

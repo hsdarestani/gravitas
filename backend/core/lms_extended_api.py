@@ -4,7 +4,6 @@ import json
 import mimetypes
 import os
 import re
-import tarfile
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -25,9 +24,8 @@ from django.utils.html import strip_tags
 from django.utils.text import slugify
 from django.views.decorators.http import require_http_methods
 from docx import Document
-from lxml import etree
 
-from . import cloud, nextcloud_bridge, openedx_bridge
+from . import cloud, nextcloud_bridge, openedx_bridge, openedx_import_jobs
 from .lms_models import (
     Certificate,
     Course,
@@ -44,7 +42,6 @@ from .lms_models import (
     SourceConnection,
 )
 from .lms_interaction_api import pulsar_project_context
-from .openedx_olx import OLX_MAX_BYTES, private_olx_archive
 from .platform_runtime_v3 import core_role, ensure_platform_workspaces
 from .pulsar import PulsarError, PulsarPermissionError, run_text
 from .pulsar_runtime.context import PulsarContextEngine
@@ -1435,48 +1432,6 @@ def admin_openedx_status(request):
 OLX_RECEIPT_SALT = 'lms.openedx.staging-olx'
 
 
-def _olx_catalog():
-    # Keep the shared public catalog out of the staging picker.
-    return JsonResponse({'ok': True, 'courses': [
-        {'key': key, 'name': key}
-        for key in sorted(settings.OPENEDX_STAGING_COURSE_KEYS)
-        if openedx_bridge.staging_course_allowed(key)
-    ]})
-
-
-def _start_olx_import(request):
-    key = request.POST.get('course_key')
-    archive = request.FILES.get('archive')
-    if not openedx_bridge.staging_course_allowed(key) or request.POST.get('replace') != 'yes':
-        return _error('openedx_destination_required')
-    if not archive or not archive.name.lower().endswith('.tar.gz'):
-        return _error('olx_archive_required')
-    if archive.size > OLX_MAX_BYTES:
-        return _error('olx_archive_too_large', 413)
-    if archive.read(2) != b'\x1f\x8b':
-        return _error('olx_archive_required')
-    archive.seek(0)
-    filename = f'gravitas-{uuid.uuid4()}.tar.gz'
-    try:
-        with private_olx_archive(archive) as normalized:
-            result = openedx_bridge.studio_import('POST', key, files={
-                'course_data': (filename, normalized, 'application/gzip'),
-            })
-    except (OSError, EOFError, tarfile.TarError, etree.XMLSyntaxError, UnicodeError, json.JSONDecodeError):
-        return _error('olx_invalid_archive')
-    except ValueError as exc:
-        return _error(str(exc), 413 if str(exc) == 'olx_archive_too_large' else 400)
-    try:
-        task_id = str(uuid.UUID(str(result.get('task_id'))))
-    except ValueError:
-        return _error('openedx_import_id_missing', 502)
-    receipt = signing.dumps(
-        {'user': request.user.pk, 'key': key, 'task_id': task_id, 'filename': filename},
-        salt=OLX_RECEIPT_SALT,
-    )
-    return JsonResponse({'ok': True, 'receipt': receipt}, status=202)
-
-
 def _complete_olx_import(request):
     receipt = _json_body(request).get('receipt')
     if not isinstance(receipt, str) or len(receipt) > 2048:
@@ -1541,9 +1496,16 @@ def admin_openedx_import(request):
         return _error('openedx_import_unavailable', 503)
     try:
         if request.method == 'GET':
-            return _olx_catalog()
+            return openedx_import_jobs.catalog()
         if request.content_type == 'multipart/form-data':
-            return _start_olx_import(request)
+            # Previously submitted receipts remain pollable below, but all
+            # new uploads (including replacement) must use the durable queue.
+            if not request.POST.get('mode'):
+                return _error('openedx_import_mode_required', 409)
+            return openedx_import_jobs.start(request)
+        data = _json_body(request)
+        if data.get('action'):
+            return openedx_import_jobs.dispatch(request, data)
         return _complete_olx_import(request)
     except openedx_bridge.OpenEdXError as exc:
         return _error(str(exc), 502)
