@@ -4,7 +4,7 @@ umask 077
 service=gravitas-workspace-staging
 cfg="/etc/$service"
 unit="/etc/systemd/system/$service.service"
-revision=b1419037cfbe5c3803177c30280da3f4e7599461
+revision=db751ff722f495e3b98559ee68a9d660b345e7de
 backend="/opt/$service/releases/$revision/source/backend"
 test "$(id -u)" = 0
 test "$(cat "$cfg/created-by")" = "$service"

@@ -64,6 +64,17 @@ jobs:
             echo '::notice::Production deployment and downstream production checks blocked for staging-only essay recovery registration.'
             exit 1
           fi
+          essay_runner=ops/maintenance/topic-essay-recovery.sh
+          essay_baseline_refresh=$(printf 'M\t%s\nM\t%s' "$deploy" "$essay_runner")
+          if [[ "$changes" == "$essay_baseline_refresh" ]] &&
+            [[ "$(git rev-parse "$BEFORE:$deploy")" == 08b6030f0f3056b1b95c07b1181457b15a9768b4 ]] &&
+            [[ "$(git rev-parse "$BEFORE:$essay_runner")" == d842b9e9d92c7f182f7fa4cc267ce20bef993666 ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:$essay_runner")" == e4db8fc2d7071d8a885aeead0cf30df676826a0d ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.py")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for the reviewed staging-only essay baseline refresh.'
+            exit 1
+          fi
           openedx_maintenance=.github/workflows/openedx-maintenance.yml
           openedx_host=ops/maintenance/shared-openedx.sh
           openedx_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$openedx_maintenance" "$openedx_host")
