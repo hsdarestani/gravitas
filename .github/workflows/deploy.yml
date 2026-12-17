@@ -724,7 +724,7 @@ jobs:
           with urllib.request.urlopen(request, timeout=30) as response:
               assert response.status == 200
               essays = json.load(response)['essays']
-          assert essays['deep']['html'].strip(), 'Essay 2 has no published article.'
+          assert essays['deep']['html'].count('ta-essay-figure--asset') == 4, 'Expected four Essay 2 figures.'
           html = essays['overview']['html']
           phrase = 'at least 40% in some groups of journals, fields or countries'
           assert phrase in html, 'Updated phrase is missing from the live publication.'
