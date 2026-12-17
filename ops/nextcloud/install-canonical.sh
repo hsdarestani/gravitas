@@ -10,6 +10,9 @@ docker exec gravitas-nextcloud mkdir -p /var/www/html/custom_apps/gravitascanoni
 docker cp "$SOURCE/." gravitas-nextcloud:/var/www/html/custom_apps/gravitascanonical/
 docker exec gravitas-nextcloud chown -R www-data:www-data /var/www/html/custom_apps/gravitascanonical
 docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/Controller/AclController.php
+docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/AppInfo/Application.php
+docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/Listener/EssayFileEventListener.php
+docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/BackgroundJob/RetryEssayEventDelivery.php
 docker exec -u www-data gravitas-nextcloud php occ app:enable gravitascanonical
 docker exec -u www-data gravitas-nextcloud php occ config:app:set gravitascanonical service_user --value="$NEXTCLOUD_ADMIN_USER" >/dev/null
 set -a
