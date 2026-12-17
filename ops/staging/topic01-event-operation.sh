@@ -95,7 +95,7 @@ else:
 }
 if [[ "$mode" == prepare ]]; then
   "$operator/release.sh" inspect "$expected" "$expected" "$run_id" ops/staging-release-control
-elif [[ "$mode" == activate ]]; then
+elif [[ "$mode" == activate || "$mode" == finish ]]; then
   "$operator/release.sh" inspect "$candidate" "$candidate" "$run_id" ops/staging-release-control
 else exit 2
 fi
@@ -231,6 +231,49 @@ else
   test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
   test "$(git -C "$source" rev-parse HEAD)" = "$candidate"
   git -C "$source" diff --quiet HEAD --
+  if [[ "$mode" == finish ]]; then
+    systemd-run --quiet --wait --pipe --collect -p "User=$identity" \
+      -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$source/backend" \
+      "$runtime/bin/python" -c '
+import re
+
+import django
+django.setup()
+from django.conf import settings
+from django.db import connection, transaction
+from django.db.models import Q
+from core.canonical_models import TopicEssayFileEvent
+from core.models import TopicEssayPublication
+from core.topic_essay_sources import SOURCE_DIRECTORY, shared_nextcloud_read
+
+assert connection.settings_dict["NAME"] == "gravitas_workspace_staging"
+assert settings.TOPIC_01_RESEARCH_PROJECT_ID == 17
+with transaction.atomic():
+    fixture = TopicEssayPublication.objects.select_for_update().filter(
+        pk=3, project_id=17, depth="event-probe",
+    ).first()
+    if fixture is not None:
+        token = re.fullmatch(re.escape(SOURCE_DIRECTORY) + r"/gq-event-probe-([a-f0-9]{32})[.]md",
+                             fixture.source_path)
+        assert token, "Unexpected fixture path"
+        payload = f"# GraviQuest event fixture {token[1]}"
+        assert fixture.markdown.strip() == payload and fixture.published_by_id is None
+        versions = fixture.versions.select_for_update()
+        version, = list(versions)
+        assert version.pk == 4 and version.project_id == 17 and version.source_path == fixture.source_path
+        assert version.markdown.strip() == payload and version.published_by_id is None
+        with shared_nextcloud_read("GET", fixture.source_path, expected={404}, stream=True):
+            pass
+        path = fixture.source_path
+        version.delete()
+        fixture.delete()
+        TopicEssayFileEvent.objects.filter(project_id=17).filter(
+            Q(source_path=path) | Q(target_path=path),
+        ).delete()
+print("staging_disposable_event_fixture_cleaned", flush=True)
+'
+    exit
+  fi
   # The previous run copied this exact app and configured its staging route.
   # Use Nextcloud's app manager to finish only this installed app's upgrade.
   occ=(docker exec -u www-data gravitas-nextcloud php occ)
