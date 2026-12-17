@@ -969,6 +969,9 @@ class TopicEssayPublication(models.Model):
     source_path = models.CharField(max_length=800)
     source_etag = models.CharField(max_length=255)
     markdown = models.TextField()
+    asset_manifest = models.JSONField(default=dict, blank=True)
+    sync_checked_at = models.DateTimeField(null=True, blank=True)
+    sync_error = models.TextField(blank=True, default='')
     published_at = models.DateTimeField()
     published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
 
@@ -982,6 +985,7 @@ class TopicEssayVersion(models.Model):
     source_path = models.CharField(max_length=800)
     source_etag = models.CharField(max_length=255)
     markdown = models.TextField()
+    asset_manifest = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField()
     published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     publisher_name = models.CharField(max_length=150, blank=True)

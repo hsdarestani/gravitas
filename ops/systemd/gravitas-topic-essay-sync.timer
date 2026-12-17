@@ -1,0 +1,12 @@
+[Unit]
+Description=Poll Nextcloud essay Markdown and figure changes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+RandomizedDelaySec=5s
+Persistent=true
+Unit=gravitas-topic-essay-sync.service
+
+[Install]
+WantedBy=timers.target

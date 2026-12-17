@@ -582,6 +582,8 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
+          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-sync.service" /etc/systemd/system/gravitas-topic-essay-sync.service
+          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-sync.timer" /etc/systemd/system/gravitas-topic-essay-sync.timer
           sudo systemctl daemon-reload
           # Only the first rollout of the new worker profile needs one hard
           # restart. Subsequent deployments use Gunicorn HUP, which gracefully
@@ -619,6 +621,7 @@ jobs:
           sudo systemctl enable --now gravitas-research-radar.timer
           sudo systemctl enable --now gravitas-task-notifications.timer
           sudo systemctl enable --now gravitas-canonical-task-sync.timer
+          sudo systemctl enable --now gravitas-topic-essay-sync.timer
           sudo systemctl start gravitas-task-notifications.service || true
           REMOTE
 
@@ -732,6 +735,28 @@ jobs:
           set +a
           export PYTHONPATH="$1" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
           "$1/.venv/bin/python" "$2/ops/verify_topic_essay_release.py" nextcloud
+          REMOTE
+
+      - name: Synchronize and verify canonical Nextcloud essays
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            sudo -u gravitas bash -s <<'REMOTE'
+          set -euo pipefail
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH=/opt/gravitas-backend DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          /opt/gravitas-backend/.venv/bin/django-admin sync_topic_essays \
+            --limit 100 \
+            --require-path '02_Working/Research/notes/Challenges_of_AI_in_Research/essay-1-the-reference-that-never-existed.md' \
+            --require-phrase 'at least 40% in some groups of journals, fields or countries' \
+            --require-asset-figures 6
+          systemctl is-enabled --quiet gravitas-topic-essay-sync.timer
+          systemctl is-active --quiet gravitas-topic-essay-sync.timer
           REMOTE
 
       - name: Verify production

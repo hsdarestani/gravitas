@@ -1,0 +1,15 @@
+[Unit]
+Description=Synchronize canonical Nextcloud essay sources into versioned public snapshots
+After=network-online.target gravitas-backend.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gravitas
+Group=gravitas
+WorkingDirectory=/opt/gravitas-backend
+EnvironmentFile=/etc/gravitas/backend.env
+Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+Environment=PYTHONPATH=/opt/gravitas-backend
+ExecStart=/opt/gravitas-backend/.venv/bin/django-admin sync_topic_essays --limit 100
+TimeoutStartSec=10min
