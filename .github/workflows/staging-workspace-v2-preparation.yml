@@ -1,4 +1,4 @@
-name: GraviQuest protected Topic 01 canonical source preflight
+name: GraviQuest protected shared Topic 01 staging rollout
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,10 +26,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=verify-source
-          revision=684c50fe104f83a18b0261d5a7bebe51eab51f8b
+          action=deploy
+          revision=7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98
           current=ab244d8d796e63f4588d99349e1020ebb31dda76
-          ci=50133639582
+          ci=50140386667
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -55,8 +55,8 @@ jobs:
           ' environment.json >/dev/null
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes read-only DAV checks of the canonical GRV-000213 Markdown and figures. This run performs no release, migration, QA-slot change, ACL change or file write.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'Requested %s. Staging remains at `%s`; validation code is pinned at `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes the dedicated read-only Nextcloud reader for GRV-000213, staging deployment and an isolated event fixture. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify canonical production Nextcloud Markdown and figures
+      - name: Authorize the read-only reader and prepare the staging slot
         id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -93,7 +93,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command verify-source ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command prepare ab244d8d796e63f4588d99349e1020ebb31dda76 7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Execute the verified stage-only server command
         if: needs.validate.outputs.operation == 'deploy'
         env:
@@ -156,7 +156,7 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 7f31b38b4fed99fb9e1c4a4d4814ef31c4f99d98 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
         if: needs.validate.outputs.operation == 'deploy'
         env:
