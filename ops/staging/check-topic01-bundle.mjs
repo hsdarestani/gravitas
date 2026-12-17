@@ -3,7 +3,8 @@ const api = await fetch('https://staging.graviquest.com/api/topics/answer-that-l
 assert.equal(api.status, 200);
 const {essays} = await api.json();
 const expectedFigures = ['overview','deep'].map(slot => (essays[slot].html.match(/ta-essay-figure--asset/g) || []).length);
-assert.equal(expectedFigures[0], 6);
+assert.deepEqual(expectedFigures, [6,4]);
+assert(!essays.deep.html.trimStart().startsWith('<pre>'));
 assert(essays.overview.html.includes('at least 40% in some groups of journals, fields or countries'));
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE);
 const browser = await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
@@ -23,6 +24,7 @@ try {
         if(await researcher.count()) await researcher.click();
         const article = page.locator('[data-reader]');
         await article.waitFor();
+        await page.waitForFunction(() => [...document.querySelectorAll('.tq-estage__pic img')].some(img => img.getBoundingClientRect().width > 0 && img.naturalWidth > 0));
         const figures = article.locator('.ta-essay-figure--asset');
         assert.equal(await figures.count(),expectedFigures[index]);
         assert.equal(await article.locator('.ta-figure-unavailable').count(),0);
