@@ -41,7 +41,7 @@ class Command(BaseCommand):
             depth='event-probe', project_id=project_id, source_path=relative,
         )
         events = TopicEssayFileEvent.objects.filter(project_id=project_id, source_path=relative)
-        payload = f'# GraviQuest event fixture {token}'
+        payload = f'# GraviQuest event fixture {token}\n\nNative Nextcloud event publication check.'
         if options['action'] == 'prepare':
             publication = TopicEssayPublication.objects.create(
                 depth='event-probe', project_id=project_id, source_path=relative,

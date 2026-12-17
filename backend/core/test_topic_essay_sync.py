@@ -86,7 +86,7 @@ class TopicEssaySyncIsolationTests(TestCase):
     )
     def test_native_fixture_cleanup_preserves_real_publication_versions(self):
         token = 'a' * 32
-        payload = f'# GraviQuest event fixture {token}'
+        payload = f'# GraviQuest event fixture {token}\n\nNative Nextcloud event publication check.'
         fixture = TopicEssayPublication.objects.create(
             depth='event-probe', project=self.staging,
             source_path=f'{SOURCE_DIRECTORY}/gq-event-probe-{token}.md',
