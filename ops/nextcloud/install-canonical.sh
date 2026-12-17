@@ -18,7 +18,7 @@ docker exec -u www-data gravitas-nextcloud php occ config:app:set gravitascanoni
 set -a
 . /etc/gravitas/backend.env
 set +a
-test "${#GRAVITAS_NEXTCLOUD_EVENT_SECRET}" -eq 64
+test "${GRAVITAS_NEXTCLOUD_EVENT_SECRET}" =~ ^[0-9a-f]{64}$
 project_id="${TOPIC_01_RESEARCH_PROJECT_ID:-213}"
 endpoint="${PUBLIC_BASE_URL:-https://graviquest.com}/api/nextcloud/essay-events/"
 routes="$(python3 - "$project_id" "$endpoint" "$GRAVITAS_NEXTCLOUD_EVENT_SECRET" <<'PY'

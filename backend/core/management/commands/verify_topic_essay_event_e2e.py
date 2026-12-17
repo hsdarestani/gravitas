@@ -76,8 +76,10 @@ class Command(BaseCommand):
 
         changed = original.rstrip(b'\r\n') + b'\n' + marker + b'\n'
         result = {}
+        source_changed = False
         try:
             write_source(changed)
+            source_changed = True
             job = wait_for(
                 lambda current: current.generation > baseline_generation
                 and current.processed_generation >= current.generation
@@ -101,14 +103,23 @@ class Command(BaseCommand):
                 'status': 'accepted',
             }
         finally:
-            # Always restore the exact original canonical bytes, even if the
-            # publication test fails after the source write.
-            write_source(original)
-            wait_for(
-                lambda current: current.state == TopicEssaySyncQueue.State.IDLE
-                and current.processed_generation >= current.generation
-                and marker.decode() not in publication.markdown,
-                'staging source restoration',
-            )
+            # Restore only if the file still contains our exact test bytes.
+            # Never overwrite a concurrent editor's staging change.
+            if source_changed:
+                current_etag, _current_file_id = _dav_metadata(identity, project, path)
+                with cloud._request(
+                    'GET', cloud._dav_url(identity, dav_path), auth=cloud._auth(identity),
+                    expected={200}, headers={'If-Match': current_etag, 'Accept-Encoding': 'identity'},
+                ) as current_response:
+                    current_content = current_response.content
+                if current_content != changed:
+                    raise CommandError('Staging essay changed concurrently; refusing to overwrite it during test cleanup.')
+                write_source(original)
+                wait_for(
+                    lambda current: current.state == TopicEssaySyncQueue.State.IDLE
+                    and current.processed_generation >= current.generation
+                    and marker.decode() not in publication.markdown,
+                    'staging source restoration',
+                )
 
         self.stdout.write(json.dumps(result, sort_keys=True))

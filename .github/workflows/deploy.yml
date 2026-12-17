@@ -583,7 +583,264 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
-          if ! sudo grep -q '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=' /etc/gravitas/backend.env; then
+          if ! sudo grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}
+            event_secret="$(openssl rand -hex 32)"
+            printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
+            unset event_secret
+            sudo chown root:gravitas /etc/gravitas/backend.env
+            sudo chmod 640 /etc/gravitas/backend.env
+          fi
+          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-event-worker.service" /etc/systemd/system/gravitas-topic-essay-event-worker.service
+          sudo systemctl daemon-reload
+          # Only the first rollout of the new worker profile needs one hard
+          # restart. Subsequent deployments use Gunicorn HUP, which gracefully
+          # rotates workers while keeping the Nginx upstream socket alive.
+          PROFILE_VERSION='gthread-3x4-timeout60-v1'
+          PROFILE_MARKER='/etc/gravitas/backend-worker-profile'
+          if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             sudo systemctl is-active --quiet gravitas-backend.service &&
+             [ "$(sudo cat "$PROFILE_MARKER" 2>/dev/null || true)" = "$PROFILE_VERSION" ]; then
+            sudo systemctl reload gravitas-backend.service
+            echo 'Gravitas backend workers reloaded without upstream restart.'
+          else
+            sudo systemctl enable --now gravitas-backend.service
+            sudo systemctl restart gravitas-backend.service
+            printf '%s\n' "$PROFILE_VERSION" | sudo tee "$PROFILE_MARKER" >/dev/null
+            echo 'Gravitas worker profile activated; future deploys use graceful reload.'
+          fi
+          # A successful systemctl return alone does not prove healthy API
+          # workers. Verify local health before starting background schedules.
+          backend_ready=0
+          for attempt in $(seq 1 30); do
+            if curl -fsS --max-time 3 -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/ | grep -q '"status": "ok"'; then
+              backend_ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$backend_ready" = 1
+
+          # Seed the first history snapshot immediately after migrations, then
+          # let systemd continue collecting even when nobody opens Research.
+          if ! sudo systemctl start gravitas-research-radar.service; then
+            echo "Initial Research Intelligence collection failed; timer will retry automatically."
+          fi
+          sudo systemctl enable --now gravitas-research-radar.timer
+          sudo systemctl enable --now gravitas-task-notifications.timer
+          sudo systemctl enable --now gravitas-canonical-task-sync.timer
+          sudo systemctl enable --now gravitas-topic-essay-event-worker.service
+          sudo systemctl start gravitas-task-notifications.service || true
+          REMOTE
+
+      - name: Verify the event-driven essay worker
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            'sudo systemctl is-active --quiet gravitas-topic-essay-event-worker.service && sudo systemctl is-enabled --quiet gravitas-topic-essay-event-worker.service'
+
+      - name: Synchronize public page content for Pulsar
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            sudo -u gravitas bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" <<'REMOTE'
+          set -euo pipefail
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH="$1" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          "$1/.venv/bin/django-admin" sync_public_pages --source "$2"
+          REMOTE
+
+      - name: Install the shared public Pulsar on the existing Forum
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            sudo bash "$DEPLOY_PATH/ops/discourse/install-public-pulsar.sh" "$DEPLOY_PATH"
+
+      - name: Publish the selected Topic 01 essay sources
+        if: env.INITIAL_TOPIC_01_ESSAY_IMPORT == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            sudo -u gravitas bash -s -- "$BACKEND_PATH" <<'REMOTE'
+          set -euo pipefail
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH="$1" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          "$1/.venv/bin/django-admin" publish_topic_01_essays
+          REMOTE
+
+      - name: Install native conditional ACL bridge
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
+            'sudo bash /var/www/gravitas/ops/nextcloud/install-canonical.sh'
+
+      - name: Apply selected idempotent operational delivery plan
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && hashFiles('ops/operational_delivery.json') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
+            "sudo -u gravitas bash -c 'set -a; . /etc/gravitas/backend.env; set +a; export PYTHONPATH=/opt/gravitas-backend; exec /opt/gravitas-backend/.venv/bin/python /var/www/gravitas/ops/operational_delivery.py --plan /var/www/gravitas/ops/operational_delivery.json --source-root /var/www/gravitas'"
+
+      - name: Ensure SSL and reload Nginx
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
+            bash -s -- "$DOMAIN" <<'REMOTE'
+          set -euo pipefail
+          DOMAIN="$1"
+          if [ "$(id -u)" -eq 0 ]; then SUDO=""; else SUDO="sudo"; fi
+          if ! $SUDO test -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem"; then
+            $SUDO certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect
+          fi
+          $SUDO nginx -t
+          $SUDO systemctl reload nginx
+          REMOTE
+
+      - name: Verify infrastructure and backend
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          sudo systemctl is-active postgresql
+          sudo systemctl is-active fail2ban
+          sudo systemctl is-active gravitas-backup.timer
+          sudo systemctl is-active gravitas-research-radar.timer
+          sudo systemctl is-active gravitas-task-notifications.timer
+          sudo systemctl is-active gravitas-backend
+          sudo -u postgres psql -d gravitas -tAc 'SELECT 1' | grep -q 1
+          curl -fsS -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/ | grep -q '"status": "ok"'
+          BACKEND_ERRORS="$(sudo journalctl -u gravitas-backend --since '5 minutes ago' -p err --no-pager --quiet)"
+          test -z "$BACKEND_ERRORS" || { printf '%s\n' "$BACKEND_ERRORS"; exit 1; }
+          sudo /usr/local/sbin/gravitas-backup
+          test -n "$(sudo find /var/backups/gravitas -maxdepth 1 -type f -name 'db-*.dump' -print -quit)"
+          test ! -e /var/www/gravitas/backend
+          echo infrastructure-and-backend-checks-passed
+          REMOTE
+
+      - name: Check retained Nextcloud essay revisions
+        if: env.INITIAL_TOPIC_01_ESSAY_VERSIONS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            sudo -u gravitas bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" <<'REMOTE'
+          set -euo pipefail
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH="$1" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          "$1/.venv/bin/python" "$2/ops/verify_topic_essay_release.py" nextcloud
+          REMOTE
+
+      - name: Verify production
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 6 --retry-delay 3 -H "Host: $DOMAIN" "http://${{ secrets.DEPLOY_HOST }}/" >/dev/null
+          curl -4 -fsSL --retry 6 --retry-delay 3 --connect-timeout 8 --max-time 20 "https://$DOMAIN/" >/dev/null
+          curl -4 -fsSL --retry 6 --retry-delay 3 --connect-timeout 8 --max-time 20 "https://$DOMAIN/api/health/" | grep -q '"status": "ok"'
+          echo "Production and API checks passed: https://$DOMAIN/"
+          # Only after verified production: persist the exact deployed revision.
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" \
+            "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
+            "printf '%s\\n' '$GITHUB_SHA' | sudo tee /etc/gravitas/last-successful-deploy-sha >/dev/null"
+          echo "Verified deployed revision marker updated."
+
+      - name: Publish the explicitly approved Science Universe PR 358
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # PR 358's release is allowed only for its exact, already merged
+          # commit. Later deploys must not depend on the GitHub API or touch
+          # Science Universe; a transient API outage blocked unrelated releases.
+          if [ "$GITHUB_SHA" != "51ef4960ba44a03fb54821172fc40b16d7179b93" ]; then
+            exit 0
+          fi
+          approved=1c236c89fe5fec8499b8f33a0cf2ba15c2499319
+          if ! git merge-base --is-ancestor "$approved" "$GITHUB_SHA"; then
+            exit 0
+          fi
+          # Only the actual merge commit of the approved PR can publish.
+          merge="$(gh api "repos/$GITHUB_REPOSITORY/pulls/358" --jq 'select(.merged) | .merge_commit_sha')"
+          if [ "$merge" != "$GITHUB_SHA" ]; then
+            exit 0
+          fi
+          git diff --exit-code "$approved" "$GITHUB_SHA" -- lab-sources/science-universe
+          bundle="$RUNNER_TEMP/science-358"
+          mkdir -p "$bundle/source"
+          cp ops/science_universe_release_358.{py,sh} ops/verify_science_universe_358.py "$bundle/"
+          for file in index.html app.js styles.css engine.js; do
+            git show "$approved:lab-sources/science-universe/$file" > "$bundle/source/$file"
+          done
+          ssh_options=(-i ~/.ssh/gravitas_deploy -o BatchMode=yes -o ConnectTimeout=10)
+          remote="$(ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'mktemp -d /var/tmp/science358.XXXXXXXX')"
+          [[ "$remote" =~ ^/var/tmp/science358\.[a-zA-Z0-9]+$ ]]
+          scp "${ssh_options[@]}" -P "$DEPLOY_PORT" -r "$bundle/." "$DEPLOY_USER@$HOST:$remote/"
+          ssh "${ssh_options[@]}" -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            "chmod -R a+rX '$remote' && bash '$remote/science_universe_release_358.sh' publish '$GITHUB_SHA' '$remote'"
+
+      - name: Publish production deploy status
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -u
+          case "$JOB_STATUS" in
+            success)
+              STATE=success
+              DESCRIPTION="Production deploy completed"
+              ;;
+            cancelled)
+              STATE=error
+              DESCRIPTION="Production deploy was cancelled"
+              ;;
+            *)
+              STATE=failure
+              DESCRIPTION="Production deploy failed"
+              ;;
+          esac
+          TARGET_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          PAYLOAD="$(jq -nc \
+            --arg state "$STATE" \
+            --arg context "gravitas/production" \
+            --arg description "$DESCRIPTION" \
+            --arg target_url "$TARGET_URL" \
+            '{state:$state,context:$context,description:$description,target_url:$target_url}')"
+          curl -fsS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -d "$PAYLOAD" >/dev/null \
+            || echo "::warning::Could not publish final production status"
+ /etc/gravitas/backend.env; then
             event_secret="$(openssl rand -hex 32)"
             printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
             unset event_secret
