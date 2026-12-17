@@ -1,4 +1,4 @@
-name: GraviQuest protected staging worker alignment
+name: GraviQuest protected staging essay and cover repair
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,16 +26,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=finish
-          revision=f2fe8181b90a10f9088f453985f7d670763ac6e2
-          current=82411c833cfa6455e72e58e0540d31267625b431
-          ci=50163354875
+          action=deploy
+          revision=d463cbadc136acd929fff0f3964b5a897b865632
+          current=f2fe8181b90a10f9088f453985f7d670763ac6e2
+          ci=50170176239
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50163355442" |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50170176172" |
             jq -e --arg sha "$revision" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/topic-essay-event-validation.yml"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
@@ -55,9 +55,9 @@ jobs:
               [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
-          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
+          curl -fsS --retry 4 --retry-delay 10 --retry-max-time 70 --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes alignment of the staging event worker with the deployed #618 revision, canonical essay refresh and filling empty staging cover slots from two hash-verified public images. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes staging rollout of #618 and event worker alignment, canonical essay refresh and filling empty staging cover slots from two hash-verified public images. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -71,8 +71,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Refresh staging via existing worker and copy public covers
-        if: needs.validate.outputs.operation == 'finish'
+      - name: Verify both canonical essays and prepare staging
+        id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -95,16 +95,79 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command finish 82411c833cfa6455e72e58e0540d31267625b431 f2fe8181b90a10f9088f453985f7d670763ac6e2 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command prepare f2fe8181b90a10f9088f453985f7d670763ac6e2 d463cbadc136acd929fff0f3964b5a897b865632 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+      - name: Execute the verified stage-only server command
+        if: needs.validate.outputs.operation == 'deploy'
+        env:
+          OPERATION: ${{ needs.validate.outputs.operation }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${SSH_PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
+          unset PRIVATE_KEY
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
+          if [ "$OPERATION" = deploy ]; then
+            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
+              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
+              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
+              exit 1
+            fi
+          fi
+          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
+            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
+            echo "::error::The installed staging command exited without confirming the requested revision."
+            exit 1
+          fi
+      - name: Refresh staging via existing worker and copy public covers
+        if: needs.validate.outputs.operation == 'deploy'
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
+            "$remote_command activate f2fe8181b90a10f9088f453985f7d670763ac6e2 d463cbadc136acd929fff0f3964b5a897b865632 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
-        if: needs.validate.outputs.operation == 'finish'
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
       - name: Verify both articles in desktop and mobile browsers in light and dark mode
-        if: needs.validate.outputs.operation == 'finish'
+        if: needs.validate.outputs.operation == 'deploy'
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/topic01-browser" --no-audit --no-fund playwright-core@1.55.0
