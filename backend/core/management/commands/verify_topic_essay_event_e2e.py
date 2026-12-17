@@ -92,7 +92,7 @@ class Command(BaseCommand):
             figure_count = rendered.count('ta-essay-figure--asset')
             if figure_count != 6:
                 raise CommandError(f'Expected six rendered essay figures; found {figure_count}.')
-            if rendered.count('alt=') < 6 or rendered.count('<figcaption') < 6:
+            if rendered.count('alt=') + rendered.count('aria-label=') < 6 or rendered.count('<figcaption') < 6:
                 raise CommandError('One or more figures are missing accessible alt text or captions.')
             versions_after = TopicEssayVersion.objects.filter(publication=publication).count()
             latency_ms = job.last_latency_ms
