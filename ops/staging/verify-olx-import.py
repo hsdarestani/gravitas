@@ -11,11 +11,13 @@ from uuid import uuid4
 
 from smoke import NoRedirect, ORIGIN, OLX_IMPORT, QA_COURSE
 
-EXPECTED = 'd2f12463eff15bfd5bc8ef8563b33ebd32e16c48'
 KEY = re.compile(r'course-v1:GraviQuestStaging\+Science101\+Import[a-f0-9]{32}', re.I)
 
 
 def main():
+    expected = os.environ['STAGE_EXPECTED_REVISION']
+    if not re.fullmatch(r'[a-f0-9]{40}', expected):
+        raise ValueError('The staging acceptance requires a full revision SHA')
     archive = Path(sys.argv[1]).read_bytes()
     session = build_opener(NoRedirect(), HTTPCookieProcessor(jar := CookieJar()))
 
@@ -37,7 +39,7 @@ def main():
                                         'password': os.environ['STAGE_OWNER_PASSWORD'], 'keep': False})
     assert result.get('ok') is True
     try:
-        assert get('/api/staging/release/')['revision'] == EXPECTED
+        assert get('/api/staging/release/')['revision'] == expected
         assert any(c.name == 'gravitas_staging_sessionid' and c.secure and not c.domain_specified for c in jar)
         with session.open(ORIGIN + '/workspace/core/admin/lms/import', timeout=30) as response:
             assert response.status == 200 and 'noindex' in response.headers.get('X-Robots-Tag', '').lower()

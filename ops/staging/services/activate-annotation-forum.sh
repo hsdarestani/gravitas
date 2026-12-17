@@ -46,8 +46,9 @@ flock -n 9
 if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
-    test "$(git ls-remote --exit-code "$source_url" refs/heads/feat/staging-topic-annotation-forum)" = \
-      "$(printf '%s\trefs/heads/feat/staging-topic-annotation-forum' "$revision")"
+    target_ref=refs/heads/qa/isolated-integrations-current-essay
+    test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
+      "$(printf '%s\t%s' "$revision" "$target_ref")"
     install -d -m 0755 "$candidate"
     test ! -L "$candidate"
     if ! test -d "$candidate/.git"; then
@@ -88,21 +89,14 @@ PY
     mv -T -- "$env_tmp" "$config/annotation-stage.env"
     migration=$(cat <<'PY'
 from django.conf import settings
-from django.core.management import call_command
-from django.db import connection, migrations
+from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 
 assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
 assert settings.DATABASES['default']['PORT'] in (15432, '15432')
-reviewed = ('0144_annotation_forum_sync', '0145_annotation_forum_publication_recovery', '0146_annotation_forum_votes')
 executor = MigrationExecutor(connection)
-planned = executor.migration_plan(executor.loader.graph.leaf_nodes())
-expected = tuple(name for name in reviewed if ('core', name) not in executor.loader.applied_migrations)
-allowed = (migrations.CreateModel, migrations.AddField, migrations.AddIndex, migrations.AddConstraint)
-assert tuple(item.name for item, _ in planned) == expected
-assert all(item.app_label == 'core' and not backwards and all(isinstance(op, allowed) for op in item.operations)
-           for item, backwards in planned)
-call_command('migrate', interactive=False)
+assert ('core', '0147_merge_annotation_forum_staging_olx') in executor.loader.applied_migrations
+assert not executor.migration_plan(executor.loader.graph.leaf_nodes())
 PY
 )
     systemd-run --wait --pipe --collect -p "User=$identity" -p "WorkingDirectory=$candidate/backend" \
@@ -187,6 +181,31 @@ if [[ "$actual" != "$expected" ]]; then
       https://forum-staging.graviquest.com/site.json >/dev/null
 fi
 
+(
+  worker=$service-essay-event-worker.service
+  file=/etc/systemd/system/$worker
+  test "$(systemctl show "$worker" -p FragmentPath --value)" = "$file"
+  test "$(systemctl show "$worker" -p User --value)" = "$identity"
+  cwd=$(systemctl show "$worker" -p WorkingDirectory --value)
+  [[ "$cwd" == "$root/releases/$previous/source/backend" || "$cwd" == "$candidate/backend" ]]
+  echo "staging_worker_before=$cwd"
+  template=$candidate/ops/systemd/gravitas-topic-essay-event-worker-staging.service
+  echo "cf162f8a149fee11fe2a8c2ed091ce5e551403a59c2a79f2f10efbbcc0d639f2  $template" | sha256sum -c -
+  tmp=$(mktemp -d)
+  trap 'rm -rf -- "$tmp"' EXIT
+  cp "$file" "$tmp/old"
+  sed -e "s|RELEASE_SHA|$revision|g" -e "s|RUNTIME_VENV|$runtime|g" "$template" > "$tmp/$worker"
+  install -m 0644 "$tmp/$worker" "$file"
+  if ! systemctl daemon-reload || ! systemctl restart "$worker" ||
+     ! systemctl is-active --quiet "$worker" ||
+     ! test "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$candidate/backend"; then
+    install -m 0644 "$tmp/old" "$file"
+    systemctl daemon-reload
+    systemctl restart "$worker"
+    exit 1
+  fi
+  echo "staging_worker_revision=$revision"
+)
 worker=gravitas-staging-annotation-forum
 cat > "/etc/systemd/system/$worker.service" <<UNIT
 [Unit]
