@@ -47,8 +47,14 @@ def _matches(publication, paths, file_id, event_type):
         paths = {path for path in paths if path and path != publication.source_path}
     if publication.source_path in paths:
         return True
-    if event_type != 'copied' and file_id and publication.source_file_id and file_id == publication.source_file_id:
-        return True
+    if event_type != 'copied' and file_id:
+        if publication.source_file_id and file_id == publication.source_file_id:
+            return True
+        queued_file_id = TopicEssaySyncQueue.objects.filter(
+            publication=publication,
+        ).values_list('source_file_id', flat=True).first()
+        if queued_file_id and file_id == queued_file_id:
+            return True
     parent = PurePosixPath(publication.source_path).parent
     dependencies = set(figure_dependencies(publication.markdown or ''))
     dependencies.update((publication.asset_manifest or {}).keys())

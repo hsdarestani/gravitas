@@ -125,6 +125,27 @@ class NextcloudEssayEventReceiverTests(TestCase):
         notify.assert_not_called()
 
     @patch('core.topic_essay_events_api._notify_job')
+    def test_followup_write_after_source_rename_matches_pending_file_identity(self, notify):
+        new_path = f'{SOURCE_DIRECTORY}/essay-renamed.md'
+        first, _ = self.send(
+            event_type='renamed',
+            source_path=f'GRV-000213/{SOURCE}',
+            target_path=f'GRV-000213/{new_path}',
+            file_id='source-node-rename',
+        )
+        second, _ = self.send(
+            event_type='written',
+            source_path=f'GRV-000213/{new_path}',
+            file_id='source-node-rename',
+        )
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 202)
+        job = TopicEssaySyncQueue.objects.get(publication=self.publication)
+        self.assertEqual(job.generation, 2)
+        self.assertEqual(job.source_file_id, 'source-node-rename')
+        self.assertEqual(notify.call_count, 2)
+
+    @patch('core.topic_essay_events_api._notify_job')
     def test_distinct_events_increment_one_publication_generation(self, notify):
         self.send(event_type='written', file_id='source-node-213')
         self.send(event_type='touched', file_id='source-node-213')
