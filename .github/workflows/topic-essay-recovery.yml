@@ -1,0 +1,72 @@
+name: Protected staging Topic essay recovery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  verify-protection:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify the existing human approval gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-staging-bootstrap"
+          gh api "$endpoint" | jq -e '.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type == "required_reviewers" and any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' >/dev/null
+  recover:
+    needs: verify-protection
+    runs-on: ubuntu-latest
+    environment: workspace-staging-bootstrap
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/maintenance
+      - name: Restore only the two original public Topic 01 releases
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 ]]
+          test -n "$SSH_KEY"
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$dir/key"
+          unset SSH_KEY
+          printf '%s ssh-ed25519 %s\n' "$SSH_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$dir/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          bash -n ops/maintenance/topic-essay-recovery.sh
+          python3 -m py_compile ops/maintenance/topic-essay-recovery.py
+          boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-stage-essays.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./topic-essay-recovery.sh'
+          quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$boot")
+          remote='sudo -n /bin/bash'
+          if [[ "$login" == root ]]; then remote='/bin/bash'; fi
+          tar -c -C ops/maintenance topic-essay-recovery.py topic-essay-recovery.sh |
+            ssh -F /dev/null -T -i "$dir/key" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes "$login@$SSH_HOST" "$remote -c $quoted"
+      - name: Verify staging and production public publication content parity
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request
+          def get(host):
+              with urllib.request.urlopen(f'https://{host}/api/topics/answer-that-looked-right/essays/',timeout=20) as r:
+                  return json.load(r)['essays']
+          stage, prod = get('staging.graviquest.com'), get('graviquest.com')
+          for slot in ('overview','deep'):
+              assert stage[slot]['title'] == prod[slot]['title']
+              assert stage[slot]['html'] == prod[slot]['html'] and stage[slot]['html']
+          print('Both staging Essays match the original public content.')
+          PY
