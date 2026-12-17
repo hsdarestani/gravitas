@@ -10,6 +10,7 @@ on:
       - 'backend/core/migrations/0117_topic_essay_event_sync.py'
       - 'backend/core/test_topic_essay_events.py'
       - 'backend/core/test_topic_essay_figure_assets.py'
+      - 'backend/core/test_topic_essay_sync.py'
       - 'backend/core/management/commands/verify_topic_essay_event_e2e.py'
       - 'backend/core/management/commands/show_topic_essay_event_metrics.py'
       - 'backend/core/management/commands/bootstrap_topic_essay_event_sync.py'
