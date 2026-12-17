@@ -802,3 +802,30 @@ class CoursePayment(models.Model):
             models.Index(fields=['user', 'status', '-created_at'], name='grav_lms_pay_user_state'),
         ]
 
+
+
+class StagingOlxImport(models.Model):
+    """Durable, staging-only journal. Never stores the archive or OAuth token."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    course_key = models.CharField(max_length=255, db_index=True)
+    title = models.CharField(max_length=240)
+    filename = models.CharField(max_length=100)
+    mode = models.CharField(max_length=12, default='new')
+    state = models.CharField(max_length=40, default='queued', db_index=True)
+    archive_payload = models.BinaryField(null=True, blank=True, editable=False)
+    source_metadata = models.JSONField(default=dict, blank=True)
+    task_id = models.UUIDField(null=True, blank=True)
+    error = models.CharField(max_length=120, blank=True)
+    course = models.ForeignKey(Course, null=True, blank=True, on_delete=models.PROTECT)
+    private_published_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['course_key'],
+                condition=~models.Q(state__in=['succeeded', 'failed']),
+                name='one_active_staging_olx_per_run'),
+        ]

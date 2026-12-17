@@ -10,7 +10,7 @@ import {
   renderMemberLibrary,
   renderMemberOverview,
   renderMyLearning,
-} from './ws-member-lms.js?v=20261016-task1';
+} from './ws-member-lms.js?v=20261016-task1&olx=2';
 import { renderMemberProgress } from './ws-member-progress.js?v=20261016-task1';
 import { renderMemberSupport } from './ws-support.js?v=20261016-task1';
 import {
@@ -21,13 +21,14 @@ import {
   renderAdminTickets,
   renderAdminDeck,
   renderAdminLms,
+  renderAdminOpenEdxImport,
   renderAdminModeration,
   renderAdminOverview,
   renderAdminResearch,
   renderAdminResearchProject,
   renderAdminUser,
   renderAdminUsers,
-} from './ws-admin.js?v=20261016-task1&patch=20261216olx1';
+} from './ws-admin.js?v=20261016-task1&patch=20261217olx2';
 import { renderAdminContent, renderAdminContentEditor } from './ws-topic-admin.js?v=20261016-task1&patch=20261125essaysource1';
 import { renderAdminPrelaunchFeedback } from './ws-prelaunch-feedback.js?v=20261016-task1&survey=20261201topic1';
 import { renderCoreLinks } from './ws-core-links.js?v=20261016-task1';
@@ -138,6 +139,7 @@ function pathKind(path = location.pathname) {
   if (path === '/workspace/core/admin/tickets' || path === '/workspace/core/admin/tickets/') return { kind: 'admin', page: 'tickets' };
   if (path === '/workspace/core/admin/labs' || path === '/workspace/core/admin/labs/') return { kind: 'admin', page: 'labs' };
   if (path === '/workspace/core/admin/lms' || path === '/workspace/core/admin/lms/') return { kind: 'admin', page: 'lms' };
+  if (/^\/workspace\/core\/admin\/lms\/import\/?$/.test(path)) return { kind: 'admin', page: 'lms-import' };
   if (path === '/workspace/core/admin/lms/courses/new' || path === '/workspace/core/admin/lms/courses/new/') return { kind: 'admin', page: 'course-editor', id: 'new' };
   match = path.match(/^\/workspace\/core\/admin\/lms\/courses\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'course-editor', id: match[1] };
@@ -579,6 +581,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     if (route.page === 'tickets') await renderAdminTickets(host, ctx);
     if (route.page === 'labs') await renderAdminLabs(host, ctx);
     if (route.page === 'lms') await renderAdminLms(host, ctx);
+    if (route.page === 'lms-import') await renderAdminOpenEdxImport(host, ctx);
     if (route.page === 'course-editor') await renderAdminCourseEditor(host, route.id, ctx);
     if (route.page === 'research') await renderAdminResearch(host, ctx);
     if (route.page === 'research-project') await renderAdminResearchProject(host, route.id, ctx);
@@ -600,6 +603,6 @@ function adminTitle(page) {
   return {
     pulsar: 'Pulsar', users: 'Users & Access', user: 'Account', content: 'Topics', 'content-editor': 'Topic', moderation: 'Moderation',
     newsletter: 'Newsletter', feedback: 'Pre-launch Survey', tickets: 'Support Tickets', labs: 'Interactive Lab',
-    lms: 'LMS Admin', 'course-editor': 'Course', research: 'Research Admin', 'research-project': 'Project', links: 'Cross-layer Links', activity: 'Activity', deck: 'Nextcloud Deck', nextcloud: 'Nextcloud Mirror',
+    lms: 'LMS Admin', 'lms-import': 'Import Course', 'course-editor': 'Course', research: 'Research Admin', 'research-project': 'Project', links: 'Cross-layer Links', activity: 'Activity', deck: 'Nextcloud Deck', nextcloud: 'Nextcloud Mirror',
   }[page] || 'Admin';
 }
