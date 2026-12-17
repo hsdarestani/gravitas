@@ -1,3 +1,4 @@
+import io
 import re
 import secrets
 from time import monotonic, sleep
@@ -5,13 +6,14 @@ from time import monotonic, sleep
 import requests
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
 from django.utils import timezone
 
-from core.annotation_forum import enabled
-from core.annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost
-from core.annotation_forum_worker import Forum
+from core.annotation_forum import content_target, enabled, public_reply_chain
+from core.annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
+from core.annotation_forum_worker import Forum, _sections
 from core.email_verification import mark_email_verified
-from core.models import Comment, ContentItem
+from core.models import Comment, CommentLike, ContentItem
 
 
 origin = 'https://staging.graviquest.com'
@@ -66,7 +68,7 @@ def member(role):
 started_at = timezone.now()
 try:
     author, browser = member('author')
-    respondent, _ = member('respondent')
+    respondent, respondent_browser = member('respondent')
     _, moderator = member('moderator')
     topic = ContentItem.objects.create(kind='topic', status='published', slug=prefix,
                                        title=f'Annotation verification {prefix[-10:]}', published_at=timezone.now(),
@@ -103,11 +105,78 @@ try:
     ).first())
     assert Comment.objects.filter(pk=imported.comment_id, parent_id=pk, author=respondent).count() == 1
     assert any(row['id'] == imported.comment_id for row in send(guest, 'GET', path, 200)['comments'])
+    # Verify an ordinary page read and website edit independently from asynchronous
+    # delivery. A website edit must go through its original moderation gate.
+    started = monotonic()
+    send(guest, 'GET', path, 200)
+    print(f'website_read_ms={(monotonic() - started) * 1000:.0f}', flush=True)
+    edited = 'Synthetic approved website edit for synchronization.'
+    started = monotonic()
+    response = send(browser, 'PATCH', path + f'{pk}/', 200, {'body': edited})
+    print(f'website_edit_confirmation_ms={(monotonic() - started) * 1000:.0f}', flush=True)
+    assert response['moderation'] == 'pending'
+    assert send(guest, 'GET', path, 200)['comments'] == []
+    send(moderator, 'PATCH', f'/api/platform/admin/site/comments/{pk}/', 200, {'status': 'published'})
+    wait_for('website_edit_to_forum', lambda: edited in (forum.request(
+        'GET', f'/posts/{root.discourse_post_id}.json', missing=True,
+    ) or {}).get('raw', ''))
+
+    # The native author can edit and delete the reply; identity and parent
+    # mapping remain unchanged.
+    native_edit = 'Synthetic reply edited on the isolated staging forum.'
+    forum.request('PUT', f"/posts/{reply['id']}.json", actor=forum.actor(respondent.pk),
+                  payload={'post': {'raw': native_edit}, 'bypass_bump': True})
+    wait_for('forum_edit_to_website', lambda: Comment.objects.filter(
+        pk=imported.comment_id, parent_id=pk, author=respondent, body=native_edit,
+    ).exists())
+
+    # Native likes, unlike, and local likes are round-tripped using the same
+    # mapped identity and one durable reaction row.
+    def native_liked():
+        post = forum.request('GET', f'/posts/{root.discourse_post_id}.json', actor=forum.actor(respondent.pk))
+        return any(row.get('id') == 2 and row.get('acted') for row in post.get('actions_summary', []))
+
+    reaction_path = path + f'{pk}/reaction/'
+    send(respondent_browser, 'POST', reaction_path, 200, {'value': 'like'})
+    wait_for('website_like_to_forum', native_liked)
+    forum.request('DELETE', f'/post_actions/{root.discourse_post_id}.json?post_action_type_id=2',
+                  actor=forum.actor(respondent.pk))
+    wait_for('forum_unlike_to_website', lambda: not CommentLike.objects.filter(
+        comment_id=pk, user=respondent,
+    ).exists())
+    forum.request('POST', '/post_actions.json', actor=forum.actor(respondent.pk),
+                  payload={'id': root.discourse_post_id, 'post_action_type_id': 2})
+    wait_for('forum_like_to_website', lambda: CommentLike.objects.filter(
+        comment_id=pk, user=respondent, value=CommentLike.Value.LIKE,
+    ).count() == 1)
+    send(respondent_browser, 'POST', reaction_path, 200, {'value': ''})
+    wait_for('website_unlike_to_forum', lambda: not native_liked())
+    # Voting is only presented where native topic voting is enabled.
+    native_topic = forum.request('GET', f'/t/{root.discourse_topic_id}.json', actor=forum.actor(respondent.pk))
+    if native_topic.get('can_vote') is True:
+        wait_for('native_vote_capability', lambda: AnnotationForumPost.objects.filter(pk=root.pk, votable=True).exists())
+        vote_path = f'/api/forum/annotations/{pk}/vote/'
+        send(respondent_browser, 'POST', vote_path, 200, {'selected': True})
+        wait_for('website_vote_to_forum', lambda: forum.request(
+            'GET', f'/t/{root.discourse_topic_id}.json', actor=forum.actor(respondent.pk),
+        ).get('user_voted') is True)
+        forum.request('POST', '/voting/unvote', actor=forum.actor(respondent.pk),
+                      payload={'topic_id': root.discourse_topic_id})
+        wait_for('forum_unvote_to_website', lambda: not AnnotationForumVote.objects.filter(post=root, user=respondent).exists())
+    else:
+        print('Native topic voting is not available on the fixture.', flush=True)
+    forum.request('DELETE', f"/posts/{reply['id']}.json", actor=forum.actor(respondent.pk))
+    wait_for('forum_deletion_to_website', lambda: not any(
+        row['id'] == imported.comment_id for row in send(guest, 'GET', path, 200)['comments']
+    ))
+    assert AnnotationForumPost.objects.filter(comment_id=pk).count() == 1
+    assert Comment.objects.filter(pk=imported.comment_id).count() <= 1
+
     send(browser, 'DELETE', path + f'{pk}/', 200)
     wait_for('website_deletion_to_forum', lambda: forum.request(
         'GET', f'/t/{root.discourse_topic_id}.json', public=True, missing=True,
     ) is None)
-    print('Stage smoke verified pending privacy, identity, source anchor, both write directions, and deletion.', flush=True)
+    print('Stage smoke verified pending privacy, identity, source anchor, both write directions, edits, reactions and deletion.', flush=True)
 finally:
     if topic:
         Comment.objects.filter(content_key=prefix + '-essay-1-annotations').delete()
@@ -116,3 +185,55 @@ finally:
         account.delete()
     guest.close()
     forum.close()
+
+# Reuse the existing cursor-based management command, queuing historical public
+# comments only after the isolated synthetic round trip passed. No remote calls
+# or extra worker are made by this backfill command.
+cursor = 0
+for batch in range(1000):
+    output = io.StringIO()
+    call_command('process_annotation_forum', backfill=True, expected_origin=origin,
+                 after=cursor, limit=100, stdout=output)
+    match = re.fullmatch(r'Queued (\d+) comments\. Next cursor: (\d+)\. Exhausted: (True|False)\.', output.getvalue().strip())
+    assert match, 'Unexpected historical reconciliation receipt'
+    if match[3] == 'True':
+        break
+    next_cursor = int(match[2])
+    assert next_cursor > cursor
+    cursor = next_cursor
+else:
+    raise RuntimeError('Historical backfill exceeded its bounded cursor window')
+
+# Reconciliation is complete only when published roots/replies retain unique
+# mappings. Exclude private and hidden ancestry, never publish pending records.
+eligible = []
+for item in Comment.objects.filter(status=Comment.Status.PUBLISHED).iterator(chunk_size=100):
+    if content_target(item.content_key)[0] and public_reply_chain(item):
+        eligible.append(item.pk)
+expected_categories = set()
+outbound_keys = set()
+for item in ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, status=ContentItem.Status.PUBLISHED).iterator(chunk_size=100):
+    expected_categories.update((item.pk, section) for section in _sections(item) | {''})
+    outbound_keys.add(f'topic:{item.pk}')
+for item in Comment.objects.filter(pk__in=eligible).iterator(chunk_size=100):
+    target, section = content_target(item.content_key)
+    expected_categories.update(((target.pk, ''), (target.pk, section)))
+    outbound_keys.add(f'post:{item.pk}')
+for comment_id, user_id in CommentLike.objects.filter(comment_id__in=eligible).values_list('comment_id', 'user_id'):
+    outbound_keys.add(f'reaction:{comment_id}:{user_id}')
+deadline = monotonic() + 180
+while monotonic() < deadline:
+    missing = len(eligible) - AnnotationForumPost.objects.filter(comment_id__in=eligible, withdrawn=False).count()
+    categories = set(AnnotationForumCategory.objects.values_list('topic_id', 'section'))
+    missing_categories = len(expected_categories - categories)
+    events = AnnotationForumEvent.objects.filter(key__in=outbound_keys)
+    failed = events.filter(finished_at__isnull=False, error__gt='').count()
+    pending = events.filter(finished_at__isnull=True).count()
+    if failed:
+        raise RuntimeError(f'Historical reconciliation has {failed} terminal outbound events')
+    if not missing and not missing_categories and not pending:
+        print(f'Historical annotation reconciliation: {len(eligible)} eligible, {len(expected_categories)} category mappings, zero missing/pending/failed.', flush=True)
+        break
+    sleep(2)
+else:
+    raise RuntimeError(f'Historical reconciliation incomplete: {missing} annotation mappings missing, {missing_categories} category mappings missing, {pending} events pending')
