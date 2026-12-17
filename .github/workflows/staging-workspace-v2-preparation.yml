@@ -1,4 +1,4 @@
-name: GraviQuest protected Topic 01 staging acceptance
+name: GraviQuest protected Topic 01 browser acceptance retry
 on:
   push:
     branches: [ops/staging-release-control]
