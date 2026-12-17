@@ -588,23 +588,25 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
+          essay_event_environment_changed=false
           event_secret_current="$(sudo awk -F= '$1=="GRAVITAS_NEXTCLOUD_EVENT_SECRET"{value=$2} END{print value}' /etc/gravitas/backend.env)"
           if [[ ${#event_secret_current} -ne 64 || ! "$event_secret_current" =~ ^[0-9a-f]+$ ]]; then
             event_secret="$(openssl rand -hex 32)"
             printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
             unset event_secret event_secret_current
+            essay_event_environment_changed=true
             sudo chown root:gravitas /etc/gravitas/backend.env
             sudo chmod 640 /etc/gravitas/backend.env
           fi
           sudo install -d -m 0755 -o gravitas -g gravitas /var/lib/gravitas/topic-media
           sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-event-worker.service" /etc/systemd/system/gravitas-topic-essay-event-worker.service
           sudo systemctl daemon-reload
-          # Only the first rollout of the new worker profile needs one hard
-          # restart. Subsequent deployments use Gunicorn HUP, which gracefully
-          # rotates workers while keeping the Nginx upstream socket alive.
+          # A new worker profile or event secret requires a fresh master.
+          # Reusing the loaded environment permits the normal graceful reload.
           PROFILE_VERSION='gthread-3x4-timeout60-v1'
           PROFILE_MARKER='/etc/gravitas/backend-worker-profile'
           if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             [ "$essay_event_environment_changed" = false ] &&
              sudo systemctl is-active --quiet gravitas-backend.service &&
              [ "$(sudo cat "$PROFILE_MARKER" 2>/dev/null || true)" = "$PROFILE_VERSION" ]; then
             sudo systemctl reload gravitas-backend.service
