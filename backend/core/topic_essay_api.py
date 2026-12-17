@@ -67,6 +67,34 @@ def public_topic_essays(request):
     }})
 
 
+@never_cache
+@require_GET
+def essay_editor(request, depth):
+    """Keep editor capabilities out of the public, shared essay response."""
+    try:
+        project = _project(request, settings.TOPIC_01_RESEARCH_PROJECT_ID, edit=True)
+        if depth not in SLOTS or not downloads_allowed(project):
+            raise PermissionError
+        item = TopicEssayPublication.objects.filter(project=project, depth=depth).first()
+        if not item or item.source_path != SOURCE_PATHS[depth]:
+            raise PermissionError
+        canonical = CanonicalFile.objects.filter(project=project, path=item.source_path).first()
+        if canonical:
+            obj = object_for(canonical) if not canonical.deleted else None
+            if not obj or not can_edit(request.user, acl_object(obj)) or not downloads_allowed(obj):
+                raise PermissionError
+        if request.GET.get('open') == 'source':
+            if shared_nextcloud_reader():
+                # Production independently authenticates the editor and resolves its own binding.
+                return HttpResponseRedirect('https://graviquest.com/api/topics/answer-that-looked-right/'
+                                            f'essays/{depth}/editor/?open=source')
+            return _open_version_source(project, request.user, item.source_path)
+        return JsonResponse({'ok': True, 'versions_url':
+                             f'/api/platform/projects/{project.pk}/topic-essays/{depth}/versions/'})
+    except PermissionError:
+        return JsonResponse({'ok': False, 'error': 'essay_editor_required'}, status=403)
+
+
 def read_essay_markdown(response):
     raw = bytearray()
     for chunk in response.iter_content(chunk_size=65536):

@@ -43,6 +43,22 @@ class TopicEssaySyncIsolationTests(TestCase):
             published_at=timezone.now(),
         )
 
+    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=17, TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=('reader', 'test'))
+    def test_editor_requires_project_access_and_never_uses_staging_reader_to_edit(self):
+        from .topic_essay_sources import SOURCE_PATHS
+        url = '/api/topics/answer-that-looked-right/essays/overview/editor/'
+        self.stage_publication.source_path = SOURCE_PATHS['overview']
+        self.stage_publication.save(update_fields=['source_path'])
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.client.force_login(self.staging.owner)
+        with patch('core.topic_essay_api._open_version_source') as open_source:
+            self.assertEqual(self.client.get(url).json()['versions_url'],
+                             '/api/platform/projects/17/topic-essays/overview/versions/')
+            self.assertEqual(self.client.get(url + '?open=source')['Location'],
+                             'https://graviquest.com' + url + '?open=source')
+            open_source.assert_not_called()
+            self.assertEqual(self.client.get(url.replace('overview', 'deep')).status_code, 403)
+
     @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=17)
     @patch('core.topic_essay_sync._notify_job')
     def test_one_time_bootstrap_queues_only_staging_publications(self, notify):
