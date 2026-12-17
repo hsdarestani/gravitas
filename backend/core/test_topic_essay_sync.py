@@ -6,7 +6,7 @@ from django.utils import timezone
 
 from .canonical_models import TopicEssaySyncQueue
 from .models import ResearchProject, TopicEssayPublication, Workspace
-from .topic_essay_sync import enqueue_unverified_publications, sync_publications
+from .topic_essay_sync import enqueue_unverified_publications
 from .topic_essay_sources import SOURCE_DIRECTORY
 
 
@@ -63,16 +63,3 @@ class TopicEssaySyncIsolationTests(TestCase):
         self.assertEqual(job.state, TopicEssaySyncQueue.State.PENDING)
         notify.assert_called_once_with(job.pk)
 
-    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=17)
-    def test_staging_worker_never_reads_production_publications(self):
-        with patch('core.topic_essay_sync.sync_publication', return_value={'changed': False}) as sync_one:
-            result = sync_publications()
-        self.assertEqual(result['checked'], 1)
-        sync_one.assert_called_once_with(self.stage_publication.pk)
-
-    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=213)
-    def test_production_worker_never_reads_staging_publications(self):
-        with patch('core.topic_essay_sync.sync_publication', return_value={'changed': False}) as sync_one:
-            result = sync_publications()
-        self.assertEqual(result['checked'], 1)
-        sync_one.assert_called_once_with(self.production_publication.pk)

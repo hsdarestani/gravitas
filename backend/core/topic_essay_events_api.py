@@ -139,7 +139,8 @@ def nextcloud_essay_event(request):
                     continue
                 job, _ = TopicEssaySyncQueue.objects.get_or_create(publication=publication)
                 job.generation += 1
-                job.state = TopicEssaySyncQueue.State.PENDING
+                if job.state != TopicEssaySyncQueue.State.PROCESSING:
+                    job.state = TopicEssaySyncQueue.State.PENDING
                 job.attempts = 0
                 job.last_error = ''
                 job.completed_at = None
