@@ -4,7 +4,7 @@ import re
 
 from markdown_it import MarkdownIt
 
-from .topic_essay_figures import asset_figure
+from .topic_essay_figures import FIGURE_ARGS, asset_figure
 
 _FRONT_MATTER = re.compile(r'\A(?:\ufeff)?---[ \t]*\n.*?^---[ \t]*(?:\n|$)', re.M | re.S)
 _DRAFT = re.compile(r'^\s*(?:#{1,6}\s+|<!--\s*)drafting notes\b', re.I | re.M)
@@ -161,13 +161,6 @@ def render_essay(source, scope):
     if draft:
         source = re.sub(r'(?m)^---[ \t]*\s*\Z', '', source[:draft.start()])
     source = _COMMENT.sub('', source)
-    # The editorial package places an empty-alt preview immediately before
-    # every figure directive. The figure itself is the accessible rendition.
-    source = re.sub(
-        r'^!\[\]\(<(figures/[a-z0-9_.-]+)>\)[ \t]*\n(?:[ \t]*\n)*'
-        r'(?=:::[ \t]+figure[ \t]+id=[a-z0-9-]+[ \t]+src=\1(?:[ \t]|$))',
-        '', source, flags=re.M,
-    )
     env = {'scope': scope}
     title = ''
     rendered = []
@@ -176,6 +169,14 @@ def render_essay(source, scope):
         tokens = _MARKDOWN.parse(source[cursor:match.start()], env)
         if cursor == 0:
             title, tokens = _extract_title(tokens)
+        # Markdown accepts both ![](figures/x.jpg) and ![](<figures/x.jpg>).
+        # Only drop a standalone preview of this exact following asset.
+        args = FIGURE_ARGS.fullmatch((match[2] or '').strip()) if match[1] == 'figure' else None
+        if args and [t.type for t in tokens[-3:]] == ['paragraph_open', 'inline', 'paragraph_close']:
+            children = tokens[-2].children or []
+            if (len(children) == 1 and children[0].type == 'image'
+                    and not children[0].content and children[0].attrGet('src') == args['src']):
+                tokens = tokens[:-3]
         rendered.append(_tokens_html(tokens, env))
         rendered.append(_component(match[1], match[2] or '', match[3], env))
         cursor = match.end()
