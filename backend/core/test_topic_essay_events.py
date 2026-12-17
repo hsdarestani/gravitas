@@ -45,7 +45,7 @@ class NextcloudEssayEventReceiverTests(TestCase):
         self.client = Client()
 
     def send(self, *, event_id=None, event_type='written', source_path=None, target_path='', file_id='42',
-             project_id=213, signature_override=None):
+             project_id=213, signature_override=None, occurred_at=None):
         payload = {
             'event_id': str(event_id or uuid.uuid4()),
             'project_id': project_id,
@@ -53,7 +53,7 @@ class NextcloudEssayEventReceiverTests(TestCase):
             'source_path': source_path or f'GRV-000213/{SOURCE}',
             'target_path': target_path,
             'file_id': file_id,
-            'occurred_at': time.time(),
+            'occurred_at': time.time() if occurred_at is None else occurred_at,
         }
         raw = json.dumps(payload, separators=(',', ':')).encode()
         timestamp = str(int(time.time()))
@@ -86,8 +86,8 @@ class NextcloudEssayEventReceiverTests(TestCase):
     @patch('core.topic_essay_events_api._notify_job')
     def test_duplicate_delivery_is_idempotent(self, notify):
         event_id = uuid.uuid4()
-        first, _ = self.send(event_id=event_id)
-        second, _ = self.send(event_id=event_id)
+        first, payload = self.send(event_id=event_id)
+        second, _ = self.send(event_id=event_id, occurred_at=payload['occurred_at'])
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 202)
         self.assertTrue(second.json()['duplicate'])
@@ -98,13 +98,13 @@ class NextcloudEssayEventReceiverTests(TestCase):
     @patch('core.topic_essay_events_api._notify_job')
     def test_duplicate_delivery_retries_only_an_exhausted_transient_job(self, notify):
         event_id = uuid.uuid4()
-        first, _ = self.send(event_id=event_id, file_id='source-node-213')
+        first, payload = self.send(event_id=event_id, file_id='source-node-213')
         job = TopicEssaySyncQueue.objects.get(publication=self.publication)
         job.state = TopicEssaySyncQueue.State.FAILED
         job.attempts = 4
         job.last_error = 'CloudError'
         job.save()
-        duplicate, _ = self.send(event_id=event_id, file_id='source-node-213')
+        duplicate, _ = self.send(event_id=event_id, file_id='source-node-213', occurred_at=payload['occurred_at'])
         job.refresh_from_db()
         self.assertEqual(first.status_code, 202)
         self.assertEqual(duplicate.status_code, 202)

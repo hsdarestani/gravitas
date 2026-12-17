@@ -157,6 +157,8 @@ def nextcloud_essay_event(request):
         # however, the same authenticated event is a safe retry signal.
         requeued = 0
         receipt = TopicEssayFileEvent.objects.filter(pk=event_id, project_id=project_id).first()
+        if receipt and not hmac.compare_digest(receipt.payload_sha256, digest):
+            return JsonResponse({'ok': False, 'error': 'event_id_conflict'}, status=409)
         if receipt:
             with transaction.atomic():
                 publications = TopicEssayPublication.objects.select_for_update().filter(
