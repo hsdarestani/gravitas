@@ -111,3 +111,140 @@ def asset_figure(argument, source, inline_markup):
         # technical metadata; the meaningful alternative is still available.
         visual = f'<p class="ta-figure-unavailable">{escape(alt)}</p>'
     return '<figure class="ta-essay-figure ta-essay-figure--asset">' + visual + markup + '</figure>'
+
+
+FIGURE_BLOCK = re.compile(r'^:::[ \t]+figure[ \t]+([^\n]+)\n(.*?)^:::[ \t]*$', re.M | re.S)
+ASSET_METADATA = {'Asset-Wide', 'Asset-Narrow', 'Asset-Image'}
+MAX_JPEG = 10 * 1024 * 1024
+
+
+def media_name(raw):
+    import hashlib
+    return hashlib.sha256(raw).hexdigest()[:32] + '.jpg'
+
+
+def validate_jpeg(raw):
+    """Reject malformed or oversized JPEGs before placing them on the media volume."""
+    if len(raw) > MAX_JPEG or not raw.startswith(b'\xff\xd8') or not raw.endswith(b'\xff\xd9'):
+        raise ValueError('invalid_jpeg')
+    position = 2
+    while position + 4 <= len(raw):
+        if raw[position] != 0xff:
+            break
+        while position < len(raw) and raw[position] == 0xff:
+            position += 1
+        if position + 3 > len(raw):
+            break
+        marker = raw[position]
+        position += 1
+        size = int.from_bytes(raw[position:position + 2], 'big')
+        if size < 2 or position + size > len(raw):
+            break
+        if marker in {0xc0, 0xc1, 0xc2, 0xc3} and size >= 8:
+            height = int.from_bytes(raw[position + 3:position + 5], 'big')
+            width = int.from_bytes(raw[position + 5:position + 7], 'big')
+            if width and height and width * height <= 20_000_000:
+                return
+            break
+        if marker == 0xda:
+            break
+        position += size
+    raise ValueError('invalid_or_oversized_jpeg')
+
+
+def prepare_asset_markdown(markdown, read_asset):
+    """Resolve figure assets from the canonical Nextcloud folder.
+
+    read_asset(relative_path) returns (bytes, etag). The returned Markdown is a
+    publication snapshot only; the canonical Markdown and binary files are
+    never modified. Existing embedded Asset-* metadata is replaced on every
+    poll so a changed SVG/JPG cannot be masked by an old database snapshot.
+    """
+    import base64
+    import hashlib
+
+    manifest = {}
+    media = {}
+    resolved = 0
+
+    def replace(match):
+        nonlocal resolved
+        argument, body = match.groups()
+        args = FIGURE_ARGS.fullmatch(argument.strip())
+        if args is None:
+            if re.search(r'\bsrc=', argument):
+                raise ValueError('invalid_figure_asset_reference')
+            return match.group(0)
+
+        alt_match = re.search(r'(?m)^Alt:[ \t]*(.+?)\s*$', body)
+        if not alt_match or not alt_match.group(1).strip():
+            raise ValueError('figure_alt_text_required')
+        alt = alt_match.group(1).strip()
+        clean_lines = []
+        for line in body.splitlines():
+            key, sep, _value = line.partition(': ')
+            if sep and key in ASSET_METADATA:
+                continue
+            clean_lines.append(line)
+        clean_body = '\n'.join(clean_lines).rstrip()
+
+        def read(name):
+            asset_result = read_asset(name)
+            if len(asset_result) == 3:
+                raw, etag, file_id = asset_result
+            else:
+                raw, etag = asset_result
+                file_id = ''
+            if not isinstance(raw, bytes) or not raw or not isinstance(etag, str) or not etag:
+                raise ValueError('figure_asset_unavailable')
+            manifest[name] = {
+                'etag': etag,
+                'sha256': hashlib.sha256(raw).hexdigest(),
+                'size': len(raw),
+                'kind': 'svg' if name.endswith('.svg') else 'jpg',
+                'file_id': str(file_id or ''),
+            }
+            return raw
+
+        wide_name = args['src']
+        wide = read(wide_name)
+        if wide_name.endswith('.svg'):
+            narrow_name = args['narrow']
+            if not narrow_name:
+                raise ValueError('responsive_svg_variant_required')
+            narrow = read(narrow_name)
+            safe_svg(wide, alt)
+            safe_svg(narrow, alt)
+            metadata = (
+                'Asset-Wide: ' + base64.b64encode(wide).decode('ascii') + '\n'
+                'Asset-Narrow: ' + base64.b64encode(narrow).decode('ascii') + '\n'
+            )
+        else:
+            if args['narrow']:
+                raise ValueError('unexpected_narrow_jpg_variant')
+            validate_jpeg(wide)
+            name = media_name(wide)
+            media[name] = wide
+            metadata = f'Asset-Image: /api/content/media/{name}/\n'
+            manifest[wide_name]['media_name'] = name
+
+        resolved += 1
+        return f'::: figure {argument.strip()}\n{clean_body}\n{metadata}:::'
+
+    prepared = FIGURE_BLOCK.sub(replace, markdown)
+    if re.search(r'^:::[ \t]+figure[ \t]+[^\n]*\bsrc=', markdown, re.M) and resolved == 0:
+        raise ValueError('figure_asset_blocks_not_parsed')
+    return prepared, manifest, media, resolved
+
+
+def figure_dependencies(markdown):
+    """Return canonical relative paths referenced by editorial figure blocks."""
+    dependencies = set()
+    for match in FIGURE_BLOCK.finditer(markdown or ''):
+        args = FIGURE_ARGS.fullmatch(match.group(1).strip())
+        if not args:
+            continue
+        dependencies.add(args['src'])
+        if args['narrow']:
+            dependencies.add(args['narrow'])
+    return dependencies

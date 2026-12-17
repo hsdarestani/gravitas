@@ -84,3 +84,50 @@ class CanonicalStudioExport(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=('project', 'object_type', 'object_id'),
                                                name='canonical_studio_export_unique')]
+
+
+class TopicEssayFileEvent(models.Model):
+    """Idempotent receipt of one authenticated native Nextcloud filesystem event."""
+    id = models.UUIDField(primary_key=True, editable=False)
+    project = models.ForeignKey('core.ResearchProject', on_delete=models.CASCADE)
+    event_type = models.CharField(max_length=16)
+    source_path = models.CharField(max_length=800, blank=True)
+    target_path = models.CharField(max_length=800, blank=True)
+    file_id = models.CharField(max_length=120, blank=True)
+    occurred_at = models.DateTimeField()
+    payload_sha256 = models.CharField(max_length=64)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['project', 'file_id', 'occurred_at'], name='essay_event_file_time'),
+            models.Index(fields=['project', 'source_path'], name='essay_event_source_path'),
+        ]
+
+
+class TopicEssaySyncQueue(models.Model):
+    """One durable, generation-coalesced wake-up per publication."""
+    class State(models.TextChoices):
+        IDLE = 'idle', 'Idle'
+        PENDING = 'pending', 'Pending'
+        PROCESSING = 'processing', 'Processing'
+        FAILED = 'failed', 'Failed'
+
+    publication = models.OneToOneField(
+        'core.TopicEssayPublication', on_delete=models.CASCADE, related_name='event_sync_queue'
+    )
+    generation = models.PositiveBigIntegerField(default=0)
+    processed_generation = models.PositiveBigIntegerField(default=0)
+    state = models.CharField(max_length=16, choices=State.choices, default=State.IDLE, db_index=True)
+    attempts = models.PositiveIntegerField(default=0)
+    source_file_id = models.CharField(max_length=120, blank=True)
+    last_event_id = models.UUIDField(null=True, blank=True)
+    last_error = models.CharField(max_length=160, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    last_latency_ms = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['state', 'updated_at'], name='essay_sync_state_time'),
+        ]

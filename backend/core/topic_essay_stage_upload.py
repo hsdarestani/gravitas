@@ -69,6 +69,7 @@ def topic_essay_stage_upload(request):
     if (settings.SETTINGS_MODULE != 'gravitas_backend.workspace_staging_settings'
             or connection.settings_dict['NAME'] != 'gravitas_workspace_staging'
             or settings.PUBLIC_BASE_URL != 'https://staging.graviquest.com'
+            or getattr(settings, 'TOPIC_ESSAY_SHARED_NEXTCLOUD_READER', None)
             or settings.TOPIC_01_RESEARCH_PROJECT_ID != 17
             or not request.user.is_authenticated or not _verified_spool(SPOOL)):
         raise Http404

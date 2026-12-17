@@ -78,6 +78,13 @@ NEXTCLOUD_INTERNAL_URL = _staging_url('GQ_STAGING_NEXTCLOUD_INTERNAL_URL', publi
 NEXTCLOUD_PUBLIC_URL = _staging_url('GQ_STAGING_NEXTCLOUD_PUBLIC_URL', public=True)
 NEXTCLOUD_ADMIN_USER = _required('GQ_STAGING_NEXTCLOUD_ADMIN_USER')
 NEXTCLOUD_ADMIN_PASSWORD = _required('GQ_STAGING_NEXTCLOUD_ADMIN_PASSWORD')
+_shared_essay_username = os.environ.get('GQ_STAGING_SHARED_ESSAY_DAV_USER', '')
+_shared_essay_password = os.environ.get('GQ_STAGING_SHARED_ESSAY_DAV_PASSWORD', '')
+if bool(_shared_essay_username) != bool(_shared_essay_password):
+    raise ImproperlyConfigured('Staging requires both shared essay DAV credentials.')
+TOPIC_ESSAY_SHARED_NEXTCLOUD_READER = (
+    (_shared_essay_username, _shared_essay_password) if _shared_essay_username else None
+)
 NEXTCLOUD_OIDC_PROVIDER_ID = _required('GQ_STAGING_NEXTCLOUD_OIDC_PROVIDER_ID')
 if not NEXTCLOUD_OIDC_PROVIDER_ID.isdecimal() or int(NEXTCLOUD_OIDC_PROVIDER_ID) < 1:
     raise ImproperlyConfigured('Staging Nextcloud requires a numeric OIDC provider ID.')
