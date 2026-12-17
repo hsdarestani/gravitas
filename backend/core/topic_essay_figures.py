@@ -163,6 +163,7 @@ def prepare_asset_markdown(markdown, read_asset):
     import base64
     import hashlib
 
+    markdown = markdown.replace('\r\n', '\n').replace('\r', '\n')
     manifest = {}
     media = {}
     resolved = 0
@@ -240,7 +241,7 @@ def prepare_asset_markdown(markdown, read_asset):
 def figure_dependencies(markdown):
     """Return canonical relative paths referenced by editorial figure blocks."""
     dependencies = set()
-    for match in FIGURE_BLOCK.finditer(markdown or ''):
+    for match in FIGURE_BLOCK.finditer((markdown or '').replace('\r\n', '\n').replace('\r', '\n')):
         args = FIGURE_ARGS.fullmatch(match.group(1).strip())
         if not args:
             continue
