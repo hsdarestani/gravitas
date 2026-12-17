@@ -12,6 +12,8 @@ on:
       - 'backend/core/test_topic_essay_figure_assets.py'
       - 'backend/core/management/commands/verify_topic_essay_event_e2e.py'
       - 'backend/core/management/commands/show_topic_essay_event_metrics.py'
+      - 'backend/core/management/commands/bootstrap_topic_essay_event_sync.py'
+      - '.github/workflows/deploy.yml'
       - 'ops/systemd/gravitas-topic-essay-event-worker-staging.service'
       - 'backend/gravitas_backend/settings.py'
       - 'backend/core/urls.py'
