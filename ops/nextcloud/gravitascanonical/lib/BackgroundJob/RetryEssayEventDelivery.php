@@ -30,7 +30,15 @@ class RetryEssayEventDelivery extends QueuedJob {
         $projectId = (int)$argument['project_id'];
         $attempt = max(1, (int)($argument['attempt'] ?? 1));
         $routes = json_decode($this->config->getAppValue(self::APP_ID, 'essay_event_routes', '{}'), true);
-        $route = is_array($routes) ? ($routes[(string)$projectId] ?? null) : null;
+        $destination = (string)($argument['destination'] ?? 'default');
+        $destinations = is_array($routes) ? ($routes[(string)$projectId] ?? []) : [];
+        if (!is_array($destinations)) {
+            return;
+        }
+        if (isset($destinations['url'])) {
+            $destinations = ['default' => $destinations];
+        }
+        $route = $destinations[$destination] ?? null;
         if (!is_array($route) || !is_string($route['url'] ?? null)
             || !is_string($route['secret'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $route['secret']) !== 1) {
             $this->logger->error('GraviQuest essay event retry route missing for project {project}', [
@@ -58,7 +66,7 @@ class RetryEssayEventDelivery extends QueuedJob {
                     'X-Gravitas-Signature' => $signature,
                     'X-Gravitas-Event-Id' => (string)$argument['payload']['event_id'],
                 ],
-                'timeout' => 5,
+                'timeout' => 5, 'allow_redirects' => false, 'http_errors' => false,
             ]);
             $status = $response->getStatusCode();
             if ($status >= 200 && $status < 300) {
@@ -80,6 +88,7 @@ class RetryEssayEventDelivery extends QueuedJob {
             $delay = min(300, 5 * (2 ** min(6, $attempt - 1)));
             $this->jobs->scheduleAfter(self::class, $this->time->getTime() + $delay, [
                 'project_id' => $projectId,
+                'destination' => $destination,
                 'payload' => $argument['payload'],
                 'attempt' => $attempt + 1,
             ]);

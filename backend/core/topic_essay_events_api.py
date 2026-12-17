@@ -18,7 +18,7 @@ from .canonical_models import TopicEssayFileEvent, TopicEssaySyncQueue
 from .topic_essay_sync import _notify_job
 from .models import ResearchProject, TopicEssayPublication
 from .topic_essay_figures import figure_dependencies
-from .topic_essay_sources import SOURCE_DIRECTORY
+from .topic_essay_sources import SOURCE_DIRECTORY, event_source_project_id
 
 MAX_EVENT_BYTES = 65536
 EVENT_TYPES = {'created', 'written', 'deleted', 'renamed', 'copied', 'touched'}
@@ -43,8 +43,6 @@ def _relative_path(raw, project_id):
 
 
 def _matches(publication, paths, file_id, event_type):
-    if event_type == 'copied':
-        paths = {path for path in paths if path and path != publication.source_path}
     if publication.source_path in paths:
         return True
     if event_type != 'copied' and file_id:
@@ -108,12 +106,13 @@ def nextcloud_essay_event(request):
         )
     except (ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError):
         return JsonResponse({'ok': False, 'error': 'invalid_event_payload'}, status=400)
-    if event_type not in EVENT_TYPES or project_id != settings.TOPIC_01_RESEARCH_PROJECT_ID:
+    if event_type not in EVENT_TYPES or project_id != event_source_project_id():
         return JsonResponse({'ok': False, 'error': 'event_scope_mismatch'}, status=403)
 
     source_path = _relative_path(payload.get('source_path', ''), project_id)
     target_path = _relative_path(payload.get('target_path', ''), project_id)
-    paths = {path for path in (source_path, target_path) if path}
+    paths = {target_path} - {''} if event_type == 'copied' else {source_path, target_path} - {''}
+    local_project_id = settings.TOPIC_01_RESEARCH_PROJECT_ID
     if not paths:
         return JsonResponse({'ok': True, 'ignored': True}, status=202)
 
@@ -121,7 +120,7 @@ def nextcloud_essay_event(request):
     try:
         with transaction.atomic():
             project = ResearchProject.objects.select_for_update().filter(
-                pk=project_id, archived=False,
+                pk=local_project_id, archived=False,
             ).first()
             if not project:
                 return JsonResponse({'ok': False, 'error': 'project_not_found'}, status=404)
@@ -157,13 +156,13 @@ def nextcloud_essay_event(request):
         # active job. If the original job exhausted its transient retries,
         # however, the same authenticated event is a safe retry signal.
         requeued = 0
-        receipt = TopicEssayFileEvent.objects.filter(pk=event_id, project_id=project_id).first()
+        receipt = TopicEssayFileEvent.objects.filter(pk=event_id, project_id=local_project_id).first()
         if receipt and not hmac.compare_digest(receipt.payload_sha256, digest):
             return JsonResponse({'ok': False, 'error': 'event_id_conflict'}, status=409)
         if receipt:
             with transaction.atomic():
                 publications = TopicEssayPublication.objects.select_for_update().filter(
-                    project_id=project_id,
+                    project_id=local_project_id,
                 ).order_by('pk')
                 for publication in publications:
                     if not _matches(publication, paths, file_id, event_type):

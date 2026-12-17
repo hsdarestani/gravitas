@@ -20,9 +20,9 @@ from .canonical_models import CanonicalFile, TopicEssayFileEvent, TopicEssaySync
 from .canonical_projects import acl_object, object_for
 from .models import ResearchProject, TopicEssayPublication
 from .platform_access import can_edit, downloads_allowed
-from .topic_essay_api import _source_markdown
+from .topic_essay_api import _source_markdown, read_essay_markdown
 from .topic_essay_figures import prepare_asset_markdown
-from .topic_essay_sources import SOURCE_DIRECTORY
+from .topic_essay_sources import SLOTS, SOURCE_DIRECTORY, shared_nextcloud_read, shared_nextcloud_reader
 from .topic_essay_render import render_essay
 from .topic_essay_versions import record_publication
 
@@ -49,10 +49,16 @@ def _dav_path(project, relative):
     return f'{cloud.project_mountpoint(project)}/{relative}'
 
 
-def _dav_metadata(identity, project, relative):
+def _dav_read(method, identity, project, relative, **kwargs):
+    if shared_nextcloud_reader():
+        return shared_nextcloud_read(method, relative, **kwargs)
     path = _dav_path(project, relative)
-    with cloud._request(
-        'PROPFIND', cloud._dav_url(identity, path), auth=cloud._auth(identity),
+    return cloud._request(method, cloud._dav_url(identity, path), auth=cloud._auth(identity), **kwargs)
+
+
+def _dav_metadata(identity, project, relative):
+    with _dav_read(
+        'PROPFIND', identity, project, relative,
         expected={207, 403, 404},
         headers={'Depth': '0', 'Content-Type': 'application/xml'},
         data=b'<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:getetag/><d:resourcetype/><oc:fileid/></d:prop></d:propfind>',
@@ -80,17 +86,17 @@ def _read_asset(identity, project, source_path, asset_relative):
             or asset.parts[0] != 'figures' or asset.suffix.lower() not in {'.svg', '.jpg'}):
         raise EssaySyncError('invalid_essay_figure_path')
     relative = str(PurePosixPath(source_path).parent / asset)
-    canonical = CanonicalFile.objects.filter(project=project, path=relative).first()
-    if canonical:
-        obj = object_for(canonical) if not canonical.deleted else None
-        if (not obj or not can_edit(project.owner, acl_object(obj))
-                or not downloads_allowed(obj)):
-            raise EssaySyncError('essay_figure_access_required')
+    if not shared_nextcloud_reader():
+        canonical = CanonicalFile.objects.filter(project=project, path=relative).first()
+        if canonical:
+            obj = object_for(canonical) if not canonical.deleted else None
+            if (not obj or not can_edit(project.owner, acl_object(obj))
+                    or not downloads_allowed(obj)):
+                raise EssaySyncError('essay_figure_access_required')
 
     etag, file_id = _dav_metadata(identity, project, relative)
-    path = _dav_path(project, relative)
-    with cloud._request(
-        'GET', cloud._dav_url(identity, path), auth=cloud._auth(identity),
+    with _dav_read(
+        'GET', identity, project, relative,
         expected={200, 403, 404, 412},
         headers={'If-Match': etag, 'Accept-Encoding': 'identity'},
         stream=True,
@@ -177,11 +183,19 @@ def sync_publication(publication_id, *, source_file_id=''):
         raise EssaySyncError('essay_project_not_syncable')
     path = _resolve_source_path(publication, source_file_id or publication.source_file_id)
     path = _clean_source_path(path)
-    identity = nextcloud_bridge.ensure_user(project.owner)
+    use_shared_source = bool(shared_nextcloud_reader())
+    identity = None if use_shared_source else nextcloud_bridge.ensure_user(project.owner)
     event_file_id = source_file_id
     source_etag, source_file_id = _dav_metadata(identity, project, path)
     source_file_id = source_file_id or event_file_id
-    source = _source_markdown(project, project.owner, path, source_etag)
+    if use_shared_source:
+        with _dav_read('GET', identity, project, path, expected={200, 403, 404, 412},
+                       headers={'If-Match': source_etag}, stream=True) as response:
+            if response.status_code != 200 or response.headers.get('ETag') != source_etag:
+                raise EssaySyncError('essay_source_changed_during_read')
+            source = read_essay_markdown(response)
+    else:
+        source = _source_markdown(project, project.owner, path, source_etag)
     if source is None:
         raise EssaySyncError('essay_source_changed_during_read')
 
@@ -362,7 +376,7 @@ def enqueue_unverified_publications(*, limit=100):
     limit = max(1, min(int(limit), 500))
     publication_ids = list(
         TopicEssayPublication.objects.filter(
-            project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID,
+            project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID, depth__in=SLOTS,
         ).filter(
             Q(sync_checked_at__isnull=True) | ~Q(sync_error=''),
         ).order_by('pk').values_list('pk', flat=True)[:limit]

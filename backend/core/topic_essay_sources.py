@@ -9,7 +9,12 @@ names: they hold the full text of Essay 1 and Essay 2, which is the Researcher
 level. Renaming them would have meant a data migration and a moment in which
 the published essays had no slot, for a word nobody outside this file reads.
 """
+from pathlib import PurePosixPath
+from urllib.parse import quote
+
 from django.conf import settings
+
+from . import cloud
 
 SOURCE_DIRECTORY = '02_Working/Research/notes/Challenges_of_AI_in_Research'
 
@@ -56,3 +61,30 @@ SOURCE_PATHS = {slot: f'{SOURCE_DIRECTORY}/{file[0]}' for slot, file in SOURCE_F
 
 def is_topic_essay_source(project, path):
     return project.pk == settings.TOPIC_01_RESEARCH_PROJECT_ID and path in SOURCE_PATHS.values()
+
+
+CANONICAL_PROJECT_ID = 213
+CANONICAL_NEXTCLOUD = 'https://cloud.graviquest.com'
+
+
+def shared_nextcloud_reader():
+    return getattr(settings, 'TOPIC_ESSAY_SHARED_NEXTCLOUD_READER', None)
+
+
+def event_source_project_id():
+    if shared_nextcloud_reader():
+        return CANONICAL_PROJECT_ID
+    return settings.TOPIC_01_RESEARCH_PROJECT_ID
+
+
+def shared_nextcloud_read(method, path, **kwargs):
+    """Use only the dedicated reader and editorial paths on production Nextcloud."""
+    reader = shared_nextcloud_reader()
+    path = PurePosixPath(path)
+    if (not reader or method not in {'GET', 'PROPFIND'} or '..' in path.parts
+            or not str(path).startswith(SOURCE_DIRECTORY + '/')):
+        raise PermissionError('shared_essay_source_access_required')
+    username, password = reader
+    mount = f'GRV-{CANONICAL_PROJECT_ID:06d}'
+    url = f'{CANONICAL_NEXTCLOUD}/remote.php/dav/files/{quote(username, safe="")}/{mount}/{quote(str(path))}'
+    return cloud._request(method, url, auth=(username, password), allow_redirects=False, **kwargs)

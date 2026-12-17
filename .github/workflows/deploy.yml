@@ -705,18 +705,19 @@ jobs:
           cd /opt/gravitas-backend
           .venv/bin/django-admin bootstrap_topic_essay_event_sync --timeout 120
           REMOTE
-      - name: Verify the live production essay and six responsive figures
+      - name: Verify both live essays and all six Essay 1 figures
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json, urllib.request
+          import hashlib, json, re, urllib.request
           url = 'https://graviquest.com/api/topics/answer-that-looked-right/essays/'
           request = urllib.request.Request(url, headers={'User-Agent': 'GraviQuest-Release-Verification'})
           with urllib.request.urlopen(request, timeout=30) as response:
               assert response.status == 200
               essays = json.load(response)['essays']
+          assert essays['deep']['html'].strip(), 'Essay 2 has no published article.'
           html = essays['overview']['html']
           phrase = 'at least 40% in some groups of journals, fields or countries'
           assert phrase in html, 'Updated phrase is missing from the live publication.'
@@ -725,7 +726,14 @@ jobs:
           assert wide == narrow and (wide + narrow) // 2 + images == 6, 'Responsive SVG/JPG variants are incomplete.'
           assert html.count('aria-label=') + html.count('alt=') >= 6, 'Figure alt text is incomplete.'
           assert html.count('<figcaption') >= 6, 'Figure captions are incomplete.'
-          print('Live production essay verified: updated phrase, six figures, responsive variants, captions and alt text.')
+          jpg_paths = re.findall(r'<img[^>]+src="(/api/content/media/([a-f0-9]{32})\.jpg/)"', html)
+          assert len(jpg_paths) == 2, 'Expected two canonical JPG figures.'
+          for path, digest in jpg_paths:
+              with urllib.request.urlopen(f'https://graviquest.com{path}', timeout=15) as response:
+                  assert response.status == 200 and response.headers.get_content_type() == 'image/jpeg'
+                  raw = response.read(10 * 1024 * 1024 + 1)
+                  assert len(raw) <= 10 * 1024 * 1024 and hashlib.sha256(raw).hexdigest()[:32] == digest
+          print('Live production essays verified, including responsive SVGs and both content-addressed JPG files.')
           PY
 
       - name: Apply selected idempotent operational delivery plan

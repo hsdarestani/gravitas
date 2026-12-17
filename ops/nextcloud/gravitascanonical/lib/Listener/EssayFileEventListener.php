@@ -105,7 +105,7 @@ class EssayFileEventListener implements IEventListener {
             if (!$this->isEssayPath($relative)) {
                 return null;
             }
-            return ['project_id' => (int)$match[1], 'path' => $relative];
+            return ['project_id' => (int)$match[1], 'path' => $part . '/' . $relative];
         }
         return null;
     }
@@ -132,19 +132,12 @@ class EssayFileEventListener implements IEventListener {
             $this->config->getAppValue(self::APP_ID, 'essay_event_routes', '{}'),
             true,
         );
-        $route = is_array($routes) ? ($routes[(string)$projectId] ?? null) : null;
-        if (!is_array($route) || !is_string($route['url'] ?? null)
-            || !is_string($route['secret'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $route['secret']) !== 1) {
-            $this->logger->warning('GraviQuest essay event route is not configured for project {project}', [
-                'app' => self::APP_ID, 'project' => $projectId,
-            ]);
+        $destinations = is_array($routes) ? ($routes[(string)$projectId] ?? []) : [];
+        if (!is_array($destinations) || $destinations === []) {
             return;
         }
-        $parts = parse_url($route['url']);
-        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
-            || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
-            $this->logger->error('GraviQuest essay event endpoint must be an HTTPS URL.');
-            return;
+        if (isset($destinations['url'])) {
+            $destinations = ['default' => $destinations];
         }
 
         $payload = [
@@ -156,6 +149,24 @@ class EssayFileEventListener implements IEventListener {
             'file_id' => $fileId,
             'occurred_at' => microtime(true),
         ];
+        foreach ($destinations as $destination => $route) {
+            $this->send((string)$destination, $route, $payload);
+        }
+    }
+
+    private function send(string $destination, mixed $route, array $payload): void {
+        if (!is_array($route) || !is_string($route['url'] ?? null)
+            || !is_string($route['secret'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $route['secret']) !== 1) {
+            $this->logger->warning('GraviQuest essay event destination has invalid configuration.');
+            return;
+        }
+        $parts = parse_url($route['url']);
+        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
+            || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            $this->logger->error('GraviQuest essay event endpoint must be an HTTPS URL.');
+            return;
+        }
+
         $body = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $timestamp = (string)time();
         $headers = [
@@ -165,36 +176,30 @@ class EssayFileEventListener implements IEventListener {
             'X-Gravitas-Event-Id' => $payload['event_id'],
         ];
 
-        for ($attempt = 0; $attempt < 3; $attempt++) {
-            try {
-                $response = $this->clients->newClient()->post($route['url'], [
-                    'body' => $body, 'headers' => $headers, 'timeout' => 3,
-                ]);
-                $status = $response->getStatusCode();
-                if ($status >= 200 && $status < 300) {
-                    return;
-                }
-                if (!in_array($status, [408, 425, 429, 500, 502, 503, 504], true)) {
-                    $this->logger->warning('GraviQuest essay event rejected: project {project}, HTTP {status}', [
-                        'app' => self::APP_ID, 'project' => $projectId, 'status' => $status,
-                    ]);
-                    return;
-                }
-            } catch (\Throwable $error) {
-                $this->logger->warning('GraviQuest essay event delivery attempt failed: project {project}, type {type}', [
-                    'app' => self::APP_ID, 'project' => $projectId, 'type' => get_class($error),
-                ]);
+        try {
+            $response = $this->clients->newClient()->post($route['url'], [
+                'body' => $body, 'headers' => $headers, 'timeout' => 3, 'allow_redirects' => false,
+                'http_errors' => false,
+            ]);
+            $status = $response->getStatusCode();
+            if ($status >= 200 && $status < 300) {
+                return;
             }
-            if ($attempt < 2) {
-                usleep([150000, 400000][$attempt]);
+            if (!in_array($status, [408, 425, 429, 500, 502, 503, 504], true)) {
+                $this->logger->warning('GraviQuest essay event rejected: project {project}, HTTP {status}', [
+                    'app' => self::APP_ID, 'project' => $payload['project_id'], 'status' => $status,
+                ]);
+                return;
             }
+        } catch (\Throwable $error) {
+            $this->logger->warning('GraviQuest essay event delivery failed: project {project}, type {type}', [
+                'app' => self::APP_ID, 'project' => $payload['project_id'], 'type' => get_class($error),
+            ]);
         }
 
         $this->jobs->scheduleAfter(RetryEssayEventDelivery::class, time() + 5, [
-            'project_id' => $projectId, 'payload' => $payload, 'attempt' => 1,
-        ]);
-        $this->logger->error('GraviQuest essay event queued for durable delivery retry: project {project}', [
-            'app' => self::APP_ID, 'project' => $projectId,
+            'project_id' => $payload['project_id'], 'destination' => $destination,
+            'payload' => $payload, 'attempt' => 1,
         ]);
     }
 

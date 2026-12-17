@@ -225,7 +225,7 @@ def prepare_asset_markdown(markdown, read_asset):
             validate_jpeg(wide)
             name = media_name(wide)
             media[name] = wide
-            metadata = f'Asset-Image: /api/content/media/{name}.jpg/\n'
+            metadata = f'Asset-Image: /api/content/media/{name}/\n'
             manifest[wide_name]['media_name'] = name
 
         resolved += 1

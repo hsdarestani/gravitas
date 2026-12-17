@@ -7,7 +7,7 @@ from django.utils import timezone
 from .canonical_models import TopicEssaySyncQueue
 from .models import ResearchProject, TopicEssayPublication, Workspace
 from .topic_essay_sync import enqueue_unverified_publications
-from .topic_essay_sources import SOURCE_DIRECTORY
+from .topic_essay_sources import SOURCE_DIRECTORY, shared_nextcloud_read
 
 
 class TopicEssaySyncIsolationTests(TestCase):
@@ -63,3 +63,18 @@ class TopicEssaySyncIsolationTests(TestCase):
         self.assertEqual(job.state, TopicEssaySyncQueue.State.PENDING)
         notify.assert_called_once_with(job.pk)
 
+
+    @override_settings(TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=('staging reader', 'test-credential'))
+    @patch('core.topic_essay_sources.cloud._request')
+    def test_shared_dav_reads_use_the_canonical_mount_and_dedicated_reader(self, request):
+        path = self.stage_publication.source_path
+        shared_nextcloud_read('GET', path, expected={200})
+        request.assert_called_once_with(
+            'GET', f'https://cloud.graviquest.com/remote.php/dav/files/staging%20reader/GRV-000213/{path}',
+            auth=('staging reader', 'test-credential'), allow_redirects=False, expected={200},
+        )
+        with self.assertRaises(PermissionError):
+            shared_nextcloud_read('PUT', path, expected={204})
+        with self.assertRaises(PermissionError):
+            shared_nextcloud_read('GET', f'{SOURCE_DIRECTORY}/../private.md', expected={200})
+        self.assertEqual(request.call_count, 1)
