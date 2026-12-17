@@ -487,6 +487,7 @@ jobs:
             bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" "$PULSAR_RELEASE_MODE" <<'REMOTE'
           set -euo pipefail
           BACKEND_PATH="$1"
+          DEPLOY_PATH="$2"
           PULSAR_RELEASE_MODE="$3"
           ESSAY_VERIFY="$2/ops/verify_topic_essay_release.py"
 
@@ -582,7 +583,7 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
-          if ! grep -q '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=' /etc/gravitas/backend.env; then
+          if ! sudo grep -q '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=' /etc/gravitas/backend.env; then
             event_secret="$(openssl rand -hex 32)"
             printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
             unset event_secret
