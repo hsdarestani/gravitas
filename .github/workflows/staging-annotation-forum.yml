@@ -1,4 +1,4 @@
-name: Resume the protected isolated staging annotation bridge
+name: Complete native staging setup and activate the isolated annotation bridge
 on:
   push:
     branches: [ops/staging-release-control]
@@ -28,6 +28,7 @@ jobs:
           set -euo pipefail
           python3 ops/staging/audit-workflows.py | tail -1
           bash -n ops/staging/services/activate-annotation-forum.sh
+          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-annotation-forum.sh | ruby -c
           python3 -m py_compile ops/staging/services/check-annotation-forum.py
           ci=50060745697
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
