@@ -587,6 +587,31 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 .entry__meta .entry__lvl { margin-left: var(--g-space-3xs); }
 @media (max-width: 620px) { .entry { grid-template-columns: minmax(0, 1fr); gap: var(--g-space-2xs); } }
 
+/* ---------- Topic shelf (topics.html, filled by cms-live.js) -------------
+   Each Topic is the brand book's video card in .g-grid--3; the last card is
+   the book's card that is not a link, for the Topics still to come. The
+   Topic card is also an .entry, for the reader library's Follow control, so
+   what .entry sets for a text row is undone here. Nothing else is added. */
+.tp-shelf { align-items: stretch; }
+.entry.tp-card {
+  display: flex; grid-template-columns: none; gap: 0;
+  padding: 0; border-bottom: 1px solid var(--g-hairline); align-items: stretch;
+}
+.entry.tp-card:hover { background: var(--g-surface-hover); }
+.entry.tp-card.rl-has-tray { padding-right: 0; }
+.tp-card .g-video-card__thumb { display: block; }
+.tp-card .g-video-card__content { gap: var(--g-space-2xs); }
+.tp-card .entry__type { padding-top: 0; }
+.tp-card .g-card__title, .tp-card .g-card__body { margin: 0; }
+.tp-card .g-card__body a { color: var(--g-accent); }
+.tp-card__tags { display: flex; flex-wrap: wrap; gap: var(--g-space-3xs); margin-top: var(--g-space-3xs); }
+.tp-card .g-card__meta { flex-wrap: wrap; }
+/* The well in an empty frame: the whole funnel, not its middle blown up to
+   1400px, and faint in both themes (the light theme lifts every well to
+   0.16, which in a frame this small reads as a grid). */
+.tp-card .g-well { background-size: 150%; }
+:root[data-theme="light"] .tp-card .g-well--faint { opacity: 0.08; }
+
 /* ---------- topic ------------------------------------------------------ */
 .topic-nav {
   position: sticky; top: 4.5rem; z-index: 40; background: rgb(var(--g-chrome) / var(--g-chrome-a));
