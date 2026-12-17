@@ -20,6 +20,85 @@ test "$(systemctl show "$service" -p User --value)" = "$identity"
 test "$(systemctl show "$service" -p FragmentPath --value)" = "$unit"
 grep -Fxq 'DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings' "$config/application.env"
 grep -Fxq 'TOPIC_01_RESEARCH_PROJECT_ID=17' "$config/application.env"
+if [[ "$mode" == verify-source ]]; then
+  # The failed acceptance fetched this exact candidate before its source check.
+  "$operator/release.sh" inspect "$expected" "$expected" "$run_id" ops/staging-release-control
+  test "$(git -C "$source" rev-parse HEAD)" = "$candidate"
+  git -C "$source" diff --quiet HEAD -- backend/core/topic_essay_figures.py
+  test "$(systemctl show gravitas-backend -p User --value)" = gravitas
+  test "$(systemctl show gravitas-backend -p WorkingDirectory --value)" = /opt/gravitas-backend
+  systemd-run --quiet --wait --pipe --collect -p User=gravitas \
+    -p EnvironmentFile=/etc/gravitas/backend.env -p WorkingDirectory=/opt/gravitas-backend \
+    -p Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings -p Environment=PYTHONDONTWRITEBYTECODE=1 \
+    /opt/gravitas-backend/.venv/bin/python - "$source/backend/core/topic_essay_figures.py" <<'PYTHON'
+import importlib.util
+import sys
+from pathlib import PurePosixPath
+
+import django
+django.setup()
+from django.conf import settings
+from django.db import connection, transaction
+from core import cloud
+from core.models import ResearchProject, TopicEssayPublication
+from core.topic_essay_api import read_essay_markdown
+
+assert settings.TOPIC_01_RESEARCH_PROJECT_ID == 213
+assert settings.PUBLIC_BASE_URL == "https://graviquest.com"
+with transaction.atomic():
+    with connection.cursor() as cursor:
+        cursor.execute("SET TRANSACTION READ ONLY")
+    project = ResearchProject.objects.select_related("owner").get(pk=213, archived=False)
+    assert cloud.project_mountpoint(project) == "GRV-000213"
+    identity = project.owner.gravitas_nextcloud
+    rows = dict(TopicEssayPublication.objects.filter(project=project).values_list("depth", "source_path"))
+assert {"overview", "deep"} <= rows.keys(), "Canonical publication bindings are missing"
+auth = cloud._auth(identity)
+
+spec = importlib.util.spec_from_file_location("reviewed_essay_figures", sys.argv[1])
+figures = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(figures)
+source_directory = "02_Working/Research/notes/Challenges_of_AI_in_Research"
+
+def read_source(path, limit, handler):
+    relative = PurePosixPath(path)
+    assert str(relative) == path and ".." not in relative.parts
+    assert path.startswith(source_directory + "/")
+    url = cloud._dav_url(identity, f"GRV-000213/{path}")
+    with cloud._request("GET", url, auth=auth, expected={200},
+                        allow_redirects=False, stream=True) as response:
+        etag = response.headers.get("ETag")
+        assert etag, "Canonical DAV response did not supply an ETag"
+        assert int(response.headers.get("Content-Length", "0")) <= limit
+        return handler(response), etag
+
+def read_image(response):
+    payload = bytearray()
+    for chunk in response.iter_content(chunk_size=65536):
+        payload.extend(chunk)
+        assert len(payload) <= figures.MAX_JPEG
+    return bytes(payload)
+
+errors = []
+for slot, path in sorted(rows.items()):
+    markdown, _etag = read_source(path, 8 * 1024 * 1024, read_essay_markdown)
+    assert markdown.strip(), f"{slot}: empty Markdown"
+    parent = PurePosixPath(path).parent
+    _prepared, manifest, media, count = figures.prepare_asset_markdown(
+        markdown, lambda asset: read_source(str(parent / asset), figures.MAX_JPEG, read_image))
+    print(f"canonical_slot={slot} figures={count} svg_assets={len(manifest) - len(media)} jpg_assets={len(media)}",
+          flush=True)
+    expected_figures = {"overview": 6, "deep": 4}.get(slot)
+    if expected_figures is not None and count != expected_figures:
+        errors.append(f"{slot}: expected {expected_figures} figures, found {count}")
+    if slot == "overview" and "at least 40% in some groups of journals, fields or countries" not in markdown:
+        errors.append("overview: updated editorial wording is missing")
+if errors:
+    raise SystemExit("; ".join(errors))
+print("canonical_GRV-000213_preflight=verified", flush=True)
+PYTHON
+  exit
+fi
 if [[ "$mode" == prepare ]]; then
   "$operator/release.sh" inspect "$expected" "$expected" "$run_id" ops/staging-release-control
 elif [[ "$mode" == activate ]]; then
