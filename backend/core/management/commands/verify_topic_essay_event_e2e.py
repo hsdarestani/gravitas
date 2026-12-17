@@ -10,6 +10,7 @@ from core import cloud, nextcloud_bridge
 from core.models import ResearchProject, TopicEssayPublication, TopicEssayVersion
 from core.canonical_models import TopicEssaySyncQueue
 from core.topic_essay_sync import _dav_metadata, _dav_path
+from core.topic_essay_render import render_essay
 
 
 class Command(BaseCommand):
@@ -29,7 +30,7 @@ class Command(BaseCommand):
         project = ResearchProject.objects.filter(pk=project_id, archived=False).select_related('owner').first()
         if not project:
             raise CommandError('The configured staging research project does not exist.')
-        publication = TopicEssayPublication.objects.filter(project=project).order_by('depth').first()
+        publication = TopicEssayPublication.objects.filter(project=project, depth='overview').first()
         if not publication:
             raise CommandError('No staging essay publication is available for the event test.')
 
@@ -87,6 +88,12 @@ class Command(BaseCommand):
                 and marker.decode() in publication.markdown,
                 'Nextcloud event publication',
             )
+            _title, rendered = render_essay(publication.markdown, 'essay-overview')
+            figure_count = rendered.count('ta-essay-figure--asset')
+            if figure_count != 6:
+                raise CommandError(f'Expected six rendered essay figures; found {figure_count}.')
+            if rendered.count('alt=') < 6 or rendered.count('<figcaption') < 6:
+                raise CommandError('One or more figures are missing accessible alt text or captions.')
             versions_after = TopicEssayVersion.objects.filter(publication=publication).count()
             latency_ms = job.last_latency_ms
             if versions_after <= baseline_versions:
@@ -100,6 +107,7 @@ class Command(BaseCommand):
                 'latency_ms': latency_ms,
                 'max_latency_ms': max_latency,
                 'versions_added': versions_after - baseline_versions,
+                'rendered_figures': figure_count,
                 'status': 'accepted',
             }
         finally:
