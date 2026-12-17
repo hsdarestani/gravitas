@@ -55,10 +55,21 @@ class Command(BaseCommand):
                 raise CommandError('Prepare the production fixture before writing the source.')
             self._fixture_source(relative, payload, delete=False)
         elif options['action'] == 'cleanup':
-            if production and fixture.exists():
-                self._fixture_source(relative, payload, delete=True)
             with transaction.atomic():
-                fixture.delete()
+                publication = fixture.select_for_update().first()
+                if publication:
+                    if (publication.published_by_id is not None
+                            or publication.markdown.strip() not in {payload, '# Awaiting Nextcloud fixture'}):
+                        raise CommandError('The fixture publication has unexpected content or authorship.')
+                    versions = publication.versions.select_for_update()
+                    if any(version.project_id != project_id or version.source_path != relative
+                           or version.markdown.strip() != payload or version.published_by_id is not None
+                           for version in versions):
+                        raise CommandError('The fixture has a version that is not part of this test.')
+                    if production:
+                        self._fixture_source(relative, payload, delete=True)
+                    versions.delete()
+                    publication.delete()
                 events.delete()
         else:
             publication = fixture.get()

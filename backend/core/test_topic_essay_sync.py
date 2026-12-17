@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
@@ -63,7 +65,6 @@ class TopicEssaySyncIsolationTests(TestCase):
         self.assertEqual(job.state, TopicEssaySyncQueue.State.PENDING)
         notify.assert_called_once_with(job.pk)
 
-
     @override_settings(TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=('staging reader', 'test-credential'))
     @patch('core.topic_essay_sources.cloud._request')
     def test_shared_dav_reads_use_the_canonical_mount_and_dedicated_reader(self, request):
@@ -78,3 +79,27 @@ class TopicEssaySyncIsolationTests(TestCase):
         with self.assertRaises(PermissionError):
             shared_nextcloud_read('GET', f'{SOURCE_DIRECTORY}/../private.md', expected={200})
         self.assertEqual(request.call_count, 1)
+
+    @override_settings(
+        TOPIC_01_RESEARCH_PROJECT_ID=17,
+        TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=('reader', 'test-credential'),
+    )
+    def test_native_fixture_cleanup_preserves_real_publication_versions(self):
+        token = 'a' * 32
+        payload = f'# GraviQuest event fixture {token}'
+        fixture = TopicEssayPublication.objects.create(
+            depth='event-probe', project=self.staging,
+            source_path=f'{SOURCE_DIRECTORY}/gq-event-probe-{token}.md',
+            markdown=payload, published_at=timezone.now(),
+        )
+        for publication in (fixture, self.stage_publication):
+            publication.versions.create(
+                number=1, project=publication.project, source_path=publication.source_path,
+                markdown=publication.markdown, published_at=publication.published_at,
+            )
+
+        with patch.dict(connection.settings_dict, {'NAME': 'gravitas_workspace_staging'}):
+            call_command('verify_topic_essay_event_e2e', 'cleanup', token)
+
+        self.assertFalse(TopicEssayPublication.objects.filter(pk=fixture.pk).exists())
+        self.assertTrue(self.stage_publication.versions.filter(number=1).exists())
