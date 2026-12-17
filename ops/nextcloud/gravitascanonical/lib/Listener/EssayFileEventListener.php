@@ -105,7 +105,7 @@ class EssayFileEventListener implements IEventListener {
             if (!$this->isEssayPath($relative)) {
                 return null;
             }
-            return ['project_id' => (int)$match[1], 'path' => $relative];
+            return ['project_id' => (int)$match[1], 'path' => $part . '/' . $relative];
         }
         return null;
     }

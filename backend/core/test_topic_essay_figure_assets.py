@@ -68,6 +68,26 @@ Alt: Chart
                 lambda name: (unsafe if name.endswith('chart.svg') else NARROW, '"etag"', '11'),
             )
 
+    def test_jpeg_uses_the_same_content_address_for_storage_and_rendering(self):
+        image = bytes.fromhex('ffd8ffc0000b080001000101011100ffd9')
+        name = hashlib.sha256(image).hexdigest()[:32] + '.jpg'
+        source = """# Essay
+
+::: figure id=photo src=figures/photo.jpg
+**Figure 1. Caption.**
+Alt: An editorial photo
+:::
+"""
+        prepared, manifest, media, count = prepare_asset_markdown(
+            source, lambda _: (image, '"photo-1"', '103'),
+        )
+        self.assertEqual(count, 1)
+        self.assertEqual(media, {name: image})
+        self.assertEqual(manifest['figures/photo.jpg']['media_name'], name)
+        _title, html = render_essay(prepared, 'essay-overview')
+        self.assertIn(f'<img src="/api/content/media/{name}/"', html)
+        self.assertNotIn('ta-figure-unavailable', html)
+
     def test_jpeg_validation_rejects_malformed_content(self):
         valid = bytes.fromhex('ffd8ffc0000b080001000101011100ffd9')
         validate_jpeg(valid)
