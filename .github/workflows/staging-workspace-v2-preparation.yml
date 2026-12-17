@@ -1,4 +1,4 @@
-name: GraviQuest protected Topic 01 native event acceptance
+name: GraviQuest protected Topic 01 canonical source preflight
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=deploy
+          action=verify-source
           revision=684c50fe104f83a18b0261d5a7bebe51eab51f8b
           current=ab244d8d796e63f4588d99349e1020ebb31dda76
           ci=50133639582
@@ -55,8 +55,8 @@ jobs:
           ' environment.json >/dev/null
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes the exact staging-only candidate, backup, additive migration, native Nextcloud listener activation and reversible staging file acceptance. No production or unrelated staged features.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes read-only DAV checks of the canonical GRV-000213 Markdown and figures. This run performs no release, migration, QA-slot change, ACL change or file write.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Requested %s. Staging remains at `%s`; validation code is pinned at `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare owner-approved staging slot and additive event schema
+      - name: Verify canonical production Nextcloud Markdown and figures
         id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -93,8 +93,9 @@ jobs:
           ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command prepare ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            "$remote_command verify-source ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Execute the verified stage-only server command
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
           REVISION: ${{ needs.validate.outputs.revision }}
@@ -132,6 +133,7 @@ jobs:
             exit 1
           fi
       - name: Activate native listener and measure real staging event latency
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -156,12 +158,14 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
             "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 684c50fe104f83a18b0261d5a7bebe51eab51f8b $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
       - name: Verify both articles in desktop and mobile browsers in light and dark mode
+        if: needs.validate.outputs.operation == 'deploy'
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/topic01-browser" --no-audit --no-fund playwright-core@1.55.0
