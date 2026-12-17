@@ -787,6 +787,64 @@
     }
     const levelLabel = key => (LEVELS.find(([k]) => k === key) || [key, key])[1];
 
+    let editorGeneration = 0;
+    async function editorActions() {
+      const generation = ++editorGeneration;
+      const mount = stageNode.querySelector('[data-essay-editor]');
+      if (!mount) return;
+      mount.replaceChildren();
+      if (document.documentElement.dataset.publicSession !== 'member') return;
+      const url = API + encodeURIComponent(mount.dataset.essayEditor) + '/editor/';
+      const read = async path => {
+        const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' });
+        if (!response.ok) throw new Error('Essay access unavailable');
+        return response.json();
+      };
+      const access = await read(url).catch(() => null);
+      if (!access?.ok || generation !== editorGeneration || !mount.isConnected) return;
+      const edit = document.createElement('a');
+      edit.href = url + '?open=source';
+      edit.target = '_blank';
+      edit.rel = 'noopener noreferrer';
+      edit.textContent = 'Edit';
+      edit.title = 'Open this level in Nextcloud';
+      const history = document.createElement('button');
+      history.type = 'button';
+      history.textContent = 'Snapshots';
+      history.onclick = async () => {
+        const dialog = document.createElement('dialog');
+        dialog.setAttribute('aria-label', 'Published essay snapshots');
+        dialog.style.cssText = 'max-width:min(90vw,56rem);max-height:80vh;padding:1.5rem;color:inherit;background:var(--paper,#fff)';
+        const close = document.createElement('button');
+        close.textContent = 'Close';
+        close.onclick = () => dialog.close();
+        const select = document.createElement('select');
+        select.setAttribute('aria-label', 'Published version');
+        const preview = document.createElement('pre');
+        preview.style.whiteSpace = 'pre-wrap';
+        preview.style.overflowWrap = 'anywhere';
+        preview.textContent = 'Loading snapshots…';
+        dialog.append(close, ' ', select, preview);
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+        try {
+          const data = await read(access.versions_url);
+          for (const v of data.versions) select.add(new Option('#' + v.number + ' · ' + new Date(v.published_at).toLocaleString(), v.number));
+          if (!select.length) { preview.textContent = 'No published snapshots yet.'; return; }
+          select.onchange = async () => {
+            const number = select.value;
+            preview.textContent = 'Loading…';
+            const version = await read(access.versions_url + '?number=' + number).catch(() => null);
+            if (select.value === number) preview.textContent = version?.markdown ?? 'Snapshot unavailable.';
+          };
+          select.onchange();
+        } catch { preview.textContent = 'Snapshots unavailable.'; }
+      };
+      mount.append(edit, ' ', history);
+    }
+    window.addEventListener('gq-public-session', editorActions);
+
     function drawStage(essay, level) {
       const text = essay.levels[level];
       const time = state.mode === 'overview' ? 'About 2 min' : minutes(text.words) + ' min';
@@ -798,11 +856,12 @@
           /* Save, for this essay on its own: the library keeps #essay-<n>, so
              reopening it lands on this essay (2026-11-22). production-bridge.js
              mounts the button into the slot. */
-          '<div class="tq-estage__act">' + saveSlot(essay, record) + '</div></div>' +
+          '<div class="tq-estage__act">' + saveSlot(essay, record) + ' <span data-essay-editor="' + esc((state.mode === 'overview' ? essay.plainest : text).slot) + '"></span></div></div>' +
         '<dl class="tq-estage__facts">' +
           (essay.published ? '<div><dt>Published</dt><dd>' + longDate(essay.published) + '</dd></div>' : '') +
           '<div><dt>Reading time</dt><dd>' + time + (state.mode === 'depth' ? ' &middot; ' + levelLabel(level) : '') + '</dd></div>' +
           '<div><dt>Levels</dt><dd>' + essay.order.map(levelLabel).join(', ') + '</dd></div></dl>';
+      editorActions();
     }
 
     function drawModes(essay, level, count) {
