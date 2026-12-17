@@ -1,6 +1,12 @@
 name: Protected staging Topic essay recovery
 on:
   workflow_dispatch:
+    inputs:
+      staging_project:
+        description: Use automatic mapping, or select a verified existing staging project
+        type: choice
+        default: auto
+        options: [auto, '16', '17']
 permissions:
   contents: read
   actions: read
@@ -36,12 +42,14 @@ jobs:
           SSH_USER: ${{ secrets.DEPLOY_USER }}
           SSH_PORT: ${{ secrets.DEPLOY_PORT }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          STAGING_PROJECT: ${{ inputs.staging_project }}
         run: |
           set -euo pipefail
           umask 077
           port=${SSH_PORT:-22}
           login=${SSH_USER:-deploy}
           [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 ]]
+          case "$STAGING_PROJECT" in auto|16|17) ;; *) exit 2 ;; esac
           test -n "$SSH_KEY"
           dir=$(mktemp -d)
           trap 'rm -rf -- "$dir"' EXIT
@@ -51,12 +59,12 @@ jobs:
           test "$(ssh-keygen -l -E sha256 -f "$dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           bash -n ops/maintenance/topic-essay-recovery.sh
           python3 -m py_compile ops/maintenance/topic-essay-recovery.py
-          boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-stage-essays.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./topic-essay-recovery.sh'
+          boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-stage-essays.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./topic-essay-recovery.sh "$1"'
           quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$boot")
           remote='sudo -n /bin/bash'
           if [[ "$login" == root ]]; then remote='/bin/bash'; fi
           tar -c -C ops/maintenance topic-essay-recovery.py topic-essay-recovery.sh |
-            ssh -F /dev/null -T -i "$dir/key" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes "$login@$SSH_HOST" "$remote -c $quoted"
+            ssh -F /dev/null -T -i "$dir/key" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes "$login@$SSH_HOST" "$remote -c $quoted -- $STAGING_PROJECT"
       - name: Verify staging and production public publication content parity
         run: |
           python3 - <<'PY'
