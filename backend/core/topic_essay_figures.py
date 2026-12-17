@@ -113,6 +113,17 @@ def asset_figure(argument, source, inline_markup):
     return '<figure class="ta-essay-figure ta-essay-figure--asset">' + visual + markup + '</figure>'
 
 
+# An inline editorial example must not consume the next real figure's closing marker.
+_FIGURE_EXAMPLE = re.compile(
+    r'^:::[ \t]+figure[ \t]+id=\.\.\.[ \t]+src=\.\.\.[ \t]+:::[^\n]*', re.M,
+)
+
+
+def _figure_source(markdown):
+    source = markdown.replace('\r\n', '\n').replace('\r', '\n')
+    return _FIGURE_EXAMPLE.sub('', source)
+
+
 FIGURE_BLOCK = re.compile(r'^:::[ \t]+figure[ \t]+([^\n]+)\n(.*?)^:::[ \t]*$', re.M | re.S)
 ASSET_METADATA = {'Asset-Wide', 'Asset-Narrow', 'Asset-Image'}
 MAX_JPEG = 10 * 1024 * 1024
@@ -163,6 +174,7 @@ def prepare_asset_markdown(markdown, read_asset):
     import base64
     import hashlib
 
+    markdown = _figure_source(markdown)
     manifest = {}
     media = {}
     resolved = 0
@@ -240,7 +252,7 @@ def prepare_asset_markdown(markdown, read_asset):
 def figure_dependencies(markdown):
     """Return canonical relative paths referenced by editorial figure blocks."""
     dependencies = set()
-    for match in FIGURE_BLOCK.finditer(markdown or ''):
+    for match in FIGURE_BLOCK.finditer(_figure_source(markdown or '')):
         args = FIGURE_ARGS.fullmatch(match.group(1).strip())
         if not args:
             continue
