@@ -11,8 +11,8 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from django.conf import settings
-from django.db import transaction
-from django.db.models import Q, connection
+from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from . import cloud, nextcloud_bridge
