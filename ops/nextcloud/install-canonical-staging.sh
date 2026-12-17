@@ -66,3 +66,14 @@ systemctl restart gravitas-workspace-staging.service
 systemctl is-active --quiet gravitas-workspace-staging.service
 systemctl enable --now gravitas-workspace-staging-essay-event-worker.service
 systemctl is-active --quiet gravitas-workspace-staging-essay-event-worker.service
+runuser -u gq-workspace-stage -- env RELEASE_ROOT="$release_root" bash -c '
+  set -euo pipefail
+  set -a
+  . /etc/gravitas-workspace-staging/application.env
+  set +a
+  export DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings
+  export PYTHONPATH="$RELEASE_ROOT/source/backend"
+  cd "$RELEASE_ROOT/source/backend"
+  "$RELEASE_ROOT/venv/bin/python" -m django bootstrap_topic_essay_event_sync --timeout 120
+  "$RELEASE_ROOT/venv/bin/python" -m django verify_topic_essay_event_e2e --timeout 45 --max-latency-ms 5000
+'

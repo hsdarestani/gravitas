@@ -1,4 +1,5 @@
 import json
+import os
 import time
 
 from django.conf import settings
@@ -16,7 +17,10 @@ class Command(BaseCommand):
         parser.add_argument('--timeout', type=int, default=90)
 
     def handle(self, *args, **options):
-        if settings.TOPIC_01_RESEARCH_PROJECT_ID != 213 and not settings.DJANGO_SETTINGS_MODULE.endswith('workspace_staging_settings'):
+        is_staging = os.environ.get('DJANGO_SETTINGS_MODULE', '').endswith('workspace_staging_settings')
+        if is_staging and settings.TOPIC_01_RESEARCH_PROJECT_ID not in (16, 17):
+            raise CommandError('Staging bootstrap must use the isolated GRV-000016 or GRV-000017 mapping.')
+        if not is_staging and settings.TOPIC_01_RESEARCH_PROJECT_ID != 213:
             raise CommandError('Production bootstrap project mapping must be GRV-000213.')
         job_ids = enqueue_unverified_publications(limit=options['limit'])
         deadline = time.monotonic() + max(10, min(int(options['timeout']), 180))
