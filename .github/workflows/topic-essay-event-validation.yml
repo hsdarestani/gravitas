@@ -54,7 +54,7 @@ jobs:
           PYTHONPATH: .
           DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
         run: |
-          python -m django test core.test_topic_essay_events core.test_topic_essay_figure_assets --noinput
+          python -m django test core.test_topic_essay_events core.test_topic_essay_figure_assets core.test_topic_essay_sync --noinput
           python -m compileall -q core/management/commands
       - uses: shivammathur/setup-php@v2
         with:
