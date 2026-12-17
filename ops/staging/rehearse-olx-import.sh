@@ -57,8 +57,16 @@ proof=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 
       (('gravitas_workspace_staging',true,false),('workspace_staging_nextcloud',true,false));")
 test "$proof" = 2
 echo staging_mounts_and_db_roles_verified
-nextcloud_data=$(du -s -B1 "$state/nextcloud/data" | cut -f1)
-test "$nextcloud_data" -le 536870912
+nextcloud_archive_input=$(du -scx -B1 \
+  --exclude="$state/nextcloud/data/nextcloud.log*" \
+  --exclude="$state/nextcloud/data/audit.log*" \
+  --exclude="$state/nextcloud/data/updater.log*" \
+  "$state/nextcloud/data" "$state/nextcloud/config" | awk 'END {print $1}')
+[[ "$nextcloud_archive_input" =~ ^[0-9]+$ ]]
+if [ "$nextcloud_archive_input" -gt 536870912 ]; then
+  echo 'The staging Nextcloud archive input exceeds the 512 MiB rehearsal limit. No checkpoint or migration was attempted.' >&2
+  exit 1
+fi
 
 install -d -m 0700 -o root -g root "$backup"
 test "$(stat -c '%u:%a' "$backup")" = '0:700'
@@ -147,8 +155,13 @@ docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c  
 docker exec "$restore" psql -XqtA -U postgres -d workspace_staging_nextcloud -c   "SELECT (to_regclass('oc_filecache') IS NOT NULL) AND (to_regclass('oc_appconfig') IS NOT NULL)" | grep -Fxq t
 # Prove the exact additive migration against the isolated restored staging DB.
 docker exec -i "$restore" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging < "$sql"
-docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c "SELECT to_regclass('core_stagingolximport') IS NOT NULL AND to_regclass('core_course') IS NOT NULL AND to_regclass('django_migrations') IS NOT NULL" | grep -Fxq t
-echo staging_olx_additive_migration_rehearsed
+docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c "
+    SELECT to_regclass('core_stagingolximport') IS NOT NULL
+       AND to_regclass('core_annotationforumpost') IS NOT NULL
+       AND to_regclass('core_annotationforumvote') IS NOT NULL
+       AND to_regclass('core_course') IS NOT NULL
+       AND to_regclass('django_migrations') IS NOT NULL" | grep -Fxq t
+echo staging_coordinated_additive_migrations_rehearsed
 docker rm -f "$restore" >/dev/null
 started=0
 rm -rf -- "$pending/restore"

@@ -12,9 +12,11 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: 'f142464f532e7cceb2bfccebb427d1d8b57492f42c046ec2fcd9454dbba8700f',
-    'ops/staging/verify-olx-import.py': 'ba53ae3e5663472866c074fc96b40b50ed0a1ab479c14a6e9e8c8cb70be334f5',
-    'ops/staging/rehearse-olx-import.sh': '7a8a1834ebb59bf0c051a28194118325093df854d87623d8af72d6483dd7a6e7',
+    PREPARATION: '1dfa8e10b23a5aab19650857d13e368397afb70c621b8c753ec141505662dd83',
+    'ops/staging/verify-olx-import.py': 'd9c715bd54ef31ce045c08af23ed614d4ee3dbb27cff206d8def6eb8f57e604e',
+    'ops/staging/services/activate-annotation-forum.sh': '888d16b34d9b94c0afadcc4f3c5ea5ffb405d5c93306a534eb5287396ec06657',
+    'ops/staging/services/check-annotation-forum.py': 'a9755493d6ba28bb2747a4b217647ff391502dc2821b7172f846c40e9b456c26',
+    'ops/staging/rehearse-olx-import.sh': '3d400b9589f7dcfa7c2baf29a93961caa77e13621cff649663f00a6dcceb5b42',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
     'ops/staging/prepare-workspace-v2.sh': '31be9b4c1a1c70f18e086ab414f4eec0ab78f7b1fad65846ddd38ade84f0f650',
     'ops/staging/workspace-v2-schema.py': '3155a8e67270e1762c5ab5648829c14a43808ddd3440804c877071cdb184a880',
@@ -34,8 +36,8 @@ REVIEWED_STAGING_FORUM_FILES = {
 STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
 REVIEWED_STAGING_ANNOTATION_FILES = {
     STAGING_ANNOTATION_ACTIVATION: 'f7a3c1d155aaf8d8823da538d0f150861ff9ed44f424537c6dbf22897c8a6014',
-    'ops/staging/services/activate-annotation-forum.sh': '63f00a5e0f5c30dc21a58ace4b8e5596e664734a842a3b8b579ff88ef1a0ed47',
-    'ops/staging/services/check-annotation-forum.py': 'da631da2559ad0a6aff99440d408a6fc9487574db34c7923ee3787ee992f5db8',
+    'ops/staging/services/activate-annotation-forum.sh': '888d16b34d9b94c0afadcc4f3c5ea5ffb405d5c93306a534eb5287396ec06657',
+    'ops/staging/services/check-annotation-forum.py': 'a9755493d6ba28bb2747a4b217647ff391502dc2821b7172f846c40e9b456c26',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
