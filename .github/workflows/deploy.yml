@@ -744,7 +744,7 @@ jobs:
           PY
 
       - name: Verify native Nextcloud delivery to both environments with an isolated token
-        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && env.INITIAL_TOPIC_01_ESSAY_EVENTS == 'true'
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && (env.INITIAL_TOPIC_01_ESSAY_EVENTS == 'true' || contains(github.event.head_commit.message, '[verify-essay-event]'))
         shell: bash
         run: |
           set -euo pipefail
