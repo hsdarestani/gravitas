@@ -11,7 +11,8 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 from django.conf import settings
-from django.db import transaction, connection
+from django.db import transaction
+from django.db.models import Q, connection
 from django.utils import timezone
 
 from . import cloud, nextcloud_bridge
@@ -348,3 +349,43 @@ def recover_pending_jobs():
         for queue_id in pending:
             _notify_job(queue_id)
     return len(pending)
+
+
+def enqueue_unverified_publications(*, limit=100):
+    """One-time event-worker bootstrap for existing publication rows.
+
+    This is not a scanner or recurring schedule: deployment invokes it once
+    after the event listener and worker are installed. Already-verified
+    publications are left untouched; failed/unverified rows are queued through
+    the same durable queue and LISTEN/NOTIFY path as native file events.
+    """
+    limit = max(1, min(int(limit), 500))
+    publication_ids = list(
+        TopicEssayPublication.objects.filter(
+            project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID,
+        ).filter(
+            Q(sync_checked_at__isnull=True) | ~Q(sync_error=''),
+        ).order_by('pk').values_list('pk', flat=True)[:limit]
+    )
+    queued = []
+    for publication_id in publication_ids:
+        with transaction.atomic():
+            publication = TopicEssayPublication.objects.select_for_update().get(
+                pk=publication_id,
+                project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID,
+            )
+            job, _created = TopicEssaySyncQueue.objects.select_for_update().get_or_create(
+                publication=publication,
+            )
+            job.generation += 1
+            job.state = TopicEssaySyncQueue.State.PENDING
+            job.source_file_id = publication.source_file_id
+            job.last_event_id = None
+            job.attempts = 0
+            job.last_error = ''
+            job.completed_at = None
+            job.last_latency_ms = 0
+            job.save()
+            _notify_job(job.pk)
+            queued.append(job.pk)
+    return queued
