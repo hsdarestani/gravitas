@@ -134,7 +134,7 @@ class EssayFileEventListener implements IEventListener {
         );
         $route = is_array($routes) ? ($routes[(string)$projectId] ?? null) : null;
         if (!is_array($route) || !is_string($route['url'] ?? null)
-            || !is_string($route['secret'] ?? null) || strlen($route['secret']) < 64) {
+            || !is_string($route['secret'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $route['secret']) !== 1) {
             $this->logger->warning('GraviQuest essay event route is not configured for project {project}', [
                 'app' => self::APP_ID, 'project' => $projectId,
             ]);

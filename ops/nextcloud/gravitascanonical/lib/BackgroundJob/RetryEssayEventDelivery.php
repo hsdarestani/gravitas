@@ -32,10 +32,17 @@ class RetryEssayEventDelivery extends QueuedJob {
         $routes = json_decode($this->config->getAppValue(self::APP_ID, 'essay_event_routes', '{}'), true);
         $route = is_array($routes) ? ($routes[(string)$projectId] ?? null) : null;
         if (!is_array($route) || !is_string($route['url'] ?? null)
-            || !is_string($route['secret'] ?? null) || strlen($route['secret']) < 64) {
+            || !is_string($route['secret'] ?? null) || preg_match('/^[0-9a-f]{64}$/D', $route['secret']) !== 1) {
             $this->logger->error('GraviQuest essay event retry route missing for project {project}', [
                 'app' => self::APP_ID, 'project' => $projectId,
             ]);
+            return;
+        }
+
+        $parts = parse_url($route['url']);
+        if (!is_array($parts) || ($parts['scheme'] ?? '') !== 'https'
+            || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+            $this->logger->error('GraviQuest essay event retry endpoint must be HTTPS.');
             return;
         }
 
