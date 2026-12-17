@@ -4,8 +4,6 @@ import re
 
 from markdown_it import MarkdownIt
 
-from .topic_essay_figures import asset_figure
-
 _FRONT_MATTER = re.compile(r'\A(?:\ufeff)?---[ \t]*\n.*?^---[ \t]*(?:\n|$)', re.M | re.S)
 _DRAFT = re.compile(r'^\s*(?:#{1,6}\s+|<!--\s*)drafting notes\b', re.I | re.M)
 _COMMENT = re.compile(r'<!--.*?(?:-->|\Z)', re.S)
@@ -139,8 +137,7 @@ def _figure(figure_id, source, env):
 def _component(kind, argument, source, env):
     heading = escape(argument.strip().strip('"“”'))
     if kind == 'figure':
-        asset = asset_figure(argument, source, lambda text: _markup(text, env))
-        return asset if asset is not None else _figure(argument.removeprefix('id='), source, env)
+        return _figure(argument.removeprefix('id='), source, env)
     if kind == 'pullquote':
         quote, separator, author = source.strip().rpartition('\n— ')
         if not separator:
@@ -161,13 +158,6 @@ def render_essay(source, scope):
     if draft:
         source = re.sub(r'(?m)^---[ \t]*\s*\Z', '', source[:draft.start()])
     source = _COMMENT.sub('', source)
-    # The editorial package places an empty-alt preview immediately before
-    # every figure directive. The figure itself is the accessible rendition.
-    source = re.sub(
-        r'^!\[\]\(<(figures/[a-z0-9_.-]+)>\)[ \t]*\n(?:[ \t]*\n)*'
-        r'(?=:::[ \t]+figure[ \t]+id=[a-z0-9-]+[ \t]+src=\1(?:[ \t]|$))',
-        '', source, flags=re.M,
-    )
     env = {'scope': scope}
     title = ''
     rendered = []
@@ -192,4 +182,3 @@ def _extract_title(tokens):
     title = ''.join(child.content for child in tokens[1].children or []
                     if child.type in {'text', 'code_inline'}).strip()
     return (title, tokens[3:]) if title else ('', tokens)
-

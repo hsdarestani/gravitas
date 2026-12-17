@@ -1,0 +1,143 @@
+"""Authenticated receiver for native Nextcloud filesystem events."""
+import hashlib
+import hmac
+import json
+import time
+import uuid
+from pathlib import PurePosixPath
+from datetime import datetime
+
+from django.conf import settings
+from django.db import IntegrityError, transaction, connection
+from django.http import JsonResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
+
+from .canonical_models import TopicEssayFileEvent, TopicEssaySyncQueue
+from .models import ResearchProject, TopicEssayPublication
+from .topic_essay_figures import figure_dependencies
+from .topic_essay_sources import SOURCE_DIRECTORY
+
+MAX_EVENT_BYTES = 65536
+EVENT_TYPES = {'created', 'written', 'deleted', 'renamed', 'copied', 'touched'}
+
+
+def _relative_path(raw, project_id):
+    if not isinstance(raw, str) or not raw or len(raw) > 1000 or '\x00' in raw or '\\' in raw:
+        return ''
+    path = PurePosixPath(raw.strip('/'))
+    expected_mount = f'GRV-{int(project_id):06d}'
+    if path.is_absolute() or '..' in path.parts or not path.parts or path.parts[0] != expected_mount:
+        return ''
+    relative = PurePosixPath(*path.parts[1:])
+    value = str(relative)
+    if not value.startswith(SOURCE_DIRECTORY + '/'):
+        return ''
+    if value.lower().endswith('.md'):
+        return value
+    if value.startswith(SOURCE_DIRECTORY + '/figures/') and value.lower().endswith(('.svg', '.jpg')):
+        return value
+    return ''
+
+
+def _matches(publication, paths, file_id, event_type):
+    if event_type == 'copied':
+        paths = {path for path in paths if path and path != publication.source_path}
+    if publication.source_path in paths:
+        return True
+    if event_type != 'copied' and file_id and publication.source_file_id and file_id == publication.source_file_id:
+        return True
+    parent = PurePosixPath(publication.source_path).parent
+    dependencies = set(figure_dependencies(publication.markdown or ''))
+    dependencies.update((publication.asset_manifest or {}).keys())
+    for dependency in dependencies:
+        full = str(parent / dependency)
+        if full in paths:
+            return True
+        item = (publication.asset_manifest or {}).get(dependency) or {}
+        if event_type != 'copied' and file_id and item.get('file_id') and str(item['file_id']) == file_id:
+            return True
+    return False
+
+
+@csrf_exempt
+@require_POST
+def nextcloud_essay_event(request):
+    secret = getattr(settings, 'GRAVITAS_NEXTCLOUD_EVENT_SECRET', '')
+    if not secret or len(secret) < 64:
+        return JsonResponse({'ok': False, 'error': 'event_receiver_not_configured'}, status=503)
+    raw = request.body
+    if not raw or len(raw) > MAX_EVENT_BYTES:
+        return JsonResponse({'ok': False, 'error': 'invalid_event_body'}, status=400)
+
+    timestamp = request.headers.get('X-Gravitas-Timestamp', '')
+    signature = request.headers.get('X-Gravitas-Signature', '')
+    try:
+        sent_at = int(timestamp)
+    except (TypeError, ValueError):
+        return JsonResponse({'ok': False, 'error': 'invalid_event_timestamp'}, status=401)
+    if abs(int(time.time()) - sent_at) > 300:
+        return JsonResponse({'ok': False, 'error': 'expired_event'}, status=401)
+    expected = 'sha256=' + hmac.new(
+        secret.encode('utf-8'), timestamp.encode('ascii') + b'.' + raw, hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return JsonResponse({'ok': False, 'error': 'invalid_event_signature'}, status=401)
+
+    try:
+        payload = json.loads(raw)
+        event_id = uuid.UUID(str(payload['event_id']))
+        project_id = int(payload['project_id'])
+        event_type = str(payload['event_type'])
+        file_id = str(payload.get('file_id') or '')[:120]
+        occurred = datetime.fromtimestamp(
+            float(payload.get('occurred_at', sent_at)), tz=timezone.get_current_timezone(),
+        )
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError):
+        return JsonResponse({'ok': False, 'error': 'invalid_event_payload'}, status=400)
+    if event_type not in EVENT_TYPES or project_id != settings.TOPIC_01_RESEARCH_PROJECT_ID:
+        return JsonResponse({'ok': False, 'error': 'event_scope_mismatch'}, status=403)
+
+    source_path = _relative_path(payload.get('source_path', ''), project_id)
+    target_path = _relative_path(payload.get('target_path', ''), project_id)
+    paths = {path for path in (source_path, target_path) if path}
+    if not paths:
+        return JsonResponse({'ok': True, 'ignored': True}, status=202)
+
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        with transaction.atomic():
+            project = ResearchProject.objects.select_for_update().filter(
+                pk=project_id, archived=False,
+            ).first()
+            if not project:
+                return JsonResponse({'ok': False, 'error': 'project_not_found'}, status=404)
+            receipt = TopicEssayFileEvent.objects.create(
+                id=event_id, project=project, event_type=event_type,
+                source_path=source_path, target_path=target_path, file_id=file_id,
+                occurred_at=occurred, payload_sha256=digest,
+            )
+            publications = TopicEssayPublication.objects.select_for_update().filter(
+                project=project,
+            ).order_by('pk')
+            queued = []
+            for publication in publications:
+                if not _matches(publication, paths, file_id, event_type):
+                    continue
+                job, _ = TopicEssaySyncQueue.objects.get_or_create(publication=publication)
+                job.generation += 1
+                job.state = TopicEssaySyncQueue.State.PENDING
+                job.attempts = 0
+                job.last_error = ''
+                job.last_event_id = receipt.pk
+                if file_id:
+                    job.source_file_id = file_id
+                job.save()
+                with connection.cursor() as cursor:
+                    cursor.execute('SELECT pg_notify(%s, %s)', ['topic_essay_sync', str(job.pk)])
+                queued.append(publication.pk)
+    except IntegrityError:
+        return JsonResponse({'ok': True, 'duplicate': True, 'queued': 0}, status=202)
+
+    return JsonResponse({'ok': True, 'queued': len(queued)}, status=202)
