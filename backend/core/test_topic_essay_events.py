@@ -146,6 +146,20 @@ class NextcloudEssayEventReceiverTests(TestCase):
         notify.assert_not_called()
 
     @patch('core.topic_essay_events_api._notify_job')
+    def test_event_during_processing_increments_generation_without_releasing_claim(self, notify):
+        first, _ = self.send(file_id='source-node-processing')
+        job = TopicEssaySyncQueue.objects.get(publication=self.publication)
+        job.state = TopicEssaySyncQueue.State.PROCESSING
+        job.save()
+        second, _ = self.send(file_id='source-node-processing')
+        job.refresh_from_db()
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(second.status_code, 202)
+        self.assertEqual(job.generation, 2)
+        self.assertEqual(job.state, TopicEssaySyncQueue.State.PROCESSING)
+        self.assertEqual(notify.call_count, 2)
+
+    @patch('core.topic_essay_events_api._notify_job')
     def test_followup_write_after_source_rename_matches_pending_file_identity(self, notify):
         new_path = f'{SOURCE_DIRECTORY}/essay-renamed.md'
         first, _ = self.send(

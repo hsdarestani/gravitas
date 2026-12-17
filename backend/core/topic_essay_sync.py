@@ -378,7 +378,8 @@ def enqueue_unverified_publications(*, limit=100):
                 publication=publication,
             )
             job.generation += 1
-            job.state = TopicEssaySyncQueue.State.PENDING
+            if job.state != TopicEssaySyncQueue.State.PROCESSING:
+                job.state = TopicEssaySyncQueue.State.PENDING
             job.source_file_id = publication.source_file_id
             job.last_event_id = None
             job.attempts = 0
