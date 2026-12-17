@@ -149,6 +149,8 @@ def _validate_snapshot(markdown, depth, asset_count):
     if not markdown.strip() or '\x00' in markdown:
         raise EssaySyncError('essay_markdown_required')
     _title, rendered = render_essay(markdown, f'essay-{depth}')
+    if not rendered.strip():
+        raise EssaySyncError('essay_empty_render')
     asset_figures = rendered.count('ta-essay-figure--asset')
     if asset_figures != asset_count:
         raise EssaySyncError('essay_figure_render_count_mismatch')
@@ -378,7 +380,9 @@ def enqueue_unverified_publications(*, limit=100):
         TopicEssayPublication.objects.filter(
             project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID, depth__in=SLOTS,
         ).filter(
-            Q(sync_checked_at__isnull=True) | ~Q(sync_error=''),
+            Q(sync_checked_at__isnull=True) | ~Q(sync_error='')
+            | Q(depth='deep', asset_manifest={})
+            | Q(depth='deep', markdown__startswith='```markdown'),
         ).order_by('pk').values_list('pk', flat=True)[:limit]
     )
     queued = []

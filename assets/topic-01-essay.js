@@ -760,15 +760,19 @@
     mobileSections.hidden = true;
     topicNav?.append(mobileSections);
 
-    /* Essays carry no picture, at the owner's request (2026-11-21): no
-       cover in the picker and none behind the stage, which keeps its plain
-       deep-space gradient. Until then each essay borrowed its own cover or
-       a frame of the Topic's video. */
+    function cover(essay, className) {
+      const item = record?.topic_data?.essay_covers?.[essay.n - 1];
+      const url = safeSrc(item?.image_url);
+      if (!url || /[\\\u0000-\u001f]/.test(url)) return '';
+      return '<span class="' + className + '"><img src="' + esc(url) + '" alt="' +
+        esc(className === 'tq-estage__pic' ? item.image_alt || '' : '') + '"></span>';
+    }
 
     host.innerHTML =
       '<div class="tq-elayout' + (several ? '' : ' is-single') + '">' +
       (several ? '<div class="tq-pick" role="list" aria-label="Essays in this Topic">' + found.map((essay, index) => {
         return '<a class="tq-pick__item tq-pick__item--essay" role="listitem" href="#essay-' + essay.n + '" data-essay-pick="' + index + '">' +
+          cover(essay, 'tq-pick__thumb') +
           '<span class="tq-pick__text"><small>Essay ' + essay.n + ' &middot; ' + minutes(essay.fullest.words) + ' min</small><b>' + esc(essay.title) + '</b></span></a>';
       }).join('') + '</div>' : '') +
       '<div class="tq-estage" data-essay-stage></div></div>' +
@@ -788,6 +792,7 @@
       const text = essay.levels[level];
       const time = state.mode === 'overview' ? 'About 2 min' : minutes(text.words) + ' min';
       stageNode.innerHTML =
+        cover(essay, 'tq-estage__pic') +
         '<span class="tq-estage__shade" aria-hidden="true"></span>' +
         '<div class="tq-estage__text" id="essay-' + essay.n + '"><p class="tq-estage__k">' + esc(essay.label) + (several ? ' of ' + found.length : '') + ' &middot; ' + esc(record?.topic_data?.tags?.[0] || 'AI in research') + '</p>' +
           '<h3>' + esc(essay.title) + '</h3><p class="tq-estage__sum">' + esc(firstParagraph(essay.plainest.html, 230)) + '</p>' +
