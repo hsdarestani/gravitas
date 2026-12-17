@@ -257,6 +257,7 @@
     var panel = opts.panel;
     var state = { open: !!opts.open, kind: 'all', when: 'all', sort: 'new', who: 'all', query: '', filters: false, found: {}, heads: {}, pending: null, rows: [] };
     var talk = null;
+    var linkedId = Number(new URLSearchParams(location.search).get('annotation')) || 0;
 
     function draw() {
       unwrap(article);
@@ -489,7 +490,15 @@
     }
 
     function load(force) {
-      return T().list(key, force).then(function (rows) { state.rows = rows; draw(); }).catch(function () { if (opts.onCount) opts.onCount(0); });
+      return T().list(key, force).then(function (rows) {
+        state.rows = rows;
+        draw();
+        if (linkedId && state.found[linkedId]) {
+          var id = linkedId;
+          linkedId = 0;
+          activate(id, false);
+        }
+      }).catch(function () { if (opts.onCount) opts.onCount(0); });
     }
 
     function activate(id, fromMark) {
