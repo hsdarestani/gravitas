@@ -26,14 +26,16 @@ trap 'rm -rf -- "$work"' EXIT
 helper=$(cat topic-essay-recovery.py)
 # Production database enforced read-only at connection. No content logs or
 # production app restart. Save only two already-public Markdown snapshots.
+printf '%s\n' 'Exporting two approved publications using a read-only production connection.' >&2
 systemd-run --quiet --wait --pipe --collect -p User=gravitas \
   -p EnvironmentFile=/etc/gravitas/backend.env -p WorkingDirectory=/opt/gravitas-backend \
   -p 'Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings' \
-  -p 'Environment=PGOPTIONS=-c default_transaction_read_only=on' \
+  --setenv=PGOPTIONS=-cdefault_transaction_read_only=on \
   -p Environment=PYTHONPATH=/opt/gravitas-backend \
   -p MemoryMax=384M -p CPUQuota=50% -p TimeoutStartSec=90 \
   /opt/gravitas-backend/.venv/bin/python -c "$helper" export > "$work/publications.json"
 test -s "$work/publications.json"
+printf '%s\n' 'Validating the existing staging mapping and publication sources.' >&2
 systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
   -p "EnvironmentFile=$cfg/application.env" -p "WorkingDirectory=$backend" \
   -p "Environment=PYTHONPATH=$backend" -p MemoryMax=512M -p CPUQuota=50% \
