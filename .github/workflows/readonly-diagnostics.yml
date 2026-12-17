@@ -39,7 +39,6 @@ jobs:
           PY
       - name: Capture anonymized production runtime signals
         env:
-          TRACE_ESSAY: ${{ contains(github.event.head_commit.message, '[essay-read-trace]') }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
           SSH_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -62,50 +61,6 @@ jobs:
               echo "Could not authenticate to production" >&2
               exit 1
             fi
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == push && "$TRACE_ESSAY" == true ]]; then
-            ssh "${OPTS[@]}" "$USER@$SSH_HOST" 'sudo -n -u gravitas bash -c "cd /opt/gravitas-backend && set -a && . /etc/gravitas/backend.env && export DJANGO_SETTINGS_MODULE=gravitas_backend.settings PYTHONDONTWRITEBYTECODE=1 PGOPTIONS=-cdefault_transaction_read_only=on && exec .venv/bin/python -"' <<'PY'
-          import os, traceback, django
-          try:
-              django.setup()
-              from core import topic_essay_sync as sync
-              from core.topic_essay_sources import SOURCE_PATHS
-              from django.db import connection
-              with connection.cursor() as c:
-                  c.execute("SHOW transaction_read_only")
-                  assert c.fetchone()[0] == "on"
-              assert sync.settings.TOPIC_01_RESEARCH_PROJECT_ID == 213
-              for pub in sync.TopicEssayPublication.objects.filter(project_id=213, depth__in=("overview", "deep")).order_by("pk"):
-                  project, path = pub.project, sync._clean_source_path(pub.source_path)
-                  print(pub.pk, pub.depth, "expected_path", path == SOURCE_PATHS[pub.depth], flush=True)
-                  assert sync.cloud.NextcloudIdentity.objects.filter(user=project.owner).exists()
-                  identity = sync.nextcloud_bridge.ensure_user(project.owner)
-                  etag, node = sync._dav_metadata(identity, project, path)
-                  print("same_node", str(node) == str(pub.source_file_id), "same_etag", pub.source_etag == etag)
-                  source = sync._source_markdown(project, project.owner, path, etag)
-                  import re
-                  from core.topic_essay_figures import FIGURE_BLOCK, FIGURE_ARGS
-                  source = source.replace("\r\n", "\n").replace("\r", "\n")
-                  print("fence", source.strip().startswith("```markdown"), "end_fence", source.strip().endswith("```"))
-                  for idx, match in enumerate(FIGURE_BLOCK.finditer(source)):
-                      arg = match[1].strip()
-                      if not FIGURE_ARGS.fullmatch(arg):
-                          # Show punctuation and field structure only, never names or source text.
-                          shape = re.sub(r"[a-z]+|[A-Z]+|[0-9]+", lambda m: "a" if m[0].islower() else "A" if m[0].isupper() else "0", arg)
-                          shape = "".join(c if c in "aA0 ./_=:-\\\"'<>[](){}\t" else "?" for c in shape)
-                          print("directive", idx, ascii(shape[:160]), "spaces", bool(FIGURE_ARGS.fullmatch(" ".join(arg.split()))), "lower", bool(FIGURE_ARGS.fullmatch(arg.lower())))
-                  if pub.depth == "overview":
-                      continue
-                  prepared, _, _, count = sync.prepare_asset_markdown(source, lambda name: sync._read_asset(identity, project, path, name))
-                  html = sync._validate_snapshot(prepared, pub.depth, count)
-                  print("assets", count, "leading_code", html.lstrip().startswith("<pre>"))
-          except Exception as exc:
-              for frame in traceback.extract_tb(exc.__traceback__):
-                  print(os.path.basename(frame.filename), frame.lineno, frame.name)
-              print(type(exc).__name__)
-              raise SystemExit(1)
-          PY
-            exit 0
           fi
           REMOTE=/tmp/gravitas-diagnostics-$GITHUB_RUN_ID.py
           scp -i ~/.ssh/diagnose -P "$PORT" ops/readonly_runtime_diagnostics.py "$USER@$SSH_HOST:$REMOTE"
