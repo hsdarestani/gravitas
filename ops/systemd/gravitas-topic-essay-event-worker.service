@@ -1,0 +1,25 @@
+[Unit]
+Description=GraviQuest event-driven Nextcloud essay publication worker
+After=network-online.target postgresql.service gravitas-backend.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=gravitas
+Group=gravitas
+WorkingDirectory=/opt/gravitas-backend
+EnvironmentFile=/etc/gravitas/backend.env
+Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+Environment=PYTHONPATH=/opt/gravitas-backend
+ExecStart=/opt/gravitas-backend/.venv/bin/django-admin run_topic_essay_event_worker
+Restart=always
+RestartSec=2
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/gravitas/topic-media
+
+[Install]
+WantedBy=multi-user.target

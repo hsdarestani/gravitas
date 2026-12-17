@@ -367,6 +367,11 @@ jobs:
             INITIAL_TOPIC_01_ESSAY_VERSIONS=true
           fi
           echo "INITIAL_TOPIC_01_ESSAY_VERSIONS=$INITIAL_TOPIC_01_ESSAY_VERSIONS" >> "$GITHUB_ENV"
+          INITIAL_TOPIC_01_ESSAY_EVENTS=false
+          if ! git cat-file -e "$BASE:ops/systemd/gravitas-topic-essay-event-worker.service" 2>/dev/null; then
+            INITIAL_TOPIC_01_ESSAY_EVENTS=true
+          fi
+          echo "INITIAL_TOPIC_01_ESSAY_EVENTS=$INITIAL_TOPIC_01_ESSAY_EVENTS" >> "$GITHUB_ENV"
           echo "STATIC_ONLY=$STATIC_ONLY" >> "$GITHUB_ENV"
           echo "CODE_ONLY=$CODE_ONLY" >> "$GITHUB_ENV"
           echo "Release scope=$RELEASE_SCOPE static=$STATIC_ONLY hot_reload=$CODE_ONLY"
@@ -487,6 +492,7 @@ jobs:
             bash -s -- "$BACKEND_PATH" "$DEPLOY_PATH" "$PULSAR_RELEASE_MODE" <<'REMOTE'
           set -euo pipefail
           BACKEND_PATH="$1"
+          DEPLOY_PATH="$2"
           PULSAR_RELEASE_MODE="$3"
           ESSAY_VERIFY="$2/ops/verify_topic_essay_release.py"
 
@@ -582,13 +588,25 @@ jobs:
               ;;
             *) echo 'Unknown Pulsar release mode' >&2; exit 1 ;;
           esac
+          essay_event_environment_changed=false
+          event_secret_current="$(sudo awk -F= '$1=="GRAVITAS_NEXTCLOUD_EVENT_SECRET"{value=$2} END{print value}' /etc/gravitas/backend.env)"
+          if [[ ${#event_secret_current} -ne 64 || ! "$event_secret_current" =~ ^[0-9a-f]+$ ]]; then
+            event_secret="$(openssl rand -hex 32)"
+            printf 'GRAVITAS_NEXTCLOUD_EVENT_SECRET=%s\n' "$event_secret" | sudo tee -a /etc/gravitas/backend.env >/dev/null
+            unset event_secret event_secret_current
+            essay_event_environment_changed=true
+            sudo chown root:gravitas /etc/gravitas/backend.env
+            sudo chmod 640 /etc/gravitas/backend.env
+          fi
+          sudo install -d -m 0755 -o gravitas -g gravitas /var/lib/gravitas/topic-media
+          sudo install -m 0644 "$DEPLOY_PATH/ops/systemd/gravitas-topic-essay-event-worker.service" /etc/systemd/system/gravitas-topic-essay-event-worker.service
           sudo systemctl daemon-reload
-          # Only the first rollout of the new worker profile needs one hard
-          # restart. Subsequent deployments use Gunicorn HUP, which gracefully
-          # rotates workers while keeping the Nginx upstream socket alive.
+          # A new worker profile or event secret requires a fresh master.
+          # Reusing the loaded environment permits the normal graceful reload.
           PROFILE_VERSION='gthread-3x4-timeout60-v1'
           PROFILE_MARKER='/etc/gravitas/backend-worker-profile'
           if [ "$PULSAR_RELEASE_MODE" = unchanged ] &&
+             [ "$essay_event_environment_changed" = false ] &&
              sudo systemctl is-active --quiet gravitas-backend.service &&
              [ "$(sudo cat "$PROFILE_MARKER" 2>/dev/null || true)" = "$PROFILE_VERSION" ]; then
             sudo systemctl reload gravitas-backend.service
@@ -619,9 +637,19 @@ jobs:
           sudo systemctl enable --now gravitas-research-radar.timer
           sudo systemctl enable --now gravitas-task-notifications.timer
           sudo systemctl enable --now gravitas-canonical-task-sync.timer
+          sudo systemctl enable --now gravitas-topic-essay-event-worker.service
+          sudo systemctl restart gravitas-topic-essay-event-worker.service
           sudo systemctl start gravitas-task-notifications.service || true
           REMOTE
 
+      - name: Verify the event-driven essay worker
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
+            'sudo systemctl is-active --quiet gravitas-topic-essay-event-worker.service && sudo systemctl is-enabled --quiet gravitas-topic-essay-event-worker.service'
       - name: Synchronize public page content for Pulsar
         shell: bash
         run: |
@@ -668,6 +696,93 @@ jobs:
           set -euo pipefail
           ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
             'sudo bash /var/www/gravitas/ops/nextcloud/install-canonical.sh'
+      - name: Bootstrap unverified publications through the event worker
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'sudo -u gravitas bash -s' <<'REMOTE'
+          set -euo pipefail
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH=/opt/gravitas-backend
+          export DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          cd /opt/gravitas-backend
+          .venv/bin/django-admin bootstrap_topic_essay_event_sync --timeout 120
+          REMOTE
+      - name: Verify both live essays and all six Essay 1 figures
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, re, urllib.request
+          url = 'https://graviquest.com/api/topics/answer-that-looked-right/essays/'
+          request = urllib.request.Request(url, headers={'User-Agent': 'GraviQuest-Release-Verification'})
+          with urllib.request.urlopen(request, timeout=30) as response:
+              assert response.status == 200
+              essays = json.load(response)['essays']
+          assert essays['deep']['html'].strip(), 'Essay 2 has no published article.'
+          html = essays['overview']['html']
+          phrase = 'at least 40% in some groups of journals, fields or countries'
+          assert phrase in html, 'Updated phrase is missing from the live publication.'
+          assert html.count('ta-essay-figure--asset') == 6, 'Expected six rendered figures.'
+          wide, narrow, images = html.count('ta-figure-wide'), html.count('ta-figure-narrow'), html.count('<img')
+          assert wide == narrow and (wide + narrow) // 2 + images == 6, 'Responsive SVG/JPG variants are incomplete.'
+          assert html.count('aria-label=') + html.count('alt=') >= 6, 'Figure alt text is incomplete.'
+          assert html.count('<figcaption') >= 6, 'Figure captions are incomplete.'
+          jpg_paths = re.findall(r'<img[^>]+src="(/api/content/media/([a-f0-9]{32})\.jpg/)"', html)
+          assert len(jpg_paths) == 2, 'Expected two canonical JPG figures.'
+          for path, digest in jpg_paths:
+              with urllib.request.urlopen(f'https://graviquest.com{path}', timeout=15) as response:
+                  assert response.status == 200 and response.headers.get_content_type() == 'image/jpeg'
+                  raw = response.read(10 * 1024 * 1024 + 1)
+                  assert len(raw) <= 10 * 1024 * 1024 and hashlib.sha256(raw).hexdigest()[:32] == digest
+          print('Live production essays verified, including responsive SVGs and both content-addressed JPG files.')
+          PY
+
+      - name: Verify native Nextcloud delivery to both environments with an isolated token
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && env.INITIAL_TOPIC_01_ESSAY_EVENTS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          fixture_token=$(openssl rand -hex 16)
+          fixture() {
+            sudo -n systemd-run --quiet --wait --pipe --collect -p User=gravitas \
+              -p EnvironmentFile=/etc/gravitas/backend.env -p WorkingDirectory=/opt/gravitas-backend \
+              -p Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+              /opt/gravitas-backend/.venv/bin/python -m django verify_topic_essay_event_e2e \
+              "$1" "$fixture_token" --production-fixture
+          }
+          fixture_id=$(fixture prepare)
+          [[ "$fixture_id" =~ ^[0-9]+$ ]]
+          cleanup() {
+            local status=$?
+            fixture cleanup || status=1
+            exit "$status"
+          }
+          trap cleanup EXIT
+          journal_start=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          fixture write
+          grep -m1 -E "publication=$fixture_id queue=[0-9]+ changed=True" < <(
+            sudo -n timeout 40 journalctl --quiet --no-pager -u gravitas-topic-essay-event-worker.service --since "$journal_start" --follow
+          ) || echo 'No production publication confirmation appeared in the worker journal.'
+          evidence=$(fixture verify)
+          printf '%s\n' "$evidence"
+          event_id=$(sed -n 's/^production_native_event_id=//p' <<< "$evidence")
+          [[ "$event_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          # The same signed event must also have reached the isolated staging database.
+          sudo -n docker exec gravitas-workspace-staging-postgres psql -U postgres -d gravitas_workspace_staging -Atc \
+            "SELECT 1 FROM core_topicessayfileevent WHERE id = '$event_id'::uuid AND project_id = 17" | grep -Fxq 1
+          curl -fsS --max-time 10 https://graviquest.com/api/topics/answer-that-looked-right/essays/ |
+            jq -e '(.essays | has("event-probe") | not)' >/dev/null
+          echo canonical_nextcloud_event_received_by_both_environments
+          REMOTE
 
       - name: Apply selected idempotent operational delivery plan
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && hashFiles('ops/operational_delivery.json') != ''
