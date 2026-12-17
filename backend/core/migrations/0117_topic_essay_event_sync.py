@@ -10,32 +10,32 @@ class Migration(migrations.Migration):
 
     operations = [
         migrations.AddField(
-            model_name='topicesessaypublication',
+            model_name='topicessaypublication',
             name='source_file_id',
             field=models.CharField(blank=True, default='', max_length=120),
         ),
         migrations.AddField(
-            model_name='topicesessaypublication',
+            model_name='topicessaypublication',
             name='asset_manifest',
             field=models.JSONField(blank=True, default=dict),
         ),
         migrations.AddField(
-            model_name='topicesessaypublication',
+            model_name='topicessaypublication',
             name='sync_checked_at',
             field=models.DateTimeField(blank=True, null=True),
         ),
         migrations.AddField(
-            model_name='topicesessaypublication',
+            model_name='topicessaypublication',
             name='sync_error',
             field=models.TextField(blank=True, default=''),
         ),
         migrations.AddField(
-            model_name='topicesessayversion',
+            model_name='topicessayversion',
             name='source_file_id',
             field=models.CharField(blank=True, default='', max_length=120),
         ),
         migrations.AddField(
-            model_name='topicesessayversion',
+            model_name='topicessayversion',
             name='asset_manifest',
             field=models.JSONField(blank=True, default=dict),
         ),
@@ -73,7 +73,7 @@ class Migration(migrations.Migration):
                 ('completed_at', models.DateTimeField(blank=True, null=True)),
                 ('last_latency_ms', models.PositiveIntegerField(default=0)),
                 ('updated_at', models.DateTimeField(auto_now=True)),
-                ('publication', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='event_sync_queue', to='core.topicesessaypublication')),
+                ('publication', models.OneToOneField(on_delete=django.db.models.deletion.CASCADE, related_name='event_sync_queue', to='core.topicessaypublication')),
             ],
             options={
                 'indexes': [
