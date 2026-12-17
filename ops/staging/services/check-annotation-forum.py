@@ -14,6 +14,7 @@ from core.annotation_forum_models import AnnotationForumCategory, AnnotationForu
 from core.annotation_forum_worker import Forum, _sections
 from core.email_verification import mark_email_verified
 from core.models import Comment, CommentLike, ContentItem
+from core.pulsar_observation_models import PulsarObservation
 
 
 origin = 'https://staging.graviquest.com'
@@ -69,7 +70,22 @@ started_at = timezone.now()
 try:
     author, browser = member('author')
     respondent, respondent_browser = member('respondent')
-    _, moderator = member('moderator')
+    admin, moderator = member('moderator')
+    trace = PulsarObservation.objects.create(
+        request_id=secrets.token_hex(16), surface='core', status='completed', started_at=timezone.now(),
+        user=admin, capture='redacted', content={'question': ['Synthetic staging access check']},
+    )
+    trace_path = f'/api/platform/admin/pulsar/requests/{trace.pk}/'
+    try:
+        detail = send(moderator, 'GET', trace_path, 200)
+        assert detail['content_state'] == 'available' and 'content' not in detail
+        assert send(moderator, 'POST', trace_path + 'content/', 200)['content'] == trace.content
+        send(browser, 'GET', trace_path, 403)
+        send(browser, 'POST', trace_path + 'content/', 403)
+        send(guest, 'GET', trace_path, 401)
+        print('Staging Pulsar eligible administrator trace and ordinary member denial verified.', flush=True)
+    finally:
+        trace.delete()
     topic = ContentItem.objects.create(kind='topic', status='published', slug=prefix,
                                        title=f'Annotation verification {prefix[-10:]}', published_at=timezone.now(),
                                        topic_data={'essay_intro': 'A synthetic passage and its source context.'})
