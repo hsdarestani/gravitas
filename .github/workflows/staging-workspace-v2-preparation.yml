@@ -318,6 +318,7 @@ jobs:
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: |
           set -euo pipefail
           test "$(git -C candidate rev-parse HEAD)" = ca541e5f51e908d23231888ca3e0d659d2b2210a
