@@ -55,6 +55,10 @@ class Command(BaseCommand):
                 raise CommandError('Prepare the production fixture before writing the source.')
             self._fixture_source(relative, payload, delete=False)
         elif options['action'] == 'cleanup':
+            # Nextcloud delivers the delete event while handling the DAV
+            # request. Let the receiver lock the fixture before cleanup.
+            if production and fixture.exists():
+                self._fixture_source(relative, payload, delete=True)
             with transaction.atomic():
                 publication = fixture.select_for_update().first()
                 if publication:
@@ -66,8 +70,6 @@ class Command(BaseCommand):
                            or version.markdown.strip() != payload or version.published_by_id is not None
                            for version in versions):
                         raise CommandError('The fixture has a version that is not part of this test.')
-                    if production:
-                        self._fixture_source(relative, payload, delete=True)
                     versions.delete()
                     publication.delete()
                 events.delete()
