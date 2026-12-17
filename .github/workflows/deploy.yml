@@ -367,6 +367,11 @@ jobs:
             INITIAL_TOPIC_01_ESSAY_VERSIONS=true
           fi
           echo "INITIAL_TOPIC_01_ESSAY_VERSIONS=$INITIAL_TOPIC_01_ESSAY_VERSIONS" >> "$GITHUB_ENV"
+          INITIAL_TOPIC_01_ESSAY_EVENTS=false
+          if ! git cat-file -e "$BASE:ops/systemd/gravitas-topic-essay-event-worker.service" 2>/dev/null; then
+            INITIAL_TOPIC_01_ESSAY_EVENTS=true
+          fi
+          echo "INITIAL_TOPIC_01_ESSAY_EVENTS=$INITIAL_TOPIC_01_ESSAY_EVENTS" >> "$GITHUB_ENV"
           echo "STATIC_ONLY=$STATIC_ONLY" >> "$GITHUB_ENV"
           echo "CODE_ONLY=$CODE_ONLY" >> "$GITHUB_ENV"
           echo "Release scope=$RELEASE_SCOPE static=$STATIC_ONLY hot_reload=$CODE_ONLY"
@@ -735,6 +740,47 @@ jobs:
                   assert len(raw) <= 10 * 1024 * 1024 and hashlib.sha256(raw).hexdigest()[:32] == digest
           print('Live production essays verified, including responsive SVGs and both content-addressed JPG files.')
           PY
+
+      - name: Verify native Nextcloud delivery to both environments with an isolated token
+        if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && env.INITIAL_TOPIC_01_ESSAY_EVENTS == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST="${{ secrets.DEPLOY_HOST }}"
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          fixture_token=$(openssl rand -hex 16)
+          fixture() {
+            sudo -n systemd-run --quiet --wait --pipe --collect -p User=gravitas \
+              -p EnvironmentFile=/etc/gravitas/backend.env -p WorkingDirectory=/opt/gravitas-backend \
+              -p Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+              /opt/gravitas-backend/.venv/bin/python -m django verify_topic_essay_event_e2e \
+              "$1" "$fixture_token" --production-fixture
+          }
+          fixture_id=$(fixture prepare)
+          [[ "$fixture_id" =~ ^[0-9]+$ ]]
+          cleanup() {
+            local status=$?
+            fixture cleanup || status=1
+            exit "$status"
+          }
+          trap cleanup EXIT
+          journal_start=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+          fixture write
+          grep -m1 -E "publication=$fixture_id queue=[0-9]+ changed=True" < <(
+            sudo -n timeout 40 journalctl --quiet --no-pager -u gravitas-topic-essay-event-worker.service --since "$journal_start" --follow
+          ) || echo 'No production publication confirmation appeared in the worker journal.'
+          evidence=$(fixture verify)
+          printf '%s\n' "$evidence"
+          event_id=$(sed -n 's/^production_native_event_id=//p' <<< "$evidence")
+          [[ "$event_id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+          # The same signed event must also have reached the isolated staging database.
+          sudo -n docker exec gravitas-workspace-staging-postgres psql -U postgres -d gravitas_workspace_staging -Atc \
+            "SELECT 1 FROM core_topicessayfileevent WHERE id = '$event_id'::uuid AND project_id = 17" | grep -Fxq 1
+          curl -fsS --max-time 10 https://graviquest.com/api/topics/answer-that-looked-right/essays/ |
+            jq -e '(.essays | has("event-probe") | not)' >/dev/null
+          echo canonical_nextcloud_event_received_by_both_environments
+          REMOTE
 
       - name: Apply selected idempotent operational delivery plan
         if: env.STATIC_ONLY != 'true' && env.CODE_ONLY != 'true' && hashFiles('ops/operational_delivery.json') != ''

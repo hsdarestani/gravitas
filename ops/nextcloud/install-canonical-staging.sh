@@ -46,13 +46,6 @@ systemctl enable --now gravitas-workspace-staging-essay-event-worker.service
 systemctl restart gravitas-workspace-staging-essay-event-worker.service
 systemctl is-active --quiet gravitas-workspace-staging-essay-event-worker.service
 bash "$SOURCE/ops/nextcloud/install-canonical.sh" staging-essay-route
-runuser -u gq-workspace-stage -- env RELEASE_ROOT="$release_root" RUNTIME_VENV="$runtime" bash -c '
-  set -euo pipefail
-  set -a
-  . /etc/gravitas-workspace-staging/application.env
-  set +a
-  export DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings
-  export PYTHONPATH="$RELEASE_ROOT/source/backend"
-  cd "$RELEASE_ROOT/source/backend"
-  "$RUNTIME_VENV/bin/python" -m django bootstrap_topic_essay_event_sync --timeout 120
-'
+systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
+  -p "EnvironmentFile=$CONFIG" -p "WorkingDirectory=$release_root/source/backend" \
+  "$runtime/bin/python" -m django bootstrap_topic_essay_event_sync --timeout 120

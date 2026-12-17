@@ -18,6 +18,30 @@ docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/grav
 docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/Listener/EssayFileEventListener.php
 docker exec -u www-data gravitas-nextcloud php -l /var/www/html/custom_apps/gravitascanonical/lib/BackgroundJob/RetryEssayEventDelivery.php
 docker exec -u www-data gravitas-nextcloud php occ app:enable gravitascanonical
+# An already enabled app is not upgraded by app:enable. Complete only the
+# custom bridge upgrade, so copied app metadata cannot block DAV requests.
+docker exec -i -u www-data -w /var/www/html gravitas-nextcloud php <<'NEXTCLOUD'
+<?php
+define('OC_CONSOLE', 1);
+require '/var/www/html/lib/base.php';
+
+$app = 'gravitascanonical';
+$config = \OCP\Server::get(\OCP\IConfig::class);
+$apps = \OCP\Server::get(\OCP\App\IAppManager::class);
+if ($config->getSystemValue('maintenance', false)
+    || $config->getSystemValue('version', '') !== implode('.', \OCP\Util::getVersion())
+    || !$apps->isEnabledForAnyone($app)) {
+    throw new RuntimeException('Unexpected Nextcloud runtime or app state.');
+}
+if ($apps->isUpgradeRequired($app) && !$apps->upgradeApp($app)) {
+    throw new RuntimeException('The GraviQuest bridge app upgrade did not succeed.');
+}
+if ($config->getAppValue($app, 'installed_version', '') !== $apps->getAppVersion($app, false)) {
+    throw new RuntimeException('The GraviQuest bridge upgrade has not been recorded.');
+}
+NEXTCLOUD
+docker exec -u www-data gravitas-nextcloud php occ status --output=json |
+  python3 -c 'import json,sys; status=json.load(sys.stdin); assert status["installed"] and not status["maintenance"] and not status["needsDbUpgrade"]'
 docker exec -u www-data gravitas-nextcloud php occ config:app:set gravitascanonical service_user --value="$NEXTCLOUD_ADMIN_USER" >/dev/null
 
 destination=production
