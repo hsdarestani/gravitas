@@ -65,6 +65,7 @@ systemctl daemon-reload
 systemctl restart gravitas-workspace-staging.service
 systemctl is-active --quiet gravitas-workspace-staging.service
 systemctl enable --now gravitas-workspace-staging-essay-event-worker.service
+systemctl restart gravitas-workspace-staging-essay-event-worker.service
 systemctl is-active --quiet gravitas-workspace-staging-essay-event-worker.service
 runuser -u gq-workspace-stage -- env RELEASE_ROOT="$release_root" bash -c '
   set -euo pipefail
