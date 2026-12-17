@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_http_methods
 
-from . import openedx_bridge
+from . import openedx_import_jobs, openedx_bridge
 from .layer_access import module_access, record_activity, set_module_grant
 from .layer_models import ActivityEvent, ModuleGrant
 from .lms_models import (
@@ -251,6 +251,7 @@ def _course_json(course, user=None, *, include_structure=False):
     if staging:
         is_openedx = is_openedx and openedx_bridge.staging_course_allowed(course_key)
         course_key = quote(course_key, safe=':+')
+    private_published = openedx_import_jobs.private_published(course) if staging else False
     learner_url = f'{settings.OPENEDX_LMS_URL}/courses/{course_key}/course/' if is_openedx else ''
     studio_url = course.openedx_studio_url
     if staging:
@@ -272,7 +273,8 @@ def _course_json(course, user=None, *, include_structure=False):
         'certificate_enabled': course.certificate_enabled,
         'provider': course.provider,
         'openedx_course_key': course.openedx_course_key if author else '',
-        'openedx_launch_url': learner_url if entitled or admin else '',
+        'openedx_launch_url': learner_url if (author or admin or (entitled and (not staging or private_published))) else '',
+        'private_published': private_published,
         'openedx_studio_url': studio_url if author else '',
         'category': (
             {'id': course.category_id, 'slug': course.category.slug, 'name': course.category.name}
@@ -554,6 +556,17 @@ def _replace_structure(course, modules_payload, assessments_payload=None):
 
 
 def _course_relation_fields(course, data):
+    if getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
+        # A provisioned run belongs to its import journal, not to an arbitrary
+        # hand-entered mapping. Keep both identity and course ownership stable.
+        from .openedx_staging_provision import approved
+        old_key = course.openedx_course_key
+        new_key = str(data.get('openedx_course_key', old_key) or '').strip()
+        new_provider = str(data.get('provider', course.provider) or Course.Provider.NATIVE)
+        if approved(old_key) and (new_key != old_key or new_provider != Course.Provider.OPENEDX):
+            raise ValueError('openedx_import_mapping_immutable')
+        if approved(new_key) and (not course.pk or new_key != old_key):
+            raise ValueError('openedx_import_mapping_immutable')
     if 'category_id' in data:
         category_id = data.get('category_id')
         if category_id in (None, ''):
@@ -580,7 +593,7 @@ def _course_relation_fields(course, data):
     if course.provider == Course.Provider.OPENEDX and getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
         if not openedx_bridge.staging_course_allowed(course.openedx_course_key):
             raise ValueError('openedx_staging_course_required')
-        if course.status == Course.Status.PUBLISHED:
+        if course.status == Course.Status.PUBLISHED or course.access_type != Course.AccessType.LOCKED:
             raise ValueError('openedx_staging_course_private')
         course.openedx_course_url = ''
         course.openedx_studio_url = ''
@@ -1036,7 +1049,10 @@ def lms_course_detail(request, course_id):
     author = _can_author_course(request.user, course)
     if request.method == 'GET':
         if course.status != Course.Status.PUBLISHED and not author:
-            return JsonResponse({'ok': False, 'error': 'course_not_found'}, status=404)
+            enrollment = _enrollment_for(request.user, course)
+            if not (openedx_import_jobs.private_published(course) and enrollment and
+                    enrollment.status in {CourseEnrollment.Status.ACTIVE, CourseEnrollment.Status.COMPLETED}):
+                return JsonResponse({'ok': False, 'error': 'course_not_found'}, status=404)
         return JsonResponse({'ok': True, 'course': _course_json(course, request.user, include_structure=True)})
 
     denied = _auth_required(request)
