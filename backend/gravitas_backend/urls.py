@@ -343,3 +343,9 @@ urlpatterns = [
     path('api/', include('core.urls')),
     path('content/<slug:slug>/', content_page),
 ]
+
+# The private one-bundle intake is never registered in production.
+from django.conf import settings as _route_settings
+if _route_settings.SETTINGS_MODULE == 'gravitas_backend.workspace_staging_settings':
+    from core.topic_essay_stage_upload import topic_essay_stage_upload
+    urlpatterns.insert(0, path('api/staging/topic01-private-intake/', topic_essay_stage_upload))
