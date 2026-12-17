@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+const {chromium} = await import(process.env.PLAYWRIGHT_MODULE);
+const browser = await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
+try {
+  for (const width of [1440,390]) {
+    for (const colorScheme of ['light','dark']) {
+      const page = await browser.newPage({viewport:{width,height:900},colorScheme,deviceScaleFactor:1});
+      await page.goto('https://staging.graviquest.com/topic-answer-that-looked-right#essay',{waitUntil:'domcontentloaded'});
+      await page.locator('[data-essay-pick]').first().waitFor();
+      for (let index=0;index<2;index++) {
+        await page.locator(`[data-essay-pick="${index}"]`).click();
+        const depth = page.locator('[data-mode="depth"]');
+        if (await depth.count() && await depth.getAttribute('aria-selected') !== 'true') await depth.click();
+        const researcher = page.locator('[data-level="researcher"]');
+        if(await researcher.count()) await researcher.click();
+        const article = page.locator('[data-reader]');
+        await article.waitFor();
+        const figures = article.locator('.ta-essay-figure--asset');
+        assert.equal(await figures.count(),[6,4][index]);
+        assert.equal(await article.locator('.ta-figure-unavailable').count(),0);
+        const rendered = await article.innerText();
+        assert(!/Drafting notes|Asset-Wide:|Asset-Narrow:|Asset-Image:/i.test(rendered));
+        assert(await article.locator('.ta-essay-ref').count()>0);
+        for(const figure of await figures.all()) {
+          await figure.scrollIntoViewIfNeeded();
+          const result = await figure.evaluate(el=>{
+            const visible = sel=>[...el.querySelectorAll(sel)].filter(n=>n.getBoundingClientRect().width>0);
+            const svg = visible('svg');
+            const photos = visible('img');
+            const bounds = el.getBoundingClientRect();
+            const parent = el.closest('[data-reader]').getBoundingClientRect();
+            return {svg:svg.length,photo:photos.length,wide:visible('.ta-figure-wide').length,narrow:visible('.ta-figure-narrow').length,fit:bounds.width<=parent.width+2,alt:[...svg,...photos].every(n=>!!(n.getAttribute('aria-label')||n.getAttribute('alt'))),fill:svg[0]?.querySelector('.gq-bg') ? getComputedStyle(svg[0].querySelector('.gq-bg')).fill : null};
+          });
+          assert(result.fit && result.alt, 'figure overflow or missing accessible name');
+          assert.equal(result.svg+result.photo,1);
+          if(result.svg) {
+            assert.equal(result.narrow,width===390?1:0);
+            assert.equal(result.wide,width===390?0:1);
+            if(result.fill) assert.equal(result.fill,colorScheme==='dark'?'rgb(0, 48, 73)':'rgb(241, 239, 236)');
+          } else {
+            const img = figure.locator('img');
+            await img.evaluate(el=>el.decode());
+            assert(await img.evaluate(el=>el.naturalWidth>0));
+          }
+        }
+        console.log(`staging_topic01_browser essay=${index+1} width=${width} theme=${colorScheme} figures=${await figures.count()}`);
+      }
+      await page.close();
+    }
+  }
+} finally { await browser.close(); }

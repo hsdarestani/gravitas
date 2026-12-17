@@ -12,7 +12,9 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: 'f142464f532e7cceb2bfccebb427d1d8b57492f42c046ec2fcd9454dbba8700f',
+    PREPARATION: '41f5166915ca3d8f7797deacc0aaac20b4d8084ae6d665fe0c2e607c0aec2005',
+    'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
+    'ops/staging/check-topic01-bundle.mjs': 'e393efddaf6e82af70f32f517b447f55c29198cf90903df5ae528ed3ffbe2c87',
     'ops/staging/verify-olx-import.py': 'ba53ae3e5663472866c074fc96b40b50ed0a1ab479c14a6e9e8c8cb70be334f5',
     'ops/staging/rehearse-olx-import.sh': '7a8a1834ebb59bf0c051a28194118325093df854d87623d8af72d6483dd7a6e7',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
@@ -83,3 +85,4 @@ def audit():
 
 if __name__ == '__main__':
     raise SystemExit(audit())
+
