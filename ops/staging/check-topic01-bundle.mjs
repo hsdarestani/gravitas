@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+const api = await fetch('https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/');
+assert.equal(api.status, 200);
+const {essays} = await api.json();
+const expectedFigures = ['overview','deep'].map(slot => (essays[slot].html.match(/ta-essay-figure--asset/g) || []).length);
+assert.equal(expectedFigures[0], 6);
+assert(essays.overview.html.includes('at least 40% in some groups of journals, fields or countries'));
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE);
 const browser = await chromium.launch({executablePath:'/usr/bin/google-chrome',headless:true,args:['--no-sandbox']});
 try {
@@ -16,7 +22,7 @@ try {
         const article = page.locator('[data-reader]');
         await article.waitFor();
         const figures = article.locator('.ta-essay-figure--asset');
-        assert.equal(await figures.count(),[6,4][index]);
+        assert.equal(await figures.count(),expectedFigures[index]);
         assert.equal(await article.locator('.ta-figure-unavailable').count(),0);
         const rendered = await article.innerText();
         assert(!/Drafting notes|Asset-Wide:|Asset-Narrow:|Asset-Image:/i.test(rendered));
