@@ -134,6 +134,42 @@ curl --noproxy '*' -fsS --max-time 15 --resolve staging.graviquest.com:443:127.0
   https://staging.graviquest.com/api/forum/config/ | python3 -c \
   'import json,sys; r=json.load(sys.stdin); assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
 
+# Complete the native first-installation gate only for the isolated container.
+# This uses the bootstrap identity already configured in discourse.py, without
+# enabling local sign-in, exposing credentials, or granting any real member admin.
+setup=$(cat <<'RUBY'
+abort "Wrong Discourse site" unless Discourse.base_url == "https://forum-staging.graviquest.com"
+abort "Wrong identity provider" unless SiteSetting.enable_discourse_connect &&
+  SiteSetting.discourse_connect_url == "https://staging.graviquest.com/api/forum/sso/" &&
+  !SiteSetting.enable_local_logins && !SiteSetting.enable_local_logins_via_email &&
+  !SiteSetting.enable_local_logins_via_code
+if SiteSetting.has_login_hint?
+  email = "forum-admin@example.test"
+  abort "Unexpected staging developer identity" unless GlobalSetting.developer_emails.split(",").map(&:strip) == [email]
+  abort "Existing active native administrator needs individual review" if User.where(admin: true, active: true).where("id > 0").exists?
+  abort "Existing bootstrap identity needs individual review" if User.find_by_email(email) ||
+    User.exists?(username: "gq_stage_bootstrap")
+  user = User.new(email: email, username: "gq_stage_bootstrap",
+                  name: "GraviQuest staging bootstrap", password: SecureRandom.hex(32))
+  user.save!
+  user.active = true
+  user.save!
+  user.grant_admin!
+  user.change_trust_level!(1) if user.trust_level < 1
+  user.email_tokens.update_all confirmed: true
+  user.activate
+  abort "Native installation remains incomplete" if SiteSetting.has_login_hint?
+end
+abort "Unexpected external login provider" if SiteSetting.enable_discourse_id
+puts "Native staging installation and host-only SSO settings verified."
+RUBY
+)
+docker exec -u discourse -w /var/www/discourse "$forum" bundle exec rails runner "$setup"
+# Verify the real homepage, not only the API which is available during setup.
+page=$(curl --noproxy '*' -fsS --max-time 15 --resolve forum-staging.graviquest.com:443:127.0.0.1 \
+    --write-out 'HTTP_STATUS_%{http_code}' https://forum-staging.graviquest.com/)
+[[ "${page##*HTTP_STATUS_}" == 200 && "$page" != *"Congratulations, you installed Discourse"* && "$page" != *"setup cannot continue"* ]]
+
 plug=/var/www/discourse/plugins/graviquest-annotation-webhooks/plugin.rb
 expected=$(sha256sum "$candidate/ops/discourse/annotation-webhooks-plugin.rb" | cut -d' ' -f1)
 actual=$(docker exec "$forum" sha256sum "$plug" 2>/dev/null | cut -d' ' -f1 || true)
