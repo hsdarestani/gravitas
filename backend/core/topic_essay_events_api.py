@@ -74,6 +74,8 @@ def nextcloud_essay_event(request):
 
     timestamp = request.headers.get('X-Gravitas-Timestamp', '')
     signature = request.headers.get('X-Gravitas-Signature', '')
+    if not timestamp.isascii() or not timestamp.isdigit() or len(timestamp) > 12:
+        return JsonResponse({'ok': False, 'error': 'invalid_event_timestamp'}, status=401)
     try:
         sent_at = int(timestamp)
     except (TypeError, ValueError):
@@ -89,6 +91,9 @@ def nextcloud_essay_event(request):
     try:
         payload = json.loads(raw)
         event_id = uuid.UUID(str(payload['event_id']))
+        header_event_id = request.headers.get('X-Gravitas-Event-Id')
+        if header_event_id and uuid.UUID(header_event_id) != event_id:
+            raise ValueError('event_id_header_mismatch')
         project_id = int(payload['project_id'])
         event_type = str(payload['event_type'])
         file_id = str(payload.get('file_id') or '')[:120]
@@ -131,6 +136,8 @@ def nextcloud_essay_event(request):
                 job.state = TopicEssaySyncQueue.State.PENDING
                 job.attempts = 0
                 job.last_error = ''
+                job.completed_at = None
+                job.last_latency_ms = 0
                 job.last_event_id = receipt.pk
                 if file_id and (publication.source_path in paths or
                                 (publication.source_file_id and file_id == publication.source_file_id)):

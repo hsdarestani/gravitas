@@ -146,7 +146,8 @@ def _validate_snapshot(markdown, depth, asset_count):
     asset_figures = rendered.count('ta-essay-figure--asset')
     if asset_figures != asset_count:
         raise EssaySyncError('essay_figure_render_count_mismatch')
-    if 'ta-figure-unavailable' in rendered or 'Asset-Wide:' in rendered or 'Asset-Image:' in rendered:
+    if ('ta-figure-unavailable' in rendered or 'Asset-Wide:' in rendered
+            or 'Asset-Narrow:' in rendered or 'Asset-Image:' in rendered):
         raise EssaySyncError('essay_figure_render_validation_failed')
     return rendered
 
@@ -177,7 +178,9 @@ def sync_publication(publication_id, *, source_file_id=''):
     path = _resolve_source_path(publication, source_file_id or publication.source_file_id)
     path = _clean_source_path(path)
     identity = nextcloud_bridge.ensure_user(project.owner)
+    event_file_id = source_file_id
     source_etag, source_file_id = _dav_metadata(identity, project, path)
+    source_file_id = source_file_id or event_file_id
     source = _source_markdown(project, project.owner, path, source_etag)
     if source is None:
         raise EssaySyncError('essay_source_changed_during_read')
@@ -259,25 +262,34 @@ def process_queue_item(queue_id):
         job.state = TopicEssaySyncQueue.State.PROCESSING
         job.attempts += 1
         job.last_error = ''
-        job.save(update_fields=['state', 'attempts', 'last_error', 'updated_at'])
+        job.completed_at = None
+        job.last_latency_ms = 0
+        job.save(update_fields=['state', 'attempts', 'last_error', 'completed_at', 'last_latency_ms', 'updated_at'])
 
     result = None
     error_code = ''
+    retryable = False
     for attempt in range(3):
         try:
             result = sync_publication(publication_id, source_file_id=file_id)
             break
         except EssaySyncError as exc:
             error_code = str(exc)[:160]
+            retryable = error_code in {
+                'essay_source_changed_during_read',
+                'essay_figure_changed_during_read',
+            }
             break
         except Exception as exc:
             error_code = type(exc).__name__[:160]
+            retryable = True
             logger.warning('Transient essay event sync failure: queue=%s attempt=%s error=%s',
                            queue_id, attempt + 1, error_code)
             if attempt < 2:
                 import time
                 time.sleep(0.25 * (2 ** attempt))
 
+    retry_after_commit = False
     with transaction.atomic():
         job = TopicEssaySyncQueue.objects.select_for_update().filter(pk=queue_id).first()
         if not job:
@@ -287,6 +299,9 @@ def process_queue_item(queue_id):
             if job.generation > generation:
                 job.state = TopicEssaySyncQueue.State.PENDING
                 _notify_job(job.pk)
+            elif retryable and job.attempts < 4:
+                job.state = TopicEssaySyncQueue.State.PENDING
+                retry_after_commit = True
             else:
                 job.state = TopicEssaySyncQueue.State.FAILED
             TopicEssayPublication.objects.filter(pk=publication_id).update(
@@ -307,16 +322,21 @@ def process_queue_item(queue_id):
                 _notify_job(job.pk)
             else:
                 job.state = TopicEssaySyncQueue.State.IDLE
+        attempts = job.attempts
         job.save(update_fields=[
             'processed_generation', 'state', 'last_error', 'completed_at', 'last_latency_ms', 'updated_at',
         ])
+    if retry_after_commit:
+        import time
+        time.sleep(min(8, 2 ** max(0, attempts - 1)))
+        _notify_job(queue_id)
     if result is None:
-        logger.error('Nextcloud essay event sync failed: publication=%s queue=%s error=%s',
-                     publication_id, queue_id, error_code)
+        logger.error('Nextcloud essay event sync failed: publication=%s queue=%s error=%s retry_scheduled=%s',
+                     publication_id, queue_id, error_code, retry_after_commit)
     else:
+        latency = TopicEssaySyncQueue.objects.filter(pk=queue_id).values_list('last_latency_ms', flat=True).first()
         logger.info('Nextcloud essay event sync complete: publication=%s queue=%s changed=%s figures=%s latency_ms=%s',
-                    publication_id, queue_id, result['changed'], result['figures'],
-                    TopicEssaySyncQueue.objects.filter(pk=queue_id).values_list('last_latency_ms', flat=True).first())
+                    publication_id, queue_id, result['changed'], result['figures'], latency)
     return result is not None
 
 

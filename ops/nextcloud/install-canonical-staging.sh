@@ -52,3 +52,12 @@ PY
 )"
 docker exec -u www-data "$CONTAINER" php occ config:app:set gravitascanonical essay_event_routes --value="$routes" >/dev/null
 unset GRAVITAS_NEXTCLOUD_EVENT_SECRET routes event_secret
+
+release_root="$(dirname "$SOURCE")"
+release_sha="$(basename "$release_root")"
+[[ "$release_sha" =~ ^[0-9a-f]{40}$ ]]
+install -d -m 0755 -o gq-workspace-stage -g gq-workspace-stage /var/lib/gravitas-workspace-staging/topic-media
+sed "s/RELEASE_SHA/$release_sha/g" "$SOURCE/ops/systemd/gravitas-topic-essay-event-worker-staging.service" |
+  install -m 0644 /dev/stdin /etc/systemd/system/gravitas-workspace-staging-essay-event-worker.service
+systemctl daemon-reload
+systemctl enable --now gravitas-workspace-staging-essay-event-worker.service
