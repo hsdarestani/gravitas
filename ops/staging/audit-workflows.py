@@ -12,10 +12,10 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    PREPARATION: '8f050c4d69724182b69842daf9bf5dd7435b47b55f346379bc8adf21345d8039',
+    PREPARATION: 'd428d5866c4d82d8595f32eca427e8b6781aecb7fe4a12a43e41ddaa7f3c7df8',
     'ops/staging/topic01-event-operation.sh': 'ec9469df2064ae1ead40dcd20d0cd02b54242411cd98a6cd74b2edd2a6fb72e1',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
-    'ops/staging/check-topic01-bundle.mjs': '1f702832c64c5d9e25b995083111e4893cd4261000ff42bd6439d7bd601e89f7',
+    'ops/staging/check-topic01-bundle.mjs': '52eaf91ec0d74d9c67a0d7347c9b352bdfd7540e87355c01336dbf929cf43026',
     'ops/staging/verify-olx-import.py': 'ba53ae3e5663472866c074fc96b40b50ed0a1ab479c14a6e9e8c8cb70be334f5',
     'ops/staging/rehearse-olx-import.sh': '7a8a1834ebb59bf0c051a28194118325093df854d87623d8af72d6483dd7a6e7',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
