@@ -92,6 +92,10 @@ class Command(BaseCommand):
             figure_count = rendered.count('ta-essay-figure--asset')
             if figure_count != 6:
                 raise CommandError(f'Expected six rendered essay figures; found {figure_count}.')
+            wide_count = rendered.count('ta-figure-wide')
+            narrow_count = rendered.count('ta-figure-narrow')
+            if wide_count != narrow_count or (wide_count + narrow_count) // 2 + rendered.count('<img') != 6:
+                raise CommandError('Responsive SVG variants or JPG figure assets are incomplete.')
             if rendered.count('alt=') + rendered.count('aria-label=') < 6 or rendered.count('<figcaption') < 6:
                 raise CommandError('One or more figures are missing accessible alt text or captions.')
             versions_after = TopicEssayVersion.objects.filter(publication=publication).count()
