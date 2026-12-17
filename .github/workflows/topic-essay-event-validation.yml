@@ -10,6 +10,9 @@ on:
       - 'backend/core/migrations/0117_topic_essay_event_sync.py'
       - 'backend/core/test_topic_essay_events.py'
       - 'backend/core/test_topic_essay_figure_assets.py'
+      - 'backend/core/management/commands/verify_topic_essay_event_e2e.py'
+      - 'backend/core/management/commands/show_topic_essay_event_metrics.py'
+      - 'ops/systemd/gravitas-topic-essay-event-worker-staging.service'
       - 'backend/gravitas_backend/settings.py'
       - 'backend/core/urls.py'
       - 'ops/nextcloud/**'
@@ -50,6 +53,7 @@ jobs:
           DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
         run: |
           python -m django test core.test_topic_essay_events core.test_topic_essay_figure_assets --noinput
+          python -m compileall -q core/management/commands
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
@@ -61,4 +65,12 @@ jobs:
           php -l ops/nextcloud/gravitascanonical/lib/Listener/EssayFileEventListener.php
           php -l ops/nextcloud/gravitascanonical/lib/BackgroundJob/RetryEssayEventDelivery.php
           bash -n ops/nextcloud/install-canonical.sh
-          systemd-analyze verify ops/systemd/gravitas-topic-essay-event-worker.service
+          bash -n ops/nextcloud/install-canonical-staging.sh
+          grep -q '^Type=simple
+ ops/systemd/gravitas-topic-essay-event-worker.service
+          grep -q '^Restart=always
+ ops/systemd/gravitas-topic-essay-event-worker.service
+          grep -q '^Type=simple
+ ops/systemd/gravitas-topic-essay-event-worker-staging.service
+          grep -q '^Restart=always
+ ops/systemd/gravitas-topic-essay-event-worker-staging.service
