@@ -56,6 +56,14 @@ jobs:
           bootstrap=.github/workflows/staging-operator-bootstrap.yml
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          essay_registration=$(printf 'M\t%s\nA\t%s\nA\t%s\nA\t%s' "$deploy" .github/workflows/topic-essay-recovery.yml ops/maintenance/topic-essay-recovery.py ops/maintenance/topic-essay-recovery.sh)
+          if [[ "$changes" == "$essay_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.py")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.sh")" == d842b9e9d92c7f182f7fa4cc267ce20bef993666 ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for staging-only essay recovery registration.'
+            exit 1
+          fi
           openedx_maintenance=.github/workflows/openedx-maintenance.yml
           openedx_host=ops/maintenance/shared-openedx.sh
           openedx_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$openedx_maintenance" "$openedx_host")
