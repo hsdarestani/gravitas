@@ -152,6 +152,37 @@ def nextcloud_essay_event(request):
                 _notify_job(job.pk)
                 queued.append(publication.pk)
     except IntegrityError:
-        return JsonResponse({'ok': True, 'duplicate': True, 'queued': 0}, status=202)
+        # A redelivery after a lost HTTP response must not enqueue a second
+        # active job. If the original job exhausted its transient retries,
+        # however, the same authenticated event is a safe retry signal.
+        requeued = 0
+        receipt = TopicEssayFileEvent.objects.filter(pk=event_id, project_id=project_id).first()
+        if receipt:
+            with transaction.atomic():
+                publications = TopicEssayPublication.objects.select_for_update().filter(
+                    project_id=project_id,
+                ).order_by('pk')
+                for publication in publications:
+                    if not _matches(publication, paths, file_id, event_type):
+                        continue
+                    job = TopicEssaySyncQueue.objects.select_for_update().filter(
+                        publication=publication,
+                    ).first()
+                    if not job or job.state != TopicEssaySyncQueue.State.FAILED or job.attempts < 4:
+                        continue
+                    job.generation += 1
+                    job.state = TopicEssaySyncQueue.State.PENDING
+                    job.attempts = 0
+                    job.last_error = ''
+                    job.completed_at = None
+                    job.last_latency_ms = 0
+                    job.last_event_id = receipt.pk
+                    if file_id and (publication.source_path in paths or
+                                    (publication.source_file_id and file_id == publication.source_file_id)):
+                        job.source_file_id = file_id
+                    job.save()
+                    _notify_job(job.pk)
+                    requeued += 1
+        return JsonResponse({'ok': True, 'duplicate': True, 'queued': requeued}, status=202)
 
     return JsonResponse({'ok': True, 'queued': len(queued)}, status=202)

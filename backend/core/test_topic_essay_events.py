@@ -96,6 +96,27 @@ class NextcloudEssayEventReceiverTests(TestCase):
         notify.assert_called_once()
 
     @patch('core.topic_essay_events_api._notify_job')
+    def test_duplicate_delivery_retries_only_an_exhausted_transient_job(self, notify):
+        event_id = uuid.uuid4()
+        first, _ = self.send(event_id=event_id, file_id='source-node-213')
+        job = TopicEssaySyncQueue.objects.get(publication=self.publication)
+        job.state = TopicEssaySyncQueue.State.FAILED
+        job.attempts = 4
+        job.last_error = 'CloudError'
+        job.save()
+        duplicate, _ = self.send(event_id=event_id, file_id='source-node-213')
+        job.refresh_from_db()
+        self.assertEqual(first.status_code, 202)
+        self.assertEqual(duplicate.status_code, 202)
+        self.assertTrue(duplicate.json()['duplicate'])
+        self.assertEqual(duplicate.json()['queued'], 1)
+        self.assertEqual(job.generation, 2)
+        self.assertEqual(job.state, TopicEssaySyncQueue.State.PENDING)
+        self.assertEqual(job.attempts, 0)
+        self.assertEqual(TopicEssayFileEvent.objects.count(), 1)
+        self.assertEqual(notify.call_count, 2)
+
+    @patch('core.topic_essay_events_api._notify_job')
     def test_figure_change_queues_only_dependent_essay(self, notify):
         path = f'GRV-000213/{SOURCE_DIRECTORY}/figures/chart.narrow.svg'
         response, _ = self.send(source_path=path, file_id='asset-node-9')
