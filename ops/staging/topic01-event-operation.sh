@@ -168,7 +168,10 @@ for depth, path in rows.items():
                                headers={"Depth": "0", "Content-Type": "application/xml"},
                                data=b"<d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\"><d:prop><oc:permissions/></d:prop></d:propfind>") as response:
         perms = ElementTree.fromstring(response.content).findtext(".//{http://owncloud.org/ns}permissions", "")
-        assert "R" in perms and not any(flag in perms for flag in "CDKNVW"), f"{depth}: staging DAV permissions are not read-only"
+        # Nextcloud DavUtil encodes reading as G and sharing as R.
+        assert "G" in perms and not set(perms).intersection("RCDKNVW"), (
+            f"{depth}: staging DAV permissions are not read-only (flags={perms!r})"
+        )
     etag, _ = _dav_metadata(None, project, path)
     with shared_nextcloud_read("GET", path, expected={200}, headers={"If-Match": etag}, stream=True) as response:
         markdown = read_essay_markdown(response)
