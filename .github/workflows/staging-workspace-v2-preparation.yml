@@ -1,4 +1,4 @@
-name: GraviQuest protected staging essay and cover repair
+name: GraviQuest protected coordinated staging recovery
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,16 +27,20 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=d463cbadc136acd929fff0f3964b5a897b865632
-          current=f2fe8181b90a10f9088f453985f7d670763ac6e2
-          ci=50170176239
+          revision=2fd03968257928f002a4d091f3c9f44d909013e2
+          current=d463cbadc136acd929fff0f3964b5a897b865632
+          ci=50187355403
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/50170176172" |
-            jq -e --arg sha "$revision" '.head_sha == $sha and .conclusion == "success" and .path == ".github/workflows/topic-essay-event-validation.yml"' >/dev/null
+          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
+            jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
+          curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+          bash -n ops/staging/services/activate-annotation-forum.sh
+          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-annotation-forum.sh | ruby -c
+          python3 -m py_compile ops/staging/services/check-annotation-forum.py
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
@@ -55,15 +59,14 @@ jobs:
               [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
-          curl -fsS --retry 4 --retry-delay 10 --retry-max-time 70 --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes staging rollout of #618 and event worker alignment, canonical essay refresh and filling empty staging cover slots from two hash-verified public images. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes a staging QA-slot release, legacy import inspection, the reviewed additive staging migrations, narrow private-course provisioning and isolated annotation activation. Stop if the previous native import is active or unverified.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/
@@ -71,8 +74,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify both canonical essays and prepare staging
-        id: prepare
+      - name: Inspect legacy imports, rehearse the additive migrations and prepare staging
+        if: >-
+          github.run_attempt == 1 &&
+          needs.validate.outputs.operation == 'deploy' &&
+          needs.validate.outputs.expected == 'd463cbadc136acd929fff0f3964b5a897b865632' &&
+          needs.validate.outputs.revision == '2fd03968257928f002a4d091f3c9f44d909013e2'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -84,6 +91,9 @@ jobs:
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          rehearsal_b64=$(base64 -w0 ops/staging/rehearse-olx-import.sh)
+          check_target_sha=$(sha256sum ops/staging/check_target.py | cut -d' ' -f1)
+          test "$check_target_sha" = 'd33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c'
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
@@ -92,12 +102,115 @@ jobs:
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command prepare f2fe8181b90a10f9088f453985f7d670763ac6e2 d463cbadc136acd929fff0f3964b5a897b865632 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" \
+            "$remote_command $GITHUB_RUN_ID $rehearsal_b64 $check_target_sha" <<'STAGING'
+          set -euo pipefail
+          umask 077
+          run_id=$1
+          rehearsal_b64=$2
+          check_target_sha=$3
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          expected=d463cbadc136acd929fff0f3964b5a897b865632
+          source=/opt/$service/releases/$expected/source
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$run_id" ops/staging-release-control
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
+          candidate=2fd03968257928f002a4d091f3c9f44d909013e2
+          target_ref=refs/heads/qa/isolated-integrations-current-essay
+          advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
+          test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
+          test -f "$config/deployments/$expected.json"
+          test ! -e "$config/deployments/$candidate.json"
+          grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
+          grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
+          guard=/usr/local/lib/gravitas-staging/check_target.py
+          printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
+          release=/opt/$service/releases/$candidate
+          install -d -m 0755 "$release"
+          test ! -L "$release"
+          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
+          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$release/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
+          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
+          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
+          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
+          # First provider operation is READ ONLY. Never retry or overwrite the legacy import.
+          /usr/bin/python3 -I "$release/source/ops/staging/openedx_import_provisioner.py" --inspect-legacy
+          chmod -R a+rX "$release"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          stage_python() {
+            local work=$1; shift
+            systemd-run --quiet --wait --pipe --collect \
+              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
+          }
+          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
+          migration_check=$(cat <<'PY'
+          import django
+          django.setup()
+          from django.db import connection, migrations
+          from django.db.migrations.executor import MigrationExecutor
+
+          reviewed = {
+              '0144_annotation_forum_sync',
+              '0144_staging_olx_import',
+              '0145_annotation_forum_publication_recovery',
+              '0146_annotation_forum_votes',
+              '0147_merge_annotation_forum_staging_olx',
+          }
+          executor = MigrationExecutor(connection)
+          plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+          expected = {name for name in reviewed if ('core', name) not in executor.loader.applied_migrations}
+          allowed = (migrations.CreateModel, migrations.AddField, migrations.AddIndex, migrations.AddConstraint)
+          assert len(plan) == len(expected) and {migration.name for migration, _ in plan} == expected
+          assert all(migration.app_label == 'core' and not backwards
+                     and all(isinstance(op, allowed) for op in migration.operations)
+                     for migration, backwards in plan)
+          assert not executor.loader.get_migration('core', '0147_merge_annotation_forum_staging_olx').operations
+          for migration, _ in plan:
+              if migration.operations:
+                  print(migration.name)
+          PY
+          )
+          reviewed_plan=$(stage_python "$release/source" -c "$migration_check")
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"' EXIT
+          : > "$private/migration.sql"
+          while IFS= read -r migration; do
+            case "$migration" in
+              '') continue ;;
+              0144_annotation_forum_sync|0144_staging_olx_import|0145_annotation_forum_publication_recovery|0146_annotation_forum_votes)
+                stage_python "$release/source" -m django sqlmigrate core "$migration" >> "$private/migration.sql" ;;
+              *) exit 1 ;;
+            esac
+          done <<< "$reviewed_plan"
+          printf '%s' "$rehearsal_b64" | base64 -d > "$private/rehearse.sh"
+          printf '%s  %s\n' '3d400b9589f7dcfa7c2baf29a93961caa77e13621cff649663f00a6dcceb5b42' "$private/rehearse.sh" | sha256sum --check --status
+          bash "$private/rehearse.sh" "$expected" "$private/migration.sql"
+          stage_python "$release/source" -m django migrate core 0147_merge_annotation_forum_staging_olx --noinput
+          stage_python "$release/source" -m django migrate --check
+          stage_python "$source" -m django check
+          stage_python "$source" -m django migrate --check
+          # Install only the reviewed stage-scoped socket and worker. The timer
+          # safely no-ops against the old active application until the normal switch.
+          bash "$release/source/ops/staging/install-openedx-import-provisioner.sh"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          rm -rf -- "$private"
+          trap - EXIT
+          STAGING
+          "${admin_ssh[@]}" "$remote_command prepare d463cbadc136acd929fff0f3964b5a897b865632 2fd03968257928f002a4d091f3c9f44d909013e2 $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
       - name: Execute the verified stage-only server command
-        if: needs.validate.outputs.operation == 'deploy'
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
           REVISION: ${{ needs.validate.outputs.revision }}
@@ -134,19 +247,38 @@ jobs:
             echo "::error::The installed staging command exited without confirming the requested revision."
             exit 1
           fi
-      - name: Refresh staging via existing worker and copy public covers
-        if: needs.validate.outputs.operation == 'deploy'
+      - name: Verify HTTPS, stage data services, and the owner session
+        id: workspace_smoke
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/smoke.py --owner --platform
+      - name: Prepare the browser for the staging session checks
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/google-chrome
+          npm install --prefix "$RUNNER_TEMP/staging-header-browser" --no-audit --no-fund playwright-core@1.55.0
+          printf 'PLAYWRIGHT_MODULE=%s/staging-header-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Verify the authenticated public header in the browser
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: node ops/staging/public-session-browser.mjs
+      - name: Activate and verify the isolated annotation bridge on the deployed revision
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
           ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
           ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
         run: |
           set -euo pipefail
           umask 077
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
@@ -155,20 +287,42 @@ jobs:
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command activate f2fe8181b90a10f9088f453985f7d670763ac6e2 d463cbadc136acd929fff0f3964b5a897b865632 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
-      - name: Verify HTTPS and staging owner session
-        if: needs.validate.outputs.operation == 'deploy'
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
+          {
+            cat <<'STAGE_SMOKE_PREFIX'
+          set -euo pipefail
+          umask 077
+          fixture_dir=$(mktemp -d /var/tmp/gq-annotation-smoke.XXXXXX)
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          cat > "$fixture_dir/test.py" <<'PY_STAGE_SMOKE'
+          STAGE_SMOKE_PREFIX
+            cat ops/staging/services/check-annotation-forum.py
+            cat <<'STAGE_SMOKE_MIDDLE'
+          PY_STAGE_SMOKE
+          bash -s -- verify "$1" "$2" "$3" "$fixture_dir/test.py" <<'SH_STAGE_SMOKE'
+          STAGE_SMOKE_MIDDLE
+            cat ops/staging/services/activate-annotation-forum.sh
+            printf '%s\n' 'SH_STAGE_SMOKE'
+          } | "${admin_ssh[@]}" "$remote_command $EXPECTED $REVISION $GITHUB_RUN_ID"
+      - name: Fetch exact CI-reviewed fixture generator
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 2fd03968257928f002a4d091f3c9f44d909013e2
+          path: candidate
+          persist-credentials: false
+      - name: Verify two independent original OLX imports (no replacement)
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: python3 ops/staging/smoke.py --owner --platform
-      - name: Verify both articles in desktop and mobile browsers in light and dark mode
-        if: needs.validate.outputs.operation == 'deploy'
         run: |
           set -euo pipefail
-          npm install --prefix "$RUNNER_TEMP/topic01-browser" --no-audit --no-fund playwright-core@1.55.0
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/topic01-browser/node_modules/playwright-core/index.mjs" node ops/staging/check-topic01-bundle.mjs
+          test "$(git -C candidate rev-parse HEAD)" = 2fd03968257928f002a4d091f3c9f44d909013e2
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          python3 candidate/ops/staging/make_olx_acceptance.py "$temp/qa.tar.gz"
+          python3 ops/staging/verify-olx-import.py "$temp/qa.tar.gz"
