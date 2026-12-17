@@ -231,7 +231,60 @@ else
   test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
   test "$(git -C "$source" rev-parse HEAD)" = "$candidate"
   git -C "$source" diff --quiet HEAD --
-  bash "$source/ops/nextcloud/install-canonical-staging.sh" "$source"
+  # The previous run copied this exact app and configured its staging route.
+  # Use Nextcloud's app manager to finish only this installed app's upgrade.
+  occ=(docker exec -u www-data gravitas-nextcloud php occ)
+  appdir=/var/www/html/custom_apps/gravitascanonical
+  local_manifest=$(sha256sum "$source/ops/nextcloud/gravitascanonical/appinfo/info.xml" | cut -c1-64)
+  active_manifest=$(docker exec -u www-data gravitas-nextcloud sha256sum "$appdir/appinfo/info.xml" | cut -c1-64)
+  [[ "$local_manifest" == "$active_manifest" ]]
+  docker exec -i -u www-data -w /var/www/html gravitas-nextcloud php <<'NEXTCLOUD'
+<?php
+define('OC_CONSOLE', 1);
+require '/var/www/html/lib/base.php';
+
+$app = 'gravitascanonical';
+$config = \OCP\Server::get(\OCP\IConfig::class);
+$apps = \OCP\Server::get(\OCP\App\IAppManager::class);
+if ($config->getSystemValue('maintenance', false)
+    || $config->getSystemValue('version', '') !== implode('.', \OCP\Util::getVersion())
+    || !$apps->isEnabledForAnyone($app)) {
+    throw new RuntimeException('Unexpected Nextcloud runtime or app state.');
+}
+$installed = $apps->getAppInstalledVersions(true)[$app] ?? '';
+if (!in_array($installed, ['1.0.0', '1.1.0'], true) || $apps->getAppVersion($app, false) !== '1.1.0') {
+    throw new RuntimeException('Unexpected installed or declared GraviQuest bridge version.');
+}
+if ($apps->isUpgradeRequired($app) && !$apps->upgradeApp($app)) {
+    throw new RuntimeException('The GraviQuest bridge app upgrade did not succeed.');
+}
+if ($config->getAppValue($app, 'installed_version', '') !== '1.1.0') {
+    throw new RuntimeException('The GraviQuest bridge upgrade has not been recorded.');
+}
+echo "canonical_nextcloud_bridge_version=1.1.0\n";
+NEXTCLOUD
+  "${occ[@]}" status --output=json | python3 -c '
+import json, sys
+status = json.load(sys.stdin)
+assert status["installed"] and not status["maintenance"] and not status["needsDbUpgrade"], status
+print("canonical_nextcloud_ready")
+'
+  "${occ[@]}" config:app:get gravitascanonical essay_event_routes | python3 -c '
+import hmac, json, sys
+from pathlib import Path
+routes = json.load(sys.stdin)["213"]
+destination = routes["staging"]
+values = [line.partition("=")[2] for line in Path(sys.argv[1]).read_text().splitlines()
+          if line.startswith("GRAVITAS_NEXTCLOUD_EVENT_SECRET=")]
+assert len(values) == 1 and len(values[0]) == 64
+assert destination["url"] == "https://staging.graviquest.com/api/nextcloud/essay-events/"
+assert hmac.compare_digest(destination["secret"], values[0])
+print("canonical_staging_event_route=verified")
+' "$config/application.env"
+  systemctl is-active --quiet "$service-essay-event-worker.service"
+  systemd-run --quiet --wait --pipe --collect -p "User=$identity" \
+    -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$source/backend" \
+    "$runtime/bin/python" -m django bootstrap_topic_essay_event_sync --timeout 120
   fixture_token=$(openssl rand -hex 16)
   stage_fixture() {
     systemd-run --quiet --wait --pipe --collect -p "User=$identity" \

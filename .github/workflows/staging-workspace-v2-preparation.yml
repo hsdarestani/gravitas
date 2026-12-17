@@ -1,4 +1,4 @@
-name: GraviQuest protected shared Topic 01 staging rollout
+name: GraviQuest protected Topic 01 activation recovery
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,7 +26,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=deploy
+          action=resume
           revision=82411c833cfa6455e72e58e0540d31267625b431
           current=ab244d8d796e63f4588d99349e1020ebb31dda76
           ci=50141344032
@@ -57,8 +57,8 @@ jobs:
           ' environment.json >/dev/null
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ | jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes the dedicated read-only Nextcloud reader for GRV-000213, staging deployment and an isolated event fixture. No production application release or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes the upgrade of the already copied gravitascanonical app only and completion of staging sync and browser acceptance on the active revision. No Nextcloud core upgrade, staging revision switch or editorial file changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Requested staging %s after the switch from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
@@ -72,6 +72,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify read-only Nextcloud DAV permissions and prepare the staging slot
+        if: needs.validate.outputs.operation == 'deploy'
         id: prepare
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -134,8 +135,8 @@ jobs:
             echo "::error::The installed staging command exited without confirming the requested revision."
             exit 1
           fi
-      - name: Activate native listener and measure real staging event latency
-        if: needs.validate.outputs.operation == 'deploy'
+      - name: Complete the isolated Nextcloud app upgrade and staging native event acceptance
+        if: needs.validate.outputs.operation == 'resume' || needs.validate.outputs.operation == 'deploy'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -160,14 +161,14 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
             "$remote_command activate ab244d8d796e63f4588d99349e1020ebb31dda76 82411c833cfa6455e72e58e0540d31267625b431 $GITHUB_RUN_ID" < ops/staging/topic01-event-operation.sh
       - name: Verify HTTPS and staging owner session
-        if: needs.validate.outputs.operation == 'deploy'
+        if: needs.validate.outputs.operation == 'resume' || needs.validate.outputs.operation == 'deploy'
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
       - name: Verify both articles in desktop and mobile browsers in light and dark mode
-        if: needs.validate.outputs.operation == 'deploy'
+        if: needs.validate.outputs.operation == 'resume' || needs.validate.outputs.operation == 'deploy'
         run: |
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/topic01-browser" --no-audit --no-fund playwright-core@1.55.0
