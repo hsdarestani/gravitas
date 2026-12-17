@@ -258,11 +258,27 @@ def process_queue_item(queue_id):
         file_id = job.source_file_id
         event_id = job.last_event_id
         job.state = TopicEssaySyncQueue.State.PROCESSING
-        job.attempts += 1
         job.last_error = ''
         job.completed_at = None
         job.last_latency_ms = 0
         job.save(update_fields=['state', 'attempts', 'last_error', 'completed_at', 'last_latency_ms', 'updated_at'])
+
+    # Coalesce the burst of native Nextcloud events emitted by multi-file
+    # uploads/replacements. This is a one-shot event debounce, not a timer or
+    # periodic scan; any later event still increments the durable generation.
+    import time
+    time.sleep(0.35)
+    with transaction.atomic():
+        latest = TopicEssaySyncQueue.objects.select_for_update().filter(pk=queue_id).first()
+        if not latest:
+            return False
+        generation = latest.generation
+        file_id = latest.source_file_id
+        event_id = latest.last_event_id
+        latest.state = TopicEssaySyncQueue.State.PROCESSING
+        latest.attempts += 1
+        latest.last_error = ''
+        latest.save(update_fields=['state', 'attempts', 'last_error', 'updated_at'])
 
     result = None
     error_code = ''
