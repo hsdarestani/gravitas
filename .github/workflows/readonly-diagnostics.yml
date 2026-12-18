@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'ops/readonly_runtime_diagnostics.py'
+      - 'ops/studio_owner_decision_report.py'
       - '.github/workflows/readonly-diagnostics.yml'
   workflow_dispatch:
 
@@ -21,7 +22,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) }}
+    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -274,6 +275,104 @@ jobs:
           else
             "${SSH[@]}" "$RES_USER@$RES_HOST" "sudo -n python3 -I '$REMOTE'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status"
           fi
+
+
+  studio-owner-report-static:
+    name: Studio owner report static validation
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate read-only report renderer
+        run: |
+          python3 -m py_compile ops/studio_owner_decision_report.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('ops/studio_owner_decision_report.py').read_text()
+          for forbidden in ('import subprocess','import requests','import psycopg','socket.create_connection','subprocess.run'):
+              assert forbidden not in s, f'Unexpected external/database capability: {forbidden}'
+          assert 'diagnostic-50347252480' in s
+          assert '419' not in s or 'verified_event_count' in s
+          print('Read-only owner report renderer static validation passed')
+          PY
+
+  studio-owner-report:
+    name: Studio owner decision report from existing resolution files
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(github.event.head_commit.message, '[studio-owner-report]') &&
+      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate read-only renderer
+        run: python3 -m py_compile ops/studio_owner_decision_report.py
+      - name: Prepare pinned protected SSH access
+        shell: bash
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ADMIN_HOST" && test -n "$ADMIN_KEY"
+          PORT="${ADMIN_PORT:-22}"
+          USER="${ADMIN_USER:-deploy}"
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$USER" =~ ^[a-z_][a-z0-9_-]*$ && "$PORT" == 22 ]]
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$ADMIN_KEY" > ~/.ssh/owner-report
+          unset ADMIN_KEY
+          chmod 600 ~/.ssh/owner-report
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          echo "RES_HOST=$ADMIN_HOST" >> "$GITHUB_ENV"
+          echo "RES_USER=$USER" >> "$GITHUB_ENV"
+          echo "RES_PORT=$PORT" >> "$GITHUB_ENV"
+      - name: Render decision report from existing private resolution outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_ID="$GITHUB_RUN_ID"
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          REMOTE="/tmp/gravitas-studio-owner-report-$RUN_ID.py"
+          scp -F /dev/null -P "$RES_PORT" -i ~/.ssh/owner-report -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null ops/studio_owner_decision_report.py "$RES_USER@$RES_HOST:$REMOTE"
+          SSH=(ssh -F /dev/null -p "$RES_PORT" -i ~/.ssh/owner-report -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          if [[ "$RES_USER" == root ]]; then
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "python3 -I '$REMOTE'; status=\$?; rm -f '$REMOTE'; exit \$status" > studio-owner-decision-report.md
+          else
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "sudo -n python3 -I '$REMOTE'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status" > studio-owner-decision-report.md
+          fi
+          test -s studio-owner-decision-report.md
+          chmod 600 studio-owner-decision-report.md
+          echo "Owner report generated from existing resolution files; no migration or diagnostic rerun."
+          sed -n '1,120p' studio-owner-decision-report.md
+      - name: Upload private owner decision report
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-owner-decision-report
+          path: studio-owner-decision-report.md
+          retention-days: 7
+          if-no-files-found: error
 
   php-hotfix-apply:
     name: Patch production Nextcloud PHP with verified backup
