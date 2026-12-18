@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-inventory]')) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-rehearsal]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -297,11 +297,11 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio database backups and read-only inventory
+    name: Studio isolated restore and conflict review
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-inventory]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-rehearsal]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == 'df4607b2baf533644a4841a115f6bba1777a33d2'
+      github.event.before == '8f16c3ad8823b0448be7462b7862561149f3b509'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -311,7 +311,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Back up both Core databases and compare Studio records without applying changes
+      - name: Verify online copies and rehearse the source ledger offline
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -348,6 +348,7 @@ jobs:
           stage='gravitas-workspace-staging'
           rev='2bcd9518f1a97d9c84375387345e7e1ef182697d'
           def run(command, **kw):
+              kw.setdefault("stderr",sp.PIPE)
               return sp.run(command,check=True,timeout=900,**kw)
           def get(command):
               return run(command,stdout=sp.PIPE).stdout.decode().strip()
@@ -355,7 +356,7 @@ jobs:
           assert get(['systemctl','is-active','gravitas-backend'])=='active'
           assert Path('/etc/'+stage+'/created-by').read_text().strip()==stage
           assert get(['docker','inspect','--format','{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}',stage+'-postgres'])=='127.0.0.1:15432'
-          base=Path('/var/backups')/('gravitas-studio-inventory-'+sys.argv[1])
+          base=Path('/var/backups')/('gravitas-studio-rehearsal-'+sys.argv[1])
           base.mkdir(mode=0o700)
           print('Inventory UTC',datetime.datetime.now(datetime.timezone.utc).isoformat(),base)
           dbs={'stage':(['docker','exec','-i','-u','postgres',stage+'-postgres'],'gravitas_workspace_staging'),
@@ -368,8 +369,13 @@ jobs:
           sizes={env:query(env,"SELECT pg_database_size(current_database());")[0] for env in dbs}
           print('DB bytes',sizes)
           roots={k:Path('/var/lib')/(stage if k=='stage' else 'gravitas')/'core-uploads' for k in dbs}
-          required=sum(sizes.values())+sum(int(get(['du','-sb',str(p)]).split()[0]) for p in roots.values() if p.is_dir())
-          assert shutil.disk_usage(base).free > required*1.3+3*1024**3
+
+          import tarfile, hashlib, time, secrets, tempfile, stat
+          sys.excepthook=lambda typ,val,tb: print('Stopped safely',typ.__name__,'line',__import__('traceback').extract_tb(tb)[-1].lineno)
+          baseline=Path('/var/backups/gravitas-studio-inventory-50329384110/stage.dump')
+          assert get(['sha256sum',str(baseline)]).split()[0]=='988e19d3801994b6182ee7b1b5501ab50f63c277e6933cd697607757b0694b6a'
+          assert shutil.disk_usage(base).free>6*1024**3
+          assert shutil.disk_usage('/var/lib/docker').free>4*1024**3
           def digest(dest):
               checksum=get(['sha256sum',str(dest)]).split()[0]
               (base/(dest.name+'.sha256')).write_text(checksum+'  '+dest.name+'\n')
@@ -380,26 +386,31 @@ jobs:
                   run(pre+['pg_dump','--lock-wait-timeout=5000','-Fc',db],stdout=f)
                   f.flush()
                   os.fsync(f.fileno())
-              for flags in (['--list'],['--file=/dev/null']):
-                  with dest.open('rb') as f:
-                      run(pre+['pg_restore',*flags],stdin=f,stdout=sp.DEVNULL)
               digest(dest)
-          for label,root in roots.items():
-              if root.is_dir() and not root.is_symlink():
-                  archive=base/(label+'-uploads.tar')
-                  result=sp.run(['tar','--numeric-owner','--acls','--xattrs','-cf',str(archive),'-C',str(root),'.'],stderr=sp.PIPE,timeout=900)
-                  print(label,'uploads tar status',result.returncode)
-                  if result.returncode==0:
-                      run(['tar','-tf',str(archive)],stdout=sp.DEVNULL)
-                      digest(archive)
-              else: print(label,'no standard upload directory, verify storage')
-
-          keep=set('id workspace_id project_id owner_id task_id predecessor_id dependency_id user_id object_id kind role status purpose is_default is_active archived retired source_key created_at updated_at deleted_at purged_at size revision version title name email storage_path visibility context_type context_id participant_ids studio_contributors'.split())
+          image=get(['docker','inspect','--format','{{.Image}}',stage+'-postgres'])
+          assert re.fullmatch('sha256:[a-f0-9]{64}',image)
+          def restore(container,db,path):
+              cli=['docker','exec','-i','-u','postgres',container]
+              run(cli+['createdb',db])
+              with path.open('rb') as f:
+                  run(cli+['pg_restore','-O','-x','--exit-on-error','-d',db],stdin=f)
+              dbs[db]=(cli,db)
+              print('Isolated restore',db,'public tables',query(db,"SELECT count(*) FROM pg_tables WHERE schemaname='public';")[0])
+          def copy_instance():
+              cid=get(['docker','run','--rm','--detach','--network','none','--cpus','1','--memory','1g','--pids-limit','128','--pull','never','-e','POSTGRES_PASSWORD='+secrets.token_hex(24),image,'postgres','-c','listen_addresses='])
+              assert re.fullmatch('[a-f0-9]{64}',cid)
+              return cid
+          def ready(cid):
+              for i in range(90):
+                  if sp.run(['docker','exec',cid,'sh','-c','test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'],capture_output=True).returncode==0:return
+                  time.sleep(1)
+              raise RuntimeError()
+          keep=set('username first_name last_name description definition_of_done google_email calendar_id event_id recurring_parent pending_push cancelled removed_at deleted path file_id id workspace_id project_id owner_id task_id predecessor_id dependency_id user_id object_id kind role status purpose is_default is_active archived retired source_key created_at updated_at deleted_at purged_at size revision version title name email storage_path visibility context_type context_id participant_ids studio_contributors'.split())
           embedded=set('my_work_columns placements personal_checks reminders reminder_settings canvas versions agenda references followups blocks notes checklist completions kpis updates parts studio_linked_tasks'.split())
           def inventory(env):
               cols=defaultdict(dict)
               for t,c,k in query(env,"SELECT json_build_array(table_name,column_name,udt_name) FROM information_schema.columns WHERE table_schema='public' ORDER BY table_name,ordinal_position;"):
-                  if t in ('auth_user','django_content_type') or re.fullmatch(r'core_(?:workspacestudio.*|operating.*|studio.*|task.*|canonical.*|workspace.*|organization.*|researchproject.*|projectmembership|objectpolicy|accessgrant|modulegrant|nextcloudidentity|strategicobjective|keyresult.*|initiative|googlecalendarmeeting.*|googletasklink|googlecalendareventlink|coreasset.*|projectdeliverable|entitylink|contentwork.*|knowledgeresource)',t):
+                  if t in ('auth_user','django_content_type') or re.fullmatch(r'core_(?:workspacestudio.*|operating.*|studio.*|task.*|canonical.*|workspace.*|organization.*|researchproject.*|projectmembership|objectpolicy|accessgrant|modulegrant|nextcloudidentity|strategicobjective|keyresult.*|initiative|googlecalendarconnection|googlecalendarmeeting.*|activity.*|audit.*|googletasklink|googlecalendareventlink|coreasset.*|projectdeliverable|entitylink|contentwork.*|knowledgeresource)',t):
                       if re.fullmatch('[a-z0-9_]+',t) and re.fullmatch('[a-z0-9_]+',c):
                           cols[t][c]=k
               assert {'auth_user','core_operatingtask','core_researchproject'}<=cols.keys()
@@ -407,16 +418,19 @@ jobs:
               fk={(a.removeprefix('core_'),c):b.removeprefix('core_') for a,c,b in links if a in cols}
               sql=["SELECT json_build_array('leaf',max(name)) FROM django_migrations WHERE app='core';"]
               for t,cs in cols.items():
-                  fields=[]
+                  fields=['sha256(convert_to(to_jsonb(original)::text,\'UTF8\')) AS row_digest']
                   for c,k in cs.items():
-                      if c in embedded and k=='jsonb':
+                      if k=='jsonb' and t.startswith(('core_operating','core_workspacestudio')):
+                          fields.append('"'+c+'"')
+                      elif c in embedded and k=='jsonb':
                           fields.append(f"""CASE jsonb_typeof("{c}") WHEN 'array' THEN jsonb_array_length("{c}") WHEN 'object' THEN (SELECT count(*) FROM jsonb_object_keys("{c}")) ELSE 0 END AS "{c}_count" """)
                       elif c in keep or (t.removeprefix('core_'),c) in fk or (t=='django_content_type' and c in ('model','app_label')):
                           if c=='email' and t!='auth_user': continue
+                          if c in ('username','first_name','last_name') and t not in ('auth_user','core_nextcloudidentity'):continue
                           if c in ('name','title') and t not in ('core_researchproject','core_operatingtask','core_operatingmeeting','core_operatingprocess','core_workspacestudiotemplate','core_strategicobjective','core_keyresult','core_operatingmilestone','core_studiobankthread','core_studiomaterial'): continue
                           fields.append('"'+c+'"')
                   if not fields: fields=['1 as n']
-                  sql.append(f"""SELECT json_build_array('{t}',row_to_json(x)) FROM (SELECT {','.join(fields)} FROM "{t}") x;""")
+                  sql.append(f"""SELECT json_build_array('{t}',row_to_json(x)) FROM (SELECT {','.join(fields)} FROM "{t}" original) x;""")
               data={t.removeprefix('core_'):[] for t in cols}
               for t,row in query(env,'\n'.join(sql)):
                   if t=='leaf': print(env,'migration',row)
@@ -425,16 +439,11 @@ jobs:
 
           def norm(x):return ' '.join((x or '').casefold().split())
           def index(rows):return {r['id']:r for r in rows if 'id' in r}
-          def analyze(env,d,fk):
+
+          def candidates(d,fk):
               users=index(d['auth_user'])
-              synthetic={uid for uid,u in users.items() if norm(u.get('email')).endswith(('@example.invalid','@example.test'))}
-              profiles={r['workspace_id']:r['purpose'] for r in d.get('workspaceprofile',[])}
-              core={w for w,p in profiles.items() if p=='core'}
-              print(env,'workspace purposes',dict(Counter(profiles.values())),'Core IDs',sorted(core))
-              linked={r.get('project_id') for t in ('workspacestudioproject','workspacestudiocanvas','workspacestudioworkflowreview') for r in d.get(t,[])}
-              for t in ('operatingtask','operatingmilestone','operatingworkpackage','workspacestudioidea'):
-                  linked.update(r.get('project_id') for r in d.get(t,[]) if r.get('workspace_id') in core)
-              linked.discard(None)
+              syn={i for i,u in users.items() if norm(u.get('email')).endswith(('@example.test','@example.invalid'))}
+              synthetic=syn
               suspect=defaultdict(set)
               suspect['auth_user']=synthetic
               for t,rows in d.items():
@@ -450,84 +459,251 @@ jobs:
                               suspect[t].add(r.get('id'))
                               changed=True
                   if not changed: break
-              trash={(r['kind'],str(r['object_id'])) for r in d.get('workspacestudiotrash',[])}
-              task=index(d['operatingtask'])
-              print(env,'linked project IDs',sorted(linked),'QA/review projects',sorted(suspect['researchproject']))
-              print(env,'task status totals',dict(Counter(r['status'] for r in task.values())))
-              print(env,'trash by type',dict(Counter(k for k,v in trash)))
-              print(env,'project, tasks, suspect, trashed, primary links, extra live links')
-              for pid in sorted(linked)+[None]:
-                  rows=[r for r in task.values() if r.get('project_id')==pid]
-                  ids={r['id'] for r in rows}
-                  print(env,pid,len(rows),len(ids & suspect['operatingtask']),sum(('task',str(i)) in trash for i in ids),
-                        sum(bool(r.get('dependency_id')) for r in rows),sum(r['task_id'] in ids and ('dependency',str(r['id'])) not in trash for r in d.get('operatingtaskpredecessor',[])))
-              for t,rows in d.items():
-                  fields=Counter()
-                  for row in rows:
-                      for c,v in row.items():
-                          if c.endswith('_count') and isinstance(v,int): fields[c]+=v
-                  if fields:print(env,t,'embedded lengths',dict(fields))
-              refs=set()
-              for (t,c),target in fk.items():
-                  if target!='auth_user' or t in ('workspace','organization','organizationmembership','nextcloudidentity','auth_user'): continue
-                  for r in d[t]:
-                      if r.get(c) is None:continue
-                      if 'workspace_id' in r and r['workspace_id'] not in core and t!='researchproject':continue
-                      if t=='researchproject' and r.get('id') not in linked:continue
-                      refs.add(r[c])
-              for t in ('workspacestudiomeetingdetails','operatingtask'):
-                  for r in d.get(t,[]):
-                      for field in ('participant_ids','studio_contributors'):
-                          values=r.get(field)
-                          if isinstance(values,list):refs.update(int(v) for v in values if str(v).isdigit())
-              print(env,'referenced identities',len(refs),'reserved QA',len(refs&synthetic),'unresolved',len(refs-users.keys()))
-              counts=Counter()
-              root=roots[env]
-              for r in d.get('operatingtaskattachment',[]):
-                  path=(root/(r.get('storage_path') or '')).resolve()
-                  if not path.is_relative_to(root) or not path.is_file():counts['unresolved']+=1
-                  elif path.stat().st_size!=r.get('size'):counts['size_difference']+=1
-                  else:counts['size_match']+=1
-              print(env,'task attachment checks',dict(counts))
-              return users,refs-synthetic,suspect,linked
+              return syn,suspect
+          def delta(old,new):
+              report={}
+              for t in old.keys()|new.keys():
+                  a,b=[{i:r['row_digest'] for i,r in index(x.get(t,[])).items()} for x in (old,new)]
+                  change=[sorted(b.keys()-a.keys()),sorted(a.keys()-b.keys()),sorted(i for i in a.keys()&b.keys() if a[i]!=b[i])]
+                  if any(change):
+                      report[t]=change
+                      print('Delta + - modified',t,*map(len,change))
+              return report
+          def compare(s,p,fk,pfk):
+              info={}
+              for d,w in [(s,2),(p,75)]:
+                  assert [x['workspace_id'] for x in d['workspaceprofile'] if x['purpose']=='core']==[w]
+              src,dst=map(index,(s['auth_user'],p['auth_user']))
+              syn,suspect=candidates(s,fk)
+              mapped={}
+              for i,r in src.items():
+                  email=norm(r.get('email'))
+                  hits=[j for j,u in dst.items() if email and norm(u.get('email'))==email]
+                  if i not in syn and len(hits)==1 and sum(norm(x.get('email'))==email for x in src.values())==1 and r['is_active'] and dst[hits[0]]['is_active']:
+                      mapped[i]=hits[0]
+              info['identity_candidates']=mapped
+              info['review']={}
+              for i in (4,13,29):
+                  r=src.get(i,{})
+                  memberships=[(t,x.get('project_id',x.get('workspace_id')),x.get('role')) for t in ('projectmembership','workspacemembership') for x in s.get(t,[]) if x.get('user_id')==i]
+                  references=Counter(t+'.'+c for (t,c),target in fk.items() if target=='auth_user' for x in s[t] if x.get(c)==i)
+                  nc={x['username'] for x in s['nextcloudidentity'] if x['user_id']==i}
+                  clues={k:[j for j,x in dst.items() if norm(r.get(k)) and norm(r[k])==norm(x.get(k))] for k in ('username','email','first_name','last_name')}
+                  clues['nc']=[x['user_id'] for x in p['nextcloudidentity'] if x.get('username') in nc]
+                  info['review'][i]=[r,memberships,references,clues]
+                  print('Identity',i,'exists',bool(r),'active',bool(r.get('is_active')),'memberships',[(t,j,v if v in ('owner','editor','viewer','admin','member') else 'other') for t,j,v in memberships],'refs',dict(references),'match counts',{k:len(v) for k,v in clues.items()})
+              info['flags']={}
+              for t,ids in suspect.items():
+                  if not ids:continue
+                  flags={}
+                  for x in s[t]:
+                      if x.get('id') not in ids:continue
+                      users={x[c] for (a,c),b in fk.items() if a==t and b=='auth_user' and x.get(c)}
+                      marker=bool(re.match(r'^(qa #\d+|v9 qa [0-9a-f]{12,}|synthetic staging acceptance)',norm(x.get('title') or x.get('name'))))
+                      flags[x['id']]=[marker,sorted(users&syn),sorted(users-syn)]
+                  print('QA review',t,len(flags),'marker and reserved account only',sum(bool(m and a and not b) for m,a,b in flags.values()),'non-reserved references',sum(bool(b) for m,a,b in flags.values()))
+                  info['flags'][t]=flags
+              info['collisions']=[]
+              for t in ('researchproject','operatingtask','operatingprocess','strategicobjective','keyresult'):
+                  def related(d,edges,id):
+                      return {a+'.'+c:sorted((x.get('id'),x.get('created_at'),x.get('updated_at'),x.get('role')) for x in d[a] if x.get(c)==id) for (a,c),b in edges.items() if b==t}
+                  for a in s[t]:
+                      label=norm(a.get('title') or a.get('name'))
+                      if not label:continue
+                      for b in p.get(t,[]):
+                          if norm(b.get('title') or b.get('name'))!=label:continue
+                          histories=[related(d,e,x['id']) for d,e,x in [(s,fk,a),(p,pfk,b)]]
+                          same={k:a[k]==b[k] for k in ('description','definition_of_done','status','created_at','updated_at','archived','source_key') if k in a and k in b and a[k] not in ('',None)}
+                          same['mapped_owner']=a.get('owner_id') in mapped and mapped[a['owner_id']]==b.get('owner_id')
+                          print('Hold',t,a['id'],b['id'],same,'project ids',a.get('project_id'),b.get('project_id'),'related counts',[{k:len(v) for k,v in h.items() if v} for h in histories])
+                          info['collisions'].append([t,a,b,histories])
+              return info
 
-          st,sc,sf=inventory('stage')
-          pr,pc,pf=inventory('prod')
-          su,refs,sq,links=analyze('stage',st,sf)
-          pu,_,pq,plinks=analyze('prod',pr,pf)
-          print('Rows: entity stage_total stage_QA_or_review prod_total missing_prod_columns')
-          for t in sorted(st.keys()|pr.keys()):
-              name=t if t in ('auth_user','django_content_type') else 'core_'+t
-              if st.get(t) or pr.get(t) or name not in pc:
-                  print('COUNT',t,len(st.get(t,[])),len(sq[t]),len(pr.get(t,[])),','.join(sorted(sc.get(name,{}).keys()-pc.get(name,{}).keys())) if name in pc else 'TABLE_ABSENT')
-          def emails(users):
-              e=defaultdict(list)
-              for i,u in users.items():
-                  if norm(u.get('email')):e[norm(u['email'])].append(i)
-              return e
-          src,dst=emails(su),emails(pu)
-          mapped={}
-          for i in sorted(refs):
-              email=norm(su.get(i,{}).get('email'))
-              matches=dst[email]
-              if email and len(src[email])==len(matches)==1 and su[i]['is_active'] and pu[matches[0]]['is_active']:
-                  mapped[i]=matches[0]
-              else:print('REVIEW user ID',i,'production matches',len(matches),'source matches',len(src[email]))
-          print('Unique active identity candidates',len(mapped),'same numeric ID',sum(k==v for k,v in mapped.items()))
-          for t in ('researchproject','operatingtask','operatingmeeting','operatingprocess','workspacestudiotemplate','strategicobjective','keyresult','operatingmilestone','studiobankthread','studiomaterial'):
-              existing=index(pr.get(t,[]))
-              labels=defaultdict(list)
-              for rid,row in existing.items():labels[norm(row.get('title') or row.get('name'))].append(rid)
-              counts=Counter()
-              for row in st.get(t,[]):
-                  i=row['id']
-                  if i in sq[t] or (t=='researchproject' and i not in links):continue
-                  label=norm(row.get('title') or row.get('name'))
-                  possible=labels.get(label,[]) if label else []
-                  counts['review' if possible else 'no_label_match']+=1
-                  if i in existing:counts['id_overlap']+=1
-                  if t=='researchproject':print('PROJECT',i,'possible production IDs',possible)
-              print('MATCH',t,dict(counts))
-          print('Inventory finished, no database writes or application release')
+          def calendar(s,p,mapped):
+              def events(d,is_stage):
+                  con=index(d.get('googlecalendarconnection',[]))
+                  calendars=index(d.get('workspacestudiogooglecalendar',[]))
+                  for t in ('workspacestudiogoogleevent','googlecalendareventlink'):
+                      for r in d.get(t,[]):
+                          if t=='workspacestudiogoogleevent':
+                              cal=calendars.get(r['calendar_id'],{})
+                              owner=con.get(cal.get('connection_id'),{})
+                          else:
+                              cal=r
+                              owners=[x for x in con.values() if x['user_id']==r['user_id']]
+                              owner=owners[0] if len(owners)==1 else {}
+                          uid=owner.get('user_id')
+                          key=(mapped.get(uid) if is_stage else uid,norm(owner.get('google_email')),cal.get('calendar_id'),r.get('event_id'))
+                          yield t,r,key
+              prod=defaultdict(list)
+              for t,r,key in events(p,False):prod[key].append(r)
+              allowed=Counter((x['user_id'],norm(x.get('google_email'))) for x in p.get('googlecalendarconnection',[]))
+              source=list(events(s,True))
+              freq=Counter(k for _,_,k in source)
+              result={}
+              for t,r,k in source:
+                  reason=('unknown-owner-or-key' if not all(k) else 'connection-review' if allowed[k[:2]]!=1 else
+                          'duplicate-review' if freq[k]>1 or len(prod[k])>1 else
+                          'pending-or-cancelled' if r.get('pending_push') or r.get('cancelled') else
+                          'existing-link-review' if prod[k] else 'new-candidate')
+                  result[t+':'+str(r['id'])]=[reason,k,r.get('meeting_id'),[x.get('meeting_id') for x in prod[k]]]
+              print('Calendar',dict(Counter(v[0] for v in result.values())))
+              return result
+
+          def archive(label,root):
+              assert root.is_absolute() and root.is_dir() and root.resolve()==root and root!=Path('/')
+              size=int(get(['du','-sb',str(root)]).split()[0])
+              assert shutil.disk_usage(base).free>size*2.5+5*1024**3
+              target=base/(label+'.tar')
+              flags=['--numeric-owner','--acls','--xattrs','--one-file-system']
+              run(['tar',*flags,'-cf',str(target),'-C',str(root),'.'])
+              digest(target)
+              with tarfile.open(target) as tar:
+                  for member in tar:
+                      assert not member.name.startswith('/') and '..' not in Path(member.name).parts
+                      if member.issym():
+                          assert not Path(member.linkname).is_absolute() and '..' not in Path(member.linkname).parts
+                      else:
+                          assert member.isfile() or member.isdir()
+              with tempfile.TemporaryDirectory(dir=base) as tmp:
+                  restored=run(['tar',*flags,'-xpf',str(target),'-C',tmp])
+                  assert not restored.stderr
+                  for path in (tmp,str(root)):
+                      run(['tar',*flags,'-df',str(target),'-C',path],stdout=sp.DEVNULL)
+                  print(label,'archive extracted and compared')
+                  return {str(x.relative_to(tmp)):x.stat().st_size for x in Path(tmp).rglob('*') if x.is_file() and not x.is_symlink() and x.resolve().is_relative_to(Path(tmp))}
+          def nc(cid,label,app):
+              def occ(key):
+                  return get(['docker','exec','-u','www-data',app,'php','occ','config:system:get',key])
+              assert occ('dbtype')=='pgsql'
+              db,user=occ('dbname'),occ('dbuser')
+              assert all(re.fullmatch('[a-zA-Z0-9_]+',v) for v in (db,user))
+              mounts=json.loads(get(['docker','inspect','--format','{{json .Mounts}}',app]))
+              html=[Path(m['Source']) for m in mounts if m['Destination']=='/var/www/html']
+              print(label,'mounts',len(mounts),'html roots',len(html))
+              assert len(html)==1 and occ('datadirectory')=='/var/www/html/data'
+              assert not any(m['Destination'].startswith('/var/www/html/') for m in mounts)
+              assert str(html[0]).startswith(('/var/lib/docker/volumes/','/var/lib/gravitas','/opt/gravitas/'))
+              if label=='prodnc':
+                  assert html[0]==Path(get(['docker','volume','inspect','gravitas_nextcloud_html','--format','{{.Mountpoint}}']))
+              else:
+                  assert 'stag' in str(html[0])
+              db_container='gravitas-nextcloud-db' if label=='prodnc' else stage+'-postgres'
+              pre=['docker','exec','-i',db_container]
+              extra=['-U',user]
+              if label=='stagenc':
+                  assert db!='gravitas_workspace_staging'
+                  assert db in get(pre+['psql','-U','postgres','-XAtq','-d','postgres','-c','SELECT datname FROM pg_database']).splitlines()
+                  extra=['-U','postgres']
+              db_size=int(get(pre+['psql',*extra,'-XAtq','-d',db,'-c','SELECT pg_database_size(current_database())']))
+              assert shutil.disk_usage(base).free>db_size*3+5*1024**3 and shutil.disk_usage('/var/lib/docker').free>db_size*2+3*1024**3
+              def mark():
+                  sql="""SELECT json_build_array(count(*),sum(hashtextextended(to_jsonb(x)::text,0)::numeric)) FROM {} x;"""
+                  return get(pre+['psql',*extra,'-XAtq','-v','ON_ERROR_STOP=1','-d',db,'-c','BEGIN READ ONLY; '+''.join(sql.format(t) for t in ['oc_filecache','oc_share','oc_group_user','oc_storages'])+'ROLLBACK;'])
+              before=mark()
+              path=base/(label+'.dump')
+              with path.open('xb') as f:run(pre+['pg_dump',*extra,'--lock-wait-timeout=5000','-Fc',db],stdout=f)
+              digest(path)
+              files=archive(label,html[0])
+              restore(cid,label,path)
+              assert before==mark()
+              for t,row in zip(['oc_filecache','oc_share','oc_group_user','oc_storages'],before.splitlines(),strict=True):
+                  check=query(label,f"SELECT json_build_array(count(*),sum(hashtextextended(to_jsonb(x)::text,0)::numeric)) FROM {t} x;")[0]
+                  assert check==json.loads(row)
+                  print(label,t,check[0])
+              return files
+
+          def preview(cid,s,p,fk,info,old_data):
+              trash=[x for x in s['workspacestudiotrash'] if x['workspace_id']==2]
+              original=index([x for x in old_data['workspacestudiotrash'] if x['workspace_id']==2])
+              current=index(trash)
+              assert original.keys()<=current.keys()
+              assert all((v['kind'],v['object_id'],v['removed_at'])==(current[i]['kind'],current[i]['object_id'],current[i]['removed_at']) for i,v in original.items())
+              assert len(trash)>=69 and all(x['removed_at'] for x in trash)
+              print('Trash held intact',len(trash),'purged',sum(bool(x.get('purged_at')) for x in trash))
+              info['trash']=trash
+              info['blocked_refs']={}
+              for (t,c),target in fk.items():
+                  if target not in s:continue
+                  keys=index(s[target])
+                  missing=[x.get('id') for x in s[t] if x.get(c)!=None and x[c] not in keys]
+                  if missing:info['blocked_refs'][t+'.'+c]=missing
+              print('Source FK exceptions',len(info['blocked_refs']))
+              rows=[]
+              embedded=Counter()
+              def scan(x,k):
+                  if isinstance(x,dict):
+                      for a,b in x.items():scan(b,a)
+                  elif isinstance(x,list):
+                      for y in x:scan(y,k)
+                  elif str(x).isdigit() and re.search(r'(id[s]?|user|task|owner|project|assignee|member)$',k,re.I):embedded[t]+=1
+              for t,items in s.items():
+                  if not t.startswith(('operating','workspacestudio','researchproject','projectmembership','strategicobjective','keyresult','initiative','canonicalfile')):continue
+                  for x in items:
+                      if 'id' not in x or ('workspace_id' in x and x['workspace_id']!=2 and t!='researchproject'):continue
+                      for k,v in x.items():
+                          if isinstance(v,(dict,list)):scan(v,k)
+                      rows.append([t,x['id'],x['row_digest']])
+              print('Embedded reference candidates',dict(embedded))
+              info['source_keys']=rows
+              assert cid==dbs['target'][0][-1] and re.fullmatch('[a-f0-9]{64}',cid)
+              sql="""BEGIN;
+              CREATE TEMP TABLE plan(source_core int, target_core int, model text, source_id bigint, fingerprint text, PRIMARY KEY(source_core,model,source_id));
+              """
+              assert all(re.fullmatch('[a-z0-9_]+',t) and type(i)==int and len(h)==66 and re.fullmatch('[0-9a-f]{64}',h[2:]) for t,i,h in rows)
+              values=','.join(f"(2,75,'{t}',{i},'{h[2:]}')" for t,i,h in rows)
+              step='INSERT INTO plan VALUES '+values+' ON CONFLICT DO NOTHING; SELECT count(*) FROM plan;'
+              out=run(dbs['target'][0]+['psql','-XAtq','-v','ON_ERROR_STOP=1','-d','target'],input=(sql+step+step+'ROLLBACK;').encode(),stdout=sp.PIPE)
+              assert list(map(int,out.stdout.splitlines()))==[len(rows)]*2
+              print('Temporary source ledger replay stable',len(rows),'native import still blocked')
+          def main(cid):
+              ready(cid)
+              for name,file in [('sourcecopy',base/'stage.dump'),('target',base/'prod.dump'),('previous',baseline)]:
+                  restore(cid,name,file)
+              s,sc,fk=inventory('sourcecopy')
+              p,pc,pfk=inventory('target')
+              old,_,_=inventory('previous')
+              info=compare(s,p,fk,pfk)
+              info['changes']=delta(old,s)
+              info['calendar']=calendar(s,p,info['identity_candidates'])
+              info['schema_gap']={t:sorted(fields.keys()-pc.get(t,{}).keys()) for t,fields in sc.items() if fields.keys()-pc.get(t,{}).keys()}
+              preview(cid,s,p,fk,info,old)
+              assert not delta(p,inventory('target')[0])
+              report=base/'private-review.json'
+              report.write_text(json.dumps(info,default=str))
+              digest(report)
+              failures=[]
+              for label,root in roots.items():
+                  try:
+                      files=archive(label+'-uploads',root)
+                      attachments=(s if label=='stage' else p).get('operatingtaskattachment',[])
+                      unresolved=sum(not x.get('storage_path') or files.get(x['storage_path'])!=x.get('size') for x in attachments)
+                      print(label,'attachments',len(attachments),'unresolved',unresolved)
+                      assert not unresolved
+                  except Exception as e:
+                      failures.append(label)
+                      print(label,'upload verification blocked',type(e).__name__,__import__('traceback').extract_tb(e.__traceback__)[-1].lineno)
+              names=get(['docker','ps','--format','{{.Names}}']).splitlines()
+              for label,app,d in [('stagenc',stage+'-nextcloud',s),('prodnc','gravitas-nextcloud',p)]:
+                  try:
+                      if app not in names and label=='stagenc':
+                          options=[n for n in names if re.fullmatch('gravitas[-_]workspace[-_]staging[-_]nextcloud(?:[-_]app)?(?:[-_]1)?',n)]
+                          print('Staging NC app candidates',len(options),'other staging NC containers',sum('stag' in n and 'nextcloud' in n for n in names))
+                          assert len(options)==1
+                          app=options[0]
+                      files=nc(cid,label,app)
+                      paths={str(i):path for i,path in query(label,"SELECT json_build_array(fileid,path) FROM oc_filecache;")}
+                      refs=[x for x in d['canonicalfile'] if not x.get('deleted')]
+                      missing=sum(str(x.get('file_id')) not in paths for x in refs)
+                      print(label,'active canonical refs',len(refs),'missing file ids',missing,'restored files',len(files))
+                      assert not missing
+                  except Exception as e:
+                      failures.append(label)
+                      print(label,'NC verification blocked',type(e).__name__,[x.lineno for x in __import__('traceback').extract_tb(e.__traceback__) if x.filename=='<stdin>'])
+              print('Remaining storage blockers',failures,'no live import or release')
+              assert not failures
+          cid=copy_instance()
+          try:main(cid)
+          finally:run(['docker','rm','-f','-v',cid],stdout=sp.DEVNULL)
           PY
           STUDIO
