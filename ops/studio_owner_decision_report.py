@@ -105,10 +105,10 @@ lines=["# Workspace Studio — owner decision report","",
  table(["Staging ID","Actual name","Username","Email","Staging role","Reserved fixture","Resolution","Production ID / proposed historical username","Login"],[
  (x.get("source_user_id"),x.get("name"),(source_identity_by_id.get(int(x.get("source_user_id")),{}).get("identity") or {}).get("username"),x.get("email"),x.get("role"),x.get("reserved_fixture_principal"),
  (x.get("mapping") or {}).get("action"),(x.get("mapping") or {}).get("production_user_id") or (x.get("mapping") or {}).get("proposed_username"),
- "No" if not (x.get("mapping") or {}).get("login_allowed") else "Existing production status") for x in identities]),"",
+ "No" if not (x.get("mapping") or {}).get("login_allowed") else "Existing production status") for x in identities if (x.get("mapping") or {}).get("action")!="not_needed_excluded_scope"]),"",
  "## 3. Project ownership and access boundaries",
- table(["Project ID","Actual project name","Disposition","Actual owner identity","Member identities and roles","Unresolved members","Reason"],[
- (p.get("project_id"),p.get("name"),p.get("action"),owner_label(p.get("owner")),member_labels(p.get("members")),p.get("unresolved_members"),p.get("reason")) for p in projects]),"",
+ table(["Project ID","Actual project name","Disposition","Reason"],[
+ (p.get("project_id"),p.get("name"),p.get("action"),p.get("reason")) for p in projects]),"",
  "## 4. Five Nextcloud folder decisions",
  "No folder was created. A missing production destination for a new Studio project is a dedicated-folder proposal, not a blocker. Preserve source groups, memberships, ACL and manage permissions.",
  table(["Snapshot ID","Project ID / name","Source folder ID / mount path","Source users","File paths","Source groups / memberships","ACL / manage permissions","Proposed action","Destination","Reason"],[
