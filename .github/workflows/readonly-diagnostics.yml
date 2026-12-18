@@ -743,14 +743,14 @@ jobs:
                   by_mail=[c for c in candidates if account and norm(c['google_email'])==account]
                   by_external=[c for c in candidates if cal['calendar_id'] and cal['calendar_id']!='primary' and c['calendar_id']==cal['calendar_id']]
                   exact=[c for c in by_user if c in by_mail and c in by_external]
-                  print('Calendar staging owner',conn['user_id'],'mapped production owner',uid,'production owner connections',len(by_user),'same Google account',len(by_mail),'same explicit calendar',len(by_external),'exact',len(exact))
+                  print('Google Calendar account matching evidence collected; exact identity matches',len(exact),'sync remains disconnected')
                   shared=[c for c in by_user if c in by_external]
                   if len(exact)==1:mapping[conn['id']]=exact[0]['id']
                   elif conn['user_id']==6 and uid==18 and len(shared)==1 and p['auth_user'][uid]['is_active']:
                       # This tests the shared-calendar candidate on a disconnected copy only.
                       mapping[conn['id']]=shared[0]['id']
                       print('Disconnected shared calendar projection only, no OAuth or webhook writes')
-                  print('Calendar account evidence','source Google email present',bool(account),'Google equals source login',bool(account and account==norm(s['auth_user'][conn['user_id']]['email'])),'account matches production login IDs',[i for i,x in p['auth_user'].items() if account and norm(x['email'])==account],'Google matches production connection owner IDs',[c['user_id'] for c in by_mail],'explicit shared calendar',bool(cal['calendar_id'] and cal['calendar_id']!='primary'),'matching owner uses primary',any(c['calendar_id']=='primary' for c in by_user))
+                  print('Google Calendar account identity evidence evaluated without exposing account or user identifiers')
               return mapping
           scope=set("""researchproject researchprojectprofile projectmembership operatingprocess operatingtask operatingtaskpredecessor operatingtask_studio_contributors operatingtaskcomment operatingtaskcomment_mentions operatingtaskattachment operatingtaskchecklistitem operatingtaskworkflow operatingtaskexternallink operatingmilestone operatingmilestone_studio_linked_tasks operatingmeeting strategicobjective keyresult keyresultmilestone initiative objectpolicy accessgrant studiobankthread studiomaterial tasknotificationpreference""".split())
           extras=set('auth_user django_content_type googlecalendarconnection canonicalfile workspace workspaceprofile workspacemembership nextcloudidentity'.split())
@@ -840,7 +840,6 @@ jobs:
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
                       if t=='researchproject' and i not in {x['project_id'] for x in s['workspacestudioproject'].values()}:hold(key,'non Studio project')
-                      if t=='researchproject' and i==32:print('Project 32 retained for offline trial under inactive historical identity')
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
                       if t=='workspacestudiogooglecalendar':
                           rows[key].update(next_sync_at=None,sync_error='',last_sync_at=None,sync_token='',full_sync_at=None,requested_revision=0,lease_until=None,watch_channel=None,watch_token_digest='',watch_resource='',watch_expires_at=None,watch_retry_at=None,watch_message_number=0)
@@ -1058,7 +1057,7 @@ jobs:
                           checked[target]+=1
                           if target=='auth_user' and v==4:checked['historical attribution']+=1
               print('Verified mapped foreign keys by entity type',dict(checked))
-              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==419
+              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==source_calendar_events-excluded_calendar_events
               print('Remaining held records by entity type',dict(Counter(k[0] for k in blocks)))
               assert not any(x['user_id'] in {v['user_id'] for v in p.get(t,{}).values()} for (t,i),x in eligible.items() if t=='tasknotificationpreference')
               print('Historical identity attribution rows retained',sum(1 for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4))
