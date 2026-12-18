@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480/resolution")
+SOURCE=BASE.parent
 def load(name):
  p=BASE/name
  if p.is_symlink() or not p.is_file(): raise SystemExit("Missing protected resolution output: "+name)
@@ -14,6 +15,30 @@ identities=load("identity-resolution-plan-private.json")
 projects=load("project-resolution-plan-private.json")
 folders=load("nextcloud-destination-plan-private.json")
 calendar=load("google-calendar-disposition-private.json")
+source_identity_path=SOURCE/"identity-resolution-private.json"
+if source_identity_path.is_symlink() or not source_identity_path.is_file(): raise SystemExit("Missing original protected identity evidence")
+source_identities=json.loads(source_identity_path.read_text(encoding="utf-8"))
+source_identity_by_id={int(x["source_user_id"]):x for x in source_identities}
+identity_by_id={int(x["source_user_id"]):x for x in identities}
+def identity_label(uid):
+ try:
+  x=identity_by_id[int(uid)]
+  return f"{x.get('name')} (staging #{uid}; {(source_identity_by_id[int(uid)].get('identity') or {}).get('username') or 'no username'})"
+ except (KeyError,ValueError,TypeError):
+  return f"unresolved staging identity #{uid}"
+def owner_label(owner):
+ if not isinstance(owner,dict): return owner
+ uid=((owner.get("source") or {}).get("id"))
+ if uid is not None: return identity_label(uid)
+ return owner
+def member_labels(members):
+ out=[]
+ for m in members or []:
+  ident=m.get("identity") or {}
+  uid=((ident.get("source") or {}).get("id"))
+  membership=m.get("membership") or {}
+  out.append(f"{identity_label(uid) if uid is not None else ident}; role={membership.get('role') or membership.get('name') or membership}")
+ return "; ".join(out) if out else "—"
 def esc(v): return str(v if v is not None else "—").replace("|","\\|").replace("\n"," ").replace("\r"," ")
 def cell(v):
  if v is None:return "—"
@@ -49,17 +74,17 @@ lines=["# Workspace Studio — owner decision report","",
  "## 2. All 14 staging identities",
  "Historical principals remain non-login and receive no staff/superuser privileges unless separately approved.",
  table(["Staging ID","Actual name","Username","Email","Staging role","Reserved fixture","Resolution","Production ID / proposed historical username","Login"],[
- (x.get("source_user_id"),x.get("name"),(x.get("identity") or {}).get("username"),x.get("email"),x.get("role"),x.get("reserved_fixture_principal"),
+ (x.get("source_user_id"),x.get("name"),(source_identity_by_id.get(int(x.get("source_user_id")),{}).get("identity") or {}).get("username"),x.get("email"),x.get("role"),x.get("reserved_fixture_principal"),
  (x.get("mapping") or {}).get("action"),(x.get("mapping") or {}).get("production_user_id") or (x.get("mapping") or {}).get("proposed_username"),
  "No" if not (x.get("mapping") or {}).get("login_allowed") else "Existing production status") for x in identities]),"",
  "## 3. Project ownership and access boundaries",
- table(["Project ID","Actual project name","Disposition","Owner identity evidence","Members","Unresolved members","Reason"],[
- (p.get("project_id"),p.get("name"),p.get("action"),p.get("owner"),p.get("member_count"),p.get("unresolved_members"),p.get("reason")) for p in projects]),"",
+ table(["Project ID","Actual project name","Disposition","Actual owner identity","Member identities and roles","Unresolved members","Reason"],[
+ (p.get("project_id"),p.get("name"),p.get("action"),owner_label(p.get("owner")),member_labels(p.get("members")),p.get("unresolved_members"),p.get("reason")) for p in projects]),"",
  "## 4. Five Nextcloud folder decisions",
  "No folder was created. A missing production destination for a new Studio project is a dedicated-folder proposal, not a blocker. Preserve source groups, memberships, ACL and manage permissions.",
- table(["Project","Source mount / folder","Description / metadata","Files / paths","Source groups","Proposed action","Destination","Reason"],[
+ table(["Project","Source mount / folder","Description / metadata","Files / paths","Source groups / assignments","ACL / manage permissions","Proposed action","Destination","Reason"],[
  (f.get("project_name"),f.get("source_mount_point") or f.get("source_folder_id"),f.get("source_folder_metadata"),f.get("file_path_count"),
- f.get("source_group_names") or f.get("source_group_assignments"),f.get("action"),f.get("destination_mount_point"),f.get("reason")) for f in folders]),"",
+ f.get("source_group_names") or f.get("source_group_assignments"),{"acl":f.get("source_acl"),"manage":f.get("source_manage_permissions")},f.get("action"),f.get("destination_mount_point"),f.get("reason")) for f in folders]),"",
  "## 5. Google Calendar",
  f"- {calendar.get('verified_event_count')} verified events: preserve/migrate as calendar data.",
  f"- External Google account synchronization: {calendar.get('external_account_action')}.",
