@@ -29,6 +29,15 @@ def safe_context(value):
  return str(value)
 def project_labels(project_ids):
  return "; ".join(f"#{pid} {next((p.get('name') for p in projects if p.get('project_id')==pid), 'project not in ownership sample')}" for pid in project_ids) or "No project lineage proven in diagnostic evidence"
+CONTEXT_KEYS={"id","name","title","slug","project_id","source_project_id","workspace_id","task_id","initiative_id","canvas_id","process_id","parent_id","target_id","target_type","object_id","object_type","model","model_id","object_key","storage_key","storage_path","source_path","file_path","file_name","mime_type","content_hash","checksum","owner_id","user_id","author_id","creator_id","created_by_id","updated_by_id","assignee_id","reviewer_id","actor_id","status","kind","type","relationship"}
+def record_context(value):
+ if not isinstance(value,dict): return {}
+ selected={}
+ for key,item in value.items():
+  key_s=str(key)
+  if key_s.lower() in CONTEXT_KEYS or key_s.lower().endswith("_id") or key_s.lower().endswith("_ids"):
+   selected[key_s]=safe_context(item)
+ return selected
 source_identity_path=SOURCE/"identity-resolution-private.json"
 if source_identity_path.is_symlink() or not source_identity_path.is_file(): raise SystemExit("Missing original protected identity evidence")
 source_identities=json.loads(source_identity_path.read_text(encoding="utf-8"))
@@ -125,7 +134,7 @@ for pn,items in sorted(groups.items(),key=lambda z:z[0].lower()):
  table(["Entity type","Source ID","Actual record name","Project IDs","Root dependencies / hold reasons","Record context (sensitive keys redacted)","Referenced staging identities","Recommended owner action"],[
  (x.get("entity_type"),x.get("id"),x.get("name") or f"{x.get('entity_type')} #{x.get('id')}",project_labels(row.get("project_ids") or x.get("project_ids") or []),
  {"root_causes":row.get("root_causes"),"hold_reasons":raw.get("hold_reasons")},
- safe_context(raw.get("source_record") or {}),
+ record_context(raw.get("source_record") or {}),
  {"unresolved_user_ids":x.get("unresolved_user_ids"),"owner_references":x.get("owner_references")},
  recommendation(x.get("reason")))
  for x,row,raw in sorted(items,key=lambda z:(str(z[0].get("entity_type")),str(z[0].get("id"))))]),""]
