@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=91bbf6c9a54f849885292a2ef1776146de90a0ce
+          revision=2bcd9518f1a97d9c84375387345e7e1ef182697d
           current=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
-          ci=50280095804
+          ci=50282400199
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the staging QA slot for #652, aligns workers, runs a rollback-only workflow import and verifies the original private synthetic learner with temporary audit access. No course creation, publication, graph edits or production changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the staging QA slot for #652, aligns workers, retires only the additional link making project 33 task 197 wait on 196 if still active, runs Board and import probes in rollback and verifies the original private synthetic learner with temporary audit access. No course creation, publication, other graph edits or production changes.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -87,7 +87,7 @@ jobs:
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == 'ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c' &&
-          needs.validate.outputs.revision == '91bbf6c9a54f849885292a2ef1776146de90a0ce'
+          needs.validate.outputs.revision == '2bcd9518f1a97d9c84375387345e7e1ef182697d'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -129,7 +129,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=91bbf6c9a54f849885292a2ef1776146de90a0ce
+          candidate=2bcd9518f1a97d9c84375387345e7e1ef182697d
           target_ref=refs/heads/fix/v9-initialize-before-provision
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
@@ -166,7 +166,7 @@ jobs:
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
-          "${admin_ssh[@]}" "$remote_command prepare ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c 91bbf6c9a54f849885292a2ef1776146de90a0ce $GITHUB_RUN_ID" \
+          "${admin_ssh[@]}" "$remote_command prepare ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c 2bcd9518f1a97d9c84375387345e7e1ef182697d $GITHUB_RUN_ID" \
             < ops/staging/services/activate-annotation-forum.sh
       - name: Execute the verified stage-only server command
         env:
@@ -268,13 +268,52 @@ jobs:
           from core.models import Workspace, WorkspaceMembership
           from core.test_studio_v9 import StudioVersionNine
           assert settings.GRAVIQUEST_STAGING and settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+          from core.operating_models import OperatingTask, OperatingTaskPredecessor
+          from core.task_dependencies import active_edges, validate_dependency_graph
+          from core.workspace_studio_trash_models import WorkspaceStudioTrash
+          with transaction.atomic():
+              core=Workspace.objects.select_for_update().get(platform_profile__purpose='core',platform_profile__is_default=True)
+              tasks=OperatingTask.objects.filter(workspace=core,project_id=33,pk__in=(196,197))
+              saved=list(tasks.select_for_update().order_by('pk').values())
+              assert [(row['id'],row['title']) for row in saved]==[(196,'ux writing'),(197,'features')]
+              assert saved[1]['dependency_id']!=196
+              records=OperatingTaskPredecessor.objects.filter(task__workspace=core)
+              edge=records.select_for_update().get(task_id=197,predecessor_id=196)
+              def snapshot():
+                  return set(active_edges(core.pk).values_list('pk','task_id','predecessor_id'))
+              before=snapshot()
+              assert any(pair[1:]==(196,197) for pair in before)
+              marker,created=WorkspaceStudioTrash.objects.get_or_create(
+                  workspace=core,kind='dependency',object_id=str(edge.pk))
+              assert not marker.purged_at
+              assert snapshot()==before-{(edge.pk,197,196)}
+              assert saved==list(tasks.order_by('pk').values())
+              validate_dependency_graph(core.pk,{})
+          print('02 reverse link', 'moved to Trash' if created else 'already in Trash',
+                'other active edges and task fields unchanged, graph valid')
           class Session(Client):
               def request(self, **kw):
                   kw.update(HTTP_HOST=settings.STAGING_HOST, HTTP_X_FORWARDED_PROTO='https')
                   kw['wsgi.url_scheme']='https'
                   response=super().request(**kw)
-                  print('06 import/export HTTP',response.status_code)
+                  print('QA HTTP',response.status_code)
                   return response
+          def fixture(role):
+              user=get_user_model().objects.create_user('v9-'+uuid.uuid4().hex+'@example.invalid')
+              WorkspaceMembership.objects.create(user=user,workspace=core,role=role)
+              return user
+          with transaction.atomic():
+              t=StudioVersionNine('test_board')
+              t.workspace=core
+              t.admin=fixture('admin')
+              t.member=fixture('member')
+              t.client=Session()
+              try:
+                  t.test_board()
+              except AssertionError:
+                  raise RuntimeError('02 board assertion failed') from None
+              transaction.set_rollback(True)
+          print('02 Board PASS')
           with transaction.atomic():
               t=StudioVersionNine('test_workflow_import')
               t.workspace=Workspace.objects.get(platform_profile__purpose='core',platform_profile__is_default=True)
