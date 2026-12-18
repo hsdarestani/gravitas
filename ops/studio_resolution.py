@@ -92,6 +92,7 @@ for r in held:
  elif "non Studio project" in reasons: action,why="exclude","not attached to a Workspace Studio project"
  elif "slug conflict" in reasons: action,why="remap","use deterministic unique project slug suffix"
  elif "native transition pending" in reasons: action,why="remap","bind snapshot to dedicated folder for approved Studio project; retain source ACL metadata"
+ elif reasons=={"related held row"}: action,why="owner_decision","dependent record waits for its root dependency disposition"
  elif ps and all(pp.get(x,{}).get("action")=="migrate" for x in ps): action,why="migrate","project ownership verified; preserve original owner, memberships and historical attribution"
  else: action,why="owner_decision","dependency lineage or intended access cannot be established"
  disp[key]={"action":action,"reason":why,"project_ids":sorted(ps),"unresolved_user_ids":unresolved,"record":r}
