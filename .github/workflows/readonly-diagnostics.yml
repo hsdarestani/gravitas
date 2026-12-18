@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'ops/studio_targeted_diagnostic.py'
+      - 'ops/studio_resolution.py'
       - '.github/workflows/readonly-diagnostics.yml'
   push:
     branches: [main]
