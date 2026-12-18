@@ -30,6 +30,12 @@ topic = None
 guest = requests.Session()
 
 
+# Spread independent simulated user actions over the native API window.
+# Never sleep inside the measured delivery or relax the per-event deadline.
+def pace_fixture():
+    sleep(22)
+
+
 def wait_for(label, check):
     started = monotonic()
     while monotonic() - started < 12:
@@ -37,7 +43,7 @@ def wait_for(label, check):
         if value:
             print(f'{label}_ms={(monotonic() - started) * 1000:.0f}', flush=True)
             return value
-        sleep(.2)
+        sleep(.5)
     failures = list(AnnotationForumEvent.objects.filter(
         updated_at__gte=started_at, error__gt='',
     ).values_list('kind', 'error')[:12])
@@ -133,6 +139,7 @@ try:
     assert f'annotation={pk}' in native['raw']
     assert forum.request('GET', f'/t/{root.discourse_topic_id}.json', public=True)['visible']
     assert any(row.get('discourse_url') for row in send(guest, 'GET', path, 200)['comments'])
+    pace_fixture()
     reply = forum.request('POST', '/posts.json', actor=forum.actor(respondent.pk), payload={
         'topic_id': root.discourse_topic_id,
         'reply_to_post_number': root.post_number,
@@ -149,6 +156,7 @@ try:
     ).first())
     assert Comment.objects.filter(pk=imported.comment_id, parent_id=pk, author=respondent).count() == 1
     assert any(row['id'] == imported.comment_id for row in send(guest, 'GET', path, 200)['comments'])
+    pace_fixture()
     # Verify an ordinary page read and website edit independently from asynchronous
     # delivery. A website edit must go through its original moderation gate.
     started = monotonic()
@@ -167,6 +175,7 @@ try:
 
     # The native author can edit and delete the reply; identity and parent
     # mapping remain unchanged.
+    pace_fixture()
     native_edit = 'Synthetic reply edited on the isolated staging forum.'
     forum.request('PUT', f"/posts/{reply['id']}.json", actor=forum.actor(respondent.pk),
                   payload={'post': {'raw': native_edit}, 'bypass_bump': True})
@@ -180,6 +189,7 @@ try:
         post = forum.request('GET', f'/posts/{root.discourse_post_id}.json', actor=forum.actor(respondent.pk))
         return any(row.get('id') == 2 and row.get('acted') for row in post.get('actions_summary', []))
 
+    pace_fixture()
     reaction_path = path + f'{pk}/reaction/'
     send(respondent_browser, 'POST', reaction_path, 200, {'value': 'like'})
     wait_for('website_like_to_forum', native_liked)
@@ -188,6 +198,7 @@ try:
     wait_for('forum_unlike_to_website', lambda: not CommentLike.objects.filter(
         comment_id=pk, user=respondent,
     ).exists())
+    pace_fixture()
     forum.request('POST', '/post_actions.json', actor=forum.actor(respondent.pk),
                   payload={'id': root.discourse_post_id, 'post_action_type_id': 2})
     wait_for('forum_like_to_website', lambda: CommentLike.objects.filter(
@@ -195,6 +206,7 @@ try:
     ).count() == 1)
     send(respondent_browser, 'POST', reaction_path, 200, {'value': ''})
     wait_for('website_unlike_to_forum', lambda: not native_liked())
+    pace_fixture()
     # Voting is only presented where native topic voting is enabled.
     native_topic = forum.request('GET', f'/t/{root.discourse_topic_id}.json', actor=forum.actor(respondent.pk))
     if native_topic.get('can_vote') is True:
@@ -209,6 +221,7 @@ try:
         wait_for('forum_unvote_to_website', lambda: not AnnotationForumVote.objects.filter(post=root, user=respondent).exists())
     else:
         print('Native topic voting is not available on the fixture.', flush=True)
+    pace_fixture()
     forum.request('DELETE', f"/posts/{reply['id']}.json", actor=forum.actor(respondent.pk))
     wait_for('forum_deletion_to_website', lambda: not any(
         row['id'] == imported.comment_id for row in send(guest, 'GET', path, 200)['comments']
@@ -216,6 +229,7 @@ try:
     assert AnnotationForumPost.objects.filter(comment_id=pk).count() == 1
     assert Comment.objects.filter(pk=imported.comment_id).count() <= 1
 
+    pace_fixture()
     send(browser, 'DELETE', path + f'{pk}/', 200)
     wait_for('website_deletion_to_forum', lambda: forum.request(
         'GET', f'/t/{root.discourse_topic_id}.json', public=True, missing=True,

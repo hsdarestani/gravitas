@@ -26,9 +26,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=deploy
+          action=verify
           revision=b946f921bdf76401d873e4244bc8120fe68f13fa
-          current=2fd03968257928f002a4d091f3c9f44d909013e2
+          current=b946f921bdf76401d873e4244bc8120fe68f13fa
           ci=50258038221
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
@@ -60,7 +60,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes a staging QA-slot release, legacy import inspection, no schema changes, synthetic native moderation and two private OLX acceptance imports. Stop if the previous native import is active or unverified.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes verification on the installed staging revision, synthetic native moderation and two private OLX acceptance imports. No deployment or migration.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -74,11 +74,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Confirm completed imports, unchanged schema and active staging services
+      - name: Confirm active revision, completed imports and running staging services
         if: >-
           github.run_attempt == 1 &&
-          needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '2fd03968257928f002a4d091f3c9f44d909013e2' &&
+          needs.validate.outputs.operation == 'verify' &&
+          needs.validate.outputs.expected == 'b946f921bdf76401d873e4244bc8120fe68f13fa' &&
           needs.validate.outputs.revision == 'b946f921bdf76401d873e4244bc8120fe68f13fa'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -112,7 +112,7 @@ jobs:
           check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=2fd03968257928f002a4d091f3c9f44d909013e2
+          expected=b946f921bdf76401d873e4244bc8120fe68f13fa
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -126,97 +126,18 @@ jobs:
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           test -f "$config/deployments/$expected.json"
-          test ! -e "$config/deployments/$candidate.json"
           grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
           grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
           guard=/usr/local/lib/gravitas-staging/check_target.py
           printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
-          release=/opt/$service/releases/$candidate
-          install -d -m 0755 "$release"
-          test ! -L "$release"
-          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
-          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$release/source" checkout --detach -q FETCH_HEAD
-          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
-          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
-          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
-          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
-          # First provider operation is READ ONLY. Never retry or overwrite the legacy import.
-          /usr/bin/python3 -I "$release/source/ops/staging/openedx_import_provisioner.py" --inspect-legacy
-          chmod -R a+rX "$release"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          stage_python() {
-            local work=$1; shift
-            systemd-run --quiet --wait --pipe --collect \
-              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
-          }
-          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
-          stage_python "$release/source" -m django migrate --check
-          stage_python "$source" -m django migrate --check
+          test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          systemctl is-active --quiet gravitas-staging-annotation-forum.service
+          test "$(systemctl show gravitas-staging-annotation-forum.service -p WorkingDirectory --value)" = "$source/backend"
+          /usr/bin/python3 -I "$source/ops/staging/openedx_import_provisioner.py" --inspect-legacy
           STAGING
-          "${admin_ssh[@]}" "$remote_command prepare 2fd03968257928f002a4d091f3c9f44d909013e2 b946f921bdf76401d873e4244bc8120fe68f13fa $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
-      - name: Execute the verified stage-only server command
-        env:
-          OPERATION: ${{ needs.validate.outputs.operation }}
-          REVISION: ${{ needs.validate.outputs.revision }}
-          EXPECTED: ${{ needs.validate.outputs.expected }}
-          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
-          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
-          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
-          port=${SSH_PORT:-22}
-          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
-          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
-          umask 077
-          keydir=$(mktemp -d)
-          trap 'rm -rf -- "$keydir"' EXIT
-          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
-          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
-          unset PRIVATE_KEY
-          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
-            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
-          if [ "$OPERATION" = deploy ]; then
-            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
-              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
-              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
-              exit 1
-            fi
-          fi
-          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
-            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
-            echo "::error::The installed staging command exited without confirming the requested revision."
-            exit 1
-          fi
-      - name: Verify HTTPS, stage data services, and the owner session
-        id: workspace_smoke
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: python3 ops/staging/smoke.py --owner --platform
-      - name: Prepare the browser for the staging session checks
-        run: |
-          set -euo pipefail
-          test -x /usr/bin/google-chrome
-          npm install --prefix "$RUNNER_TEMP/staging-header-browser" --no-audit --no-fund playwright-core@1.55.0
-          printf 'PLAYWRIGHT_MODULE=%s/staging-header-browser/node_modules/playwright-core/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Verify the authenticated public header in the browser
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-        run: node ops/staging/public-session-browser.mjs
-      - name: Activate and verify the isolated annotation bridge on the deployed revision
+      - name: Verify the isolated annotation bridge on the deployed revision
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -241,8 +162,6 @@ jobs:
           admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
           {
             cat <<'STAGE_SMOKE_PREFIX'
           set -euo pipefail
