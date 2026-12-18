@@ -213,11 +213,13 @@ jobs:
           assert 'create_dedicated_destination' in s
           assert 'create_inactive_historical_identity' in s
           assert 'production_mutations":0' in s
-          assert 'EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})' in s
+          assert 'EXCLUDED_PROJECT_IDS=frozenset({1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30})' in s
+          assert 'EXCLUDED_WORKSPACE_IDS=frozenset({3,12})' in s
           assert 'event_count_to_migrate' in s and 'exclude_project_dependencies' in s
           w=Path('.github/workflows/readonly-diagnostics.yml').read_text()
           assert 'studio-final-rehearsal' in w
-          assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
+          assert 'EXCLUDED_PROJECTS={1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}' in w and 'dependent_closure' in w
+          assert 'EXCLUDED_WORKSPACES={3,12}' in w
           assert 'source_calendar_events-excluded_calendar_events' in w
           lines=w.splitlines()
           start_line="python3 -I -u - \"$1\" <<'PY'"
@@ -723,13 +725,16 @@ jobs:
           resolution_path=resolution_dir/'migration-resolution-overrides-private.json'
           assert resolution_path.is_file() and not resolution_path.is_symlink()
           resolution_plan=json.loads(resolution_path.read_text())
-          assert resolution_plan['exclude_project_ids']==[20,22,26,29]
-          assert resolution_plan['workspace_id_map'].get('2')==75
+          assert resolution_plan['exclude_project_ids']==sorted(EXCLUDED_PROJECTS)
+          assert resolution_plan['exclude_workspace_ids']==sorted(EXCLUDED_WORKSPACES)
+          assert resolution_plan['workspace_id_map']=={'2':75}
           assert resolution_plan['google_calendar']['sync_enabled'] is False
           assert resolution_plan['google_calendar']['oauth_tokens_copied'] is False
           assert resolution_plan['production_mutations']==0 and resolution_plan['requires_final_owner_approval'] is True
           excluded_dependency_keys={(x['entity_type'],x['id']) for x in resolution_plan['exclude_project_dependencies']}
-          assert all(set(x.get('linked_project_ids') or []).issubset({20,22,26,29}) for x in resolution_plan['exclude_project_dependencies'])
+          excluded_dependency_keys.update((x['entity_type'],x['id']) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
+          assert all(set(x.get('linked_project_ids') or []).issubset(EXCLUDED_PROJECTS) for x in resolution_plan['exclude_project_dependencies'])
+          assert all(set(x.get('workspace_ids') or []).issubset(EXCLUDED_WORKSPACES) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
           dest=base/('plan-'+sys.argv[1])
           dest.mkdir(mode=0o700)
           def save(name,x):
@@ -807,7 +812,8 @@ jobs:
               if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
               print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
 
-          EXCLUDED_PROJECTS={20,22,26,29}
+          EXCLUDED_PROJECTS={1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
+          EXCLUDED_WORKSPACES={3,12}
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -830,7 +836,8 @@ jobs:
                   assert [x['workspace_id'] for x in d['workspaceprofile'].values() if x['purpose']=='core']==[w]
               def research(d,w):
                   return [r['workspace_id'] for r in d['workspaceprofile'].values() if r['purpose']=='research' and d['workspace'][r['workspace_id']]['organization_id']==d['workspace'][w]['organization_id']]
-              a,b=research(s,2),research(p,75)
+              a=[w for w in research(s,2) if w not in EXCLUDED_WORKSPACES]
+              b=research(p,75)
               if len(a)==len(b)==1:ids['workspace'][a[0]]=b[0]
               for i,x in s['django_content_type'].items():
                   match=[j for j,y in p['django_content_type'].items() if (x['app_label'],x['model'])==(y['app_label'],y['model'])]
