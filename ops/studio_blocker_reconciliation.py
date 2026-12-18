@@ -127,7 +127,11 @@ def main():
     source_by_key = {(x.get("entity_type"), x.get("id")): x for x in source_held}
     owner_only = [(x["entity_type"], x["id"]) for x in recon.get("owner_resolution_only_records", [])]
     rehearsal_only = [(x["entity_type"], int(x["id"])) for x in recon.get("prior_rehearsal_only_records", [])]
-    prior_hold_keys = {(x[0], int(x[1])) for x in rehearsal.get("holds", [])}
+    # The reconciliation compares the original owner report to the earlier
+    # 212 holds. Only the current 113 holds drive the downstream analysis.
+    prior = read_json(BASE / "plan-50360441579" / "decisions.json")
+    prior_hold_keys = {(x[0], int(x[1])) for x in prior["holds"]}
+    assert len({(x[0], int(x[1])) for x in rehearsal["holds"]}) == 113
     assert len(owner_only) == 58 and len(rehearsal_only) == 5
     assert len(baseline_by_key) == 265 and len(prior_hold_keys) == 212
     assert set(owner_only) == set(baseline_by_key) - prior_hold_keys
@@ -329,7 +333,8 @@ def main():
 
         result = {
             "source":"immutable staging and production backups from rehearsal 50332849420",
-            "prior_rehearsal_run":50382581830,
+            "prior_rehearsal_run":50360441579,
+            "current_rehearsal_run":50382581830,
             "reconciliation":{
                 "owner_report":265,"prior_rehearsal":212,"overlap":207,
                 "owner_only":len(owner_only),"rehearsal_only":len(rehearsal_only),
