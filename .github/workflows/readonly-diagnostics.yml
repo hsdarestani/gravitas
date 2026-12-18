@@ -1106,6 +1106,8 @@ jobs:
               save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
                'excluded_record_counts':dict(excluded_counts),'excluded_record_ids':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
                'shared_dependency_count':len(shared_dependencies),'shared_dependencies_preserved':True,
+               'shared_dependency_ids':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
+               'eligible_record_counts':dict(Counter(t for t,i in eligible)),
                'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,
                'source_calendar_events':source_calendar_events})
               print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','shared dependencies preserved',len(shared_dependencies),'eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
@@ -1162,7 +1164,12 @@ jobs:
                   print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
               print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))
               print('Held by model',dict(Counter(k[0] for k in blocks)))
-              save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],'links':[[t,i,sorted(v)] for (t,i),v in links.items()]})
+              save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],
+               'links':[[t,i,sorted(v)] for (t,i),v in links.items()],
+               'excluded_keys':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
+               'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
+               'shared_dependency_keys':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
+               'eligible_record_counts':dict(Counter(t for t,i in eligible))})
               return eligible,ids,links,blocks
 
           def encode(x):
