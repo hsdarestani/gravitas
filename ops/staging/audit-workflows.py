@@ -13,8 +13,8 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
     'ops/staging/services/check-annotation-forum.py': 'ccb5239728d3e232f47e1e983f3daa8a8d1206ab70e1227563716fb588ddcf7c',
-    'ops/staging/services/activate-annotation-forum.sh': '945ddea51336461022f54856b557cba286f8723ac0432dc291d7bef2a189c35c',
-    PREPARATION: 'fa98fc2a424ec2b0a403422932f6986441381756449ea244579d874741bef2d3',
+    'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
+    PREPARATION: 'ad9d625ae818f7c2c6e6e01db7450ecce8bf07710df896f9feab5700d7c90fda',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -32,14 +32,14 @@ STAGING_FORUM_PROVISION = '.github/workflows/staging-isolated-discourse.yml'
 REVIEWED_STAGING_FORUM_FILES = {
     STAGING_FORUM_PROVISION: '221ae780b4dc0f8f5546388b64a0a390939f99c2211bcbbff6bbf55ba46de7cd',
     'ops/staging/services/install-isolated-discourse.sh': 'c879f8c48d8142d7230f8f9584f0f5810ee2db68f7d46b21a0b648694737296c',
-    'ops/staging/services/seed-isolated-discourse.rb': 'bd24a0470fe7ff1eb8c438b72c96839fece25410680b48636ccb2dcc0ab55a5e',
+    'ops/staging/services/seed-isolated-discourse.rb': 'aa8c651918f5f0c926d80c04f0beba555a04f3d0e341336931eb7097b92f40b7',
     'ops/staging/services/discourse.py': '130a11df218a387f7025469d072ad779b060410868b59a7e20fac759325be3c1',
     'ops/discourse/render_config.py': 'abe8c39a419bfee465f6aedd8d6248f3775a22cc5f27d904e41977cd6d568cd4',
 }
 STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
 REVIEWED_STAGING_ANNOTATION_FILES = {
     STAGING_ANNOTATION_ACTIVATION: 'f7a3c1d155aaf8d8823da538d0f150861ff9ed44f424537c6dbf22897c8a6014',
-    'ops/staging/services/activate-annotation-forum.sh': '945ddea51336461022f54856b557cba286f8723ac0432dc291d7bef2a189c35c',
+    'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
     'ops/staging/services/check-annotation-forum.py': 'ccb5239728d3e232f47e1e983f3daa8a8d1206ab70e1227563716fb588ddcf7c',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')

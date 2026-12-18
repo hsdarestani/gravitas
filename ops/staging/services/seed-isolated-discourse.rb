@@ -57,7 +57,7 @@ puts "Staging seed step: native-webhook"
 callback = "https://staging.graviquest.com/api/forum/annotation-webhook/"
 unless WebHook.exists?(payload_url: callback)
   names = %w[topic_created topic_revised topic_edited topic_destroyed topic_recovered
-             post_created post_edited post_destroyed post_recovered like_created
+             post_created post_edited post_destroyed post_recovered post_liked
              reviewable_created reviewable_updated category_updated category_destroyed
              topic_upvote topic_unvote voting_topic_upvote voting_topic_unvote]
   WebHook.create!(
