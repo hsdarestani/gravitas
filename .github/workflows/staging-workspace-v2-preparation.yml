@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes temporary V9 fixtures, a clock check with a disabled QA account retained, and one nonstaff synthetic enrollment and private publication for staging import 5 under the importing administrator. No rollout.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval covers graph inspection, rolled-back V9 probes, and temporary private learner access for staging import 5 only. No release or publication.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Check Studio permissions, reminder timer and private course access
+      - name: Inspect unresolved Board, import and private learner checks
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'inspect' &&
@@ -153,15 +153,12 @@ jobs:
           systemctl is-active --quiet "$service-team-folders.timer"
           failed=0
           stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'V9' || failed=1
-          import time, uuid, traceback
-          from datetime import timedelta
+          import uuid, traceback
           from django.conf import settings
           from django.contrib.auth import get_user_model
           from django.db import transaction
           from django.test import Client
-          from django.utils import timezone
-          from core.models import Workspace, WorkspaceMembership, ResearchProject, WorkspaceStudioPreferences
-          from core.operating_models import TaskInAppNotification
+          from core.models import Workspace, WorkspaceMembership
           from core.test_studio_v9 import StudioVersionNine
           from core.test_workspace_studio import STUDIO
 
@@ -184,6 +181,9 @@ jobs:
                   kw['wsgi.url_scheme']='https'
                   result = super().request(**kw)
                   print(kw.get('REQUEST_METHOD'), kw.get('PATH_INFO','').split('/')[2:4], result.status_code, flush=True)
+                  if kw.get('PATH_INFO') == STUDIO+'templates/' and result.status_code == 409:
+                      code = result.json().get('error')
+                      print('06 response error',code if code in ('studio_project_storage_pending','project_name_exists','research_workspace_required','canonical_file_invalid','canonical_file_conflict') else 'unexpected conflict')
                   return result
 
           def identity(role):
@@ -192,68 +192,48 @@ jobs:
                   WorkspaceMembership.objects.create(user=user, workspace=core, role=role)
               return user
 
-          def timer():
-              with transaction.atomic():
-                  u = identity('member')
-                  c = Session()
-                  c.force_login(u)
-                  due = timezone.now()+timedelta(seconds=10)
-                  response = c.post(STUDIO+'reminders/', dict(action='save', title='V9 QA clock', at=due.isoformat(),
-                      type='custom',repeat='once'), content_type='application/json')
-                  assert response.status_code == 200
-                  rid = response.json()['id']
-                  c.logout()
-              try:
-                  qs = TaskInAppNotification.objects.filter(recipient=u,event_key=f'v9:{core.pk}:{rid}:{int(due.timestamp())}')
-                  for _ in range(45):
-                      if qs.exists():
-                          break
-                      time.sleep(2)
-                  row = qs.get()
-                  delay = (row.created_at-due).total_seconds()
-                  print('Actual worker lag seconds', delay, flush=True)
-                  assert 0 <= delay <= 75 and row.actor_id == u.pk
-                  time.sleep(32)
-                  assert qs.count()==1 and WorkspaceStudioPreferences.objects.get(user=u).reminders[0]['deliveredAt']
-                  c = Session()
-                  c.force_login(u)
-                  entry = next(i for i in c.get(STUDIO+'reminders/').json()['notifications'] if i['id']==row.pk)
-                  assert entry['url'].startswith('/workspace-v2#page=mine') and entry['reminder_type']=='custom'
-                  c.logout()
-              finally:
-                  with transaction.atomic():
-                      WorkspaceMembership.objects.filter(user=u,workspace=core).delete()
-                      WorkspaceStudioPreferences.objects.filter(user=u).delete()
-                      TaskInAppNotification.objects.filter(recipient=u).delete()
-                      u.is_active=False
-                      u.save(update_fields=['is_active'])
+          from graphlib import TopologicalSorter, CycleError
+          from core.operating_models import OperatingTask, OperatingTaskPredecessor
+          from core.task_dependencies import validate_dependency_graph
+          from django.core.exceptions import ValidationError
 
-          # Reuse individual assertions, never run Django's test runner or teardown on staging.
+          def baseline():
+              # Read both representations before creating any fixtures. Log IDs only.
+              graph = {pk: ({pred} if pred else set()) for pk,pred in
+                       OperatingTask.objects.filter(workspace=core).values_list('pk','dependency_id')}
+              for pk,pred in OperatingTaskPredecessor.objects.filter(task__workspace=core).values_list('task_id','predecessor_id'):
+                  graph[pk].add(pred)
+              try:
+                  validate_dependency_graph(core.pk, {})
+              except ValidationError:
+                  try:
+                      TopologicalSorter(graph).prepare()
+                  except CycleError as cycle:
+                      print('02 existing cycle, task -> prerequisite', cycle.args[1][::-1][:50])
+                      raise
+                  print('02 missing workspace endpoints', sum(p not in graph for preds in graph.values() for p in preds))
+                  raise
+              TopologicalSorter(graph).prepare()
+              print('02 pre-fixture graph valid')
+              scenario('board')
+
           def scenario(name):
               with transaction.atomic():
                   t = StudioVersionNine('test_'+name)
                   t.workspace=core
                   t.admin=identity('admin')
                   t.member=identity('member')
-                  t.project=ResearchProject.objects.create(workspace=research,owner=t.admin,title='V9 QA '+uuid.uuid4().hex)
                   t.client=Session()
                   t.client.force_login(t.admin)
-                  if name=='role_boundaries':
-                      outside=Session()
-                      outside.force_login(identity(None))
-                      assert outside.get(STUDIO+'state/').status_code==403
                   getattr(t,'test_'+name)()
                   transaction.set_rollback(True)
 
-          attempt('03 scheduled delivery, sender, link and duplicate suppression',timer)
-          for number,check in [('01','role_boundaries'),('01','private_excluded_from_admin_and_peer'),('02','board'),
-              ('04','meeting_and_notes'),('05','image_and_author_permissions'),('06','workflow_import'),
-              ('07','dates_and_reminders'),('08','milestones'),('09','report_scope')]:
-              attempt(number+' '+check,lambda:scenario(check))
+          attempt('02 board',baseline)
+          attempt('06 workflow_import',lambda:scenario('workflow_import'))
           if failed:
               raise RuntimeError('Unverified: '+', '.join(failed))
           V9
-          if /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS'
+          /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS' || failed=1
           import runpy, subprocess, sys
           p = runpy.run_path(sys.argv[1])
           p['check_host']()
@@ -277,34 +257,64 @@ jobs:
               username='gq_olx_92a46b50'
               email=username+'@example.invalid'
               users=get_user_model().objects
-              assert not users.filter(username=username).exists() and not users.filter(email=email).exists()
-              user=users.create_user(username=username,email=email,password=None)
-              assert user.is_active and not user.has_usable_password() and not user.is_staff and not user.is_superuser
+              from django.db.models import Q
+              from django.conf import settings
+              from django.contrib.auth import get_user, load_backend
+              from django.test import RequestFactory
+              import requests
+              matches=users.filter(Q(username__iexact=username)|Q(email__iexact=email))
+              enrollments=CourseEnrollment.objects.filter(course_id=ck)
+              print('QA matching accounts, course enrollments',matches.count(),enrollments.count())
+              assert not enrollments.exists()
+              user=matches.get(username=username,email=email)
+              from datetime import timezone
+              assert user.date_joined.astimezone(timezone.utc).strftime('%Y%m%d%H%M')=='202612181036'
+              assert matches.count()==1 and user.is_active and not user.has_usable_password()
+              assert not user.is_staff and not user.is_superuser and not user.groups.exists()
               assert not CourseStaffRole(ck).has_user(user) and not CourseInstructorRole(ck).has_user(user)
-              assert not CourseEnrollment.is_enrolled(user,ck)
-              asset='/'+str(ck.make_asset_key('asset','evidence.svg'))
-              guest=Client(HTTP_HOST='learn.graviquest.com')
-              learner=Client(HTTP_HOST='learn.graviquest.com')
-              learner.force_login(user)
-              def read(c,path):
-                  r=c.get(path,secure=True)
-                  print('QA '+path.split('/')[1].split(':')[0]+' '+str(r.status_code))
-                  return r
-              unit='/xblock/'+str(ck.make_usage_key('vertical','unit'))
-              assert learner.get('/dashboard',secure=True).wsgi_request.user.pk == user.pk
-              for c in (guest,learner):
-                  for path in (unit,asset):
-                      r=read(c,path)
-                      assert r.status_code in (301,302,303,307,401,403,404)
-              CourseEnrollment.enroll(user,ck,mode='audit')
-              assert CourseEnrollment.is_enrolled(user,ck) and has_access(user,'load',course)
-              print('QA nonstaff enrolled, course load allowed')
-              r=read(learner,asset)
-              assert r.status_code==200 and 'svg' in r.get('Content-Type','')
-              r=read(learner,unit)
-              assert r.status_code==200 and b'evidence precedes conclusions' in r.content and b'problem' in r.content
-              print('QA learner unit HTML problem and locked asset PASS')
-              learner.logout()
+              assert not CourseEnrollment.objects.filter(user=user).exists()
+              host='learn.graviquest.com'
+              client=Client(HTTP_HOST=host,SERVER_NAME=host)
+              backend=next(b for b in settings.AUTHENTICATION_BACKENDS
+                           if getattr(load_backend(b),'get_user',lambda pk:None)(user.pk)==user)
+              guest=requests.Session()
+              learner=requests.Session()
+              try:
+                  client.force_login(user,backend=backend)
+                  req=RequestFactory().get('/',secure=True,HTTP_HOST=host)
+                  req.session=client.session
+                  assert get_user(req).pk==user.pk
+                  name=settings.SESSION_COOKIE_NAME
+                  learner.cookies.set(name,client.cookies[name].value,domain=host,path='/',secure=True)
+                  def read(c,path):
+                      r=c.get('https://'+host+path,allow_redirects=False,timeout=8)
+                      print('QA '+path.split('/')[1].split(':')[0]+' '+str(r.status_code))
+                      return r
+                  # Private profile fields must belong to this session on the real LMS.
+                  profile=read(learner,'/api/user/v1/accounts/'+username)
+                  assert profile.status_code==200 and profile.json().get('email')==email
+                  print('QA learner identity verified')
+                  asset='/'+str(ck.make_asset_key('asset','evidence.svg'))
+                  unit='/xblock/'+str(ck.make_usage_key('vertical','unit'))
+                  for c in (guest,learner):
+                      for path in (unit,asset):
+                          r=read(c,path)
+                          assert r.status_code in (301,302,303,307,401,403,404)
+                  CourseEnrollment.enroll(user,ck,mode='audit')
+                  assert CourseEnrollment.is_enrolled(user,ck) and has_access(user,'load',course)
+                  r=read(learner,asset)
+                  assert r.status_code==200 and 'svg' in r.headers.get('Content-Type','')
+                  r=read(learner,unit)
+                  assert r.status_code==200 and b'evidence precedes conclusions' in r.content and b'problem' in r.content
+                  print('QA learner unit HTML problem and locked asset PASS')
+              finally:
+                  learner.close()
+                  guest.close()
+                  if CourseEnrollment.is_enrolled(user,ck):
+                      CourseEnrollment.unenroll(user,ck)
+                  assert not CourseEnrollment.is_enrolled(user,ck)
+                  client.logout()
+                  print('QA no active learner grant')
           except Exception as exc:
               print('QA failed',type(exc).__name__,[(f.name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-4:]])
               raise
@@ -317,32 +327,5 @@ jobs:
                   print(line)
           assert r.returncode==0 and 'locked asset PASS' in r.stdout
           LMS
-          then
-            stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'ACCESS'
-          from django.contrib.auth import get_user_model
-          from django.db import transaction
-          from django.conf import settings
-          from core.lms_models import CourseEnrollment, StagingOlxImport
-          from core.lms_api import _course_json, _can_author_course
-          from core.openedx_import_jobs import publish
-          assert settings.GRAVIQUEST_STAGING
-          key='course-v1:GraviQuestStaging+Science101+Import92a46b50424f4658a10cf0987548889c'
-          with transaction.atomic():
-              job=StagingOlxImport.objects.select_for_update().get(course_key=key,course_id=5,state='succeeded')
-              assert not job.private_published_at and not job.course.enrollments.exists()
-              user=get_user_model().objects.create_user('gq_olx_92a46b50@example.invalid')
-              assert not user.is_staff and not user.is_superuser and not _can_author_course(user,job.course)
-              from core.lms_api import _is_core_admin
-              assert _is_core_admin(job.actor)
-              CourseEnrollment.objects.create(course=job.course,user=user,access_source='invite')
-              assert not _course_json(job.course,user)['openedx_launch_url']
-              assert publish(job,job.actor).status_code==200
-              assert _course_json(job.course,user)['openedx_launch_url']==f'https://learn.graviquest.com/courses/{key}/course/'
-              assert not _course_json(job.course)['openedx_launch_url']
-              print('Private grant, before/after launch and guest exclusion PASS')
-          ACCESS
-          else
-            failed=1
-          fi
           test "$failed" = 0
           STAGING
