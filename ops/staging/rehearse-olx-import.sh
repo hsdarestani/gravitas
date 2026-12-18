@@ -63,13 +63,24 @@ nextcloud_archive_input=$(du -scx -B1 \
   --exclude="$state/nextcloud/data/updater.log*" \
   "$state/nextcloud/data" "$state/nextcloud/config" | awk 'END {print $1}')
 [[ "$nextcloud_archive_input" =~ ^[0-9]+$ ]]
-if [ "$nextcloud_archive_input" -gt 536870912 ]; then
-  echo 'The staging Nextcloud archive input exceeds the 512 MiB rehearsal limit. No checkpoint or migration was attempted.' >&2
-  exit 1
-fi
-
 install -d -m 0700 -o root -g root "$backup"
 test "$(stat -c '%u:%a' "$backup")" = '0:700'
+printf 'staging_nextcloud_input_bytes=%s\n' "$nextcloud_archive_input"
+if [ "$nextcloud_archive_input" -gt 536870912 ]; then
+  # Only the protected large-checkpoint operation may exceed the small QA limit.
+  test "${3:-}" = approved-large-checkpoint
+  test "$nextcloud_archive_input" -le 8589934592
+  # Budget for archive padding, both databases, scratch restores and the existing 20 GiB floor.
+  db_bytes=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+    "SELECT pg_database_size('gravitas_workspace_staging') + pg_database_size('workspace_staging_nextcloud')")
+  [[ "$db_bytes" =~ ^[0-9]+$ ]]
+  available=$(df -PB1 "$backup" | awk 'NR==2 {print $4}')
+  [[ "$available" =~ ^[0-9]+$ ]]
+  required=$((21474836480 + 2 * nextcloud_archive_input + 4 * db_bytes))
+  printf 'staging_checkpoint_available=%s required=%s\n' "$available" "$required"
+  test "$available" -ge "$required"
+fi
+
 pending=$(mktemp -d "$backup/.rehearsal-XXXXXX")
 restore=$service-restore-$(date +%s)
 started=0
@@ -161,6 +172,7 @@ docker exec "$restore" psql -XqtA -U postgres -d gravitas_workspace_staging -c "
        AND to_regclass('core_annotationforumvote') IS NOT NULL
        AND to_regclass('core_course') IS NOT NULL
        AND to_regclass('django_migrations') IS NOT NULL" | grep -Fxq t
+test "$(df -Pk "$backup" | awk 'NR==2 {print $4}')" -ge 20971520
 echo staging_coordinated_additive_migrations_rehearsed
 docker rm -f "$restore" >/dev/null
 started=0
