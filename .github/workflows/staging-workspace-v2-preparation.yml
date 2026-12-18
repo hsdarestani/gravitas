@@ -2,7 +2,7 @@ name: GraviQuest protected coordinated staging recovery
 on:
   push:
     branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/rehearse-olx-import.sh]
+    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/rehearse-olx-import.sh, ops/staging/audit-workflows.py]
 permissions:
   contents: read
   actions: read
