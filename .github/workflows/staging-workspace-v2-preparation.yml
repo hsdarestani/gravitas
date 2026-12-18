@@ -1,8 +1,8 @@
-name: Workspace Studio V9 protected staging rollout
+name: GraviQuest protected staging OLX receipt recovery
 on:
   push:
     branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-workspace-v2-preparation.yml]
+    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/rehearse-olx-import.sh, ops/staging/audit-workflows.py]
 permissions:
   contents: read
   actions: read
@@ -27,14 +27,28 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=310ed617d54c8a5129af241519b6df0431261baf
-          current=7d38907166e16a9be2332ccc61642b22bb604456
-          test "$revision" != "$current"
+          revision=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          current=310ed617d54c8a5129af241519b6df0431261baf
+          ci=50272550674
           python3 ops/staging/audit-workflows.py | tail -1
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=$revision&status=success" \
-            | jq -e --arg sha "$revision" '.workflow_runs | map(select(.head_sha == $sha and .conclusion == "success")) | first' > ci.json
-          ci=$(jq -er .id ci.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
+          jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
+          # The production checkpoint stops gravitas-* services on the shared host.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=20" > production-runs.json
+          jq -e 'all(.workflow_runs[]; .status == "completed")' production-runs.json >/dev/null || {
+            echo "::error::Production release still active on the shared host."
+            exit 1
+          }
+          echo 'Checking live staging essay API'
+          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
+            jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
+          echo 'Checking isolated Discourse site'
+          curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+          bash -n ops/staging/services/activate-annotation-forum.sh
+          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-annotation-forum.sh | ruby -c
+          python3 -m py_compile ops/staging/services/check-annotation-forum.py
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
@@ -54,13 +68,13 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the active QA slot and authorizes the reviewed Workspace Studio V9 migration on staging.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the active staging QA slot, preserves Studio V9, moves the root-owned OLX registry, resumes the verified empty fixture and checks a second independent private import. No schema change or production release.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/
@@ -68,12 +82,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Prepare the reviewed staging schema and QA release
+      - name: Confirm completed imports, unchanged schema and active staging services
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '7d38907166e16a9be2332ccc61642b22bb604456' &&
-          needs.validate.outputs.revision == '310ed617d54c8a5129af241519b6df0431261baf'
+          needs.validate.outputs.expected == '310ed617d54c8a5129af241519b6df0431261baf' &&
+          needs.validate.outputs.revision == 'ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -85,6 +99,8 @@ jobs:
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          check_target_sha=$(sha256sum ops/staging/check_target.py | cut -d' ' -f1)
+          test "$check_target_sha" = 'd33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c'
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
@@ -93,104 +109,69 @@ jobs:
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
-            "$remote_command $GITHUB_RUN_ID" <<'STAGING'
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" \
+            "$remote_command $GITHUB_RUN_ID $check_target_sha" <<'STAGING'
           set -euo pipefail
           umask 077
+          run_id=$1
+          check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=7d38907166e16a9be2332ccc61642b22bb604456
+          expected=310ed617d54c8a5129af241519b6df0431261baf
           source=/opt/$service/releases/$expected/source
-          marker=$config/qa-release
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
-          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
+          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$run_id" ops/staging-release-control
           exec 9>"/run/lock/$service.lock"
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=310ed617d54c8a5129af241519b6df0431261baf
-          target_ref=refs/heads/feat/studio-v9
+          candidate=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          target_ref=refs/heads/fix/staging-olx-receipt-access
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
-          printf 'staging_candidate_available=%s\n' "$candidate"
           test -f "$config/deployments/$expected.json"
           test ! -e "$config/deployments/$candidate.json"
-          test ! -L "$marker"
-          if test -e "$marker"; then
-            test -f "$marker" && test "$(stat -c '%u:%a' "$marker")" = 0:600
-            test "$(cat "$marker")" = "$expected"
-          fi
-          test "$(systemctl show "$service" -p User --value)" = gq-workspace-stage
-          prefix="/opt/$service/releases/$candidate"
-          checkout="$prefix/source"
-          operator=/usr/local/lib/gravitas-staging
-          unit="/etc/systemd/system/$service.service"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+          grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
+          grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
+          guard=/usr/local/lib/gravitas-staging/check_target.py
+          printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
+          release=/opt/$service/releases/$candidate
+          install -d -m 0755 "$release"
+          test ! -L "$release"
+          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
+          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$release/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
+          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
+          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
+          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
+          # The pinned installer inspects legacy imports before moving the registry.
+          chmod -R a+rX "$release"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          test -d "$runtime" && test ! -L "$runtime" && test "$(stat -c '%u' "$runtime")" = 0
-          test -x "$runtime/bin/python"
-          test ! -L "$prefix" && test ! -L "$checkout"
-          install -d -m 0755 "$prefix"
-          if [ ! -d "$checkout/.git" ]; then git init -q "$checkout"; fi
-          git -C "$checkout" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$checkout" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$checkout" rev-parse HEAD)" = "$candidate"
-          test -z "$(git -C "$checkout" status --porcelain --untracked-files=no)"
-          if git -C "$checkout" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 { bad = 1 } END { exit !bad }'; then
-            exit 1
-          fi
-          cmp -s "$source/backend/requirements.txt" "$checkout/backend/requirements.txt"
-          chmod -R a+rX "$checkout"
-          postgres="$service-postgres"
-          test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Source}}{{end}}{{end}}' "$postgres")" = "/var/lib/$service/postgres"
-          test "$(docker inspect --format '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$postgres")" = '127.0.0.1:15432'
-          expected_plan=core.0148_studio_v9
-          schema_plan() {
-            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
-              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$checkout/backend" \
-              /bin/bash -euo pipefail -c '
-                export PYTHONPATH="$PWD"
-                "$1" "$2"
-                "$1" -m django showmigrations --plan | sed -n "s/^[[] []][[:space:]]*//p"
-              ' staging "$runtime/bin/python" "$operator/check_target.py"
+          stage_python() {
+            local work=$1; shift
+            systemd-run --quiet --wait --pipe --collect \
+              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
           }
-          plan=$(schema_plan)
-          if [ -n "$plan" ]; then
-            test "$plan" = "$expected_plan"
-            install -d -m 0700 "/var/backups/$service"
-            backup=$(mktemp -d "/var/backups/$service/studio-v9-$1.XXXXXX")
-            docker exec "$postgres" nice -n 15 pg_dump --lock-wait-timeout=5000 -U postgres -Fc gravitas_workspace_staging > "$backup/database.dump"
-            test -s "$backup/database.dump"
-            docker exec -i "$postgres" pg_restore --list < "$backup/database.dump" > "$backup/database.contents"
-            grep -q 'TABLE public django_migrations' "$backup/database.contents"
-            sha256sum "$backup/database.dump" > "$backup/SHA256SUMS"
-            echo 'staging_studio_v9_database_checkpoint=verified'
-            systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
-              -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$checkout/backend" \
-              /bin/bash -eu -c '
-                export PYTHONPATH="$PWD"
-                "$1" "$2"
-                PGOPTIONS="-c lock_timeout=5s" "$1" -m django migrate core 0148_studio_v9 --noinput
-              ' staging "$runtime/bin/python" "$operator/check_target.py"
-          fi
-          test -z "$(schema_plan)"
-          echo 'staging_studio_v9_migration=verified'
-          if test -e "$marker"; then
-            echo 'staging_qa_marker_before_release=present'
-            test "$(stat -c '%u:%a' "$marker")" = 0:600
-            test "$(cat "$marker")" = "$expected"
-          else
-            echo 'staging_qa_marker_before_release=absent'
-            temporary=$(mktemp "$config/.qa-release.XXXXXX")
-            trap 'rm -f -- "$temporary"' EXIT
-            printf '%s\n' "$expected" > "$temporary"
-            mv -T -- "$temporary" "$marker"
-          fi
-          echo "Owner-approved staging QA release recorded for $expected."
+          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
+          stage_python "$release/source" -m django migrate --check
+          stage_python "$source" -m django migrate --check
+          test -z "$(find /etc/gravitas-workspace-staging/openedx-import-runs -mindepth 1 ! -name '487fdb1c740848a49681f8aa1376c10c.json' -print -quit)"
+          test "$(stat -c '%U:%G:%a' /etc/gravitas-workspace-staging/openedx-import-runs/487fdb1c740848a49681f8aa1376c10c.json)" = root:gq-workspace-stage:640
+          bash "$release/source/ops/staging/install-openedx-import-provisioner.sh"
+          stage_python "$release/source" -m django shell -c "from core.openedx_staging_provision import approved; assert approved('course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c')"
+          systemctl is-active --quiet gravitas-staging-openedx-import.socket
+          systemctl is-active --quiet gravitas-staging-openedx-queue.timer
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
+          "${admin_ssh[@]}" "$remote_command prepare 310ed617d54c8a5129af241519b6df0431261baf ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -235,3 +216,142 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
+      - name: Align existing worker revisions and resume the original empty private QA import
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
+          {
+            cat <<'STAGE_SMOKE_PREFIX'
+          set -euo pipefail
+          umask 077
+          test "$(systemctl show gravitas-workspace-staging -p WorkingDirectory --value)" = "/opt/gravitas-workspace-staging/releases/$2/source/backend"
+          /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'PROBE'
+          import json, os, runpy, stat, subprocess, sys
+          p = runpy.run_path(sys.argv[1])
+          p['check_host']()
+          key = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
+          match = p['KEY'].fullmatch(key)
+          assert match
+          receipt = p['REGISTRY'] / (match.group(2) + '.json')
+          if receipt.exists():
+              info = receipt.lstat()
+              assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+              record = json.loads(receipt.read_text())
+              assert record['key'] == key and record['state'] == 'provisioned'
+              print('Original receipt:', record['state'], 'mode:', oct(stat.S_IMODE(info.st_mode)), flush=True)
+          else:
+              raise RuntimeError('No original receipt')
+          probe = """
+          from opaque_keys.edx.keys import CourseKey
+          from common.djangoapps.student.models import CourseEnrollment
+          from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole
+          from common.djangoapps.student.auth import has_course_author_access
+          from xmodule.modulestore.django import modulestore
+          course_key = CourseKey.from_string(key)
+          author = get_user_model().objects.get(username='graviquest_qa_author', is_active=True)
+          assert not (author.is_staff or author.is_superuser)
+          course = modulestore().get_course(course_key)
+          print('qa_course=' + json.dumps(dict(exists=bool(course), empty=not course.children if course else None,
+              private=all(getattr(course, f, None) == v for f, v in privacy.items()) if course else None,
+              instructor=CourseInstructorRole(course_key).has_user(author),
+              enrolled=CourseEnrollment.is_enrolled(author, course_key),
+              staff=CourseStaffRole(course_key).has_user(bridge),
+              authorized=has_course_author_access(bridge, course_key),
+              password_disabled=not bridge.has_usable_password(), no_groups=not bridge.groups.exists(),
+              no_permissions=not bridge.user_permissions.exists())))
+          """
+          result = subprocess.run(p['TUTOR'] + ['local','dc','exec','-T','cms','./manage.py','cms','shell',
+              '-c','import sys; exec(sys.stdin.read())'], input=f"key={key!r}\nprivacy={p['PRIVATE']!r}\n" +
+              p['LEGACY_DIAGNOSTIC'].replace('legacy_staging_imports=', 'original_import_tasks=') + probe,
+              text=True, capture_output=True, timeout=85)
+          lines = [line for line in result.stdout.splitlines() if line.startswith(('original_import_tasks=', 'qa_course='))]
+          for line in lines:
+              print(line)
+          assert result.returncode == 0 and len(lines) == 2, 'Original course inspection incomplete'
+          data = {line.partition('=')[0]: json.loads(line.partition('=')[2]) for line in lines}
+          assert data['original_import_tasks'] == {'active': 0, 'recent': []}
+          assert data['qa_course']['empty'] is True and all(data['qa_course'].values())
+          PROBE
+          fixture_dir=$(mktemp -d /var/tmp/gq-annotation-smoke.XXXXXX)
+          trap 'rm -rf -- "$fixture_dir"' EXIT
+          cat > "$fixture_dir/test.py" <<'PY_STAGE_SMOKE'
+          STAGE_SMOKE_PREFIX
+            cat <<'RESUME'
+          from pathlib import Path
+          import subprocess, sys, tempfile, uuid
+          from django.conf import settings
+          from django.utils import timezone
+          from core import openedx_bridge as bridge, openedx_staging_provision as provision
+          from core.lms_models import StagingOlxImport
+          from core.openedx_olx import private_olx_archive
+          assert settings.GRAVIQUEST_STAGING and settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
+          assert str(settings.DATABASES['default']['PORT']) == '15432'
+          key = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
+          assert provision.approved(key) and bridge.staging_course_allowed(key)
+          job = StagingOlxImport.objects.get(course_key=key, mode='new', state='reconcile',
+              error='openedx_import_submission_unconfirmed', task_id=None, course_id=None, archive_payload=None)
+          assert job.title == 'GraviQuest OLX verification fixture'
+          provision.call('verify', key, job.title)
+          bridge.staging_course_details(key)
+          with tempfile.TemporaryDirectory() as work:
+              target = Path(work) / 'qa.tar.gz'
+              subprocess.run([sys.executable, '../ops/staging/make_olx_acceptance.py', str(target)], check=True)
+              metadata = {}
+              with target.open('rb') as upload, private_olx_archive(upload, metadata) as archive:
+                  assert metadata == job.source_metadata
+                  assert StagingOlxImport.objects.filter(pk=job.pk, state='reconcile', task_id=None,
+                      updated_at=job.updated_at).update(state='uploading', error='', updated_at=timezone.now()) == 1
+                  result = bridge.studio_import('POST', key, files={'course_data': (job.filename, archive, 'application/gzip')})
+                  task = uuid.UUID(str(result.get('task_id')))
+                  assert StagingOlxImport.objects.filter(pk=job.pk, state='uploading', task_id=None).update(
+                      state='pending', task_id=task, updated_at=timezone.now()) == 1
+                  print('Original empty private course submitted once. Worker owns native task verification.')
+          RESUME
+            cat <<'STAGE_SMOKE_MIDDLE'
+          PY_STAGE_SMOKE
+          bash -s -- verify "$1" "$2" "$3" "$fixture_dir/test.py" <<'SH_STAGE_SMOKE'
+          STAGE_SMOKE_MIDDLE
+            cat ops/staging/services/activate-annotation-forum.sh
+            printf '%s\n' 'SH_STAGE_SMOKE'
+          } | "${admin_ssh[@]}" "$remote_command $EXPECTED $REVISION $GITHUB_RUN_ID"
+      - name: Fetch exact CI-reviewed fixture generator
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          path: candidate
+          persist-credentials: false
+      - name: Verify two independent original OLX imports (no replacement)
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          python3 candidate/ops/staging/make_olx_acceptance.py "$temp/qa.tar.gz"
+          python3 ops/staging/verify-olx-import.py "$temp/qa.tar.gz"
