@@ -8,6 +8,7 @@ on:
       - 'ops/studio_targeted_diagnostic.py'
       - 'ops/studio_resolution.py'
       - 'ops/studio_owner_decision_report.py'
+      - 'ops/studio_blocker_reconciliation.py'
       - '.github/workflows/readonly-diagnostics.yml'
   push:
     branches: [main]
@@ -318,6 +319,18 @@ jobs:
           assert '419' not in s or 'verified_event_count' in s
           print('Read-only owner report renderer static validation passed')
           PY
+      - name: Validate targeted blocker reconciliation is isolated and read-only
+        run: |
+          python3 -m py_compile ops/studio_blocker_reconciliation.py
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('ops/studio_blocker_reconciliation.py').read_text()
+          assert 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' in s
+          assert '"--network","none"' in s
+          assert '"production_mutations":0' in s
+          assert 'stage.dump' in s and 'prod.dump' in s
+          print('Targeted blocker reconciliation static validation passed')
+          PY
 
   studio-owner-report:
     name: Studio owner decision report from existing resolution files
@@ -385,11 +398,34 @@ jobs:
           chmod 600 studio-owner-decision-report.md
           echo "Owner report generated from existing resolution files; no migration or diagnostic rerun."
           echo "Private report byte count: $(wc -c < studio-owner-decision-report.md)"
+      - name: Reconcile exact blocker records from immutable offline backups
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_ID="$GITHUB_RUN_ID"
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          REMOTE="/tmp/gravitas-studio-blocker-reconciliation-$RUN_ID.py"
+          scp -F /dev/null -P "$RES_PORT" -i ~/.ssh/owner-report -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null ops/studio_blocker_reconciliation.py "$RES_USER@$RES_HOST:$REMOTE"
+          SSH=(ssh -F /dev/null -p "$RES_PORT" -i ~/.ssh/owner-report -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          if [[ "$RES_USER" == root ]]; then
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "python3 -I '$REMOTE'; status=\$?; rm -f '$REMOTE'; exit \$status" > studio-blocker-reconciliation.json
+          else
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "sudo -n python3 -I '$REMOTE'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status" > studio-blocker-reconciliation.json
+          fi
+          python3 -m json.tool studio-blocker-reconciliation.json > /dev/null
+          chmod 600 studio-blocker-reconciliation.json
+          echo "Targeted reconciliation complete; no production mutation or migration execution."
       - name: Upload private owner decision report
         uses: actions/upload-artifact@v4
         with:
           name: studio-owner-decision-report
-          path: studio-owner-decision-report.md
+          path: |
+            studio-owner-decision-report.md
+            studio-blocker-reconciliation.json
           retention-days: 7
           if-no-files-found: error
 
