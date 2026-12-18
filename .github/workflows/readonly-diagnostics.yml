@@ -1,4 +1,5 @@
 name: GraviQuest Read-only Production Diagnostics
+# Protected Studio diagnostic execution is gated by workspace-production.
 
 on:
   pull_request:
