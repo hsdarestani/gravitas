@@ -116,6 +116,10 @@ def studio_notification_access(user):
         context = contexts[key]
         if not context:
             return None
+        if row.event_type == 'meeting-agenda':
+            from .studio_reminders import agenda_matches
+            if not agenda_matches(row, context, user):
+                return None
         target = _local_studio_url(scope.get('target'))
         preview = row.body
         if note_id := scope.get('note'):

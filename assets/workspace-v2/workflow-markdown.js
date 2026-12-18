@@ -44,10 +44,18 @@ export function workflowMarkdown(document) {
 export function parseWorkflowMarkdown(source) {
   if (typeof source!=='string'||new TextEncoder().encode(source).length>maxBytes) throw new Error('Workflow file is too large.');
   const raw=source.trim();
+  const fences=raw.match(/^ {0,3}\x60{3}/gm)||[];
+  if (!raw.startsWith('{')&&fences.length!==2) throw new Error('Expected one fenced JSON workflow block.');
   const block=raw.match(/^```json\s*\n([\s\S]*?)\n```$/im);
   let doc;
   try {doc=JSON.parse(block ? block[1] : raw);}
   catch {throw new Error('Paste a JSON workflow or open a GraviQuest Markdown file.');}
+  if(doc?.schema==='graviquest.workflow/v1'&&typeof doc.name==='string'&&Array.isArray(doc.workflow?.tasks)){
+    if(!doc.workflow.tasks.length) throw new Error('Include at least one task.');
+    return doc;
+  }
+  if(doc?.schema!==schema||['edges','groups','frames','loops','layoutArrows'].some(k=>Object.hasOwn(doc.workflow||{},k)))
+    throw new Error('Unsupported workflow format. Use V2 task prerequisites or import the original V1 file.');
   return validateWorkflow(doc);
 }
 

@@ -128,6 +128,24 @@ def remind_task(request, workspace, task_id):
     return JsonResponse({'ok': True, 'recipient': _person(task.owner)['name']})
 
 
+def agenda_matches(row, context, user):
+    # Retain historical dispatch keys, but never offer an obsolete agenda link.
+    meeting = context.subject
+    details = getattr(meeting, 'studio_details', None)
+    if context.identity.startswith('weekly:') and details and str(details.slot) != context.identity.split(':')[-1]:
+        defaults = details.series.defaults
+        start = datetime.fromisoformat(context.identity.split(':')[-1]+'T'+defaults['time']).replace(tzinfo=TEHRAN)
+        participants = defaults.get('participant_ids', [])
+        owner = int(defaults['owner'])
+    else:
+        start = meeting.scheduled_for
+        owner = meeting.owner_id
+        participants = details.participant_ids if details else []
+        if meeting.status in ('archived', 'done') or getattr(getattr(meeting,'studio_google_event',None),'cancelled',False):
+            return False
+    return (user.pk == owner or user.pk in participants) and row.event_key.endswith(f':{int(start.timestamp())}')
+
+
 def upcoming(workspace, now):
     meetings, series = meeting_records(workspace, set(), set(), set())
     known = {row['id'] for row in meetings}
@@ -164,7 +182,7 @@ def deliver(workspace, now=None):
         prefs = WorkspaceStudioPreferences.objects.select_for_update().filter(user=user).first()
         settings = prefs.reminder_settings if prefs else {}
         day = now.date().isoformat()
-        if now.strftime('%H:%M') >= settings.get('reportTime', '18:00'):
+        if admin and now.strftime('%H:%M') >= settings.get('reportTime', '18:00'):
             count += send(workspace, user, admin, 'daily-report:'+day, 'daily-report', 'Daily work report',
                           'Write your report for '+day, 'personal', user.pk, '/workspace-v2#page=daily&date='+day)
         for meeting in sessions:

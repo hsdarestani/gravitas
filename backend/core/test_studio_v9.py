@@ -66,6 +66,11 @@ class StudioVersionNine(TestCase):
         self.assertEqual({i['event_type'] for i in feed}, {'daily-report','personal-reminder','meeting-agenda'})
         self.assertEqual(next(i['reminder_target'] for i in feed if i['event_type']=='daily-report'), '2026-12-19')
 
+        self.assertEqual(sum(i['event_type']=='meeting-agenda' for i in feed), 1)
+        self.client.force_login(self.member)
+        removed_feed = self.client.get(base.STUDIO+'reminders/').json()['notifications']
+        self.assertNotIn('meeting-agenda', [i['event_type'] for i in removed_feed])
+
     def test_meeting_and_notes(self):
         ref = 'workflow:'+str(self.project.pk)
         values = dict(title='Review', date='2027-01-02', time='11:00', owner_id=self.member.pk,

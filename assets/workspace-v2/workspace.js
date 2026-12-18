@@ -1208,7 +1208,9 @@ function markdownWorkflowDialog(source='') {
       const doc=parseWorkflowMarkdown(sourceInput.value);
       const count=doc.workflow.tasks.length;
       report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
-      submit.disabled=!flows.length;
+      const legacy=doc.schema==='graviquest.workflow/v1';
+      submit.textContent=legacy?'Import V1 template':'Create workflow';
+      submit.disabled=!legacy&&!flows.length;
       if (download) download.disabled=false;
     } catch (error) {
       report.textContent=sourceInput.value.trim()?error.message:'Import creates a new project.';
@@ -1240,6 +1242,8 @@ function importWorkflowMarkdown(form,fields) {
   let document;
   try {document=parseWorkflowMarkdown(fields.get('source'));}
   catch(error){return formError(form,error.message);}
+  if(document.schema==='graviquest.workflow/v1')
+    return runWrite(()=>workspaceApi.template({action:'import_markdown',document}),({id})=>previewTemplate(id),form);
   const group=fields.get('area');
   if (!/^area-\d+$/.test(group)||!canManageArea(group)) return formError(form,'Choose a work area.');
   return runWrite(()=>workspaceApi.template({action:'import_workflow',document,process_id:Number(group.slice(5))}),

@@ -35,3 +35,9 @@
 - [x] Local migrated Django server with disposable accounts in Chromium at 1360 and 390 CSS pixels. Board and peer selector, checklist and thread reload, project flow, meetings, OKRs and report downloads. One pending step and no milestones or checks in both outputs.
 - [ ] Confirm Platform CI on exact PR SHA. Recheck active staging revision and QA owner before protected release. Require backup and exactly migration 0148. Stop on conflicting QA or unexpected plan. No production authorization.
 - [ ] Record run link, reviewer, signed-in screenshots and results on task 1167. Verify canonical files, integration health and rollback compatibility. Obtain separate Final Approval before any production action.
+
+### Correction and evidence
+
+[Application PR 647](https://github.com/hsdarestani/gravitas/pull/647) initially exposed two legacy Markdown parser regressions. Supported V1 input again through the canonical saved-template path and retained V2 direct project import. Reject ambiguous blocks. Suppress stale meeting links after rescheduling or participant removal. All 22 Studio JavaScript tests and a second 104-test Django selection covering V9, canonical projects, task board, roles and workflows passed locally. The two Django selections overlap.
+
+Local disposable browser evidence only · [desktop](qa/studio-v9/qa1360.png) · [mobile viewport](qa/studio-v9/qa390.png) · [PDF](qa/studio-v9/export.pdf) · [Markdown](qa/studio-v9/export.md).
