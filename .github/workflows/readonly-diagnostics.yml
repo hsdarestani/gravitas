@@ -213,11 +213,13 @@ jobs:
           assert 'create_dedicated_destination' in s
           assert 'create_inactive_historical_identity' in s
           assert 'production_mutations":0' in s
-          assert 'EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})' in s
+          assert 'EXCLUDED_PROJECT_IDS=frozenset({1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30})' in s
+          assert 'EXCLUDED_WORKSPACE_IDS=frozenset({3,12})' in s
           assert 'event_count_to_migrate' in s and 'exclude_project_dependencies' in s
           w=Path('.github/workflows/readonly-diagnostics.yml').read_text()
           assert 'studio-final-rehearsal' in w
-          assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
+          assert 'EXCLUDED_PROJECTS={1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}' in w and 'dependent_closure' in w
+          assert 'EXCLUDED_WORKSPACES={3,12}' in w
           assert 'source_calendar_events-excluded_calendar_events' in w
           lines=w.splitlines()
           start_line="python3 -I -u - \"$1\" <<'PY'"
@@ -236,7 +238,7 @@ jobs:
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
@@ -319,12 +321,12 @@ jobs:
     needs: studio-resolution
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      (contains(github.event.head_commit.message, '[studio-owner-report]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]')) &&
+      contains(github.event.head_commit.message, '[studio-owner-report]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
@@ -606,7 +608,7 @@ jobs:
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
@@ -723,13 +725,16 @@ jobs:
           resolution_path=resolution_dir/'migration-resolution-overrides-private.json'
           assert resolution_path.is_file() and not resolution_path.is_symlink()
           resolution_plan=json.loads(resolution_path.read_text())
-          assert resolution_plan['exclude_project_ids']==[20,22,26,29]
-          assert resolution_plan['workspace_id_map'].get('2')==75
+          assert resolution_plan['exclude_project_ids']==sorted(EXCLUDED_PROJECTS)
+          assert resolution_plan['exclude_workspace_ids']==sorted(EXCLUDED_WORKSPACES)
+          assert resolution_plan['workspace_id_map']=={'2':75}
           assert resolution_plan['google_calendar']['sync_enabled'] is False
           assert resolution_plan['google_calendar']['oauth_tokens_copied'] is False
           assert resolution_plan['production_mutations']==0 and resolution_plan['requires_final_owner_approval'] is True
           excluded_dependency_keys={(x['entity_type'],x['id']) for x in resolution_plan['exclude_project_dependencies']}
-          assert all(set(x.get('linked_project_ids') or []).issubset({20,22,26,29}) for x in resolution_plan['exclude_project_dependencies'])
+          excluded_dependency_keys.update((x['entity_type'],x['id']) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
+          assert all(set(x.get('linked_project_ids') or []).issubset(EXCLUDED_PROJECTS) for x in resolution_plan['exclude_project_dependencies'])
+          assert all(set(x.get('workspace_ids') or []).issubset(EXCLUDED_WORKSPACES) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
           dest=base/('plan-'+sys.argv[1])
           dest.mkdir(mode=0o700)
           def save(name,x):
@@ -807,7 +812,8 @@ jobs:
               if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
               print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
 
-          EXCLUDED_PROJECTS={20,22,26,29}
+          EXCLUDED_PROJECTS={1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
+          EXCLUDED_WORKSPACES={3,12}
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -830,7 +836,8 @@ jobs:
                   assert [x['workspace_id'] for x in d['workspaceprofile'].values() if x['purpose']=='core']==[w]
               def research(d,w):
                   return [r['workspace_id'] for r in d['workspaceprofile'].values() if r['purpose']=='research' and d['workspace'][r['workspace_id']]['organization_id']==d['workspace'][w]['organization_id']]
-              a,b=research(s,2),research(p,75)
+              a=[w for w in research(s,2) if w not in EXCLUDED_WORKSPACES]
+              b=research(p,75)
               if len(a)==len(b)==1:ids['workspace'][a[0]]=b[0]
               for i,x in s['django_content_type'].items():
                   match=[j for j,y in p['django_content_type'].items() if (x['app_label'],x['model'])==(y['app_label'],y['model'])]
@@ -1025,7 +1032,11 @@ jobs:
                           parent=(model,int(object_id))
                           if parent in rows:children[parent].add(child_key)
               studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
+              assert EXCLUDED_WORKSPACES.issubset(set(s.get('workspace',{})))
+              real_project_workspaces={int(s['researchproject'][pid]['workspace_id']) for pid in studio_project_ids-EXCLUDED_PROJECTS}
+              assert not (real_project_workspaces & EXCLUDED_WORKSPACES), 'synthetic-only workspace unexpectedly owns a real Studio project'
               excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              excluded_roots.update(('workspace',wid) for wid in EXCLUDED_WORKSPACES if ('workspace',wid) in rows)
               real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
               def dependent_closure(roots):
                   seen=set(roots); stack=list(roots)
@@ -1039,6 +1050,7 @@ jobs:
               real_closure=dependent_closure(real_roots)
               excluded_keys=excluded_roots | (excluded_closure-real_closure)
               assert {('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}.issubset(excluded_keys)
+              assert {('workspace',wid) for wid in EXCLUDED_WORKSPACES if ('workspace',wid) in rows}.issubset(excluded_keys)
               assert not {key for key in excluded_dependency_keys if key in rows and key not in excluded_keys}
               for key in list(rows):
                   if key not in excluded_keys and links[key]&excluded_keys:
@@ -1057,8 +1069,48 @@ jobs:
               source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
               eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
               assert source_calendar_events==419 and eligible_calendar_events==source_calendar_events-excluded_calendar_events
-              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_record_counts':dict(excluded_counts),'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,'shared_dependencies_preserved':True})
-              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
+              assert not {('researchproject',pid) for pid in EXCLUDED_PROJECTS}&set(eligible)
+              assert not {('workspace',wid) for wid in EXCLUDED_WORKSPACES}&set(eligible)
+              assert not (set(EXCLUDED_WORKSPACES)&set(ids.get('workspace',{})))
+              shared_dependencies=excluded_closure&real_closure
+              assert not (shared_dependencies&excluded_keys)
+              # Reconcile the earlier owner-resolution count (265) against the
+              # successful isolated rehearsal hold set (212) by exact entity IDs.
+              resolution_dir=base/'diagnostic-50347252480'/'resolution'
+              baseline_path=resolution_dir/'pre-owner-decision-held-record-dispositions-private.json'
+              assert baseline_path.is_file() and not baseline_path.is_symlink()
+              baseline_rows=json.loads(baseline_path.read_text())
+              baseline_by_key={(x['entity_type'],x['id']):x for x in baseline_rows if x.get('action')=='owner_decision'}
+              prior_path=base/'plan-50360441579'/'decisions.json'
+              assert prior_path.is_file() and not prior_path.is_symlink()
+              prior_decisions=json.loads(prior_path.read_text())
+              prior_hold_keys={(x[0],int(x[1])) for x in prior_decisions.get('holds',[])}
+              assert len(baseline_by_key)==265 and len(prior_hold_keys)==212
+              baseline_keys=set(baseline_by_key)
+              overlap=baseline_keys&prior_hold_keys
+              owner_only=baseline_keys-prior_hold_keys
+              rehearsal_only=prior_hold_keys-baseline_keys
+              reconciliation={'owner_resolution_held_count':len(baseline_keys),'prior_rehearsal_held_count':len(prior_hold_keys),
+               'overlap_count':len(overlap),'owner_resolution_only_count':len(owner_only),'prior_rehearsal_only_count':len(rehearsal_only),
+               'difference_count':len(owner_only)+len(rehearsal_only),'exact_53_reconciliation':len(overlap)==212 and len(owner_only)==53 and not rehearsal_only,
+               'owner_resolution_only_records':[{'entity_type':t,'id':i,'name':baseline_by_key[(t,i)].get('name'),
+                'reason':baseline_by_key[(t,i)].get('reason'),'project_ids':baseline_by_key[(t,i)].get('project_ids'),
+                'root_causes':baseline_by_key[(t,i)].get('root_causes'),
+                'source_project_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('project_id'),
+                'workspace_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('workspace_id')}
+                for t,i in sorted(owner_only,key=lambda z:(z[0],str(z[1])))],
+               'prior_rehearsal_only_records':[{'entity_type':t,'id':i} for t,i in sorted(rehearsal_only,key=lambda z:(z[0],str(z[1])))],
+               'newly_excluded_project_ids':sorted(EXCLUDED_PROJECTS),'newly_excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES)}
+              save('held-count-reconciliation-private.json',reconciliation)
+              print('Held-count reconciliation',{'owner_report':len(baseline_keys),'prior_rehearsal':len(prior_hold_keys),'overlap':len(overlap),'owner_only':len(owner_only),'rehearsal_only':len(rehearsal_only),'exact_53':reconciliation['exact_53_reconciliation']})
+              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
+               'excluded_record_counts':dict(excluded_counts),'excluded_record_ids':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
+               'shared_dependency_count':len(shared_dependencies),'shared_dependencies_preserved':True,
+               'shared_dependency_ids':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
+               'eligible_record_counts':dict(Counter(t for t,i in eligible)),
+               'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,
+               'source_calendar_events':source_calendar_events})
+              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','shared dependencies preserved',len(shared_dependencies),'eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
               for i,b in bindings.items():
                   k=('workspacestudiotrash',i)
                   assert b['snapshot']==s[k[0]][i]['native_snapshot']
@@ -1112,7 +1164,12 @@ jobs:
                   print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
               print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))
               print('Held by model',dict(Counter(k[0] for k in blocks)))
-              save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],'links':[[t,i,sorted(v)] for (t,i),v in links.items()]})
+              save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],
+               'links':[[t,i,sorted(v)] for (t,i),v in links.items()],
+               'excluded_keys':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
+               'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
+               'shared_dependency_keys':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
+               'eligible_record_counts':dict(Counter(t for t,i in eligible))})
               return eligible,ids,links,blocks
 
           def encode(x):
