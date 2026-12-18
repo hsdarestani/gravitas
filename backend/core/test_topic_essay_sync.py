@@ -54,6 +54,10 @@ class TopicEssaySyncIsolationTests(TestCase):
                              '/api/platform/projects/17/topic-essays/overview/versions/')
             self.assertEqual(self.client.get(url + '?open=source')['Location'],
                              'https://graviquest.com' + url + '?open=source')
+            with self.settings(TOPIC_ESSAY_SHARED_NEXTCLOUD_READER=None):
+                from urllib.parse import urlencode
+                expected = '/workspace/research/projects/17/structure?' + urlencode({'file': SOURCE_PATHS['overview']})
+                self.assertEqual(self.client.get(url + '?open=source')['Location'], expected)
             open_source.assert_not_called()
             self.assertEqual(self.client.get(url.replace('overview', 'deep')).status_code, 403)
 
