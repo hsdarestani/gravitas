@@ -54,6 +54,7 @@ for ps,p in projects.items():
  for d in p.get("dependencies",[]): pl[(d.get("entity_type"),d.get("id"))].add(pid)
 def pids(r):
  out=set(pl.get((r.get("entity_type"),r.get("id")),set()))
+ if r.get("entity_type")=="researchproject" and r.get("id") is not None: out.add(int(r["id"]))
  for v in (r.get("source_project_id"),(r.get("source_record") or {}).get("project_id"),(r.get("source_record") or {}).get("source_project_id")):
   if v is not None:
    try:out.add(int(v))
