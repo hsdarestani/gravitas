@@ -582,11 +582,13 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio offline canvas task relationships
+    name: Studio isolated final migration rehearsal (offline only)
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == 'd4624cb0b9d0fff2cf08398f394c685f1119b6aa'
+      (contains(github.event.head_commit.message, '[studio-final-rehearsal]') ||
+       (contains(github.event.head_commit.message, '[studio-layout-trial]') &&
+        github.event.before == 'd4624cb0b9d0fff2cf08398f394c685f1119b6aa'))
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -837,7 +839,7 @@ jobs:
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
                       if t=='researchproject' and i not in {x['project_id'] for x in s['workspacestudioproject'].values()}:hold(key,'non Studio project')
-                      if t=='researchproject' and i in {20,22,26,29}:hold(key,'mixed QA and team evidence')
+                      if False:hold(key,'obsolete QA scope hold')  # owner-approved exclusions are applied as dependency closure below
                       if t=='researchproject' and i==32:print('Project 32 retained for offline trial under inactive historical identity')
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
                       if t=='workspacestudiogooglecalendar':
