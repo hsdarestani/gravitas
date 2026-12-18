@@ -40,13 +40,16 @@ def iok(uid):
  except (TypeError,ValueError,KeyError):return False
 pp={}
 for ps,p in projects.items():
- pid=int(ps); owner=p.get("owner") or {}; src=(owner.get("source") or {}); oid=src.get("id")
+ pid=int(ps)
+ if pid in EXCLUDED_PROJECT_IDS:
+  pp[pid]={"action":"exclude","reason":"explicit owner-approved exclusion from production migration; staging data remains untouched","unresolved_members":[]}
+  continue
+ owner=p.get("owner") or {}; src=(owner.get("source") or {}); oid=src.get("id")
  unresolved=[]
  for m in p.get("memberships") or []:
   ident=m.get("identity") or {}; su=(ident.get("source") or {}).get("id")
   if su is not None and not iok(su): unresolved.append({"user_id":su,"name":iname(iby[int(su)]) if int(su) in iby else "unknown"})
- if pid in EXCLUDED_PROJECT_IDS: pp[pid]={"action":"exclude","reason":"explicit owner-approved exclusion from production migration; staging data remains untouched","unresolved_members":[]}
- elif p.get("same_organization_as_core") and iok(oid) and not unresolved:
+ if p.get("same_organization_as_core") and iok(oid) and not unresolved:
   pp[pid]={"action":"migrate","reason":"same organization; owner and memberships resolvable; preserve original team ownership and ACLs","unresolved_members":[]}
  else: pp[pid]={"action":"owner_decision","reason":"organization, project owner or member identity is not fully verified","unresolved_members":unresolved}
 # Build project lineage from each project's own dependency inventory.
@@ -126,7 +129,11 @@ for _ in range(len(held)+1):
 fp=[]
 for f in folders:
  pid=int(f["source_project_id"])
- if pid in EXCLUDED_PROJECT_IDS: act,why,dest="exclude","owner-approved project exclusion; no Nextcloud destination work required",None
+ if pid in EXCLUDED_PROJECT_IDS:
+  fp.append({"snapshot_id":f.get("trash_snapshot_id"),"project_id":pid,"project_name":f.get("source_project_name"),
+   "source_folder_id":f.get("source_folder_id"),"action":"exclude","destination_mount_point":None,
+   "reason":"owner-approved project exclusion; no Nextcloud destination work required"})
+  continue
  elif pp.get(pid,{}).get("action")!="migrate":act,why,dest="owner_decision","project ownership/access must be resolved first",None
  elif f.get("production_destination_count")==1:act,why,dest="reuse","one exact existing production destination",f.get("proposed_production_mount_point")
  elif f.get("production_destination_count",0)==0:act,why,dest="create_dedicated_destination","Studio project is new to production; create a dedicated folder",f.get("proposed_production_mount_point")
