@@ -5,6 +5,8 @@ from collections import Counter,defaultdict
 from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480")
 OUT=BASE/"resolution"
+EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})
+EXPECTED_CALENDAR_EVENT_COUNT=419
 OUT.mkdir(mode=0o700,exist_ok=True)
 if OUT.stat().st_uid!=0 or OUT.stat().st_mode&0o077: raise SystemExit("unsafe protected output permissions")
 FILES={"held":"held-record-disposition.json","projects":"project-ownership-and-access.json","identities":"identity-resolution-private.json","folders":"nextcloud-folder-paths-permissions-and-destinations.json","calendar":"google-calendar-account-identity-evidence.json","summary":"summary-private.json","decisions":"decisions.json"}
@@ -43,7 +45,7 @@ for ps,p in projects.items():
  for m in p.get("memberships") or []:
   ident=m.get("identity") or {}; su=(ident.get("source") or {}).get("id")
   if su is not None and not iok(su): unresolved.append({"user_id":su,"name":iname(iby[int(su)]) if int(su) in iby else "unknown"})
- if pid==29: pp[pid]={"action":"exclude","reason":"separate personal workspace/organization; explicit exclusion","unresolved_members":unresolved}
+ if pid in EXCLUDED_PROJECT_IDS: pp[pid]={"action":"exclude","reason":"explicit owner-approved exclusion from production migration; staging data remains untouched","unresolved_members":[]}
  elif p.get("same_organization_as_core") and iok(oid) and not unresolved:
   pp[pid]={"action":"migrate","reason":"same organization; owner and memberships resolvable; preserve original team ownership and ACLs","unresolved_members":[]}
  else: pp[pid]={"action":"owner_decision","reason":"organization, project owner or member identity is not fully verified","unresolved_members":unresolved}
@@ -65,13 +67,25 @@ def users(r):
  for k,v in (r.get("source_record") or {}).items():
   if k.endswith("_id") and any(z in k for z in ("user","owner","author","actor","creator","assignee","reviewer","member","participant")) and isinstance(v,int):out.add(v)
  return out
+# Compute exclusive dependency closure for all owner-approved excluded projects.
+excluded_dependency_links=defaultdict(set)
+for ps,p in projects.items():
+ pid=int(ps)
+ if pid not in EXCLUDED_PROJECT_IDS: continue
+ for dep in p.get("dependencies",[]):
+  key=(dep.get("entity_type"),dep.get("id"))
+  linked=set(dep.get("linked_project_ids") or []) | set(pl.get(key,set()))
+  linked.add(pid)
+  excluded_dependency_links[key].update(linked)
+excluded_dependency_keys={key for key,linked in excluded_dependency_links.items()
+                          if linked and linked.issubset(EXCLUDED_PROJECT_IDS)}
 disp={}
 for r in held:
  key=(r.get("entity_type"),r.get("id")); ps=pids(r); us=users(r)
- shared=any(x!=29 and pp.get(x,{}).get("action")=="migrate" for x in ps)
+ exclusively_excluded=(bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or (key in excluded_dependency_keys and not any(x not in EXCLUDED_PROJECT_IDS for x in ps))
  reasons=set(r.get("hold_reasons") or [])|{x[2] for x in r.get("root_causes",[]) if len(x)>2}
  unresolved=sorted(x for x in us if not iok(x))
- if ps=={29} and not shared: action,why="exclude","exclusively owned by excluded personal project #29"
+ if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA project(s) #20, #22, #26 or #29"
  elif any(pp.get(x,{}).get("action")=="owner_decision" for x in ps): action,why="owner_decision","project ownership or access boundary requires owner confirmation"
  elif unresolved: action,why="owner_decision","unmapped non-fixture identity reference"
  elif reasons & {"attachment object store binding","content binding"}: action,why="owner_decision","binary content/object-store source and destination must be verified"
@@ -112,7 +126,7 @@ for _ in range(len(held)+1):
 fp=[]
 for f in folders:
  pid=int(f["source_project_id"])
- if pid==29: act,why,dest="exclude","personal project #29 excluded",None
+ if pid in EXCLUDED_PROJECT_IDS: act,why,dest="exclude","owner-approved project exclusion; no Nextcloud destination work required",None
  elif pp.get(pid,{}).get("action")!="migrate":act,why,dest="owner_decision","project ownership/access must be resolved first",None
  elif f.get("production_destination_count")==1:act,why,dest="reuse","one exact existing production destination",f.get("proposed_production_mount_point")
  elif f.get("production_destination_count",0)==0:act,why,dest="create_dedicated_destination","Studio project is new to production; create a dedicated folder",f.get("proposed_production_mount_point")
