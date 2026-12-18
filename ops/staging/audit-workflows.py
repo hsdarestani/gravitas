@@ -14,7 +14,7 @@ PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
     'ops/staging/services/check-annotation-forum.py': 'a9755493d6ba28bb2747a4b217647ff391502dc2821b7172f846c40e9b456c26',
     'ops/staging/services/activate-annotation-forum.sh': 'e61f02a6e5f14af64680a219c31f6613851f2ea26055b4337632ffe727930ed3',
-    PREPARATION: 'a909622f5bcbc4641d4dc8e2ff46719fa5be3c652b41c99ec9e4d003e1051c56',
+    PREPARATION: '2a07781c4ddc3b0c81ae9a53db6f4999bcac4c9e399fba1a7054a7895df30d7e',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
