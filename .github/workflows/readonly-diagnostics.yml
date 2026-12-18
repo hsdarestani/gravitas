@@ -1032,7 +1032,11 @@ jobs:
                           parent=(model,int(object_id))
                           if parent in rows:children[parent].add(child_key)
               studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
+              assert EXCLUDED_WORKSPACES.issubset(set(s.get('workspace',{})))
+              real_project_workspaces={int(s['researchproject'][pid]['workspace_id']) for pid in studio_project_ids-EXCLUDED_PROJECTS}
+              assert not (real_project_workspaces & EXCLUDED_WORKSPACES), 'synthetic-only workspace unexpectedly owns a real Studio project'
               excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              excluded_roots.update(('workspace',wid) for wid in EXCLUDED_WORKSPACES if ('workspace',wid) in rows)
               real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
               def dependent_closure(roots):
                   seen=set(roots); stack=list(roots)
@@ -1046,6 +1050,7 @@ jobs:
               real_closure=dependent_closure(real_roots)
               excluded_keys=excluded_roots | (excluded_closure-real_closure)
               assert {('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}.issubset(excluded_keys)
+              assert {('workspace',wid) for wid in EXCLUDED_WORKSPACES if ('workspace',wid) in rows}.issubset(excluded_keys)
               assert not {key for key in excluded_dependency_keys if key in rows and key not in excluded_keys}
               for key in list(rows):
                   if key not in excluded_keys and links[key]&excluded_keys:
