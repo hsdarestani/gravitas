@@ -237,15 +237,15 @@ jobs:
       - name: Prepare pinned protected SSH access
         shell: bash
         env:
-          ADMIN_HOST: \${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: \${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: \${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: \${{ secrets.DEPLOY_SSH_KEY }}
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           set -euo pipefail
           test -n "$ADMIN_HOST" && test -n "$ADMIN_KEY"
-          PORT="\${ADMIN_PORT:-22}"
-          USER="\${ADMIN_USER:-deploy}"
+          PORT="${ADMIN_PORT:-22}"
+          USER="${ADMIN_USER:-deploy}"
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$USER" =~ ^[a-z_][a-z0-9_-]*$ && "$PORT" == 22 ]]
           install -d -m 700 ~/.ssh
           printf '%s\n' "$ADMIN_KEY" > ~/.ssh/resolution
@@ -270,9 +270,9 @@ jobs:
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
           if [[ "$RES_USER" == root ]]; then
-            "\${SSH[@]}" "$RES_USER@$RES_HOST" "python3 -I '$REMOTE'; status=\$?; rm -f '$REMOTE'; exit \$status"
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "python3 -I '$REMOTE'; status=\$?; rm -f '$REMOTE'; exit \$status"
           else
-            "\${SSH[@]}" "$RES_USER@$RES_HOST" "sudo -n python3 -I '$REMOTE'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status"
+            "${SSH[@]}" "$RES_USER@$RES_HOST" "sudo -n python3 -I '$REMOTE'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status"
           fi
 
   php-hotfix-apply:
