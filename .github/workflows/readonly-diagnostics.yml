@@ -972,6 +972,8 @@ jobs:
               # dependent records. A dependency reachable from any other Studio project is shared
               # and remains eligible.
               children=defaultdict(set)
+              excluded_task_ids={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
+              excluded_meeting_ids={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
               for child_key in rows:
                   child_type,child_id=child_key
                   source=s[child_type][child_id]
@@ -980,9 +982,24 @@ jobs:
                       if parent_type and value is not None and str(value).isdigit():
                           parent=(parent_type,int(value))
                           if parent in rows:children[parent].add(child_key)
-                  project_id=source.get('project_id')
-                  if project_id is not None and str(project_id).isdigit() and ('researchproject',int(project_id)) in rows:
-                      children[('researchproject',int(project_id))].add(child_key)
+                  for field in ('project_id','source_project_id'):
+                      project_id=source.get(field)
+                      if project_id is not None and str(project_id).isdigit() and ('researchproject',int(project_id)) in rows:
+                          children[('researchproject',int(project_id))].add(child_key)
+                  if child_type in ('accessgrant','objectpolicy'):
+                      ct=s.get('django_content_type',{}).get(source.get('content_type_id'),{})
+                      model=ct.get('model')
+                      target={'researchproject':'researchproject','operatingtask':'operatingtask','operatingmeeting':'operatingmeeting'}.get(model)
+                      object_id=source.get('object_id')
+                      if target and object_id is not None and str(object_id).isdigit():
+                          parent=(target,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
+                  if child_type in ('workspacestudiocontextnote','workspacestudiocontextattachment'):
+                      target=kinds.get(str(source.get('context_type') or '').lower())
+                      object_id=source.get('context_id')
+                      if target and object_id is not None and str(object_id).isdigit():
+                          parent=(target,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
                   if child_type=='workspacestudiotrash':
                       kind=source.get('kind'); object_id=source.get('object_id')
                       model={'project':'researchproject','task':'operatingtask','meeting':'operatingmeeting','dependency':'operatingtaskpredecessor'}.get(kind)
