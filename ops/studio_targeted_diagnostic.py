@@ -559,8 +559,8 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
         return query(db,f'SELECT to_jsonb(x) FROM public.{table} x;')
     def nc_filtered(db,folder_id):
         if 'oc_filecache' not in nc_available[db]:return []
-        pattern=f'%__groupfolders/{folder_id}/%'
-        return query(db,"SELECT to_jsonb(x) FROM public.oc_filecache x WHERE path LIKE '"+pattern.replace("'","''")+"';")
+        needle=f'__groupfolders/{folder_id}/'
+        return query(db,"SELECT to_jsonb(x) FROM public.oc_filecache x WHERE position('"+needle+"' in path)>0;")
     stage_folders=nc_all('stagenc','oc_group_folders')
     prod_folders=nc_all('prodnc','oc_group_folders')
     stage_groups=nc_all('stagenc','oc_group_folders_groups')
