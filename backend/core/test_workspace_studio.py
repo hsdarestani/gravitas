@@ -837,6 +837,31 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(reverse.status_code, 409, reverse.content)
         self.assertEqual(reverse.json()['error'], 'dependency_cycle')
 
+    def test_retired_reverse_link_does_not_block_board_or_task_start(self):
+        from django.core.exceptions import ValidationError
+        from .task_dependencies import validate_dependency_graph
+        from .workspace_studio_trash_models import WorkspaceStudioTrash
+
+        first, second = self.task('Features'), self.task('Writing')
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        retired = OperatingTaskPredecessor.objects.create(task=first, predecessor=second)
+        with self.assertRaises(ValidationError):
+            validate_dependency_graph(self.workspace.pk, {})
+        marker = WorkspaceStudioTrash.objects.create(workspace=self.workspace, kind='dependency',
+                                                     object_id=str(retired.pk), actor=self.admin)
+        validate_dependency_graph(self.workspace.pk, {})
+        self.task('Board', dependency=self.task('Previous'))
+        first.dependency = self.task('Other')
+        first.clean()
+        first.dependency = second
+        with self.assertRaises(ValidationError):
+            first.clean()
+        first.dependency = None
+        first.status = WorkStatus.ACTIVE
+        first.save()
+        self.assertTrue(WorkspaceStudioTrash.objects.filter(pk=marker.pk).exists())
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(pk=retired.pk).exists())
+
     def test_multiple_dependencies_merge_with_legacy_and_reject_cycles(self):
         first, second = self.task('First'), self.task('Second')
         target = self.task('Target', dependency=first)
@@ -1035,6 +1060,37 @@ class WorkspaceStudioTests(TestCase):
                          {str(rows['Review'].pk), str(rows['Publish'].pk)})
         self.client.force_login(self.external)
         self.assertEqual(self.post('templates/', {'action':'import_markdown','document':document}).status_code, 403)
+
+    def test_report_refreshes_root_without_crawling_project_files(self):
+        from .canonical_models import CanonicalProject
+
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        path = STUDIO + f'projects/{self.project.pk}/report-data/'
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('DAV crawl')), \
+             patch('core.canonical_middleware.refresh_task_scope') as scope:
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.content)
+            scope.assert_called_once_with(self.project, self.admin)
+            self.client.force_login(self.member)
+            self.assertEqual(self.client.get(path).status_code, 403)
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_import_before_team_folder_provisioning(self):
+        from .studio_storage import team_folder_pending
+        from .operating_models import OperatingProcess
+        area = OperatingProcess.objects.create(workspace=self.workspace,key='v9',name='Area',owner=self.member)
+        self.client.force_login(self.member)
+        doc = {'schema':'graviquest.workflow/v2','name':'New flow','workflow':{'tasks':[
+            {'id':'a','title':'Design'}, {'id':'b','title':'Publish','after':['a']}],
+            'arrowNames':[{'from':'a','to':'b','name':'Approved'}]}}
+        payload = dict(action='import_workflow', document=doc, process_id=area.pk)
+        result = self.post('templates/', payload)
+        self.assertEqual(result.status_code, 201, result.content)
+        self.assertTrue(team_folder_pending(result.json()['id']))
+        exported = self.post('templates/', dict(action='export_markdown', project_id=result.json()['id']))
+        self.assertEqual(exported.json()['document']['workflow']['arrowNames'][0]['name'], 'Approved')
+        doc['workflow']['tasks'][0]['after']=['b']
+        self.assertEqual(self.post('templates/', payload).status_code, 400)
 
     def test_template_revision_preserves_private_history_and_pinned_instantiation(self):
         source = self.task('Original step', project=self.project)

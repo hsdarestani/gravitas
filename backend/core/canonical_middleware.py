@@ -393,6 +393,11 @@ class CanonicalProjectMiddleware:
                 return self.process_exception(request, exc)
             if response is not None:
                 return response
+        # Report totals use the same committed task projection as the Board.
+        # Recover the journal and refresh the root, without a DAV crawl per preview.
+        report_read = request.method == 'GET' and re.fullmatch(
+            r'/api/workspace-v2/projects/\d+/report-data/', request.path,
+        )
         studio_root_write = False
         if request.method == 'PATCH' and re.fullmatch(r'/api/workspace-v2/projects/\d+/', request.path):
             try:
@@ -426,7 +431,7 @@ class CanonicalProjectMiddleware:
                 )
                 for state in states:
                     if can_view(request.user, state.project):
-                        if studio_root_write:
+                        if studio_root_write or report_read:
                             # Recover any unfinished journal and refresh the root;
                             # do not crawl unrelated files for root metadata changes.
                             # Native writes and ACL reconciliation still precede confirmation.

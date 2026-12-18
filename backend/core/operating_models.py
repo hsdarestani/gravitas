@@ -330,8 +330,8 @@ class OperatingTask(models.Model):
         if self.pk and self.subtasks.exclude(workspace_id=self.workspace_id, project_id=self.project_id).exists():
             raise ValidationError({'project': 'Move the complete task family together.'})
         if self.dependency_id:
-            from .task_dependencies import validate_dependency_graph
-            additional = self.additional_predecessors.values_list('predecessor_id', flat=True) if self.pk else ()
+            from .task_dependencies import active_edges, validate_dependency_graph
+            additional = active_edges(self.workspace_id).filter(task_id=self.pk).values_list('predecessor_id', flat=True) if self.pk else ()
             validate_dependency_graph(self.workspace_id, {
                 self.pk: {self.dependency_id, *additional},
             })
@@ -368,7 +368,8 @@ class OperatingTask(models.Model):
             from .models import Workspace
             Workspace.objects.select_for_update().get(pk=self.workspace_id)
         if entering_work and self.additional_predecessors.exists():
-            if (self.additional_predecessors.exclude(predecessor__status=WorkStatus.DONE).exists()
+            from .task_dependencies import active_edges
+            if (active_edges(self.workspace_id).filter(task_id=self.pk).exclude(predecessor__status=WorkStatus.DONE).exists()
                     or self.dependency_id and self.dependency.status != WorkStatus.DONE):
                 raise WorkflowTaskError('Finish the prerequisites first.', code='task_prerequisites_incomplete')
         self.clean()

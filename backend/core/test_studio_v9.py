@@ -106,18 +106,7 @@ class StudioVersionNine(TestCase):
         self.assertEqual(self.state()['content_bank']['workspace']['cards'][0]['id'], card)
 
     def test_workflow_import(self):
-        area = OperatingProcess.objects.create(workspace=self.workspace,key='v9',name='Area',owner=self.member)
-        self.client.force_login(self.member)
-        doc = {'schema':'graviquest.workflow/v2','name':'New flow','workflow':{'tasks':[
-            {'id':'a','title':'Design'}, {'id':'b','title':'Publish','after':['a']}],
-            'arrowNames':[{'from':'a','to':'b','name':'Approved'}]}}
-        payload = dict(action='import_workflow', document=doc, process_id=area.pk)
-        result = self.post('templates/', payload)
-        self.assertEqual(result.status_code, 201, result.content)
-        exported = self.post('templates/', dict(action='export_markdown', project_id=result.json()['id']))
-        self.assertEqual(exported.json()['document']['workflow']['arrowNames'][0]['name'], 'Approved')
-        doc['workflow']['tasks'][0]['after']=['b']
-        self.assertEqual(self.post('templates/', payload).status_code, 400)
+        base.WorkspaceStudioTests.test_import_before_team_folder_provisioning(self)
 
     def test_dates_and_reminders(self):
         self.project.memberships.create(user=self.member)
