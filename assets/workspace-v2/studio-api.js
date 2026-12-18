@@ -2,6 +2,26 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  okr_milestone_not_found: 'This milestone is no longer available. Reopen the key result to see its current milestones.',
+  invalid_okr_milestone: 'Enter a title and a month from 1 to 6.',
+  invalid_okr_milestone_progress: 'Milestone progress must be a whole number from 0 to 100.',
+  okr_milestone_progress_conflict: 'This milestone changed since you opened it. Reload its card before saving.',
+  invalid_meeting_agenda: 'Add a unique agenda item of up to 160 characters.',
+  invalid_reminder_settings: 'Choose a report time and a meeting reminder from 15 minutes to 168 hours in advance.',
+  parallel_group_dependency: 'Linked tasks cannot run in parallel.',
+  invalid_note_annotation:'Reposition the annotation and try saving again.',
+  project_report_required:'Save the project owner’s closing report before marking the project done.',
+  invalid_content_thread: 'Enter a thread name and choose a valid parent thread.',
+  invalid_content_card: 'Check the title, material type, and file or link.',
+  content_card_unavailable: 'This material is no longer available.',
+  task_reminder_unavailable: 'Choose a pending task assigned to another teammate.',
+  task_reminder_recent: 'A reminder for this task was sent in the last hour.',
+  invalid_template_name: 'Choose a unique template name of up to 100 characters.',
+  empty_workflow_template: 'Add at least one shared workflow step before saving a template.',
+  invalid_reminder: 'Add a title and a valid reminder date and time.',
+  reminder_not_found: 'This reminder is no longer available.',
+  invalid_personal_check: 'Enter a checklist item with 1–160 characters.',
+  invalid_meeting_project: 'Choose a project you can access.',
   invalid_activity_filter: 'Check the activity filters and date range.',
   workflow_activation_required: 'Activate the approved workflow before starting or completing tasks.',
   workflow_activation_requires_approval: 'This workflow needs approval before it can be activated.',
@@ -68,7 +88,6 @@ const messages = {
   workflow_finish_steps: 'Finish the workflow steps before submitting QA.',
   workflow_preview_required: 'Add a preview or evidence URL before submitting.',
   workflow_changed: 'The workflow changed elsewhere. Reopen it and try again.',
-  parallel_group_dependency: 'This dependency would make two tasks in a parallel group wait on one another.',
   dependency_cycle: 'This dependency would create a cycle.',
   title_and_done_definition_required: 'Enter a task name and Definition of Done.',
   task_requires_title_owner_priority_and_done_definition: 'Check the task name, owner, priority and Definition of Done.',
@@ -156,12 +175,18 @@ async function createTask(payload) {
 
 export const workspaceApi = {
   myWork: payload => request(studio + 'my-work/', 'POST', payload),
+  myWorkMember: id => request(studio+'my-work/'+Number(id)+'/'),
+  contentBank:fields=>request(studio+'content-bank/','POST',fields),
+  reminders: fields => request(studio+'reminders/','POST',fields),
   load: timeoutMs => request(studio + 'state/', 'GET', undefined, {timeoutMs}),
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
   create: createTask,
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
   taskSchedule: tasks => request(studio + 'schedule/', 'POST', {tasks}),
+  taskReminder: (id,note) => request(studio + `tasks/${Number(id)}/reminder/`, 'POST', {note}),
+  inbox:()=>request(studio+'reminders/'),
+
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
   projectAccess: id => request(studio + 'projects/' + Number(id) + '/', 'GET', undefined, {timeoutMs:15000}),
@@ -170,6 +195,8 @@ export const workspaceApi = {
   changeProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access',...fields}, {timeoutMs:45000}),
   shareProjectAccess: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_bulk',...fields}, {timeoutMs:45000}),
   projectVisibility: (id, fields) => request(studio + 'projects/' + Number(id) + '/', 'PATCH', {action:'access_policy',...fields}, {timeoutMs:45000}),
+  pinNote:(type,id,note,pinned)=>request((type==='project'?studio+'projects/'+Number(id)+'/notes/':taskUrl(id)+'comments/')+
+    Number(note)+'/','PATCH',{pinned}),
   projectNote: async (flow,body,parent,clientId) => {
     const result=await request(studio+`projects/${Number(flow.id)}/notes/`, 'POST', {
       body,parent_id:parent?Number(parent):null,client_id:clientId,

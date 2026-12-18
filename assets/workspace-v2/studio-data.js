@@ -1,5 +1,4 @@
 import {initializeProjectRecords} from './project-records.js';
-import {ideaArea} from './project-lifecycle.js';
 import {tidyWorkflow} from './workflow-layout.js';
 
 const statuses = {
@@ -38,10 +37,10 @@ export function taskSummaryData(row, actor) {
       Date.parse(row.planned_schedule.start_date))/86400000)+1 : null), importance:importanceByPriority[row.priority] ?? 5,
     dueDate:recordedDue, startDate:recordedStart, recordedDue, recordedStart, handoffDate:'',
     startedAt:row.started_at, completedAt:row.completed_at, updatedAt:row.updated_at,
-    parentId:id(row.parent_id), meetingId:id(row.meeting_id),
+    parentId:id(row.parent_id), meetingId:id(row.meeting_id),bankSource:row.bank_source,
     workflowState:row.workflow_state, workflowPosition:row.workflow_position,
     blockedByDependency:row.blocked_by_dependency, blockedReason:row.blocked_reason,
-    predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], attachments:[], history:[],
+    predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], workflowChecklist:row.workflow_checklist||[], attachments:[], history:[],
     dod:row.definition_of_done ? row.definition_of_done.split('\n').filter(Boolean).map(label=>({label,done:row.status==='done'})) : [],
     x:140, y:140,
   };
@@ -114,18 +113,26 @@ export function applyConfirmedWorkArea(areas, row) {
   }
 }
 
+export function notificationRecord(row,tasksById) {
+  return {id:id(row.id),actor:id(row.actor?.id),text:row.title,reason:row.event_type,
+    task:id(row.task_id),project:id(row.project_id)||(tasksById instanceof Map?tasksById.get(id(row.task_id))?.project:undefined),
+    at:row.created_at,read:row.read,body:row.body,url:row.url,
+    reminderType:row.reminder_type,reminderTarget:row.reminder_target};
+}
+
 export function workspaceData(payload) {
   const areas = payload.areas.map(workAreaData);
 
-  const projects = payload.projects.map(row => initializeProjectRecords({
-    id:id(row.id), area:row.idea_id?ideaArea.id:areas.some(area => area.id === areaId(row.process_id)) ? areaId(row.process_id) : 'core',
+  const projects = payload.projects.filter(row=>!row.idea_id).map(row => initializeProjectRecords({
+    id:id(row.id), area:areas.some(area => area.id === areaId(row.process_id)) ? areaId(row.process_id) : 'core',
     title:row.title, description:row.description, owner:id(row.owner_id),
     state:row.outcome || (row.archived ? 'done' : 'active'), canEdit:row.can_edit, canManageAccess:row.can_manage_access === true,
     workflowReview:row.workflow_review,
     kpis:row.kpis||[], draftReport:row.draft_report, completions:row.completions||[],
     revision:row.revision||0, workReport:row.work_report,
-    edges:(row.canvas.handoffs||[]).map(edge=>edge.slice()), groups:row.canvas.groups, frames:row.canvas.frames, layoutArrows:row.canvas.arrows,
+    edges:row.canvas.handoffs||[], groups:row.canvas.groups, frames:row.canvas.frames, layoutArrows:row.canvas.arrows, arrowLabels:row.canvas.arrow_labels||{},
     canvasRevision:row.canvas_revision, positions:row.canvas.positions, scheduleStart:row.canvas.start_date,
+    deadlineMode:row.canvas.deadline_mode||'optional',
     scheduleDeadline:row.canvas.deadline || '', scheduleDuration:row.canvas.duration_days ?? null,
     savedCanvas:row.canvas,
     loops:row.canvas.loops||[], projectNodes:row.canvas.nodes||[], scheduleEndTime:row.canvas.end_time,
@@ -145,7 +152,7 @@ export function workspaceData(payload) {
     areas.push({id:'core', title:payload.workspace.name, lead:'', icon:'briefcase'});
   }
   const projectsById = new Map(projects.map(project => [project.id, project]));
-  const tasks = payload.tasks.map(row => taskSummaryData(row, payload.actor.id));
+  const tasks = payload.tasks.filter(row=>projectsById.has(projectId(row.project_id))).map(row => taskSummaryData(row, payload.actor.id));
   const tasksById = new Map(tasks.map(item => [item.id, item]));
   for (const item of tasks) {
     const project = projectsById.get(item.project);
@@ -164,26 +171,25 @@ export function workspaceData(payload) {
 
   }
   for (const row of payload.milestones) {
-    projectsById.get(id(row.project_id))?.milestones.push({
-      id:id(row.id), title:row.title, deadline:row.due_date || '', completed:row.status === 'done',
-      owner:id(row.owner_id), tasks:(row.task_ids||[]).map(id), updatedAt:row.updated_at, description:'',
+    const flow=projectsById.get(id(row.project_id));
+    if (!flow) continue;
+    flow.milestones.push({
+      id:id(row.id),title:row.title,deadline:flow.deadlineMode==='none'?'':flow.scheduleDeadline||'',
+      completed:row.status==='done',owner:id(row.owner_id),
+      tasks:(row.task_ids||[]).map(id),updatedAt:row.updated_at,completedAt:row.completed_at,description:'',
     });
   }
-  const notifications = payload.notifications.map(row => ({
-    id:id(row.id), actor:id(row.actor?.id), text:row.title, reason:row.event_type,
-    task:id(row.task_id), project:id(row.project_id)||tasksById.get(id(row.task_id))?.project,
-    at:row.created_at, read:row.read, body:row.body, url:row.url,
-  }));
+  const notifications=payload.notifications.map(row=>notificationRecord(row,tasksById));
   const meetings = payload.meetings.map(row => {
     const start = new Date(row.scheduled_for);
     const end = new Date(start.getTime() + row.duration_minutes * 60000);
     const completed = row.google?.cancelled||['done', 'archived'].includes(row.status);
-    return {id:id(row.id), date:dayFormat.format(start), time:timeFormat.format(start),
+    return {id:id(row.id), startAt:row.scheduled_for, date:dayFormat.format(start), time:timeFormat.format(start),
       google:row.google, seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
       end:dayFormat.format(start) === dayFormat.format(end) ? timeFormat.format(end) : '',
       owner:id(row.owner.id), participants:(row.participant_ids||[]).map(id), title:row.title,
       note:row.notes, decisions:row.decisions||'', area:row.process_id?areaId(row.process_id):'', agenda:row.agenda||[], refs:row.refs||[],
-      followups:[...new Set([...(row.followups||[]),...tasks.filter(task=>task.meetingId === id(row.real_id||row.id)).map(task=>'task:'+task.id)])],
+      followups:row.followups||[],
       completedAt:completed ? row.scheduled_for : null};
   });
   const objectives = payload.objectives.map(row => ({
@@ -229,6 +235,12 @@ export function workspaceData(payload) {
     templates:[...(payload.project_templates||[]),...templates,...(payload.saved_templates||[])], showroomColors:payload.showroom_colors||{},
     canCreateTask:payload.can_create_task, showroomView:payload.showroom_view||{}, adminReviewDays:payload.admin_review_days,
     myWorkColumns:payload.my_work_columns||[],
+    myWorkPlacements:payload.my_work_placements||{},
+    personalChecklist:payload.personal_checklist||[],
+    reminders:payload.my_reminders||[],
+    reminderSettings:payload.reminder_settings||{},
+    sentReminders:payload.sent_reminders||{},
+    contentBank:payload.content_bank||{},
   };
 }
 
@@ -258,7 +270,7 @@ export function taskDetailsData(payload) {
   return {
     checklist:payload.checklist.map(checklistData),
     notes:payload.comments.map(row=>({id:id(row.id), actor:id(row.author.id), body:row.body, at:row.created_at, updatedAt:row.updated_at,
-      mentions:row.mentions.map(person=>id(person.id)), parentId:id(row.parent_id)})),
+      mentions:row.mentions.map(person=>id(person.id)), parentId:id(row.parent_id),pinnedAt:row.pinned_at})),
     attachments:payload.attachments,
     history:payload.events.map(row=>({
       id:id(row.id), actor:id(row.actor?.id), text:row.detail?.title || row.action, at:row.created_at,

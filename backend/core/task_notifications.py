@@ -579,6 +579,7 @@ def task_in_app_notifications(request):
         if scope:
             item['body'] = scope['body']
             item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
+            item['payload'].update({k: row.payload[k] for k in ('reminder_target', 'reminder_type') if k in row.payload})
         notifications.append(item)
         if len(notifications) == 50:
             break

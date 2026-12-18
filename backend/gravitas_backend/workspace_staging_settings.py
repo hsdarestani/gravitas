@@ -177,3 +177,5 @@ GQ_PULSAR_OBSERVATIONS = True
 # Store content only when the staging operator explicitly enables it.
 GQ_PULSAR_CAPTURE_CONTENT = os.environ.get('GQ_PULSAR_CAPTURE_CONTENT') == '1'
 GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
+
+STUDIO_REMINDERS_ON_WORKER = True

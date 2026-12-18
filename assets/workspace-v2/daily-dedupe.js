@@ -3,7 +3,7 @@ export function uniqueDailyBlocks(blocks) {
   for (const [index,block] of blocks.entries()) {
     const key=block.type==='activity'&&block.event?'event:'+block.event:
       block.type==='task'&&block.task?'task:'+block.task:
-      block.type==='meeting'&&block.meeting&&block.task?'meeting:'+block.meeting+':'+block.task:'';
+      block.type==='meeting'&&block.meeting&&(block.projectRef||block.task)?'meeting:'+block.meeting+':'+(block.projectRef||block.task):'';
     keys.push(key);
     if (!key) continue;
     const prior=winners.get(key);

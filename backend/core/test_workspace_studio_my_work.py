@@ -129,7 +129,7 @@ class StudioMyWorkTests(TestCase):
 
     def test_column_settings_are_private_and_guard_against_stale_edits(self):
         columns = [{'status': status, 'label': label} for status, label in [
-            ('draft', 'Intake'), ('active', 'Working'), ('ready', 'Queued'), ('waiting', 'Paused'), ('done', 'Finished'),
+            ('draft', 'Intake'), ('active', 'Working'), ('ready', 'Queued'), ('blocked', 'Blocked'), ('waiting', 'Paused'), ('done', 'Finished'),
         ]]
         saved = self.my_work('columns', columns=columns, expected=[])
         self.assertEqual(saved.status_code, 200, saved.content)

@@ -334,6 +334,13 @@ def effective_role(user, obj, _seen=None):
     project = _project(obj)
     workspace = _workspace(obj)
 
+    if (isinstance(obj, OperatingTask) and policy and
+            policy.visibility in (ObjectPolicy.Visibility.PRIVATE, ObjectPolicy.Visibility.SPECIFIC)):
+        # Administrative recovery and project ownership do not grant private task access.
+        roles = [role for role in (grant_role, 'manage' if obj.owner_id and obj.owner_id == getattr(user, 'pk', None) else None) if role]
+        if getattr(user, 'is_authenticated', False) and obj.studio_contributors.filter(pk=user.pk).exists():
+            roles.append('edit')
+
     if policy is None:
         parent = _parent_object(obj)
         if parent is not None and not isinstance(obj, ResearchProject):
