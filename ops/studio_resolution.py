@@ -154,29 +154,50 @@ project_rows=[{"project_id":pid,"name":projects[str(pid)].get("display_name"),"a
 counts=Counter(x["action"] for x in rows); fcounts=Counter(x["action"] for x in fp); icounts=Counter(x["mapping"]["action"] for x in identity_rows)
 summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"identity_count":len(identity_rows),"identity_actions":dict(icounts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_to_migrate":419,"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
 held_actions={(x["entity_type"],x["id"]):x["action"] for x in rows}
-personal_keys=set()
-for dep in projects.get("29",{}).get("dependencies",[]):
- key=(dep.get("entity_type"),dep.get("id"))
- linked=set(dep.get("linked_project_ids") or []) | set(pl.get(key,set()))
- if dep.get("relationship")=="project": linked.add(29)
- if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
-  personal_keys.add(key)
 idmap={}
 for typ, mapping in (decision_graph.get("ids") or {}).items():
  for old_id,new_id in mapping.items():
   try: old_num=int(old_id)
   except (TypeError,ValueError): continue
-  if (typ,old_num) in personal_keys or (typ=="researchproject" and old_num==29): continue
+  if (typ,old_num) in excluded_dependency_keys or (typ=="researchproject" and old_num in EXCLUDED_PROJECT_IDS): continue
   action=held_actions.get((typ,old_num))
   if action is None or action in ("migrate","remap","reuse"):
    idmap.setdefault(typ,{})[old_id]=new_id
-workspace_map={}
-for pid,plan in pp.items():
- if plan["action"]=="migrate":
-  ws=(projects.get(str(pid),{}).get("workspace") or {}).get("id")
-  if ws is not None: workspace_map[str(ws)]=75
-personal_dependencies=[{"entity_type":typ,"id":rid,"reason":"exclusive dependency of personal project #29"} for typ,rid in sorted(personal_keys,key=lambda x:(x[0],str(x[1])))]
-overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"entity_id_map":idmap,"workspace_id_map":workspace_map,"exclude_project_ids":[29],"exclude_project_29_dependencies":personal_dependencies,"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}
+# Staging workspace #2 is the verified Core Workspace identity; map it to production #75.
+# Do not remap any workspace owned exclusively by the four excluded QA projects.
+workspace_map={"2":75}
+# Unmapped identities referenced only by excluded records need no production identity.
+required_user_ids=set()
+for (typ,rid),x in disp.items():
+ if x["action"]!="exclude": required_user_ids.update(users(x["record"]))
+for ps,p in projects.items():
+ for dep in p.get("dependencies",[]):
+  key=(dep.get("entity_type"),dep.get("id"))
+  if key in excluded_dependency_keys: continue
+  for ref in dep.get("owner_references",[]):
+   if ref.get("id") is not None:
+    try: required_user_ids.add(int(ref["id"]))
+    except (TypeError,ValueError): pass
+for uid,plan in ip.items():
+ if plan["action"]=="owner_decision" and uid not in required_user_ids:
+  plan["action"]="not_needed_excluded_scope"
+  plan["reason"]="no remaining non-excluded migration record references this identity; all observed references belong to excluded QA scope"
+identity_counts=Counter(x["action"] for x in ip.values())
+remaining=[x for x in rows if x["action"]=="owner_decision"]
+remaining_by_type=Counter(x["entity_type"] for x in remaining)
+remaining_by_reason=Counter(x["reason"] for x in remaining)
+remaining_by_project=Counter(str(pid) for x in remaining for pid in x["project_ids"] if pid not in EXCLUDED_PROJECT_IDS)
+migratable_held=sum(1 for x in rows if x["action"] in ("migrate","remap","reuse"))
+excluded_held=sum(1 for x in rows if x["action"]=="exclude")
+excluded_dependencies=[{"entity_type":typ,"id":rid,"linked_project_ids":sorted(excluded_dependency_links.get((typ,rid),set())),
+ "reason":"exclusive dependency of owner-approved excluded project(s) #20, #22, #26 or #29"}
+ for typ,rid in sorted(excluded_dependency_keys,key=lambda x:(x[0],str(x[1])))]
+overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,
+ "record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],
+ "entity_id_map":idmap,"workspace_id_map":workspace_map,
+ "exclude_project_ids":sorted(EXCLUDED_PROJECT_IDS),"exclude_project_dependencies":excluded_dependencies,
+ "nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,
+ "requires_final_owner_approval":True}
 outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":overrides}
 for name,data in outputs.items():
  path=OUT/name; raw=json.dumps(data,ensure_ascii=False,sort_keys=True,indent=2).encode(); tmp=path.with_suffix(path.suffix+".tmp")
