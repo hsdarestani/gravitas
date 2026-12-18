@@ -1069,8 +1069,46 @@ jobs:
               source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
               eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
               assert source_calendar_events==419 and eligible_calendar_events==source_calendar_events-excluded_calendar_events
-              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_record_counts':dict(excluded_counts),'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,'shared_dependencies_preserved':True})
-              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
+              assert not {('researchproject',pid) for pid in EXCLUDED_PROJECTS}&set(eligible)
+              assert not {('workspace',wid) for wid in EXCLUDED_WORKSPACES}&set(eligible)
+              assert not (set(EXCLUDED_WORKSPACES)&set(ids.get('workspace',{})))
+              shared_dependencies=excluded_closure&real_closure
+              assert not (shared_dependencies&excluded_keys)
+              # Reconcile the earlier owner-resolution count (265) against the
+              # successful isolated rehearsal hold set (212) by exact entity IDs.
+              resolution_dir=base/'diagnostic-50347252480'/'resolution'
+              baseline_path=resolution_dir/'pre-owner-decision-held-record-dispositions-private.json'
+              assert baseline_path.is_file() and not baseline_path.is_symlink()
+              baseline_rows=json.loads(baseline_path.read_text())
+              baseline_by_key={(x['entity_type'],x['id']):x for x in baseline_rows if x.get('action')=='owner_decision'}
+              prior_path=base/'plan-50360441579'/'decisions.json'
+              assert prior_path.is_file() and not prior_path.is_symlink()
+              prior_decisions=json.loads(prior_path.read_text())
+              prior_hold_keys={(x[0],int(x[1])) for x in prior_decisions.get('holds',[])}
+              assert len(baseline_by_key)==265 and len(prior_hold_keys)==212
+              baseline_keys=set(baseline_by_key)
+              overlap=baseline_keys&prior_hold_keys
+              owner_only=baseline_keys-prior_hold_keys
+              rehearsal_only=prior_hold_keys-baseline_keys
+              reconciliation={'owner_resolution_held_count':len(baseline_keys),'prior_rehearsal_held_count':len(prior_hold_keys),
+               'overlap_count':len(overlap),'owner_resolution_only_count':len(owner_only),'prior_rehearsal_only_count':len(rehearsal_only),
+               'difference_count':len(owner_only)+len(rehearsal_only),'exact_53_reconciliation':len(overlap)==212 and len(owner_only)==53 and not rehearsal_only,
+               'owner_resolution_only_records':[{'entity_type':t,'id':i,'name':baseline_by_key[(t,i)].get('name'),
+                'reason':baseline_by_key[(t,i)].get('reason'),'project_ids':baseline_by_key[(t,i)].get('project_ids'),
+                'root_causes':baseline_by_key[(t,i)].get('root_causes'),
+                'source_project_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('project_id'),
+                'workspace_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('workspace_id')}
+                for t,i in sorted(owner_only,key=lambda z:(z[0],str(z[1])))],
+               'prior_rehearsal_only_records':[{'entity_type':t,'id':i} for t,i in sorted(rehearsal_only,key=lambda z:(z[0],str(z[1])))],
+               'newly_excluded_project_ids':sorted(EXCLUDED_PROJECTS),'newly_excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES)}
+              save('held-count-reconciliation-private.json',reconciliation)
+              print('Held-count reconciliation',{'owner_report':len(baseline_keys),'prior_rehearsal':len(prior_hold_keys),'overlap':len(overlap),'owner_only':len(owner_only),'rehearsal_only':len(rehearsal_only),'exact_53':reconciliation['exact_53_reconciliation']})
+              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
+               'excluded_record_counts':dict(excluded_counts),'excluded_record_ids':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
+               'shared_dependency_count':len(shared_dependencies),'shared_dependencies_preserved':True,
+               'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,
+               'source_calendar_events':source_calendar_events})
+              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','shared dependencies preserved',len(shared_dependencies),'eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
               for i,b in bindings.items():
                   k=('workspacestudiotrash',i)
                   assert b['snapshot']==s[k[0]][i]['native_snapshot']
