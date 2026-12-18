@@ -13,12 +13,12 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
     'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
-    'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
-    PREPARATION: '51a3d76904aa9b21d11a42c44513b5fa2903fe0fcd34b3e504dda75dc1958a50',
+    'ops/staging/services/activate-annotation-forum.sh': 'aa2edac1931b5dfd2aa7e21572db796b5cf141035641d4c3e78b1197554092d7',
+    PREPARATION: '8fbf4d81e5d8a4734acabac8014b60ef7054fcf6f59efdfd4189ccdb1fb9b0ee',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
-    'ops/staging/verify-olx-import.py': 'd9c715bd54ef31ce045c08af23ed614d4ee3dbb27cff206d8def6eb8f57e604e',
+    'ops/staging/verify-olx-import.py': '0f5dd6973b3cf4cc2c21ca4b3022bc66b0ab13ea48cbf5a6f3e4c28efadb3d5c',
     'ops/staging/rehearse-olx-import.sh': '2966138d35b2c2a9733c597e5fa3ca7716cad7f1346c5943a2c8c3b8ec97019a',
     'ops/staging/prepare-support-route.sh': '8163d00b2d0bf468f639ba91060d35dc321e7bcd505efe08a770194f186d9f5e',
     'ops/staging/prepare-workspace-v2.sh': '31be9b4c1a1c70f18e086ab414f4eec0ab78f7b1fad65846ddd38ade84f0f650',
@@ -39,7 +39,7 @@ REVIEWED_STAGING_FORUM_FILES = {
 STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
 REVIEWED_STAGING_ANNOTATION_FILES = {
     STAGING_ANNOTATION_ACTIVATION: 'f7a3c1d155aaf8d8823da538d0f150861ff9ed44f424537c6dbf22897c8a6014',
-    'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
+    'ops/staging/services/activate-annotation-forum.sh': 'aa2edac1931b5dfd2aa7e21572db796b5cf141035641d4c3e78b1197554092d7',
     'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')

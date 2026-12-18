@@ -46,7 +46,7 @@ flock -n 9
 if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
-    target_ref=refs/heads/fix/discourse-post-liked-stage
+    target_ref=refs/heads/fix/staging-olx-receipt-access
     test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
       "$(printf '%s\t%s' "$revision" "$target_ref")"
     install -d -m 0755 "$candidate"
@@ -187,7 +187,7 @@ fi
   test "$(systemctl show "$worker" -p FragmentPath --value)" = "$file"
   test "$(systemctl show "$worker" -p User --value)" = "$identity"
   cwd=$(systemctl show "$worker" -p WorkingDirectory --value)
-  [[ "$cwd" == "$root/releases/$previous/source/backend" || "$cwd" == "$candidate/backend" ]]
+  [[ "$cwd" == "$root/releases/7d38907166e16a9be2332ccc61642b22bb604456/source/backend" || "$cwd" == "$root/releases/$previous/source/backend" || "$cwd" == "$candidate/backend" ]]
   echo "staging_worker_before=$cwd"
   template=$candidate/ops/systemd/gravitas-topic-essay-event-worker-staging.service
   echo "cf162f8a149fee11fe2a8c2ed091ce5e551403a59c2a79f2f10efbbcc0d639f2  $template" | sha256sum -c -

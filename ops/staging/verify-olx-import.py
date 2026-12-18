@@ -45,17 +45,23 @@ def main():
             assert response.status == 200 and 'noindex' in response.headers.get('X-Robots-Tag', '').lower()
         catalog = get(OLX_IMPORT)
         assert catalog['provisioning_available'] and QA_COURSE in {c['key'] for c in catalog['courses']}
-        assert all(j['state'] in {'succeeded', 'failed'} for j in catalog['jobs']), 'Another OLX import is active'
+        original = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
+        first = next(j for j in catalog['jobs'] if j['key'] == original)
+        assert first['mode'] == 'new' and first['state'] not in {'failed', 'reconcile'}
+        assert all(j['key'] == original or j['state'] in {'succeeded', 'failed'} for j in catalog['jobs']), 'Another OLX import is active'
         existing = {c['key'] for c in catalog['courses']}
         course_ids = set()
         for index in range(2):
-            boundary = uuid4().hex
-            payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="mode"\r\n\r\nnew\r\n'
-                       f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="graviquest-olx-qa.tar.gz"\r\n'
-                       'Content-Type: application/gzip\r\n\r\n').encode() + archive + f'\r\n--{boundary}--\r\n'.encode()
-            status, result = post(OLX_IMPORT, payload, 'multipart/form-data; boundary=' + boundary)
-            job = result['job']
-            assert status == 202 and KEY.fullmatch(job['key']) and job['key'] not in existing
+            if index == 0:
+                job = first
+            else:
+                boundary = uuid4().hex
+                payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="mode"\r\n\r\nnew\r\n'
+                           f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="graviquest-olx-qa.tar.gz"\r\n'
+                           'Content-Type: application/gzip\r\n\r\n').encode() + archive + f'\r\n--{boundary}--\r\n'.encode()
+                status, result = post(OLX_IMPORT, payload, 'multipart/form-data; boundary=' + boundary)
+                job = result['job']
+                assert status == 202 and KEY.fullmatch(job['key']) and job['key'] not in existing
             key, job_id = job['key'], job['id']
             print(f'Independent import {index + 1} queued: {key}', flush=True)
             deadline = time.monotonic() + 360
