@@ -231,7 +231,7 @@ jobs:
     name: Studio protected resolution from existing diagnostic reports
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      contains(github.event.head_commit.message, '[studio-resolution]') &&
+      (contains(github.event.head_commit.message, '[studio-resolution]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]')) &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
     environment: workspace-production
     runs-on: ubuntu-latest
@@ -319,7 +319,7 @@ jobs:
     needs: studio-resolution
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      contains(github.event.head_commit.message, '[studio-owner-report]') &&
+      (contains(github.event.head_commit.message, '[studio-owner-report]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]')) &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
     environment: workspace-production
     runs-on: ubuntu-latest
