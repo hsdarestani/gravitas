@@ -102,6 +102,16 @@ class AnnotationForumTests(TestCase):
             self.assertEqual(self.client.post('/api/forum/annotation-webhook/', payload,
                                               content_type='application/json', headers=headers).status_code, 404)
 
+    def test_native_signed_post_liked_queues_reaction(self):
+        payload = json.dumps({'like': {'post': {'id': 42, 'topic_id': 9}, 'user': {'id': 23}}})
+        signature = 'sha256=' + hmac.new(SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
+        headers = {'X-Discourse-Event-Id': '13', 'X-Discourse-Event': 'post_liked',
+                   'X-Discourse-Instance': FORUM, 'X-Discourse-Event-Signature': signature}
+        self.assertEqual(self.client.post('/api/forum/annotation-webhook/', payload,
+                                          content_type='application/json', headers=headers).status_code, 202)
+        self.assertEqual(AnnotationForumEvent.objects.get(key='webhook:13').payload,
+                         {'event': 'post_liked', 'topic': 9, 'post': 42, 'user': 23})
+
     def test_retry_and_concurrent_write_keep_the_latest_event_available(self):
         schedule_post(10)
         before = timezone.now()
