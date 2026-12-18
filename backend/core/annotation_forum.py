@@ -34,7 +34,7 @@ POST_EVENTS = {'post_created', 'post_edited', 'post_destroyed', 'post_recovered'
                'post_approved', 'post_hidden', 'post_unhidden'}
 TOPIC_EVENTS = {'topic_created', 'topic_edited', 'topic_destroyed', 'topic_recovered',
                 'topic_revised', 'topic_status_updated', 'topic_visible_status_updated'}
-ACTION_EVENTS = {'like_created', 'like_destroyed'}
+ACTION_EVENTS = {'post_liked', 'like_created', 'like_destroyed'}
 VOTE_EVENTS = {'topic_upvote', 'topic_unvote'}
 
 
