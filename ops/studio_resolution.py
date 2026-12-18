@@ -137,10 +137,12 @@ for r in held:
  elif "outside Studio grants" in reasons: action,why="owner_decision","grant targets a model outside Studio scope; verify target and intended access"
  elif "unmapped auth_user" in reasons: action,why="owner_decision","identity has no exact production mapping"
  elif "unmapped workspace" in reasons:
-  row_ws=(r.get("source_record") or {}).get("workspace_id")
-  approved_ws={((projects.get(str(pid),{}).get("workspace") or {}).get("id")) for pid in ps if pp.get(pid,{}).get("action")=="migrate"}
-  if len(ps)==1 and row_ws in approved_ws and all(pp.get(pid,{}).get("action")=="migrate" for pid in ps): action,why="remap","map the verified project workspace into existing Core Workspace #75"
-  else: action,why="owner_decision","workspace reference cannot be proven to be the approved Core/research workspace"
+  row_ws=row_workspace_ids(r)
+  if row_ws&EXCLUDED_WORKSPACE_IDS: action,why="exclude","belongs exclusively to owner-approved synthetic workspace #3 or #12"
+  else:
+   approved_ws={((projects.get(str(pid),{}).get("workspace") or {}).get("id")) for pid in ps if pp.get(pid,{}).get("action")=="migrate"}
+   if len(ps)==1 and len(row_ws)==1 and next(iter(row_ws)) in approved_ws and all(pp.get(pid,{}).get("action")=="migrate" for pid in ps): action,why="remap","map the verified project workspace into existing Core Workspace #75"
+   else: action,why="owner_decision","workspace reference cannot be proven to be the approved Core/research workspace"
  elif "unmapped operatingtask" in reasons:
   task_roots=[int(z[1]) for z in r.get("root_causes",[]) if len(z)>=2 and z[0]=="operatingtask" and str(z[1]).isdigit()]
   task_projects=[pl.get(("operatingtask",tid),set()) for tid in task_roots]
@@ -208,12 +210,12 @@ for typ, mapping in (decision_graph.get("ids") or {}).items():
  for old_id,new_id in mapping.items():
   try: old_num=int(old_id)
   except (TypeError,ValueError): continue
-  if (typ,old_num) in excluded_dependency_keys or (typ=="researchproject" and old_num in EXCLUDED_PROJECT_IDS): continue
+  if ((typ,old_num) in excluded_dependency_keys or (typ=="researchproject" and old_num in EXCLUDED_PROJECT_IDS) or (typ=="workspace" and old_num in EXCLUDED_WORKSPACE_IDS)): continue
   action=held_actions.get((typ,old_num))
   if action is None or action in ("migrate","remap","reuse"):
    idmap.setdefault(typ,{})[old_id]=new_id
 # Staging workspace #2 is the verified Core Workspace identity; map it to production #75.
-# Do not remap any workspace owned exclusively by the four excluded QA projects.
+# Workspaces #3 and #12 are synthetic-only and deliberately have no production mapping.
 workspace_map={"2":75}
 # Unmapped identities referenced only by excluded records need no production identity.
 required_user_ids=set()
@@ -240,12 +242,16 @@ remaining_by_project=Counter(str(pid) for x in remaining for pid in x["project_i
 migratable_held=sum(1 for x in rows if x["action"] in ("migrate","remap","reuse"))
 excluded_held=sum(1 for x in rows if x["action"]=="exclude")
 excluded_dependencies=[{"entity_type":typ,"id":rid,"linked_project_ids":sorted(excluded_dependency_links.get((typ,rid),set())),
- "reason":"exclusive dependency of owner-approved excluded project(s) #20, #22, #26 or #29"}
+ "workspace_ids":sorted(w for w in EXCLUDED_WORKSPACE_IDS if (typ,rid) in excluded_workspace_dependency_keys),
+ "reason":"exclusive dependency of owner-approved excluded project/workspace scope"}
  for typ,rid in sorted(excluded_dependency_keys,key=lambda x:(x[0],str(x[1])))]
 overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,
  "record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],
  "entity_id_map":idmap,"workspace_id_map":workspace_map,
- "exclude_project_ids":sorted(EXCLUDED_PROJECT_IDS),"exclude_project_dependencies":excluded_dependencies,
+ "exclude_project_ids":sorted(EXCLUDED_PROJECT_IDS),"exclude_workspace_ids":sorted(EXCLUDED_WORKSPACE_IDS),
+ "exclude_project_dependencies":excluded_dependencies,"exclude_workspace_dependencies":[
+  {"entity_type":typ,"id":rid,"workspace_ids":sorted(w for w in EXCLUDED_WORKSPACE_IDS if (typ,rid) in excluded_workspace_dependency_keys)}
+  for typ,rid in sorted(excluded_workspace_dependency_keys,key=lambda x:(x[0],str(x[1])))],
  "nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,
  "requires_final_owner_approval":True}
 summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"original_held_record_count":len(held),"remaining_held_record_count":len(remaining),"remaining_held_by_entity_type":dict(remaining_by_type),"remaining_held_by_reason":dict(remaining_by_reason),"remaining_held_by_project_id":dict(remaining_by_project),"migratable_held_record_count":migratable_held,"excluded_held_record_count":excluded_held,"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"excluded_project_ids":sorted(EXCLUDED_PROJECT_IDS),"excluded_dependency_count":len(excluded_dependencies),"identity_count":len(identity_rows),"identity_actions":dict(identity_counts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_verified":len(calendar_event_ids),"calendar_events_to_migrate":len(eligible_calendar_event_ids),"calendar_events_excluded":len(excluded_calendar_event_ids),"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
