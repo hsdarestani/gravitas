@@ -60,7 +60,7 @@ jobs:
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
           studio_resolution_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" .github/workflows/readonly-diagnostics.yml ops/studio_resolution.py)
           if [[ "$changes" == "$studio_resolution_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_resolution.py")" == c72828c689e3e04cc23ab6ff89a35b3ea7638e9c ]]; then
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_resolution.py")" == 81a8297a727030a9c9c631e04fcb03c345a5354c ]]; then
             echo '::notice::Production deployment and downstream production checks blocked for report-only Studio resolution tooling.'
             exit 1
           fi
