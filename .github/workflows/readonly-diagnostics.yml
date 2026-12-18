@@ -218,7 +218,7 @@ jobs:
           assert 'studio-final-rehearsal' in w
           assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
           assert 'source_calendar_events-excluded_calendar_events' in w
-          assert 'if False:hold' not in w
+          assert 'obsolete QA scope hold' not in w
           print('Resolver and isolated rehearsal exclusion guards passed; no production migration enabled')
           PY
 
