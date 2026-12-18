@@ -1,6 +1,11 @@
 name: GraviQuest Read-only Production Diagnostics
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ops/studio_targeted_diagnostic.py'
+      - '.github/workflows/readonly-diagnostics.yml'
   push:
     branches: [main]
     paths:
@@ -14,7 +19,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) }}
+    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -88,6 +93,95 @@ jobs:
             -f state="$STATE" -f context="gravitas/diagnostics" \
             -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             -f description="Read-only production diagnostic job: $STATE" > /dev/null || true
+
+
+  studio-targeted-static:
+    name: Studio targeted diagnostic static validation
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile diagnostic and enforce offline-only mode
+        run: |
+          python3 -m py_compile ops/studio_targeted_diagnostic.py
+          python3 - <<'PY'
+          from pathlib import Path
+          source=Path('ops/studio_targeted_diagnostic.py').read_text()
+          main=source[source.index('capture=io.StringIO()'):]
+          assert 'execute(' not in main, 'Diagnostic must not execute migration inserts'
+          assert '--network' in source and 'listen_addresses=' in source
+          assert 'googlecalendarconnection' in source and 'oc_group_folders' in source
+          assert 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' in source
+          print('Protected diagnostic syntax and offline-only guard passed')
+          PY
+
+  studio-targeted-diagnostic:
+    name: Studio protected targeted migration diagnostic
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(github.event.head_commit.message, '[studio-targeted-diagnostic]') &&
+      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
+      github.event.before == '74229f5ff79a3401c32b90c78d51c85413c7b77c'
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate diagnostic source
+        run: python3 -m py_compile ops/studio_targeted_diagnostic.py
+      - name: Prepare pinned protected SSH access
+        shell: bash
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ADMIN_HOST" && test -n "$ADMIN_KEY"
+          PORT="${ADMIN_PORT:-22}"
+          USER="${ADMIN_USER:-deploy}"
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$USER" =~ ^[a-z_][a-z0-9_-]*$ && "$PORT" == 22 ]]
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$ADMIN_KEY" > ~/.ssh/diagnostic
+          unset ADMIN_KEY
+          chmod 600 ~/.ssh/diagnostic
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          echo "DIAG_HOST=$ADMIN_HOST" >> "$GITHUB_ENV"
+          echo "DIAG_USER=$USER" >> "$GITHUB_ENV"
+          echo "DIAG_PORT=$PORT" >> "$GITHUB_ENV"
+      - name: Run read-only diagnostic against immutable backups in disposable databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_ID="$GITHUB_RUN_ID"
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          REMOTE="/tmp/gravitas-studio-targeted-$RUN_ID.py"
+          scp -F /dev/null -P "$DIAG_PORT" -i ~/.ssh/diagnostic -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            -o GlobalKnownHostsFile=/dev/null ops/studio_targeted_diagnostic.py "$DIAG_USER@$DIAG_HOST:$REMOTE"
+          SSH=(ssh -F /dev/null -p "$DIAG_PORT" -i ~/.ssh/diagnostic -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          if [[ "$DIAG_USER" == root ]]; then
+            "${SSH[@]}" "$DIAG_USER@$DIAG_HOST" "python3 -I '$REMOTE' '$RUN_ID'; status=\$?; rm -f '$REMOTE'; exit \$status"
+          else
+            "${SSH[@]}" "$DIAG_USER@$DIAG_HOST" "sudo -n python3 -I '$REMOTE' '$RUN_ID'; status=\$?; sudo -n rm -f '$REMOTE'; exit \$status"
+          fi
 
   php-hotfix-apply:
     name: Patch production Nextcloud PHP with verified backup
