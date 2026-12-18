@@ -183,6 +183,7 @@ for uid,plan in ip.items():
   plan["action"]="not_needed_excluded_scope"
   plan["reason"]="no remaining non-excluded migration record references this identity; all observed references belong to excluded QA scope"
 identity_counts=Counter(x["action"] for x in ip.values())
+identity_rows=[{"source_user_id":uid,"name":iname(e),"role":role(e),"email":(e.get("identity") or {}).get("email"),"email_domain":((e.get("identity") or {}).get("email") or "").split("@")[-1],"reserved_fixture_principal":bool(e.get("reserved_or_fixture_principal")),"mapping":ip[uid]} for uid,e in sorted(iby.items())]
 remaining=[x for x in rows if x["action"]=="owner_decision"]
 remaining_by_type=Counter(x["entity_type"] for x in remaining)
 remaining_by_reason=Counter(x["reason"] for x in remaining)
