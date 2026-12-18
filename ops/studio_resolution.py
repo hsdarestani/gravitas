@@ -179,7 +179,7 @@ for ps,p in projects.items():
     try: required_user_ids.add(int(ref["id"]))
     except (TypeError,ValueError): pass
 for uid,plan in ip.items():
- if plan["action"]=="owner_decision" and uid not in required_user_ids:
+ if plan["action"] in ("owner_decision","create_inactive_historical_identity") and uid not in required_user_ids:
   plan["action"]="not_needed_excluded_scope"
   plan["reason"]="no remaining non-excluded migration record references this identity; all observed references belong to excluded QA scope"
 identity_counts=Counter(x["action"] for x in ip.values())
