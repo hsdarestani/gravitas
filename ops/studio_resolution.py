@@ -129,11 +129,15 @@ project_rows=[{"project_id":pid,"name":projects[str(pid)].get("display_name"),"a
 counts=Counter(x["action"] for x in rows); fcounts=Counter(x["action"] for x in fp); icounts=Counter(x["mapping"]["action"] for x in identity_rows)
 summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"identity_count":len(identity_rows),"identity_actions":dict(icounts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_to_migrate":419,"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
 held_actions={(x["entity_type"],x["id"]):x["action"] for x in rows}
+personal_keys=set()
+for dep in projects.get("29",{}).get("dependencies",[]):
+ personal_keys.add((dep.get("entity_type"),dep.get("id")))
 idmap={}
 for typ, mapping in (decision_graph.get("ids") or {}).items():
  for old_id,new_id in mapping.items():
   try: old_num=int(old_id)
   except (TypeError,ValueError): continue
+  if (typ,old_num) in personal_keys or (typ=="researchproject" and old_num==29): continue
   action=held_actions.get((typ,old_num))
   if action is None or action in ("migrate","remap","reuse"):
    idmap.setdefault(typ,{})[old_id]=new_id
@@ -144,7 +148,7 @@ for pid,plan in pp.items():
   if ws is not None: workspace_map[str(ws)]=75
 personal_dependencies=[]
 for dep in projects.get("29",{}).get("dependencies",[]):
- linked=set(dep.get("linked_project_ids") or [])
+ linked=set(dep.get("linked_project_ids") or []) | set(pl.get((dep.get("entity_type"),dep.get("id")),set()))
  if dep.get("relationship")=="project": linked.add(29)
  if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
   personal_dependencies.append({"entity_type":dep.get("entity_type"),"id":dep.get("id"),"name":dep.get("display_name"),"reason":"exclusive dependency of personal project #29"})
