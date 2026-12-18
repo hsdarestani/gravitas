@@ -67,7 +67,7 @@ jobs:
           fi
           studio_owner_report_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" .github/workflows/readonly-diagnostics.yml ops/studio_owner_decision_report.py)
           if [[ "$changes" == "$studio_owner_report_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_owner_decision_report.py")" == 13e6644d57b0cfdc5db820f040c29b95e9d476b5 ]]; then
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_owner_decision_report.py")" == 91e321442ae39bebb8d3c6bed945e4b809e28332 ]]; then
             echo '::notice::Production deployment and downstream production checks blocked for read-only Studio owner report tooling.'
             exit 1
           fi
