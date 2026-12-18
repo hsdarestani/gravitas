@@ -711,6 +711,18 @@ jobs:
           import base64,copy
           from decimal import Decimal
           review=json.loads((base/'private-review.json').read_text())
+          resolution_dir=base/'diagnostic-50347252480'/'resolution'
+          assert resolution_dir.is_dir() and not resolution_dir.is_symlink() and resolution_dir.stat().st_uid==0 and resolution_dir.stat().st_mode&0o077==0
+          resolution_path=resolution_dir/'migration-resolution-overrides-private.json'
+          assert resolution_path.is_file() and not resolution_path.is_symlink()
+          resolution_plan=json.loads(resolution_path.read_text())
+          assert resolution_plan['exclude_project_ids']==[20,22,26,29]
+          assert resolution_plan['workspace_id_map'].get('2')==75
+          assert resolution_plan['google_calendar']['sync_enabled'] is False
+          assert resolution_plan['google_calendar']['oauth_tokens_copied'] is False
+          assert resolution_plan['production_mutations']==0 and resolution_plan['requires_final_owner_approval'] is True
+          excluded_dependency_keys={(x['entity_type'],x['id']) for x in resolution_plan['exclude_project_dependencies']}
+          assert all(set(x.get('linked_project_ids') or []).issubset({20,22,26,29}) for x in resolution_plan['exclude_project_dependencies'])
           dest=base/('plan-'+sys.argv[1])
           dest.mkdir(mode=0o700)
           def save(name,x):
