@@ -12,9 +12,9 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    'ops/staging/services/check-annotation-forum.py': 'ccb5239728d3e232f47e1e983f3daa8a8d1206ab70e1227563716fb588ddcf7c',
+    'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
     'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
-    PREPARATION: '2f459fe01398acaf7a655e4055406e41a7ed323102b756cae28a473fc40c34ea',
+    PREPARATION: 'd14c862c0b35097dcb27882f732e9dd58a294080844ecebc779bb597f012c312',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -40,7 +40,7 @@ STAGING_ANNOTATION_ACTIVATION = '.github/workflows/staging-annotation-forum.yml'
 REVIEWED_STAGING_ANNOTATION_FILES = {
     STAGING_ANNOTATION_ACTIVATION: 'f7a3c1d155aaf8d8823da538d0f150861ff9ed44f424537c6dbf22897c8a6014',
     'ops/staging/services/activate-annotation-forum.sh': '3108a534dd3d825f05299c5eb4fb2068849004b5cb892f8beda320891fd4f94c',
-    'ops/staging/services/check-annotation-forum.py': 'ccb5239728d3e232f47e1e983f3daa8a8d1206ab70e1227563716fb588ddcf7c',
+    'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
 }
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(

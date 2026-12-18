@@ -1,4 +1,4 @@
-name: GraviQuest staging deletion diagnostics and private OLX acceptance
+name: GraviQuest staging annotation acceptance and original OLX inspection
 on:
   push:
     branches: [ops/staging-release-control]
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes read-only annotation diagnostics and two private OLX acceptance imports on the installed staging revision. No release or migration.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes inspection of the original private OLX run, synthetic Discourse moderation, round trip and staging backfill. No upload, deployment or migration.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Confirm installed revision, legacy imports and active staging services
+      - name: Confirm active revision and inspect original private Studio task
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'inspect' &&
@@ -142,8 +142,52 @@ jobs:
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           /usr/bin/python3 -I "$source/ops/staging/openedx_import_provisioner.py" --inspect-legacy
+          /usr/bin/python3 -I - "$source/ops/staging/openedx_import_provisioner.py" <<'PROBE'
+          import json, os, runpy, stat, subprocess, sys
+          p = runpy.run_path(sys.argv[1])
+          p['check_host']()
+          key = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
+          match = p['KEY'].fullmatch(key)
+          assert match
+          receipt = p['REGISTRY'] / (match.group(2) + '.json')
+          if receipt.exists():
+              info = receipt.lstat()
+              assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+              record = json.loads(receipt.read_text())
+              assert record['key'] == key and record['state'] in ('reserved', 'provisioned')
+              print('Original receipt:', record['state'], 'mode:', oct(stat.S_IMODE(info.st_mode)), flush=True)
+          else:
+              print('No original receipt', flush=True)
+          probe = """
+          from opaque_keys.edx.keys import CourseKey
+          from common.djangoapps.student.models import CourseEnrollment
+          from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole
+          from common.djangoapps.student.auth import has_course_author_access
+          from xmodule.modulestore.django import modulestore
+          course_key = CourseKey.from_string(key)
+          author = get_user_model().objects.get(username='graviquest_qa_author', is_active=True)
+          assert not (author.is_staff or author.is_superuser)
+          course = modulestore().get_course(course_key)
+          print('qa_course=' + json.dumps(dict(exists=bool(course), empty=not course.children if course else None,
+              private=all(getattr(course, f, None) == v for f, v in privacy.items()) if course else None,
+              instructor=CourseInstructorRole(course_key).has_user(author),
+              enrolled=CourseEnrollment.is_enrolled(author, course_key),
+              staff=CourseStaffRole(course_key).has_user(bridge),
+              authorized=has_course_author_access(bridge, course_key),
+              password_disabled=not bridge.has_usable_password(), no_groups=not bridge.groups.exists(),
+              no_permissions=not bridge.user_permissions.exists())))
+          """
+          result = subprocess.run(p['TUTOR'] + ['local','dc','exec','-T','cms','./manage.py','cms','shell',
+              '-c','import sys; exec(sys.stdin.read())'], input=f"key={key!r}\nprivacy={p['PRIVATE']!r}\n" +
+              p['LEGACY_DIAGNOSTIC'].replace('legacy_staging_imports=', 'original_import_tasks=') + probe,
+              text=True, capture_output=True, timeout=85)
+          lines = [line for line in result.stdout.splitlines() if line.startswith(('original_import_tasks=', 'qa_course='))]
+          for line in lines:
+              print(line)
+          assert result.returncode == 0 and len(lines) == 2, 'Original course inspection incomplete'
+          PROBE
           STAGING
-      - name: Inspect retained deletion events without changing annotations
+      - name: Verify signed annotation round trip and historical backfill
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -175,40 +219,8 @@ jobs:
           fixture_dir=$(mktemp -d /var/tmp/gq-annotation-smoke.XXXXXX)
           trap 'rm -rf -- "$fixture_dir"' EXIT
           cat > "$fixture_dir/test.py" <<'PY_STAGE_SMOKE'
-          from datetime import datetime, timezone
-          from django.conf import settings
-          from django.db import connection, transaction
-          from core.annotation_forum_models import AnnotationForumPost, AnnotationForumEvent
-          from core.models import Comment, ContentItem
-          import requests
-          assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
-          assert settings.GRAVITAS_FORUM_URL == 'https://forum-staging.graviquest.com'
-          assert str(settings.DATABASES['default']['PORT']) == '15432'
-          with transaction.atomic():
-              with connection.cursor() as c:
-                  c.execute('SET TRANSACTION READ ONLY')
-              start = datetime(2026, 12, 18, 9, 3, 45, tzinfo=timezone.utc)
-              end = datetime(2026, 12, 18, 9, 8, tzinfo=timezone.utc)
-              rows = AnnotationForumEvent.objects.filter(updated_at__range=(start, end)).order_by('pk')
-              print('Event totals', rows.count(), 'pending', rows.filter(finished_at=None).count())
-              for row in rows.filter(kind='post')[:12]:
-                  mapping = AnnotationForumPost.objects.filter(comment_id=row.payload['id']).first()
-                  if not mapping or Comment.objects.filter(pk=mapping.comment_id).exists() or ContentItem.objects.filter(pk=mapping.website_topic_id).exists():
-                      continue
-                  print('Removed fixture', 'root', mapping.root, 'withdrawn', mapping.withdrawn,
-                        'version', row.version, 'attempts', row.attempts, 'queued', row.updated_at,
-                        'finished', row.finished_at, 'lease_until', row.lease_until, 'failed', bool(row.error))
-                  if mapping.root:
-                      url = settings.GRAVITAS_FORUM_URL + '/t/' + str(int(mapping.discourse_topic_id)) + '.json'
-                      resp = requests.get(url, timeout=5, allow_redirects=False)
-                      print('Anonymous topic status', resp.status_code)
-                      if resp.status_code == 200:
-                          data = resp.json()
-                          print('Visible', data.get('visible') is True, 'deleted', bool(data.get('deleted_at')),
-                                'first post present', any(p.get('post_number') == 1 for p in data.get('post_stream', {}).get('posts', [])))
-                      for event in rows.filter(kind='webhook', payload__topic=mapping.discourse_topic_id).order_by('-updated_at')[:10]:
-                          print('Inbound', event.payload.get('event'), event.updated_at, event.finished_at, 'failed', bool(event.error))
           STAGE_SMOKE_PREFIX
+            cat ops/staging/services/check-annotation-forum.py
             cat <<'STAGE_SMOKE_MIDDLE'
           PY_STAGE_SMOKE
           bash -s -- verify "$1" "$2" "$3" "$fixture_dir/test.py" <<'SH_STAGE_SMOKE'
@@ -216,21 +228,3 @@ jobs:
             cat ops/staging/services/activate-annotation-forum.sh
             printf '%s\n' 'SH_STAGE_SMOKE'
           } | "${admin_ssh[@]}" "$remote_command $EXPECTED $REVISION $GITHUB_RUN_ID"
-      - name: Fetch exact CI-reviewed fixture generator
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: 7d38907166e16a9be2332ccc61642b22bb604456
-          path: candidate
-          persist-credentials: false
-      - name: Verify two independent original OLX imports (no replacement)
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: |
-          set -euo pipefail
-          test "$(git -C candidate rev-parse HEAD)" = 7d38907166e16a9be2332ccc61642b22bb604456
-          temp=$(mktemp -d)
-          trap 'rm -rf -- "$temp"' EXIT
-          python3 candidate/ops/staging/make_olx_acceptance.py "$temp/qa.tar.gz"
-          python3 ops/staging/verify-olx-import.py "$temp/qa.tar.gz"
