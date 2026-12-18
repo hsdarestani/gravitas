@@ -229,7 +229,13 @@ def main():
             real_link = bool(project_refs & real_project_ids) or bool(workspace_refs & real_workspace_ids)
             excluded_link = bool(project_refs & EXCLUDED_PROJECTS) or bool(workspace_refs & EXCLUDED_WORKSPACES)
             in_scope = app=="core" and model in all_scope
-            if in_scope or real_link:
+            if not target:
+                classification = "genuine blocker"
+                reason = "missing target; verify orphan status before exclusion"
+            elif excluded_link and real_link:
+                classification = "genuine blocker"
+                reason = "excluded project in shared workspace; verify independent links"
+            elif in_scope or real_link:
                 classification = "preserve and migrate"
                 reason = "target is a Studio-scope model or has a verified real-project/workspace relationship"
             elif excluded_link and not real_link:
@@ -251,6 +257,15 @@ def main():
 
         task_items = [x for x in current if x.get("reason")=="task dependency has no verified Studio project lineage"]
         task_rows = []
+        task_sources = set()
+        # Generic policies store the task in object_id, not a task_id column.
+        def policy_target(key):
+            row = objectpolicy_by_id.get(key[1]) if key[0] == "objectpolicy" else None
+            if not row:
+                return None, None
+            ct = ct_by_id.get(row["content_type_id"], {})
+            return ct.get("model") if ct.get("app_label") == "core" else None, row.get("object_id")
+
         for item in task_items:
             raw = source_by_key.get((item.get("entity_type"),item.get("id")),{})
             src = raw.get("source_record") or {}
@@ -259,6 +274,15 @@ def main():
             for field,value in src.items():
                 if ("task" in field.lower() and field.lower().endswith("_id") and str(value).isdigit()):
                     ids.add(int(value))
+            key = (item["entity_type"], int(item["id"]))
+            task_sources.add(key)
+            model, target_id = policy_target(key)
+            if model == "operatingtask" and str(target_id).isdigit():
+                ids.add(int(target_id))
+            if not ids:
+                task_rows.append({"record_type":key[0],"record_id":key[1],
+                    "task_id":None,"classification":"genuine blocker",
+                    "target_model":model,"reason":"no verified task reference"})
             for tid in sorted(ids):
                 task = task_by_id.get(tid)
                 pid = int(task["project_id"]) if task and task.get("project_id") is not None else None
@@ -309,28 +333,40 @@ def main():
             })
 
         holds = {(x[0],int(x[1])) for x in rehearsal.get("holds",[])}
-        direct_roots = set()
-        for item in current:
-            if item.get("action")=="owner_decision" and item.get("reason") in (
-                "unmapped non-fixture identity reference",
-                "task dependency has no verified Studio project lineage",
-                "grant targets a model outside Studio scope; verify target and intended access",
-            ):
-                direct_roots.add((item.get("entity_type"),int(item.get("id"))))
-        dependent_rows = []
-        for key in sorted(holds,key=lambda x:(x[0],str(x[1]))):
-            raw = source_by_key.get(key,{})
-            roots = {(z[0],int(z[1])) for z in (raw.get("root_causes") or []) if len(z)>1 and str(z[1]).isdigit()}
-            related = sorted(roots & direct_roots)
-            if related:
-                dependent_rows.append({
-                    "entity_type":key[0],"id":key[1],
-                    "root_blockers":[{"entity_type":t,"id":i} for t,i in related],
-                    "classification":"migrate after root disposition" if all(
-                        next((g for g in grant_rows if g["id"]==i),{}).get("classification")!="genuine blocker"
-                        for t,i in related if t=="objectpolicy") else "genuine blocker",
-                })
-
+        # Use the current plan's edges, not historical root cause lists.
+        edges = {(t,int(i)):{(m,int(n)) for m,n in refs}
+                 for t,i,refs in rehearsal["links"]}
+        reasons = {(t,int(i)):sorted(rs) for t,i,rs in rehearsal["holds"]}
+        excluded = {(t,int(i)) for t,i in rehearsal["excluded_keys"]}
+        assert not holds & excluded
+        mapped = rehearsal["ids"]
+        def state(key):
+            t,i = key
+            if key in holds: return "held"
+            if key in excluded: return "excluded"
+            if str(i) in mapped.get(t,{}): return "mapped"
+            return "unverified"
+        for row in reconciliation_rows:
+            row["latest_state"] = state((row["entity_type"],int(row["id"])))
+        dependent_rows, ledger = [], []
+        for key in sorted(holds):
+            t,i = key
+            model, target_id = policy_target(key)
+            refs = sorted((edges.get(key,set()) & holds) - {key})
+            row = {"entity_type":t,"id":i,"reasons":reasons[key],
+                   "held_dependencies":refs,"target_model":model,
+                   "target_id":int(target_id) if str(target_id).isdigit() else None}
+            if model == "operatingtask" and row["target_id"] is not None:
+                row["task_project_id"] = task_by_id.get(row["target_id"],{}).get("project_id")
+                row["task_state"] = state((model,row["target_id"]))
+            if t == "objectpolicy":
+                row["principal_refs"] = {k:v for k,v in objectpolicy_by_id.get(i,{}).items()
+                    if k in ("owner_id","user_id","created_by_id","updated_by_id","workspace_id","team_id") and type(v) is int}
+            if refs:
+                dependent_rows.append(row)
+            ledger.append(row)
+        assert len(ledger) == 113
+        assert len(task_sources) == len(task_items)
         result = {
             "source":"immutable staging and production backups from rehearsal 50332849420",
             "prior_rehearsal_run":50360441579,
@@ -347,7 +383,7 @@ def main():
             },
             "task_dependencies":{
                 "owner_resolution_records":len(task_items),
-                "referenced_task_count":len(task_rows),
+                "referenced_task_count":len({x["task_id"] for x in task_rows if x["task_id"] is not None}),
                 "classification_counts":dict(Counter(x["classification"] for x in task_rows)),
                 "records":task_rows,
             },
@@ -356,6 +392,7 @@ def main():
                 "classification_counts":dict(Counter(x["classification"] for x in identity_rows)),
                 "records":identity_rows,
             },
+            "current_holds":ledger,
             "dependent_records":{
                 "count":len(dependent_rows),"records":dependent_rows,
             },
