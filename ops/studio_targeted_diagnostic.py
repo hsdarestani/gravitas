@@ -500,14 +500,16 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
         project=s.get('researchproject',{}).get(pid,{})
         profile=[x for x in s.get('researchprojectprofile',{}).values() if x.get('project_id')==pid]
         memberships=[x for x in s.get('projectmembership',{}).values() if x.get('project_id')==pid]
+        task_ids={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id')==pid}
+        meeting_ids={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id')==pid}
         grants=[]
         for table in ('accessgrant','objectpolicy'):
             for row in s.get(table,{}).values():
                 ct=s.get('django_content_type',{}).get(row.get('content_type_id'),{})
-                if ct.get('model')=='researchproject' and str(row.get('object_id'))==str(pid):
-                    grants.append({'entity_type':table,'record':redact(row)})
-        task_ids={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id')==pid}
-        meeting_ids={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id')==pid}
+                model=ct.get('model')
+                object_id=str(row.get('object_id'))
+                if (model=='researchproject' and object_id==str(pid)) or (model=='operatingtask' and object_id in {str(x) for x in task_ids}) or (model=='operatingmeeting' and object_id in {str(x) for x in meeting_ids}):
+                    grants.append({'entity_type':table,'content_type_model':model,'record':redact(row)})
         dependencies=[]
         for table,records in s.items():
             if not isinstance(records,dict):continue
@@ -517,13 +519,23 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
                 task_link=any(row.get(field) in task_ids for field in ('task_id','operatingtask_id','parent_task_id'))
                 meeting_link=row.get('meeting_id') in meeting_ids
                 if direct or task_link or meeting_link:
+                    dep_key=(table,rid)
+                    linked_projects=sorted([source_id for (source_type,source_id),refs in links.items() if source_type=='researchproject' and dep_key in refs])
+                    if direct and pid not in linked_projects:linked_projects.append(pid)
                     dependencies.append({'entity_type':table,'id':rid,'display_name':display_name(row),
                                          'relationship':'project' if direct else ('task' if task_link else 'meeting'),
-                                         'owner_references':owner_refs(row),'held':(table,rid) in held,
+                                         'owner_references':owner_refs(row),'held':dep_key in held,
+                                         'linked_project_ids':sorted(set(linked_projects)),
+                                         'shared_with_other_projects':any(x!=pid for x in linked_projects),
                                          'record':redact(row)})
         workspace_id=project.get('workspace_id')
         workspace=s.get('workspace',{}).get(workspace_id,{})
         workspace_profiles=[x for x in s.get('workspaceprofile',{}).values() if x.get('workspace_id')==workspace_id]
+        workspace_memberships=[]
+        for member in s.get('workspacemembership',{}).values():
+            if member.get('workspace_id')==workspace_id:
+                uid=member.get('user_id')
+                workspace_memberships.append({'membership':redact(member),'identity':user_mapping(uid) if uid in s.get('auth_user',{}) else None})
         owner_id=project.get('owner_id')
         member_details=[]
         for member in memberships:
@@ -533,6 +545,8 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
             'project':redact(project),'display_name':display_name(project),
             'owner':user_mapping(owner_id) if owner_id in s.get('auth_user',{}) else None,
             'workspace':redact(workspace),'workspace_profiles':redact(workspace_profiles),
+            'workspace_owner':user_mapping(workspace.get('owner_id')) if workspace.get('owner_id') in s.get('auth_user',{}) else None,
+            'workspace_memberships':workspace_memberships,
             'same_organization_as_core':bool(workspace and s.get('workspace',{}).get(2,{}).get('organization_id')==workspace.get('organization_id')),
             'project_profiles':redact(profile),'memberships':member_details,
             'access_grants_and_policies':grants,'dependencies':dependencies,
@@ -567,6 +581,7 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
     prod_groups=nc_all('prodnc','oc_group_folders_groups')
     stage_acl=nc_all('stagenc','oc_group_folders_acl')
     prod_acl=nc_all('prodnc','oc_group_folders_acl')
+    prod_manage=nc_all('prodnc','oc_group_folders_manage')
     stage_manage=nc_all('stagenc','oc_group_folders_manage')
     stage_group_users=nc_all('stagenc','oc_group_user')
     stage_group_names=nc_all('stagenc','oc_group')
@@ -604,6 +619,7 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
             'existing_production_folder':redact(target),
             'existing_production_group_assignments':redact([x for x in prod_groups if target and str(x.get('folder_id'))==str(target[0].get('folder_id'))]),
             'existing_production_acl':redact([x for x in prod_acl if target and str(x.get('folder_id'))==str(target[0].get('folder_id'))]),
+            'existing_production_manage_permissions':redact([x for x in prod_manage if target and str(x.get('folder_id'))==str(target[0].get('folder_id'))]),
             'migration_disposition':'excluded_project_29' if project_id==29 else ('mapped_to_existing_folder' if len(target)==1 else 'destination_unresolved'),
             'source_folder_count':len(source),'production_destination_count':len(target),'file_path_count':len(paths)
         })
