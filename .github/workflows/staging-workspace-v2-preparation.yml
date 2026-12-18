@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval covers only the original synthetic learner, temporary audit grant on staging import 5, HTTPS privacy checks and cleanup. No release, course import or publication.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval covers only the original synthetic learner, native safe-session authentication and temporary audit grant on staging import 5, HTTPS privacy checks and cleanup. No release, course import or publication.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -158,16 +158,6 @@ jobs:
           key = 'course-v1:GraviQuestStaging+Science101+Import92a46b50424f4658a10cf0987548889c'
           match = p['KEY'].fullmatch(key)
           assert match
-          # Restrict diagnostics to the previous account request. Never expose raw logs.
-          import re
-          prior=subprocess.run(p['TUTOR']+['local','dc','logs','--no-color','--since','2026-12-18T11:12:18Z',
-              '--until','2026-12-18T11:12:55Z','--tail','500','lms'],capture_output=True,text=True,timeout=30)
-          for block in prior.stdout.split('Internal Server Error: ')[1:]:
-              if block.startswith('/api/user/v1/accounts/gq_olx_92a46b50'):
-                  errors=re.findall(r'\b([A-Za-z]+(?:Error|Exception|DoesNotExist)):',block[:6000])
-                  frames=re.findall(r'File "[^"]+\.py", line (\d+), in (\w+)',block[:6000])
-                  print('QA prior account error classification',errors[:1],frames[-3:])
-                  break
           probe = """
           from django.contrib.auth import get_user_model
           from django.test import Client
@@ -222,7 +212,14 @@ jobs:
                   req.session=client.session
                   assert get_user(req).pk==user.pk
                   name=settings.SESSION_COOKIE_NAME
-                  learner.cookies.set(name,client.cookies[name].value,domain='.'+host,path='/',secure=True)
+                  # The Django test client stores a raw session. Open edX requires
+                  # its native user-bound cookie on the wire. Keep logout's jar raw.
+                  from openedx.core.djangoapps.safe_sessions.middleware import SafeSessionMiddleware, SafeCookieData
+                  from http.cookies import SimpleCookie
+                  wire=SimpleCookie()
+                  wire[name]=client.cookies[name].value
+                  SafeSessionMiddleware.update_with_safe_session_cookie(wire,user.pk)
+                  learner.cookies.set(name,wire[name].value,domain=host,path='/',secure=True)
                   def read(c,path):
                       r=c.get('https://'+host+path,allow_redirects=False,timeout=8)
                       print('QA '+path.split('/')[1].split(':')[0]+' '+str(r.status_code))
@@ -241,20 +238,28 @@ jobs:
                           return value.value if value else None
                       cookie=outgoing(learner)
                       assert cookie and outgoing(guest)!=cookie
-                      req.session=store(session_key=cookie)
+                      bound=SafeCookieData.parse(cookie)
+                      assert bound.verify(user.pk)
+                      req.session=store(session_key=bound.session_id)
                       assert str(req.session[SESSION_KEY])==str(user.pk)
                       assert req.session[BACKEND_SESSION_KEY]==backend and get_user(req).pk==user.pk
                   check_identity()
-                  print('QA LMS session identity verified')
+                  profile=read(learner,'/api/user/v1/accounts/'+username)
+                  assert profile.status_code==200 and profile.json().get('username')==username
+                  assert profile.json().get('email')==email
+                  check_identity()
+                  print('QA safe session and private account identity verified')
                   asset='/'+str(ck.make_asset_key('asset','evidence.svg'))
                   unit='/xblock/'+str(ck.make_usage_key('vertical','unit'))
                   for c in (guest,learner):
+                      print('QA guest' if c is guest else 'QA unenrolled learner')
                       for path in (unit,asset):
                           r=read(c,path)
                           assert r.status_code in (301,302,303,307,401,403,404)
                   check_identity()
                   CourseEnrollment.enroll(user,ck,mode='audit')
                   assert CourseEnrollment.is_enrolled(user,ck) and has_access(user,'load',course)
+                  print('QA enrolled learner')
                   r=read(learner,asset)
                   assert r.status_code==200 and 'svg' in r.headers.get('Content-Type','')
                   r=read(learner,unit)
