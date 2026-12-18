@@ -68,7 +68,7 @@ def _projection(note, context, user, *, admin=False):
             'id': note.author_id, 'name': _person(note.author)['name'] if note.author else note.author_name,
         },
         'context': context.data(page=note.page, view=note.view, note_id=note.pk),
-        'body': note.body, 'mentions': [str(user.pk) for user in note.mentions.all()],
+        'annotation': note.annotation, 'body': note.body, 'mentions': [str(user.pk) for user in note.mentions.all()],
         'parent_id': str(note.parent_id) if note.parent_id else None, 'revision': note.revision,
         'created_at': note.created_at, 'updated_at': note.updated_at, 'edited_at': note.edited_at,
         'resolved_at': note.resolved_at, 'deleted_at': note.deleted_at,
@@ -147,13 +147,38 @@ def _body_text(raw):
     return raw.strip() if isinstance(raw, str) and 0 < len(raw.strip()) <= 6000 else ''
 
 
+def valid_annotation(a):
+    def point(p):
+        return isinstance(p, list) and len(p) == 2 and all(type(n) in (float, int) and 0 <= n <= 1 for n in p)
+
+    def text(obj, key, limit):
+        return isinstance(obj.get(key), str) and len(obj[key]) <= limit
+
+    if not isinstance(a, dict) or set(a) - {'target', 'route', 'surface', 'label', 'kind', 'point', 'strokes'}:
+        return False
+    target = a.get('target')
+    if not (text(a, 'route', 550) and text(a, 'surface', 180) and text(a, 'label', 120)
+            and isinstance(target, dict) and set(target) == {'kind', 'key', 'value'}
+            and target['kind'] in ('root', 'explicit', 'id', 'action', 'name', 'region')
+            and text(target, 'key', 180) and text(target, 'value', 180)):
+        return False
+    if a.get('kind') == 'pin':
+        return 'strokes' not in a and point(a.get('point'))
+    lines = a.get('strokes')
+    return (a.get('kind') == 'markup' and 'point' not in a and isinstance(lines, list) and 0 < len(lines) <= 8
+            and all(isinstance(line, list) and 2 <= len(line) <= 350 and all(map(point, line)) for line in lines))
+
+
 def _create(request, workspace):
     user = request.user
     payload, uploads = _request_data(request)
-    if not isinstance(payload, dict) or set(payload) - {'context', 'parent_id', 'client_id', 'body'}:
+    if not isinstance(payload, dict) or set(payload) - {'context', 'parent_id', 'client_id', 'body', 'annotation'}:
         return error('invalid_note', 400)
     if not (body := _body_text(payload.get('body'))):
         return error('invalid_note', 400)
+    annotation = payload.get('annotation')
+    if annotation is not None and not valid_annotation(annotation):
+        return error('invalid_note_annotation', 400)
     try:
         client_id = UUID(payload.get('client_id', ''))
     except (AttributeError, TypeError, ValueError):
@@ -175,13 +200,13 @@ def _create(request, workspace):
     if context.kind == 'personal' and page not in PERSONAL_PAGES:
         page = 'mine'
     digest = hashlib.sha256(json.dumps([
-        body, context.kind, context.identity, context.anchor, parent.pk if parent else None, page, view,
+        *([annotation] if annotation else []), body, context.kind, context.identity, context.anchor, parent.pk if parent else None, page, view,
         [(filename, hashlib.sha256(content).hexdigest()) for filename, content in files],
     ], ensure_ascii=False).encode()).hexdigest()
     note, created = Note.objects.get_or_create(workspace=workspace, author=user, client_id=client_id, defaults={
         'author_name': _person(user)['name'][:180], 'context_type': context.kind, 'context_id': context.identity,
         'context_anchor': context.anchor, 'source_project_id': context.project.pk if context.project else 0,
-        'body': body, 'page': page, 'view': view, 'parent': parent, 'request_digest': digest,
+        'annotation': annotation, 'body': body, 'page': page, 'view': view, 'parent': parent, 'request_digest': digest,
     })
     if not created:
         if note.request_digest != digest:
@@ -207,6 +232,8 @@ def _list(request, workspace):
     trash = request.GET.get('trash') == '1'
     context = None
     if report:
+        if not admin:
+            return error('permission_denied', 403)
         if trash:
             return error('invalid_note', 400)
         project = resolve_context(workspace, 'project', report)
@@ -282,9 +309,14 @@ def studio_context_note(request, workspace, note_id):
     fields = ['revision', 'updated_at']
     now = timezone.now()
     if action == 'edit':
+        if 'annotation' in payload:
+            if payload['annotation'] is not None and not valid_annotation(payload['annotation']):
+                return error('invalid_note_annotation', 400)
+            note.annotation = payload['annotation']
+            fields.append('annotation')
         if not (body := _body_text(payload.get('body'))):
             return error('invalid_note', 400)
-        if body == note.body:
+        if body == note.body and 'annotation' not in payload:
             return _resolved_payload(workspace, user, note, context)
         previous = set(note.mentions.values_list('pk', flat=True))
         mentioned = studio_mentioned_users(workspace, body, context.can_read)

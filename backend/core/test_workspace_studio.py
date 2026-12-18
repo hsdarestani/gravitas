@@ -345,7 +345,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertNotIn(task.pk, [row['id'] for row in self.state()['tasks']])
         WorkspaceMembership.objects.filter(workspace=self.workspace,user=core_admin).update(role='admin')
         self.assertTrue(can_edit(core_admin, task))
-        self.assertTrue(can_edit(core_admin, private_task))
+        self.assertFalse(can_view(core_admin, private_task))
         self.assertTrue(can_edit(core_admin, note))
         self.assertIn(self.project.pk, [row['id'] for row in self.state()['projects']])
         self.assertEqual(self.client.get(STUDIO + f'projects/{self.project.pk}/').status_code, 200)
@@ -984,6 +984,7 @@ class WorkspaceStudioTests(TestCase):
     def test_contributor_notification_requires_a_visible_task_and_is_not_repeated(self):
         from .operating_models import TaskInAppNotification
 
+        from .platform_access import can_view
         visible = self.task('Visible assignment')
         hidden = self.task('Hidden assignment')
         policy_for(hidden, create=True, created_by=self.admin, default_visibility=ObjectPolicy.Visibility.PRIVATE)
@@ -993,9 +994,13 @@ class WorkspaceStudioTests(TestCase):
             task.refresh_from_db()
             self.assertEqual(self.patch(task, {'contributor_ids':[self.member.pk]}).status_code, 200)
         notices = TaskInAppNotification.objects.filter(recipient=self.member, event_type='task.contributor_assigned')
-        self.assertEqual(list(notices.values_list('task_id', flat=True)), [visible.pk])
+        self.assertCountEqual(notices.values_list('task_id', flat=True), [visible.pk, hidden.pk])
         self.client.force_login(self.member)
-        self.assertIn(notices.get().pk, [row['id'] for row in self.state()['notifications']])
+        self.assertTrue(can_view(self.member,hidden))
+        self.assertTrue(set(notices.values_list('pk',flat=True)) <= {row['id'] for row in self.state()['notifications']})
+        hidden.studio_contributors.clear()
+        self.assertFalse(can_view(self.member,hidden))
+        self.assertNotIn(notices.get(task=hidden).pk, [row['id'] for row in self.state()['notifications']])
 
     def test_portable_workflow_roundtrip_and_invalid_dependency(self):
         first = self.task('Prepare', project=self.project, studio_duration_days=2)
@@ -1573,7 +1578,7 @@ class WorkspaceStudioTests(TestCase):
 
     def test_meeting_agenda_records_writers_and_preserves_legacy_items(self):
         payload = {'title':'Planning','date':'2026-12-03','time':'09:00',
-                   'owner_id':self.admin.pk,'agenda':[{'text':'Written by admin'}]}
+                   'owner_id':self.admin.pk,'participant_ids':[self.member.pk],'agenda':[{'text':'Written by admin'}]}
         created = self.post('meetings/', payload)
         self.assertEqual(created.status_code, 201, created.content)
         meeting_id = created.json()['meeting']['id']
@@ -1604,7 +1609,7 @@ class WorkspaceStudioTests(TestCase):
         rejected = self.patch_studio(route, {**payload,'agenda':[{'text':'Fake', 'author_id':self.member.pk}]})
         self.assertEqual(rejected.status_code, 400, rejected.content)
 
-    def test_linking_meeting_task_preserves_current_agenda_report_and_references(self):
+    def test_rejecting_meeting_task_preserves_current_agenda_report_and_references(self):
         created = self.post('meetings/', {
             'title': 'Planning', 'date': '2026-12-03', 'time': '09:00',
             'owner_id': self.admin.pk, 'participant_ids': [self.member.pk],
@@ -1617,27 +1622,29 @@ class WorkspaceStudioTests(TestCase):
         second = self.task('Follow-up')
         discussion = {'append_task_reference': {'section': 'refs', 'task_id': first.pk}}
         followup = {'append_task_reference': {'section': 'followups', 'task_id': second.pk}}
-        self.assertEqual(self.patch_studio(route, discussion).status_code, 200)
+        self.assertEqual(self.patch_studio(route, discussion).status_code, 400)
         self.client.force_login(self.member)
         self.assertEqual(self.patch_studio(route, {'agenda_action': 'add', 'agenda_text': 'New agenda item'}).status_code, 200)
-        self.assertEqual(self.patch_studio(route, followup).status_code, 403)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 400)
         self.client.force_login(self.admin)
-        self.assertEqual(self.patch_studio(route, followup).status_code, 200)
-        self.assertEqual(self.patch_studio(route, followup).status_code, 200)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 400)
+        self.assertEqual(self.patch_studio(route, followup).status_code, 400)
         meeting = next(row for row in self.state()['meetings'] if row['real_id'] == meeting_id)
         self.assertEqual([item['text'] for item in meeting['agenda']], ['Current agenda', 'New agenda item'])
         self.assertEqual(meeting['notes'], 'Current report')
         self.assertEqual(meeting['participant_ids'], [self.member.pk])
-        self.assertEqual(meeting['refs'], [f'task:{first.pk}'])
-        self.assertEqual(meeting['followups'], [f'task:{second.pk}'])
+        self.assertEqual(meeting['refs'], [])
+        self.assertEqual(meeting['followups'], [])
 
     def test_meeting_editor_preserves_links_appended_after_opening(self):
-        previous = self.task('Remove from discussion')
-        concurrent = self.task('Added in another session')
-        selected = self.task('Added in this editor')
-        previous_ref = f'task:{previous.pk}'
-        concurrent_ref = f'task:{concurrent.pk}'
-        selected_ref = f'task:{selected.pk}'
+        def project(title):
+            return ResearchProject.objects.create(title=title, owner=self.admin, workspace=self.project.workspace)
+        previous = project('Remove from discussion')
+        concurrent = project('Added in another session')
+        selected = project('Added in this editor')
+        previous_ref = f'workflow:{previous.pk}'
+        concurrent_ref = f'workflow:{concurrent.pk}'
+        selected_ref = f'workflow:{selected.pk}'
         fields = {
             'title': 'Planning', 'date': '2026-12-03', 'time': '09:00',
             'owner_id': self.admin.pk, 'refs': [previous_ref],
@@ -1646,11 +1653,10 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(created.status_code, 201, created.content)
         meeting_id = created.json()['meeting']['id']
         route = f'meetings/{meeting_id}/'
-        for section in ('refs', 'followups'):
-            linked = self.patch_studio(route, {
-                'append_task_reference': {'section': section, 'task_id': concurrent.pk},
-            })
-            self.assertEqual(linked.status_code, 200, linked.content)
+        linked = self.patch_studio(route, {
+            **fields, 'refs': [previous_ref, concurrent_ref], 'followups': [concurrent_ref],
+        })
+        self.assertEqual(linked.status_code, 200, linked.content)
 
         edited = self.patch_studio(route, {
             **fields, 'notes': 'Revised report',

@@ -2,6 +2,7 @@ export const defaultMyWorkColumns = [
   {status:'draft', label:'Inbox'},
   {status:'ready', label:'To Do'},
   {status:'active', label:'In Progress'},
+  {status:'blocked', label:'Blocked'},
   {status:'waiting', label:'Waiting'},
   {status:'done', label:'Done'},
 ];
@@ -10,9 +11,17 @@ export const myWorkPriorities = [
   ['p0','Critical'], ['p1','High'], ['p2','Normal'], ['p3','Low'],
 ];
 
-const statusColumn = {blocked:'waiting', needs_review:'active', retest:'active'};
+const statusColumn = {needs_review:'active', retest:'active'};
 export const myWorkStatus = item => statusColumn[item.canonicalStatus] || item.canonicalStatus;
-export const myWorkColumns = columns => columns?.length ? columns : defaultMyWorkColumns;
+export function myWorkColumns(columns) {
+  if (!columns?.length) return defaultMyWorkColumns;
+  if (columns.some(column=>column.status==='blocked')) return columns;
+  const blocked=defaultMyWorkColumns.find(column=>column.status==='blocked');
+  const combined=columns.slice();
+  const index=combined.findIndex(column=>['waiting','done'].includes(column.status));
+  combined.splice(index<0?combined.length:index,0,blocked);
+  return combined;
+}
 
 export function myWorkCandidates(items, actor) {
   return items.filter(item => item.project === 'unassigned' && item.owners.includes(actor)
@@ -41,11 +50,13 @@ export function filterMyWork(items, {query, project, priority}) {
     && (!text || [item.title,item.description||'',...item.labels].some(value => value.toLocaleLowerCase().includes(text))));
 }
 
-export function myWorkBoard({items, columns, selected, suggestions, canPromote}, view) {
+export function myWorkBoard({items, columns, selected, suggestions, canPromote, columnFor}, view) {
   const {esc, symbol, button, projectName, deadline, duration, owners, status, editable, linkable, deletable} = view;
   const priorityNames = Object.fromEntries(myWorkPriorities);
-  const icons = {draft:'inbox',ready:'checklist',active:'play',waiting:'clock',done:'check'};
-  const lanes = columns.map(column => ({column, items:items.filter(item => myWorkStatus(item) === column.status)}));
+  const icons = {draft:'inbox',ready:'checklist',active:'play',blocked:'lock',waiting:'clock',done:'check'};
+  const lanes = columns.map(column => ({column, items:items.filter(item => columnFor(item) === column.status)}));
+  const unmatched=items.filter(item=>!columns.some(column=>column.status===columnFor(item)));
+  if (unmatched.length) lanes.push({column:{status:'other',label:'Other work'},items:unmatched});
   const card = item => {
     const move = editable(item);
     const tools = [
@@ -60,16 +71,17 @@ export function myWorkBoard({items, columns, selected, suggestions, canPromote},
             aria-label="Select ${esc(item.title)}" ${selected.has(item.id)?'checked':''}>` : ''}
       </header>
       <p class="my-work-project">${item.visibility==='private'?symbol('lock'):''}${esc(projectName(item))}</p>
-      <div class="my-work-signals">${status(item)}${deadline(item)}${duration(item)}</div>
+      <div class="my-work-signals">${status(item)}${deadline(item)}</div>
       ${item.labels.length?`<ul class="my-work-labels" aria-label="Labels">${item.labels.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:''}
-      <footer>${owners(item)}<small class="priority ${esc(item.priority)}">${esc(priorityNames[item.priority]||'Normal')}</small></footer>
+      <footer>${owners(item)}${priorityNames[item.priority]&&priorityNames[item.priority]!=='Normal'?`<small class="priority ${esc(item.priority)}">${esc(priorityNames[item.priority])}</small>`:''}</footer>
       ${item.checklistCount?`<small class="my-work-project">${symbol('checklist')} ${item.checklistCount} checklist ${item.checklistCount===1?'item':'items'}</small>`:''}
       ${move || tools.length?`<div class="my-work-card-actions">
         ${move?`<label class="sr-only" for="my-work-move-${esc(item.id)}">Move ${esc(item.title)}</label>
           <select id="my-work-move-${esc(item.id)}" data-my-work-move="${esc(item.id)}">
-            ${columns.map(column=>`<option value="${column.status}" ${myWorkStatus(item)===column.status?'selected':''}>${esc(column.label)}</option>`).join('')}
+            ${columns.some(column=>columnFor(item)===column.status)?'':'<option selected disabled>Other work</option>'}
+            ${columns.map(column=>`<option value="${esc(column.status)}" ${columnFor(item)===column.status?'selected':''}>${esc(column.label)}</option>`).join('')}
           </select>`:''}
-        ${tools.length?`<details class="my-work-card-menu"><summary aria-label="Actions for ${esc(item.title)}">Actions</summary>
+        ${tools.length?`<details class="my-work-card-menu"><summary aria-label="Actions for ${esc(item.title)}" title="Task actions">${symbol('more')}</summary>
           <div>${tools.join('')}</div></details>`:''}
       </div>`:''}
     </article>`;
@@ -82,9 +94,10 @@ export function myWorkBoard({items, columns, selected, suggestions, canPromote},
       ${button('my-work-suggest',`Select ${suggestions.length} related tasks`,'flow','ghost')}`}
   </div>` : ''}
   <div class="my-work-board" role="region" aria-label="My Work Kanban board" tabindex="0">
-    ${lanes.map(({column,items:tasks})=>`<section class="my-work-lane" data-my-work-lane="${column.status}" aria-label="${esc(column.label)}">
-      <h2>${symbol(icons[column.status])} ${esc(column.label)} <span>${tasks.length}</span></h2>
-      ${tasks.map(card).join('') || '<p class="dim my-work-empty">No tasks</p>'}
+    ${lanes.map(({column,items:tasks})=>`<section class="my-work-lane" data-my-work-lane="${esc(column.status)}" aria-label="${esc(column.label)}">
+      <header class="my-work-lane-head"><h2><span class="my-work-lane-mark">${symbol(icons[column.status]||'board')}</span>${esc(column.label)}</h2>
+        <span class="my-work-lane-count" aria-label="${tasks.length} tasks">${tasks.length}</span></header>
+      <div class="my-work-lane-cards">${tasks.map(card).join('') || '<p class="dim my-work-empty">No tasks</p>'}</div>
     </section>`).join('')}
   </div>`;
 }
@@ -105,7 +118,7 @@ export function bindMyWorkBoard(root, {move, select}) {
   });
   root.addEventListener('dragover', event => {
     const lane = event.target.closest('[data-my-work-lane]');
-    if (!dragged || !lane) return;
+    if (!dragged || !lane || lane.dataset.myWorkLane==='other') return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'move';
     if (highlighted !== lane) {
@@ -131,56 +144,54 @@ export function bindMyWorkBoard(root, {move, select}) {
 }
 
 const transitionTarget = {draft:'idea', ready:'backlog', active:'doing', done:'done'};
-const quickDefaults = {title:'',dueDate:'',durationDays:'',labels:'',priority:'p2',private:true};
 
 export function myWorkUI(view) {
-  const {app, dialog, data, ui, workspaceApi, esc, symbol, button, iconButton, option, textField, selectField,
-    durationField, formDialog, formError, today, task, project, openProject, workingTasks, involved, canChange,
-    canManageArea, canManageProject, isAdmin, announce, runWrite, updateConfirmedTask, insertConfirmedTask,
-    taskMoveError, needsSchedule, scheduleTaskDialog, deadline, duration, owners, status} = view;
+  const {app, dialog, data, ui, workspaceApi, render, blocked, avatar, esc, symbol, button, iconButton, option, textField, selectField,
+    formDialog, formError, today, task, project, openProject, workingTasks, involved, canChange,
+    canManageArea, canManageProject, isAdmin, announce, runWrite, updateConfirmedTask,
+    taskMoveError, deadline, duration, owners, status} = view;
   const state = ui.myWork;
-  const tasks = () => workingTasks().filter(involved);
+  const peer=()=>isAdmin()?state.peer:null;
+  const tasks = () => peer()?workingTasks().filter(item=>item.owners.includes(peer().id)||item.collaboratorIds.includes(peer().id))
+    :workingTasks().filter(involved);
   const workAreas = () => data.areas.filter(group => canManageArea(group.id));
-  const canPromote = () => workAreas().length>0;
+  const canPromote = () => !peer()&&workAreas().length>0;
   const candidates = () => myWorkCandidates(tasks(), ui.actor);
-  const linkable = item => item.project==='unassigned' && item.owners.includes(ui.actor)
+  const linkable = item => !peer() && item.project==='unassigned' && item.owners.includes(ui.actor)
     && canChange(item) && !item.parentId && item.workflowPosition == null;
-  const editable = item => canChange(item) && item.workflowState!=='approved';
+  const editable = item => !peer() && canChange(item) && item.workflowState!=='approved';
   const selection = () => new Set(candidates().filter(item => state.selected.has(item.id)).map(item => item.id));
   const suggestions = () => workflowSuggestion(filterMyWork(candidates(),state.filters));
-  const columns = () => myWorkColumns(data.myWorkColumns);
+  const columns = () => myWorkColumns(peer()?.columns||data.myWorkColumns);
+  const columnFor=item=>{
+    if (blocked(item)) return 'blocked';
+    const placement=(peer()?.placements||data.myWorkPlacements)[item.id];
+    return columns().some(column=>column.status===placement)?placement:myWorkStatus(item);
+  };
   const labels = value => value.split(',').map(label=>label.trim()).filter(Boolean);
   const quickFields = item => `
     ${selectField('priority','Priority',myWorkPriorities.map(([code,label])=>option(code,label,item.priority)).join(''))}
-    ${durationField(item.durationDays,Boolean(item.id && !needsSchedule(item)))}
+
     <label class="field">Deadline <input type="date" name="dueDate" value="${esc(item.recordedDue ?? item.dueDate)}"></label>
     <label class="field">Labels <input name="labels" maxlength="330" value="${esc(item.labels)}" placeholder="Separate labels with commas"></label>`;
   const board = () => myWorkBoard({
-    items:filterMyWork(tasks(),state.filters), columns:columns(), selected:selection(),
+    items:filterMyWork(tasks(),state.filters), columns:columns(), selected:selection(), columnFor,
     suggestions:canPromote()?suggestions():[], canPromote:canPromote(),
   }, {
     esc, symbol, button, deadline, duration, owners, status, editable, linkable,
     projectName:item=>item.project==='unassigned'?'Standalone':project(item.project)?.title,
-    deletable:item=>item.workflowPosition==null && (isAdmin()||item.owners.includes(ui.actor)),
+    deletable:item=>!peer()&&item.workflowPosition==null && (isAdmin()||item.owners.includes(ui.actor)),
   });
   const page = () => {
-    const draft = {...quickDefaults,...state.draft};
     const used = new Set(tasks().map(item=>item.project));
     const projects = data.projects.filter(flow=>used.has(flow.id));
     return `<section class="my-work-personal" data-my-work-page>
-      ${data.canCreateTask?`<form id="my-work-quick-create" class="my-work-quick">
-        <div class="my-work-quick-top">
-          <label for="my-work-title" class="sr-only">New standalone task</label>
-          <input id="my-work-title" type="text" name="title" maxlength="240" required
-            value="${esc(draft.title)}" placeholder="Add a standalone task">
-          <button type="submit" class="btn primary">${symbol('plus')} Add task</button>
-        </div>
-        <details data-my-work-quick-details ${state.expanded?'open':''}><summary>Task options</summary>
-          <div class="my-work-quick-fields">${quickFields(draft)}
-            <label class="my-work-consent"><input type="checkbox" name="private" ${draft.private?'checked':''}> Private task</label>
-          </div>
-        </details><p role="alert" class="form-error" hidden></p>
-      </form>`:''}
+      ${peer()?`<div class="my-work-peer-card">${avatar(peer(),'large')}<div><strong>${esc(peer().name)}</strong>
+        <small>Read-only board</small></div>${button('my-work-return','Back to my board','left','ghost')}</div>`:
+        `<div class="my-work-personal-tools">
+          ${button('personal-checklist','My checklist'+(data.personalChecklist.length?' · '+data.personalChecklist.filter(item=>item.done).length+'/'+data.personalChecklist.length:''),'checklist','ghost')}
+          <button class="btn ghost" type="button" data-context-notes data-note-type="personal" data-note-id="${esc(ui.actor)}" data-note-title="My private notes">${symbol('message')} My notes</button>
+        </div>`}
       <div class="my-work-toolbar">
         <label><span class="sr-only">Search My Work</span>
           <input type="search" data-my-work-filter="query" placeholder="Search title or label" value="${esc(state.filters.query)}">
@@ -193,7 +204,8 @@ export function myWorkUI(view) {
           <select data-my-work-filter="priority">${option('','All priorities',state.filters.priority)}
           ${myWorkPriorities.map(([code,label])=>option(code,label,state.filters.priority)).join('')}</select>
         </label>
-        ${button('my-work-columns','Board settings','settings','ghost')}
+        ${isAdmin()?button('my-work-members','Team boards','people','ghost'):''}
+        ${!peer()?button('my-work-columns','Board settings','timeline','ghost'):''}
       </div>
       <div data-my-work-results>${board()}</div>
     </section>`;
@@ -210,21 +222,20 @@ export function myWorkUI(view) {
   };
   const applyTask = result => updateConfirmedTask(data,result);
   const move = (id, target) => {
-    const item = task(id);
-    if (!item || target===myWorkStatus(item)) return;
-    if (!editable(item) || !columns().some(column=>column.status===target)) return refresh();
-    const transition = transitionTarget[target];
-    if (item.project!=='unassigned' || item.workflowState || item.workflowPosition!=null) {
-      const issue = transition ? taskMoveError(item,transition)
-        : item.status==='done' ? 'Reopen this task in To Do first.' : '';
-      if (issue) {refresh();return announce(issue,'danger');}
-      if (transition && target!=='draft' && needsSchedule(item)) {
-        refresh();return scheduleTaskDialog(item.id,transition);
-      }
+    const item=task(id);
+    if (!item||target===columnFor(item)) return;
+    if (!editable(item)||!columns().some(column=>column.status===target)) return refresh();
+    const custom=target.startsWith('custom-');
+    if (blocked(item)&&(custom||['ready','active','done','draft'].includes(target))&&item.canonicalStatus!=='blocked') {
+      refresh();return announce('Finish the prerequisites before moving this task.','danger');
     }
-    runWrite(()=>workspaceApi.patch(item,{status:target}),null,null,{
-      scope:'task:'+id,apply:applyTask,renderConfirmation:refresh,
-    });
+    const transition=transitionTarget[target];
+    if (!custom&&(item.project!=='unassigned'||item.workflowState||item.workflowPosition!=null)) {
+      const issue=transition?taskMoveError(item,transition):item.status==='done'?'Reopen this task in To Do first.':'';
+      if (issue) {refresh();return announce(issue,'danger');}
+    }
+    runWrite(()=>workspaceApi.myWork({action:'move',id:Number(id),target,expected_updated_at:item.updatedAt}),
+      null,null,{scope:'task:'+id});
   };
   const bind = () => {
     const root = app.querySelector('[data-my-work-page]');
@@ -236,25 +247,18 @@ export function myWorkUI(view) {
         refresh(id);
       },
     });
-    const form = root.querySelector('#my-work-quick-create');
-    const details = form?.querySelector('[data-my-work-quick-details]');
-    details?.addEventListener('toggle',()=>{state.expanded=details.open;});
     root.addEventListener('input',event=>{
       const field=event.target;
       if (field.dataset.myWorkFilter) {
         state.filters[field.dataset.myWorkFilter]=field.value;
         refresh();
-      } else if (form && field.form===form) {
-        state.draft[field.name]=field.type==='checkbox'?field.checked:field.value;
       }
     });
   };
   function taskChanges(fields) {
-    const estimate = fields.get('durationDays');
     return {
       title:fields.get('title').trim(), priority:fields.get('priority'),
       due_date:fields.get('dueDate')||null, labels:labels(fields.get('labels')),
-      ...(estimate?{duration_days:Number(estimate)}:{}),
     };
   }
   function snapshots(items) {
@@ -264,6 +268,16 @@ export function myWorkUI(view) {
   const accessConsent = `<label class="my-work-consent">
     <input type="checkbox" name="confirmAccess" required> I reviewed who can access the destination project.
   </label><p class="dim">Tasks keep their privacy settings within that project's access rules.</p>`;
+  function columnSettingsRow(column) {
+    const status=esc(column.status);
+    return `<li data-my-work-column="${status}">
+      <label class="sr-only" for="my-work-column-${status}">${esc(column.label||'New')} column name</label>
+      <input id="my-work-column-${status}" name="column-${status}" maxlength="30" value="${esc(column.label)}" placeholder="Column name" required>
+      ${iconButton('my-work-column-order','Move column earlier','up','up')}
+      ${iconButton('my-work-column-order','Move column later','down','down')}
+      ${column.status!=='blocked'?iconButton('my-work-column-remove','Remove '+(column.label||'new')+' column','close'):''}
+    </li>`;
+  }
   const actions = {
     'my-work-edit':id=>{
       const item=task(id);
@@ -275,23 +289,43 @@ export function myWorkUI(view) {
           ${quickFields({...item,labels:item.labels.join(', ')})}</div>`,'Save changes');
     },
     'my-work-columns':()=>{
-      const list=columns().map(column=>`<li data-my-work-column="${column.status}">
-        <label class="sr-only" for="my-work-column-${column.status}">${esc(defaultMyWorkColumns.find(item=>item.status===column.status).label)} column name</label>
-        <input id="my-work-column-${column.status}" name="column-${column.status}" maxlength="30" value="${esc(column.label)}" required>
-        ${iconButton('my-work-column-order',`Move ${column.label} earlier`,'up','up')}
-        ${iconButton('my-work-column-order',`Move ${column.label} later`,'down','down')}
-      </li>`).join('');
+      if (peer()) return;
       formDialog('Board settings','my-work-columns-form',
         `<input type="hidden" name="expected" value="${esc(JSON.stringify(data.myWorkColumns))}">
-          <ul class="my-work-column-settings">${list}</ul>
-          <label class="my-work-consent"><input type="checkbox" name="reset"> Restore defaults</label>`,
+         <ul class="my-work-column-settings">${columns().map(columnSettingsRow).join('')}</ul>
+         ${button('my-work-column-add','Add column','plus','ghost')}
+         <label class="my-work-consent"><input type="checkbox" name="reset"> Restore defaults</label>`,
         'Save board settings');
     },
-    'my-work-column-order':(direction,button)=>{
-      const row=button.closest('[data-my-work-column]');
-      if (direction==='up' && row.previousElementSibling) row.previousElementSibling.before(row);
-      if (direction==='down' && row.nextElementSibling) row.nextElementSibling.after(row);
-      button.focus();
+    'my-work-column-order':(direction,trigger)=>{
+      const row=trigger.closest('[data-my-work-column]');
+      if (direction==='up'&&row.previousElementSibling) row.previousElementSibling.before(row);
+      if (direction==='down'&&row.nextElementSibling) row.nextElementSibling.after(row);
+      trigger.focus();
+    },
+    'my-work-column-remove':(_id,trigger)=>{
+      const row=trigger.closest('[data-my-work-column]');
+      if (row?.dataset.myWorkColumn==='blocked') return;
+      row?.remove();
+      dialog.querySelector('[data-action="my-work-column-add"]')?.focus();
+    },
+    'my-work-column-add':()=>{
+      const list=dialog.querySelector('.my-work-column-settings');
+      if (!list||list.children.length>=12) return announce('Your board can have up to 12 columns.','danger');
+      list.insertAdjacentHTML('beforeend',columnSettingsRow({status:'custom-'+crypto.randomUUID(),label:''}));
+      list.lastElementChild.querySelector('input').focus();
+    },
+    'my-work-members':()=>{
+      if (!isAdmin()) return;
+      const options=data.team.filter(member=>member.id!==ui.actor)
+        .map(member=>option(member.id,member.name,peer()?.id)).join('');
+      if (!options) return announce('There are no other team boards yet.');
+      formDialog('Team boards','my-work-member-form',selectField('member','Team member',options),'Open board');
+    },
+    'my-work-return':()=>{
+      state.peer=null;
+      state.filters={query:'',project:'',priority:''};
+      render();
     },
     'my-work-attach':id=>{
       const item=task(id);
@@ -319,23 +353,19 @@ export function myWorkUI(view) {
     },
   };
   const forms = {
-    'my-work-quick-create':(form,fields)=>{
-      if (!data.canCreateTask) return;
-      const changes=taskChanges(fields);
-      if (!changes.title) return formError(form,'Enter a task name.');
-      const payload={...changes,status:'draft',visibility:fields.has('private')?'private':'workspace',
-        definition_of_done:'Complete and verify this task.'};
-      const signature=JSON.stringify(payload);
-      if (state.createSignature!==signature) {
-        state.createSignature=signature;
-        state.createKey=crypto.randomUUID();
-      }
-      const draft=JSON.stringify(state.draft);
-      const createKey=state.createKey;
-      return runWrite(()=>workspaceApi.create({...payload,client_create_id:createKey}),()=>{
-        if (state.createKey===createKey) delete state.createSignature;
-        if (JSON.stringify(state.draft)===draft) state.draft={private:true};
-      },form,{scope:'create:'+createKey,apply:result=>insertConfirmedTask(data,result)});
+    'my-work-member-form':async(form,fields)=>{
+      if (!isAdmin()) return;
+      const member=data.team.find(person=>person.id===fields.get('member')&&person.id!==ui.actor);
+      if (!member) return formError(form,'Choose a team member.');
+      try {
+        const board=await workspaceApi.myWorkMember(member.id);
+        if (!form.isConnected||!dialog.open) return;
+        state.peer={...member,columns:board.columns,placements:board.placements};
+        state.filters={query:'',project:'',priority:''};
+        Object.assign(ui,{page:'mine',myView:'board',task:null,editor:false,mobileOpen:false});
+        dialog.close();
+        render();
+      } catch(error) {if(form.isConnected) formError(form,error.message);}
     },
     'my-work-edit-form':(form,fields)=>{
       const item=task(fields.get('id'));
@@ -347,13 +377,14 @@ export function myWorkUI(view) {
         {scope:'task:'+item.id,apply:applyTask});
     },
     'my-work-columns-form':(form,fields)=>{
+      if (peer()) return;
       const columns=fields.has('reset')?[]:[...form.querySelectorAll('[data-my-work-column]')].map(row=>{
         const status=row.dataset.myWorkColumn;
         return {status,label:fields.get('column-'+status).trim()};
       });
       runWrite(()=>workspaceApi.myWork({action:'columns',columns,expected:JSON.parse(fields.get('expected'))}),
         ()=>dialog.close(),form,{scope:'my-work-columns',reconcile:false,apply:result=>{
-          data.myWorkColumns=result.columns;return true;
+          data.myWorkColumns=result.columns;data.myWorkPlacements=result.placements;return true;
         },renderConfirmation:refresh});
     },
     'my-work-attach-form':(form,fields)=>runWrite(()=>workspaceApi.myWork({

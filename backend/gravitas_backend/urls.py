@@ -109,7 +109,9 @@ from core.workspace_meeting_import import studio_meeting_import
 from core.workspace_studio_report_data import studio_project_report_data
 from core.workspace_studio_okrs import studio_okrs
 from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
-from core.workspace_studio_my_work import studio_my_work
+from core.workspace_studio_my_work import studio_my_work, peer_board
+from core.studio_bank import content_bank, bank_image
+from core.studio_reminders import reminders, remind_task
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
 from core.workspace_studio_activity import studio_admin_activity
 
@@ -124,6 +126,11 @@ urlpatterns = [
     path('api/workspace-v2/context-notes/<int:note_id>/attachments/<int:attachment_id>/', studio_context_attachment),
     path('api/workspace-v2/mentions/', studio_mentions),
     path('api/workspace-v2/data-management/', studio_data_management),
+    path('api/workspace-v2/my-work/<int:member_id>/', peer_board),
+    path('api/workspace-v2/content-bank/', content_bank),
+    path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
+    path('api/workspace-v2/reminders/', reminders),
+    path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),
     path('api/workspace-v2/my-work/', studio_my_work),
     path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
     path('api/workspace-v2/pulsar/feedback/', pulsar_control_api.feedback),

@@ -320,6 +320,19 @@ def studio_okrs(request, workspace):
         rows = _rows(workspace, kind, _identifier(data.get('parent_id')) if kind != 'objective' else None)
         if kind != 'milestone':
             rows = rows.exclude(status=WorkStatus.ARCHIVED)
+        if action == 'milestone_progress' and kind == 'milestone':
+            row = rows.select_for_update().filter(pk=_identifier(data.get('id'))).first()
+            if not row:
+                raise OkrError('okr_milestone_not_found', 404)
+            value, expected = data.get('progress_percent'), data.get('expected_progress')
+            if type(value) is not int or not 0 <= value <= 100 or type(expected) is not int:
+                raise OkrError('invalid_okr_milestone_progress')
+            current = row.progress_percent if row.progress_percent is not None else int(row.completed) * 100
+            if current not in (expected, value):
+                raise OkrError('okr_milestone_progress_conflict', 409)
+            row.progress_percent, row.completed = value, value == 100
+            row.save(update_fields=['progress_percent', 'completed'])
+            return JsonResponse({'ok': True, 'progress_percent': value, 'id': row.pk})
         if action in ('archive', 'remove'):
             row = rows.select_for_update(of=('self',)).filter(pk=_identifier(data.get('id'))).first()
             if row is None:
@@ -380,7 +393,7 @@ def studio_okr_state(workspace, trashed, project_ids, milestone_ids, task_ids, a
               'unit': kr.unit, 'target': kr.target_value, 'due_date': kr.due_date,
               'current': kr.current_value, 'baseline': kr.baseline_value, 'owner_id': kr.owner_id,
               'monthly_milestones': [{'id': row.pk, 'month': row.month, 'title': row.title,
-                                      'due_date': row.due_date, 'completed': row.completed}
+                                      'due_date': row.due_date, 'completed': row.completed, 'progress_percent': row.progress_percent}
                                      for row in kr.monthly_milestones.all()],
               'checkins': [{'value': row.value, 'note': row.note, 'actor': row.actor_id, 'at': row.created_at}
                            for row in sorted(kr.studio_checkins.all(), key=lambda row: row.pk)],

@@ -95,6 +95,10 @@ def studio_notification_access(user):
 
     def scope_data(row):
         scope = row.payload.get('studio_scope') if isinstance(row.payload, dict) else None
+        if row.task_id:
+            from .platform_access import can_view
+            if not can_view(user, row.task):
+                return None
         if scope is None:
             return {}
         if not isinstance(scope, dict):
@@ -112,6 +116,10 @@ def studio_notification_access(user):
         context = contexts[key]
         if not context:
             return None
+        if row.event_type == 'meeting-agenda':
+            from .studio_reminders import agenda_matches
+            if not agenda_matches(row, context, user):
+                return None
         target = _local_studio_url(scope.get('target'))
         preview = row.body
         if note_id := scope.get('note'):

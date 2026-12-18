@@ -14,7 +14,13 @@ def visible_canvas(canvas, task_ids, project_ids=None):
     nodes = [node for node in canvas.get('nodes', []) if project_ids is None or node['targetProjectId'] in project_ids]
     node_ids = {node['id'] for node in nodes}
     endpoints = task_ids | node_ids | {f"frame:{frame['id']}" for frame in frames} | {f"group:{group['id']}" for group in groups}
+    allowed = {'layout:'+a['id'] for a in canvas.get('arrows', []) if {a['from'],a['to']} <= endpoints}
+    allowed.update('loop:'+a['id'] for a in canvas.get('loops', []) if {a['from'],a['to']} <= task_ids)
+    labels = {k:v for k,v in canvas.get('arrow_labels', {}).items()
+              if k in allowed or k.startswith('dependency:') and set(k[11:].split('/')) <= task_ids | node_ids}
     return {
+        **({'arrow_labels': labels} if 'arrow_labels' in canvas else {}),
+        **({'deadline_mode': canvas['deadline_mode']} if 'deadline_mode' in canvas else {}),
         'positions': {pk: point for pk, point in canvas.get('positions', {}).items() if pk in task_ids},
         'frames': frames,
         'groups': groups,
@@ -57,7 +63,7 @@ def validate_canvas(canvas, task_ids, project_ids=frozenset()):
     from datetime import date
 
     required = {'positions', 'frames', 'groups', 'arrows', 'start_date'}
-    if not isinstance(canvas, dict) or not required <= set(canvas) or set(canvas) - required - {'nodes', 'handoffs', 'loops', 'end_time', 'deadline', 'duration_days'}:
+    if not isinstance(canvas, dict) or not required <= set(canvas) or set(canvas) - required - {'nodes', 'handoffs', 'loops', 'end_time', 'deadline', 'duration_days', 'deadline_mode', 'arrow_labels'}:
         raise ValidationError('invalid_canvas')
     positions = canvas['positions']
     if not isinstance(positions, dict) or not set(positions) <= task_ids:
@@ -109,6 +115,12 @@ def validate_canvas(canvas, task_ids, project_ids=frozenset()):
                 or start not in endpoints or end not in endpoints
                 or not (start.startswith('frame:') or end.startswith('frame:'))):
             raise ValidationError('invalid_canvas_arrow')
+    if 'arrow_labels' in canvas:
+        labels = canvas['arrow_labels']
+        if not isinstance(labels, dict) or len(labels)>1200 or any(
+                not isinstance(v, str) or not v.strip() or len(v)>60 or len(k)>200 for k,v in labels.items()
+        ) or visible_canvas(canvas, task_ids, project_ids)['arrow_labels'] != labels:
+            raise ValidationError('invalid_arrow_labels')
     if canvas['start_date'] != '':
         try:
             if date.fromisoformat(canvas['start_date']).isoformat() != canvas['start_date']:

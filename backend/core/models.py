@@ -582,7 +582,34 @@ class WorkspaceStudioWorkflowReview(models.Model):
         indexes = [models.Index(fields=('status', '-id'), name='studio_workflow_review_queue')]
 
 
+class StudioBankThread(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    parent = models.ForeignKey('self', null=True, on_delete=models.PROTECT)
+    title = models.CharField(max_length=70)
+    icon = models.CharField(max_length=20)
+    tone = models.CharField(max_length=20)
+
+
+class StudioMaterial(models.Model):
+    thread = models.ForeignKey(StudioBankThread, on_delete=models.PROTECT)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    title = models.CharField(max_length=120)
+    kind = models.CharField(max_length=16)
+    body = models.TextField(blank=True)
+    url = models.URLField(max_length=2048, blank=True)
+    filename = models.CharField(max_length=160, blank=True)
+    image = models.BinaryField(null=True)
+    mime = models.CharField(max_length=32, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    retired = models.BooleanField(default=False)
+
+
 class WorkspaceStudioPreferences(models.Model):
+    placements = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
+    personal_checks = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
+    reminders = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
+    reminder_settings = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
     user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     showroom = models.JSONField(default=dict)
     showroom_view = models.JSONField(default=dict)
@@ -656,6 +683,7 @@ class WorkspaceStudioCalendarNote(models.Model):
 
 
 class WorkspaceStudioContextNote(models.Model):
+    annotation = models.JSONField(null=True)
     workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
     author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
     author_name = models.CharField(max_length=180)

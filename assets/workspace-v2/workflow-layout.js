@@ -47,7 +47,7 @@ function columns(blocks,wires) {
 
 function pack(blocks,wires,padding) {
   const groups=columns(blocks,wires);
-  const heights=groups.map(strip=>strip.reduce((total,block)=>total+block.height,0)+Math.max(0,strip.length-1)*25);
+  const heights=groups.map(strip=>strip.reduce((total,block)=>total+block.height,0)+Math.max(0,strip.length-1)*48);
   const width=groups.map(strip=>Math.max(...strip.map(block=>block.width)));
   const stackHeight=Math.max(0,...heights);
   let x=padding.x;
@@ -56,11 +56,11 @@ function pack(blocks,wires,padding) {
     for (const block of strip) {
       block.left=x+Math.round((width[i]-block.width)/2);
       block.top=y;
-      y+=block.height+25;
+      y+=block.height+48;
     }
-    x+=width[i]+51;
+    x+=width[i]+116;
   });
-  return {width:x-(groups.length?51:0)+padding.x,height:padding.top+stackHeight+padding.bottom};
+  return {width:x-(groups.length?116:0)+padding.x,height:padding.top+stackHeight+padding.bottom};
 }
 
 export function tidyWorkflow(flow,items) {
@@ -79,16 +79,16 @@ export function tidyWorkflow(flow,items) {
   const wires=[...flow.edges,...flow.layoutArrows.map(arrow=>[arrow.from,arrow.to])];
   function build(parent) {
     const nodes=tasks.filter(task=>assignedFrame.get(task.id)===parent&&!grouped.has(task.id)).map(task=>({
-      key:task.id,keys:[task.id],width:task.targetProjectId?linkedHalfWidth*2+6:84,height:84,anchorX:task.x,anchorY:task.y,task
+      key:task.id,keys:[task.id],width:task.targetProjectId?linkedHalfWidth*2+6:84,height:113,anchorX:task.x,anchorY:task.y,task
     }));
     for (const {group,members} of groups.filter(group=>group.parent===parent)) {
-      nodes.push({key:groupKey(group.id),keys:[groupKey(group.id),...members.map(item=>item.id)],width:148,
-        height:119+(members.length-1)*96,anchorX:Math.min(...members.map(item=>item.x)),
+      nodes.push({key:groupKey(group.id),keys:[groupKey(group.id),...members.map(item=>item.id)],width:166,
+        height:144+(members.length-1)*130,anchorX:Math.min(...members.map(item=>item.x)),
         anchorY:Math.min(...members.map(item=>item.y)),members:members.slice().sort((a,b)=>a.y-b.y||a.x-b.x)});
     }
     for (const {frame} of frames.filter(item=>item.parent===parent)) {
       const children=build(frame.id);
-      const bounds=pack(children,wires,{x:25,top:39,bottom:25});
+      const bounds=pack(children,wires,{x:25,top:39,bottom:30});
       nodes.push({key:frameKey(frame.id),keys:[frameKey(frame.id),...children.flatMap(child=>child.keys)],
         width:Math.max(196,bounds.width),height:Math.max(110,bounds.height),anchorX:frame.x,anchorY:frame.y,frame,children});
     }
@@ -101,7 +101,7 @@ export function tidyWorkflow(flow,items) {
     for (const block of nodes) {
       const left=x+block.left,top=y+block.top;
       if (block.task) result.tasks.set(block.task.id,{x:left+block.width/2,y:top+42});
-      if (block.members) block.members.forEach((item,i)=>result.tasks.set(item.id,{x:left+74,y:top+62+i*96}));
+      if (block.members) block.members.forEach((item,i)=>result.tasks.set(item.id,{x:left+83,y:top+62+i*130}));
       if (block.frame) {
         result.frames.set(block.frame.id,{x:left,y:top,width:block.width,height:block.height});
         apply(block.children,left,top);
