@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-native-trial]')) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-okr-trial]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -297,11 +297,11 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio offline migration rehearsal
+    name: Studio corrected OKR and shared calendar trial
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-native-trial]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-okr-trial]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == '5d28ac4eb21371c1d6cfb525adb5524755c71bff'
+      github.event.before == '14384b09d2025b57a1370d67ba51c17c1d3f768b'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -311,7 +311,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Trial scoped native inserts with rollback and review unresolved bindings
+      - name: Compare recent changes read-only and trial migration 0143 in isolation
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -360,7 +360,7 @@ jobs:
           checks={"stage.dump":"e84162b9b5b4b76dfc606945dfd1d586067945f014911e38aac9138f5ee7bc37","prod.dump":"15ef46516cecdc9484b9f048485f577ce7bce136a027ccc594ac3455ae67150b","private-review.json":"d59a7e596a2ab8fd0ef9c3f77822d9d19af8d048a1a3d5994ca1a6eaf08a6ebc","stage-uploads.tar":"0429000759c9f562e25277b8c3f549e9b3882244eb75c71a4e51bc97b840db3d","prod-uploads.tar":"839a3808f50757a3d109b82cbbbeb73b14d95caf28f8fa4584707220b6dae92f","stagenc.dump":"20edf9339e0ec45b144a029153b13e4077a7471218f096e3fff338a97c99b570","stagenc.tar":"856833b650817532c803e825c4becefd295d85e5195a8d9e49b726e3dad2f5ba","prodnc.dump":"2f84214de74fccc84aa6501ad30559906909060c2157ecfcf3a9c9f8009450a8","prodnc.tar":"2ec1dbfc138b5c63ef4cced982e517a39022fe73d1d7ca00f3346b51ae34b91b"}
           for name,h in checks.items():
               path=base/name
-              if name.endswith('.tar'):continue
+              if name not in ('stage.dump','prod.dump','private-review.json'):continue
               assert path.is_file() and not path.is_symlink() and get(['sha256sum',str(path)]).split()[0]==h
           print('Using immutable database inputs from 50332849420')
           assert shutil.disk_usage('/var/lib/docker').free>4*1024**3
@@ -376,12 +376,6 @@ jobs:
               cli=['docker','exec','-i','-u','postgres',container]
               run(cli+['createdb',db])
               opts=[]
-              if db.endswith('nc'):
-                  with path.open('rb') as f:
-                      run(cli+['pg_restore','-O','-x','--exit-on-error','--section=pre-data','-d',db],stdin=f)
-                  opts=['--data-only']
-                  for t in ('oc_filecache','oc_group_folders','oc_group_folders_groups','oc_group_folders_acl','oc_group_user','oc_storages','oc_share','oc_mounts','oc_group_folders_manage'):
-                      opts+=['-t',t]
               with path.open('rb') as f:
                   run(cli+['pg_restore','-O','-x','--exit-on-error','-d',db,*opts],stdin=f)
               dbs[db]=(cli,db)
@@ -405,23 +399,6 @@ jobs:
               data=json.dumps(x,default=str,sort_keys=False,ensure_ascii=False).encode()
               with (dest/name).open('xb') as f:f.write(data)
               print('Private evidence',name,len(data),hashlib.sha256(data).hexdigest())
-          def exceptions():
-              rows=query('prod',"""SELECT json_build_array(id,project_id,path,file_id,etag,updated_at) FROM core_canonicalfile WHERE NOT deleted AND project_id IN (212,219);""")
-              folders=dict(query('prodnc',"SELECT json_build_array(mount_point,folder_id) FROM oc_group_folders WHERE mount_point IN ('GRV-000212','GRV-000219');"))
-              cache={str(i).zfill(8):(path,etag,size,mtime,storage) for i,path,etag,size,mtime,storage in query('prodnc',"SELECT json_build_array(fileid,path,etag,size,mtime,storage) FROM oc_filecache;")}
-              conflicts=[]
-              for i,p,path,raw,etag,stamp in rows:
-                  path=path.strip('/')
-                  prefix='__groupfolders/'+str(folders[f'GRV-{p:06d}'])+'/'
-                  allowed=(path,'files/'+path,prefix+path,'files/'+prefix+path,prefix+'files/'+path)
-                  hit=cache.get(raw[:8])
-                  match=bool(hit and hit[0] in allowed)
-                  same=bool(hit and hit[1].strip('"')==etag.strip('"'))
-                  if match and same:continue
-                  other=[k for k,x in cache.items() if x[0] in allowed]
-                  conflicts.append([i,p,path,raw,etag,stamp,hit,other])
-                  print('Pre-import production exception',p,'row',i,'ID exists',bool(hit),'same path',match,'same revision',same,'other path candidates',len(other),'cache newer',bool(hit and hit[3] and int(hit[3])>datetime.datetime.fromisoformat(stamp).timestamp()))
-              save('production-exceptions.json',conflicts)
           def table_name(t):
               assert re.fullmatch('[a-z0-9_]+',t)
               return t if t in ('auth_user','django_content_type') else 'core_'+t
@@ -456,7 +433,12 @@ jobs:
                   by_external=[c for c in candidates if cal['calendar_id'] and cal['calendar_id']!='primary' and c['calendar_id']==cal['calendar_id']]
                   exact=[c for c in by_user if c in by_mail and c in by_external]
                   print('Calendar staging owner',conn['user_id'],'mapped production owner',uid,'production owner connections',len(by_user),'same Google account',len(by_mail),'same explicit calendar',len(by_external),'exact',len(exact))
+                  shared=[c for c in by_user if c in by_external]
                   if len(exact)==1:mapping[conn['id']]=exact[0]['id']
+                  elif conn['user_id']==6 and uid==18 and len(shared)==1 and p['auth_user'][uid]['is_active']:
+                      # This tests the shared-calendar candidate on a disconnected copy only.
+                      mapping[conn['id']]=shared[0]['id']
+                      print('Disconnected shared calendar projection only, no OAuth or webhook writes')
                   print('Calendar account evidence','source Google email present',bool(account),'Google equals source login',bool(account and account==norm(s['auth_user'][conn['user_id']]['email'])),'account matches production login IDs',[i for i,x in p['auth_user'].items() if account and norm(x['email'])==account],'Google matches production connection owner IDs',[c['user_id'] for c in by_mail],'explicit shared calendar',bool(cal['calendar_id'] and cal['calendar_id']!='primary'),'matching owner uses primary',any(c['calendar_id']=='primary' for c in by_user))
               return mapping
           scope=set("""researchproject researchprojectprofile projectmembership operatingprocess operatingtask operatingtaskpredecessor operatingtask_studio_contributors operatingtaskcomment operatingtaskcomment_mentions operatingtaskattachment operatingtaskchecklistitem operatingtaskworkflow operatingtaskexternallink operatingmilestone operatingmilestone_studio_linked_tasks operatingmeeting strategicobjective keyresult keyresultmilestone initiative objectpolicy accessgrant studiobankthread studiomaterial tasknotificationpreference""".split())
@@ -476,11 +458,15 @@ jobs:
               def schema(db):
                   return {(t.removeprefix('core_'),c):kind for t,c,kind in query(db,"""SELECT json_build_array(relname,attname,format_type(atttypid,atttypmod)) FROM pg_attribute JOIN pg_class ON attrelid=pg_class.oid WHERE relnamespace='public'::regnamespace AND relkind='r' AND attnum>0 AND NOT attisdropped;""")}
               a,b=schema('stage'),schema('prod')
-              add=[]
+              # V9 migration 0143 makes both OKR owners optional. Check the source schema first.
+              nullable=set(query('stage',"""SELECT to_json(table_name) FROM information_schema.columns WHERE table_schema='public' AND column_name='owner_id' AND is_nullable='YES' AND table_name IN ('core_keyresult','core_strategicobjective');"""))
+              assert nullable=={'core_keyresult','core_strategicobjective'}
+              add=[f'ALTER TABLE {t} ALTER COLUMN owner_id DROP NOT NULL;' for t in sorted(nullable)]
               for (t,c),kind in a.items():
                   if t not in names or (t,c) in b:continue
                   assert re.fullmatch('[a-z0-9_]+',c) and re.fullmatch(r'[a-z0-9 ()]+',kind)
                   add.append(f'ALTER TABLE {table_name(t)} ADD COLUMN "{c}" {kind};')
+              add.extend(["CREATE UNIQUE INDEX trial_kr_code ON core_keyresult (objective_id,code) WHERE code<>'';", "CREATE UNIQUE INDEX trial_objective_code ON core_strategicobjective (workspace_id,code) WHERE code<>'';"])
               if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
               print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
 
@@ -514,12 +500,20 @@ jobs:
               ids['googlecalendarconnection']=calendar(s,p,users)
               flags=review['flags']
               qa={i for i,x in s['auth_user'].items() if norm(x['email']).endswith(('@example.test','@example.invalid'))}
+              system_keys={'content','research','commercial','technology','operations'}
               for t in sorted(names):
                   start=max(p.get(t,{}) or [0])
                   for offset,(i,row) in enumerate(sorted(s[t].items()),1):
                       key=t,i
                       if type(i)!=int:
                           hold(key,'noninteger key');continue
+                      if t=='operatingprocess' and row['workspace_id']==2 and row['key'] in system_keys:
+                          system=[j for j,y in p[t].items() if y['workspace_id']==75 and row['key']==y['key']]
+                          if len(system)==1:
+                              ids[t][i]=system[0]
+                              target=p[t][system[0]]
+                              print('System process binding',i,system[0],'same mapped owner',users.get(row['owner_id'])==target['owner_id'],'same workflow',row.get('flow')==target.get('flow'),'production unchanged')
+                              continue
                       ids[t][i]=start+offset
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
@@ -527,12 +521,12 @@ jobs:
                       if t=='researchproject' and i in {20,22,26,29}:hold(key,'mixed QA and team evidence')
                       if t=='researchproject' and i==32:print('Project 32 retained for offline trial under inactive historical identity')
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
-                      if t in ('workspacestudiogooglecalendar','workspacestudiogoogleevent'):hold(key,'no external sync during rehearsal')
-                      if t=='operatingmeeting' and any(x['meeting_id']==i for x in s['workspacestudiogoogleevent'].values()):hold(key,'external binding required')
+                      if t=='workspacestudiogooglecalendar':
+                          rows[key].update(next_sync_at=None,sync_error='',last_sync_at=None,sync_token='',full_sync_at=None,requested_revision=0,lease_until=None,watch_channel=None,watch_token_digest='',watch_resource='',watch_expires_at=None,watch_retry_at=None,watch_message_number=0)
                       if t=='tasknotificationpreference' and any(x['user_id']==row['user_id'] for x in p.get(t,{}).values()):hold(key,'existing production preference')
                       if t=='operatingprocess' and any(x['workspace_id']==75 and x['key']==row['key'] for x in p[t].values()):hold(key,'existing process key')
                       if t=='strategicobjective' and row.get('code') and any(x['workspace_id']==75 and x.get('code')==row['code'] for x in p[t].values()):hold(key,'existing objective code')
-              for project in sorted(int(i) for i in flags.get('researchproject',{})):
+              for project in (20,22,26,29,32):
                   tasks={i for i,x in s['operatingtask'].items() if x['project_id']==project}
                   members={x['user_id'] for x in s['projectmembership'].values() if x['project_id']==project}
                   actors=set()
@@ -543,6 +537,11 @@ jobs:
                   team=(actors|members|{s['operatingtask'][i]['owner_id'] for i in tasks}|{s['researchproject'][project]['owner_id']})-qa-{None}
                   print('Project provenance',project,'team principals',len(team),'team activity principals',len(actors-qa),'tasks',len(tasks))
               print('Project workspace types',dict(Counter(x['workspace_id'] for x in s['researchproject'].values())),'workspace mapping',ids['workspace'])
+              for i in (20,22,26,29,32):
+                  x=s['researchproject'][i]
+                  taskids={j for j,r in s['operatingtask'].items() if r['project_id']==i}
+                  gone={int(y['object_id']) for y in s['workspacestudiotrash'].values() if y['kind']=='task' and str(y['object_id']).isdigit()}
+                  print('Mixed project',i,'workspace',x['workspace_id'],'owner',x['owner_id'],'active tasks',len(taskids-gone),'team owned tasks',sorted(j for j in taskids if s['operatingtask'][j]['owner_id'] in users),'team member IDs',sorted({m['user_id'] for m in s['projectmembership'].values() if m['project_id']==i and m['user_id'] in users}))
               print('QA provenance',len(qa),'reserved principals. Mixed evidence remains on hold.')
               def remap(key,target,v):
                   if v is None or v=='':return v
@@ -575,6 +574,7 @@ jobs:
                       a,b=x.split(':')
                       return a+':'+remap(key,kinds.get(a,'researchproject'),b)
                   if str(x).isdigit() and label.endswith(('id','ids')) and label!='id':
+                      if re.fullmatch('[a-z]{1,28}ids?',label):print('Review numeric JSON field',key[0],label)
                       hold(key,'unknown embedded id');stats['unclassified']+=1
                   return x
               for key,x in rows.items():
@@ -606,7 +606,9 @@ jobs:
                   if t=='projectmembership':
                       proj=('researchproject',s[t][i]['project_id'])
                       if proj in rows:links[proj].add(key)
-                  if t=='workspacestudiogoogleevent':x['pending_push']=False
+                  if t=='workspacestudiogoogleevent':
+                      x['pending_push']=False
+                      x['sync_error']=''
                   if t=='operatingtaskattachment':hold(key,'attachment object store binding')
                   if t=='workspacestudiocontextattachment':hold(key,'content binding')
               for t,i in list(rows):
@@ -615,11 +617,18 @@ jobs:
                   if t=='workspacestudiomeetingdetails':
                       links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
               print('Embedded fields',dict(stats))
+              for t,i in rows:
+                  if t=='workspacestudiogoogleevent':
+                      links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
+                  if t=='workspacestudioproject':links['researchproject',s[t][i]['project_id']].add((t,i))
               while True:
                   bad={k for k in rows if k not in blocks and links[k]&blocks.keys()}
                   if not bad:break
                   for k in bad:hold(k,'related held row')
               eligible={k:x for k,x in rows.items() if k not in blocks}
+              print('Held non-reserved project candidates',[i for t,i in blocks if t=='researchproject' and s[t][i]['owner_id'] not in qa])
+              for t in ['researchproject','operatingtask','workspacestudiomeetingdetails','operatingmeeting','workspacestudiocanvas']:
+                  print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
               print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))
               print('Held by model',dict(Counter(k[0] for k in blocks)))
               save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],'links':[[t,i,sorted(v)] for (t,i),v in links.items()]})
@@ -632,6 +641,7 @@ jobs:
               for (t,i),x in rows.items():grouped[t].append(x)
               for t in grouped:
                   assert all(type(x.get('id'))==int for x in grouped[t])
+              print('Calendar projection coverage',len(grouped.get('workspacestudiogoogleevent',[])),'of',len(s['workspacestudiogoogleevent']))
               print('Native table candidates',{k:len(v) for k,v in grouped.items()})
               assert rows['auth_user',4]['is_active']==False
               cli=['BEGIN;','SET CONSTRAINTS ALL DEFERRED;']
@@ -657,6 +667,12 @@ jobs:
                   OR EXISTS (SELECT 1 FROM auth_user WHERE username='historic-studio-2-4' AND (is_staff OR is_active OR is_superuser OR password NOT LIKE '!%'))
                   THEN RAISE EXCEPTION 'identity'; END IF;
               END $guard$;""")
+              if 'workspacestudiogoogleevent' in grouped:
+                  cli.append("""DO $guard$ BEGIN
+                      IF EXISTS (SELECT 1 FROM core_workspacestudiogoogleevent WHERE pending_push)
+                      OR EXISTS (SELECT 1 FROM core_workspacestudiogooglecalendar WHERE watch_channel IS NOT NULL OR sync_token<>'' OR watch_token_digest<>'')
+                      THEN RAISE EXCEPTION 'sync state'; END IF;
+                  END $guard$;""")
               if 'operatingtaskpredecessor' in grouped:
                   cli.append("""DO $guard$ BEGIN
                   IF EXISTS(WITH RECURSIVE edge(a,b) AS (
@@ -676,39 +692,22 @@ jobs:
               except sp.CalledProcessError as e:
                   error=e.stderr.decode(errors='replace')
                   save('insert-error.json',error[:2048])
+                  print('Schema fields involved',sorted(set(re.findall(r'(?:column|constraint|relation) "([a-z0-9_]{1,63})"',error))))
                   print('Insert blocked', [k for k in ('duplicate key','foreign key','not-null','does not exist','check constraint','syntax error','invalid input','dependency cycle','integrity','too long','cannot insert') if k in error],sorted(t for t in grouped if table_name(t) in error))
                   raise
-          def file_trial(s,rows,ids):
-              import tempfile
-              projects={i for t,i in rows if t=='researchproject'}
-              if not projects:
-                  print('No released project candidates');return
-              assert get(['sha256sum',str(base/'stagenc.tar')]).split()[0]==checks['stagenc.tar']
-              folders=dict(query('stagenc',"SELECT json_build_array(mount_point,folder_id) FROM oc_group_folders;"))
-              existing=set(query('prodnc',"SELECT to_json(mount_point) FROM oc_group_folders;"))
-              assert not any('GRV-%06d'%ids['researchproject'][i] in existing for i in projects)
-              refs=defaultdict(list)
-              for x in s['canonicalfile'].values():
-                  if x['deleted'] or x['project_id'] not in projects:continue
-                  f=folders['GRV-%06d'%x['project_id']]
-                  refs[f].append(x)
-              transfers=[]
-              with tempfile.TemporaryDirectory(dir=dest) as scratch,tarfile.open(base/'stagenc.tar') as arc:
-                  files={str(Path(m.name)):m for m in arc if m.isfile()}
-                  for f,items in refs.items():
-                      for x in items:
-                          rel=Path(x['path'].strip('/'))
-                          assert '..' not in rel.parts and not rel.is_absolute()
-                          candidates=[files[k] for k in (f'data/__groupfolders/{f}/{rel}',f'data/__groupfolders/{f}/files/{rel}') if k in files]
-                          assert len(candidates)==1
-                          pid=ids['researchproject'][x['project_id']]
-                          path=Path(scratch)/('GRV-%06d'%pid)/rel
-                          path.parent.mkdir(parents=True,exist_ok=True)
-                          with arc.extractfile(candidates[0]) as src,path.open('xb') as out:
-                              shutil.copyfileobj(src,out)
-                          transfers.append((x['id'],pid,str(rel),get(['sha256sum',str(path)]).split()[0]))
-              save('file-plan.json',transfers)
-              print('Isolated project file copies',len(transfers),'distinct target roots',len(refs),'live Nextcloud untouched')
+          def delta_snapshot(names):
+              # Compare keyed fingerprints only. No live statements are accepted from the archive or client.
+              dbs['source_live']=(['docker','exec','-i','-u','postgres',stage+'-postgres'],'gravitas_workspace_staging')
+              dbs['target_live']=(['sudo','-u','postgres'],'gravitas')
+              report={}
+              for db,live in [('stage','source_live'),('prod','target_live')]:
+                  ts=sorted((tables(db)&names)-{'workspacestudiotrash','workspacestudiogoogleevent','workspacestudiogooglecalendar'})
+                  sql='\n'.join(f"""SELECT json_build_array('{t}',id,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')) FROM {table_name(t)} r;""" for t in ts)
+                  before,now=[{(t,i):v for t,i,v in query(env,sql)} for env in (db,live)]
+                  changes=[list(now.keys()-before.keys()),list(before.keys()-now.keys()),[k for k in before.keys()&now.keys() if now[k]!=before[k]]]
+                  report[db]=changes
+                  print('Changes since snapshot',db,'new removed edited',[dict(Counter(t for t,i in v)) for v in changes])
+              save('delta.json',report)
           def safe(section,action):
               try:action()
               except Exception as e:
@@ -721,15 +720,14 @@ jobs:
           problems=[]
           try:
               ready(cid)
-              for db in ('stage','prod','prodnc','stagenc'):restore(cid,db,base/(db+'.dump'))
-              safe('preexisting',exceptions)
+              for db in ('stage','prod'):restore(cid,db,base/(db+'.dump'))
               names=(scope|{t for t in tables('stage') if t.startswith('workspacestudio')})&tables('stage')
               s=dataset('stage',names|extras)
               p=dataset('prod',names|extras)
               original_owner=p['workspace'][75]['owner_id']
+              safe('recent-changes',lambda:delta_snapshot(names))
               fk=references()
               rows,ids,links,held=construct(s,p,fk,names)
-              safe('file-copy',lambda:file_trial(s,rows,ids))
               safe('native',lambda:(prepare_schema(names,tables('prod')),execute(rows,ids,links,s)))
               print('Offline trial complete. Remaining sections',problems,'unresolved rows',len(held),'release authorization NONE')
               if problems:raise RuntimeError()
