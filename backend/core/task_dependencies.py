@@ -5,12 +5,21 @@ from collections import defaultdict
 from django.core.exceptions import ValidationError
 
 
+def active_edges(workspace_id):
+    """Match Studio's reversible deletion semantics without dropping live edges."""
+    from .operating_models import OperatingTaskPredecessor
+    from .workspace_studio_trash_models import exclude_trashed
+
+    edges = OperatingTaskPredecessor.objects.filter(task__workspace_id=workspace_id)
+    return exclude_trashed(edges, workspace_id, 'dependency')
+
+
 def validate_dependency_graph(workspace_id, overrides):
-    from .operating_models import OperatingTask, OperatingTaskPredecessor
+    from .operating_models import OperatingTask
 
     primary = dict(OperatingTask.objects.filter(workspace_id=workspace_id).values_list('pk', 'dependency_id'))
     graph = {pk: {dependency} if dependency else set() for pk, dependency in primary.items()}
-    for task, predecessor in OperatingTaskPredecessor.objects.filter(task__workspace_id=workspace_id).values_list('task_id', 'predecessor_id'):
+    for task, predecessor in active_edges(workspace_id).values_list('task_id', 'predecessor_id'):
         graph[task].add(predecessor)
     for pk, dependencies in overrides.items():
         graph[pk] = set(dependencies)

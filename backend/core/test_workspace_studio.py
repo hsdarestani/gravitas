@@ -837,6 +837,31 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(reverse.status_code, 409, reverse.content)
         self.assertEqual(reverse.json()['error'], 'dependency_cycle')
 
+    def test_retired_reverse_link_does_not_block_board_or_task_start(self):
+        from django.core.exceptions import ValidationError
+        from .task_dependencies import validate_dependency_graph
+        from .workspace_studio_trash_models import WorkspaceStudioTrash
+
+        first, second = self.task('Features'), self.task('Writing')
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        retired = OperatingTaskPredecessor.objects.create(task=first, predecessor=second)
+        with self.assertRaises(ValidationError):
+            validate_dependency_graph(self.workspace.pk, {})
+        marker = WorkspaceStudioTrash.objects.create(workspace=self.workspace, kind='dependency',
+                                                     object_id=str(retired.pk), actor=self.admin)
+        validate_dependency_graph(self.workspace.pk, {})
+        self.task('Board', dependency=self.task('Previous'))
+        first.dependency = self.task('Other')
+        first.clean()
+        first.dependency = second
+        with self.assertRaises(ValidationError):
+            first.clean()
+        first.dependency = None
+        first.status = WorkStatus.ACTIVE
+        first.save()
+        self.assertTrue(WorkspaceStudioTrash.objects.filter(pk=marker.pk).exists())
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(pk=retired.pk).exists())
+
     def test_multiple_dependencies_merge_with_legacy_and_reject_cycles(self):
         first, second = self.task('First'), self.task('Second')
         target = self.task('Target', dependency=first)
