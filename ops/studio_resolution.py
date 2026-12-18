@@ -6,7 +6,8 @@ from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480")
 OUT=BASE/"resolution"
 EXCLUDED_PROJECT_IDS=frozenset({1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30})
-EXCLUDED_WORKSPACE_IDS=frozenset({3,12})
+EXCLUDED_WORKSPACE_IDS=frozenset({12})
+CORE_WORKSPACES={"2":75,"3":75}
 EXPECTED_CALENDAR_EVENT_COUNT=419
 OUT.mkdir(mode=0o700,exist_ok=True)
 if OUT.stat().st_uid!=0 or OUT.stat().st_mode&0o077: raise SystemExit("unsafe protected output permissions")
@@ -78,7 +79,10 @@ for ps,p in projects.items():
   workspace_projects[int(wid)].add(pid)
   if int(wid) in EXCLUDED_WORKSPACE_IDS and pid not in EXCLUDED_PROJECT_IDS:
    raise SystemExit(f"excluded synthetic workspace {wid} unexpectedly contains non-excluded project {pid}")
- for d in p.get("dependencies",[]): pl[(d.get("entity_type"),d.get("id"))].add(pid)
+ for d in p.get("dependencies",[]):
+  lineage=pl[(d.get("entity_type"),d.get("id"))]
+  lineage.add(pid)
+  lineage.update(int(n) for n in d.get("linked_project_ids") or [])
 def pids(r):
  out=set(pl.get((r.get("entity_type"),r.get("id")),set()))
  if r.get("entity_type")=="researchproject" and r.get("id") is not None: out.add(int(r["id"]))
@@ -100,6 +104,8 @@ def row_workspace_ids(r):
    try:out.add(int(value))
    except (TypeError,ValueError):pass
  return out
+for r in held:
+ pl[(r.get("entity_type"),r.get("id"))].update(pids(r))
 # Compute exclusive dependency closure for approved excluded projects and workspaces.
 excluded_dependency_links=defaultdict(set)
 for ps,p in projects.items():
@@ -125,12 +131,12 @@ for r in held:
  key=(r.get("entity_type"),r.get("id")); ps=pids(r); us=users(r)
  linked_project_scope=set(excluded_dependency_links.get(key,set())) | set(pl.get(key,set())) | ps
  row_workspaces=row_workspace_ids(r)
- for wid in row_workspaces: linked_project_scope.update(workspace_projects.get(wid,set()))
+ for wid in row_workspaces & EXCLUDED_WORKSPACE_IDS: linked_project_scope.update(workspace_projects.get(wid,set()))
  shared_with_real_project=any(x not in EXCLUDED_PROJECT_IDS for x in linked_project_scope)
  exclusively_excluded=(not shared_with_real_project) and ((bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or key in excluded_dependency_keys or bool(row_workspaces&EXCLUDED_WORKSPACE_IDS))
  reasons=set(r.get("hold_reasons") or [])|{x[2] for x in r.get("root_causes",[]) if len(x)>2}
  unresolved=sorted(x for x in us if not iok(x))
- if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA project(s) #20, #22, #26 or #29"
+ if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA scope"
  elif any(pp.get(x,{}).get("action")=="owner_decision" for x in ps): action,why="owner_decision","project ownership or access boundary requires owner confirmation"
  elif unresolved: action,why="owner_decision","unmapped non-fixture identity reference"
  elif reasons & {"attachment object store binding","content binding"}: action,why="owner_decision","binary content/object-store source and destination must be verified"
@@ -138,11 +144,9 @@ for r in held:
  elif "unmapped auth_user" in reasons: action,why="owner_decision","identity has no exact production mapping"
  elif "unmapped workspace" in reasons:
   row_ws=row_workspace_ids(r)
-  if row_ws&EXCLUDED_WORKSPACE_IDS: action,why="exclude","belongs exclusively to owner-approved synthetic workspace #3 or #12"
-  else:
-   approved_ws={((projects.get(str(pid),{}).get("workspace") or {}).get("id")) for pid in ps if pp.get(pid,{}).get("action")=="migrate"}
-   if len(ps)==1 and len(row_ws)==1 and next(iter(row_ws)) in approved_ws and all(pp.get(pid,{}).get("action")=="migrate" for pid in ps): action,why="remap","map the verified project workspace into existing Core Workspace #75"
-   else: action,why="owner_decision","workspace reference cannot be proven to be the approved Core/research workspace"
+  if len(row_ws)==1 and str(next(iter(row_ws))) in CORE_WORKSPACES and not (ps & EXCLUDED_PROJECT_IDS):
+   action,why="remap","approved shared workspace dependency maps to existing Core #75 without workspace privileges"
+  else: action,why="owner_decision","unverified workspace or cross-boundary dependency"
  elif "unmapped operatingtask" in reasons:
   task_roots=[int(z[1]) for z in r.get("root_causes",[]) if len(z)>=2 and z[0]=="operatingtask" and str(z[1]).isdigit()]
   task_projects=[pl.get(("operatingtask",tid),set()) for tid in task_roots]
@@ -150,7 +154,7 @@ for r in held:
   else: action,why="owner_decision","task dependency has no verified Studio project lineage"
  elif "existing process key" in reasons: action,why="owner_decision","production process-key collision is not a verified reusable system process"
  elif "foreign project canvas endpoint" in reasons: action,why="owner_decision","canvas crosses project access boundary"
- elif "non Studio project" in reasons: action,why="exclude","not attached to a Workspace Studio project"
+ elif "non Studio project" in reasons: action,why="owner_decision","not attached to a Workspace Studio project"
  elif "slug conflict" in reasons: action,why="remap","use deterministic unique project slug suffix"
  elif "native transition pending" in reasons: action,why="remap","bind snapshot to dedicated folder for approved Studio project; retain source ACL metadata"
  elif reasons=={"related held row"}: action,why="owner_decision","dependent record waits for its root dependency disposition"
@@ -166,7 +170,7 @@ for _ in range(len(held)+1):
   rs=[disp.get(k) for k in roots]
   if roots and all(y and y["action"] in ("migrate","remap","reuse") for y in rs):
    x["action"]="migrate";x["reason"]="released after all root dependencies received deterministic migrate/remap/reuse dispositions";changed=True
-  elif roots and all(y and y["action"]=="exclude" for y in rs):
+  elif roots and not (set(x["project_ids"])-EXCLUDED_PROJECT_IDS) and all(y and y["action"]=="exclude" for y in rs):
    x["action"]="exclude";x["reason"]="exclusively dependent on records explicitly excluded";changed=True
  if not changed:break
 # Folder plans: absent match -> new dedicated destination, not a blocker.
@@ -190,7 +194,7 @@ excluded_calendar_event_ids={str(rid) for typ,rid in excluded_dependency_keys if
 eligible_calendar_event_ids=calendar_event_ids-excluded_calendar_event_ids
 calplan={"verified_event_count":len(calendar_event_ids),"event_count_to_migrate":len(eligible_calendar_event_ids),
  "excluded_event_count":len(excluded_calendar_event_ids),"excluded_event_ids":sorted(excluded_calendar_event_ids),
- "event_action":"migrate eligible events only; exclude events exclusively owned by projects #20, #22, #26 and #29",
+ "event_action":"migrate eligible events only; exclude events exclusively owned by approved QA scope",
  "external_account_action":"keep_disconnected","sync_enabled":False,"oauth_tokens_copied":False,
  "reason":"event records migrate independently of external OAuth synchronization; project-owned events are filtered by dependency ownership; reconnect external account only after owner verification",
  "account_evidence":scrub(calendar)}
@@ -214,9 +218,9 @@ for typ, mapping in (decision_graph.get("ids") or {}).items():
   action=held_actions.get((typ,old_num))
   if action is None or action in ("migrate","remap","reuse"):
    idmap.setdefault(typ,{})[old_id]=new_id
-# Staging workspace #2 is the verified Core Workspace identity; map it to production #75.
-# Workspaces #3 and #12 are synthetic-only and deliberately have no production mapping.
-workspace_map={"2":75}
+# Supersede the old research lookup in both plan representations.
+workspace_map=dict(CORE_WORKSPACES)
+idmap["workspace"]=dict(workspace_map)
 # Unmapped identities referenced only by excluded records need no production identity.
 required_user_ids=set()
 for (typ,rid),x in disp.items():

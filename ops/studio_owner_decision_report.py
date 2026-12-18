@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only owner report renderer for existing protected Studio resolution outputs."""
-import json
+import json,re
 from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480/resolution")
 SOURCE=BASE.parent
@@ -158,7 +158,7 @@ lines=["# Workspace Studio — owner decision report","",
  (f"#{x['project_id']} {x['name']}",f"{x['owner_name']} ({x['owner_email']}; staging user #{x['owner_id']})",
   f"{'active' if x['owner_active'] else 'inactive'} / {x['owner_mapping']}",f"#{x['workspace_id']} → {x['workspace_mapping'] or 'unmapped'}",
   x['purpose'],x['dependent_held_record_count'],x['classification']) for x in held_project_roots]),"",
- "The reserved staging owners are retained only as inactive historical identities. Workspace IDs not explicitly mapped by verified evidence remain unmapped; do not assume workspace #3 or #12 is Core Workspace #75.",
+ "The reserved staging owners are retained only as inactive historical identities. Staging #2 and shared #3 map to existing Core #75. Its owner and workspace memberships remain unchanged.",
  "## 4. Nextcloud snapshots",
  "The following details are from the existing protected Nextcloud snapshot evidence. No folder, ACL, group membership or file was created or modified.",
  table(["Snapshot","Project","Source folder / path","Source owners","Groups and permissions","Files","Existing/proposed production destination","Disposition / safe recommendation"],[
@@ -173,7 +173,7 @@ lines=["# Workspace Studio — owner decision report","",
  "## 4A. Reconciliation of the prior 265 versus 212 counts",
  f"The earlier owner-resolution report recorded {summary.get('baseline_owner_decision_count',265)} owner-decision rows; the successful isolated rehearsal recorded 212 held rows. These were different analyses and must not be treated as a simple subtraction or automatic exclusion.",
  "The current approved-scope rehearsal compares the preserved prior owner-resolution IDs with the prior rehearsal decision IDs, writes the exact record-level difference to the protected host directory, and reports only sanitized counts in workflow logs.",
- f"Owner-approved exclusions now cover projects #1–#11, #14, #20, #22, #26, #27, #29 and #30, plus synthetic workspaces #3 and #12. Shared dependencies reachable from real Studio projects are preserved.",
+ f"Owner-approved exclusions now cover projects #1–#11, #14, #20, #22, #26, #27, #29 and #30, plus synthetic workspace #12. Shared dependencies reachable from real Studio projects are preserved.",
  table(["Entity type","Source IDs","QA project roots"],[
   (typ,", ".join(str(x['id']) for x in qa_candidate_rows if x['entity_type']==typ),
    ", ".join(str(pid) for pid in sorted({p for x in qa_candidate_rows if x['entity_type']==typ for p in x['qa_roots']})))
@@ -208,7 +208,7 @@ for pn,items in sorted(groups.items(),key=lambda z:z[0].lower()):
  recommendation(x.get("reason")))
  for x,row,raw in sorted(items,key=lambda z:(str(z[0].get("entity_type")),str(z[0].get("id"))))]),""]
 lines += ["## 7. Approved decisions and remaining owner actions",
- "1. The owner has approved exclusion of projects #1–#11, #14, #20, #22, #26, #27, #29 and #30, their exclusively owned dependencies, and synthetic workspaces #3 and #12. Staging data remains untouched.",
+ "1. The owner has approved exclusion of projects #1–#11, #14, #20, #22, #26, #27, #29 and #30, their exclusively owned dependencies, and synthetic workspace #12. Staging data remains untouched.",
  "2. Nextcloud snapshots #11, #33, #39, #48 and #58 are excluded; no production folder or ACL changes are permitted for them.",
  "3. Preserve any dependency shared with a real Studio project, including its original ownership, permissions and historical attribution.",
  "4. Resolve only any remaining record-specific items listed in section 6; do not broaden access or discard records.",
