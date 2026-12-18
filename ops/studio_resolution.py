@@ -77,8 +77,16 @@ for r in held:
  elif reasons & {"attachment object store binding","content binding"}: action,why="owner_decision","binary content/object-store source and destination must be verified"
  elif "outside Studio grants" in reasons: action,why="owner_decision","grant targets a model outside Studio scope; verify target and intended access"
  elif "unmapped auth_user" in reasons: action,why="owner_decision","identity has no exact production mapping"
- elif "unmapped workspace" in reasons and not ps: action,why="owner_decision","workspace reference has no approved project lineage"
- elif "unmapped operatingtask" in reasons and not ps: action,why="owner_decision","task dependency has no verified project lineage"
+ elif "unmapped workspace" in reasons:
+  row_ws=(r.get("source_record") or {}).get("workspace_id")
+  approved_ws={((projects.get(str(pid),{}).get("workspace") or {}).get("id")) for pid in ps if pp.get(pid,{}).get("action")=="migrate"}
+  if len(ps)==1 and row_ws in approved_ws and all(pp.get(pid,{}).get("action")=="migrate" for pid in ps): action,why="remap","map the verified project workspace into existing Core Workspace #75"
+  else: action,why="owner_decision","workspace reference cannot be proven to be the approved Core/research workspace"
+ elif "unmapped operatingtask" in reasons:
+  task_roots=[int(z[1]) for z in r.get("root_causes",[]) if len(z)>=2 and z[0]=="operatingtask" and str(z[1]).isdigit()]
+  task_projects=[pl.get(("operatingtask",tid),set()) for tid in task_roots]
+  if task_roots and all(tps and all(pp.get(pid,{}).get("action")=="migrate" for pid in tps) for tps in task_projects): action,why="remap","remap verified task dependency within approved Studio project ownership boundary"
+  else: action,why="owner_decision","task dependency has no verified Studio project lineage"
  elif "existing process key" in reasons: action,why="owner_decision","production process-key collision is not a verified reusable system process"
  elif "foreign project canvas endpoint" in reasons: action,why="owner_decision","canvas crosses project access boundary"
  elif "non Studio project" in reasons: action,why="exclude","not attached to a Workspace Studio project"
@@ -123,6 +131,6 @@ summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"reco
 outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":{"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}}
 for name,data in outputs.items():
  path=OUT/name; raw=json.dumps(data,ensure_ascii=False,sort_keys=True,indent=2).encode(); tmp=path.with_suffix(path.suffix+".tmp")
- with tmp.open("xb") as f:f.write(raw)
+ with tmp.open("wb") as f:f.write(raw)
  tmp.replace(path); print("PRIVATE_OUTPUT",name,"bytes",len(raw),"sha256",hashlib.sha256(raw).hexdigest())
 print("STUDIO_RESOLUTION_SUMMARY",json.dumps(summary,sort_keys=True))
