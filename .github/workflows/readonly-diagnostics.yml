@@ -310,6 +310,7 @@ jobs:
 
   studio-owner-report:
     name: Studio owner decision report from existing resolution files
+    needs: studio-resolution
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       contains(github.event.head_commit.message, '[studio-owner-report]') &&
