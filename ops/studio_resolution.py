@@ -131,7 +131,11 @@ summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"reco
 held_actions={(x["entity_type"],x["id"]):x["action"] for x in rows}
 personal_keys=set()
 for dep in projects.get("29",{}).get("dependencies",[]):
- personal_keys.add((dep.get("entity_type"),dep.get("id")))
+ key=(dep.get("entity_type"),dep.get("id"))
+ linked=set(dep.get("linked_project_ids") or []) | set(pl.get(key,set()))
+ if dep.get("relationship")=="project": linked.add(29)
+ if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
+  personal_keys.add(key)
 idmap={}
 for typ, mapping in (decision_graph.get("ids") or {}).items():
  for old_id,new_id in mapping.items():
@@ -146,12 +150,7 @@ for pid,plan in pp.items():
  if plan["action"]=="migrate":
   ws=(projects.get(str(pid),{}).get("workspace") or {}).get("id")
   if ws is not None: workspace_map[str(ws)]=75
-personal_dependencies=[]
-for dep in projects.get("29",{}).get("dependencies",[]):
- linked=set(dep.get("linked_project_ids") or []) | set(pl.get((dep.get("entity_type"),dep.get("id")),set()))
- if dep.get("relationship")=="project": linked.add(29)
- if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
-  personal_dependencies.append({"entity_type":dep.get("entity_type"),"id":dep.get("id"),"name":dep.get("display_name"),"reason":"exclusive dependency of personal project #29"})
+personal_dependencies=[{"entity_type":typ,"id":rid,"reason":"exclusive dependency of personal project #29"} for typ,rid in sorted(personal_keys,key=lambda x:(x[0],str(x[1])))]
 overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"entity_id_map":idmap,"workspace_id_map":workspace_map,"exclude_project_ids":[29],"exclude_project_29_dependencies":personal_dependencies,"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}
 outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":overrides}
 for name,data in outputs.items():
