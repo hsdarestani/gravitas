@@ -63,6 +63,31 @@ try {
     }
     console.log(JSON.stringify({ mode, phase: baseline ? 'baseline' : 'candidate', guestFrames, sessionGets, domInteractiveMs: samples }));
     if (!baseline && mode === 'desktop') {
+      const topic = await context.newPage();
+      await topic.goto(origin + '/topic-answer-that-looked-right#essay-1', { waitUntil: 'domcontentloaded' });
+      await topic.waitForFunction(() => document.documentElement.dataset.publicSession === 'member');
+      for (const [number, slot] of [[0, 'overview'], [1, 'deep']]) {
+        await topic.locator('[data-essay-pick="' + number + '"]').first().evaluate(el => el.click());
+        const mount = topic.locator('[data-essay-editor="' + slot + '"]');
+        await mount.waitFor({state: 'attached'});
+        const endpoint = '/api/topics/answer-that-looked-right/essays/' + slot + '/editor/';
+        const access = await context.request.get(origin + endpoint);
+        const edit = mount.getByRole('link', {name:'Edit', exact:true});
+        if (access.status() === 403) {
+          assert.equal(await edit.count(), 0);
+          console.log(slot, 'Edit hidden for non-editor');
+          continue;
+        }
+        assert.equal(access.status(), 200);
+        await edit.waitFor({state:'visible'});
+        const href = await edit.getAttribute('href');
+        assert.equal(new URL(href, origin).href, origin + endpoint + '?open=source');
+        const result = await context.request.get(origin + endpoint + '?open=source', {maxRedirects:0});
+        assert.equal(result.status(), 302);
+        assert.equal(result.headers().location, 'https://graviquest.com' + endpoint + '?open=source');
+        console.log(slot, 'editor control and canonical handoff verified');
+      }
+      await topic.close();
       const other = await context.newPage();
       await other.goto(origin + '/about', { waitUntil: 'domcontentloaded' });
       await other.waitForFunction(() => document.documentElement.dataset.publicSession === 'member');

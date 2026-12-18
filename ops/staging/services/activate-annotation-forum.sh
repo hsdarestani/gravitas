@@ -46,7 +46,7 @@ flock -n 9
 if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
-    target_ref=refs/heads/qa/isolated-integrations-current-essay
+    target_ref=refs/heads/fix/essay-workspace-stage
     test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
       "$(printf '%s\t%s' "$revision" "$target_ref")"
     install -d -m 0755 "$candidate"
@@ -234,7 +234,8 @@ ProtectHome=true
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now "$worker.service"
+systemctl enable "$worker.service"
+systemctl restart "$worker.service"
 systemctl is-active --quiet "$worker.service"
 docker exec -u discourse -w /var/www/discourse "$forum" bundle exec rails runner \
   'abort unless Discourse.base_url == "https://forum-staging.graviquest.com"; hook=WebHook.find_by!(payload_url: "https://staging.graviquest.com/api/forum/annotation-webhook/"); abort unless hook.verify_certificate; hook.update!(active: true)'

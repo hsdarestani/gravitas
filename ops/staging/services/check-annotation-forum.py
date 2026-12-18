@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from core.annotation_forum import content_target, enabled, public_reply_chain
 from core.annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
-from core.annotation_forum_worker import Forum, _sections
+from core.annotation_forum_worker import Forum, _sections, _raw
 from core.email_verification import mark_email_verified
 from core.models import Comment, CommentLike, ContentItem
 from core.pulsar_observation_models import PulsarObservation
@@ -66,6 +66,24 @@ def member(role):
     return user, session
 
 
+def approve_fixture(account, raw, native_topic=None):
+    # Native moderation stays enabled. Only the exact per-run synthetic
+    # author, category, topic and Markdown can be reviewed here.
+    assert account in accounts and account.email.startswith(prefix + '-')
+    actor = forum.actor(account.pk)
+    category = AnnotationForumCategory.objects.get(topic_id=topic.pk, section='essay').discourse_id
+    queue = forum.request('GET', f'/review.json?status=pending&category_id={category}')
+    identities = {u['id'] for u in queue.get('users', []) if u['username'] == actor}
+    matches = [r for r in queue['reviewables']
+               if r['type'] == 'ReviewableQueuedPost' and r.get('target_created_by_id') in identities
+               and r.get('topic_id') == native_topic and r.get('payload', {}).get('raw') == raw]
+    assert len(matches) == 1, 'Expected one native pending post matching the synthetic fixture'
+    item = matches[0]
+    forum.request('PUT', f"/review/{int(item['id'])}/perform/approve_post.json",
+                  payload={'version': item['version']})
+    print('Reviewed isolated synthetic post via native Discourse moderation.', flush=True)
+
+
 started_at = timezone.now()
 try:
     author, browser = member('author')
@@ -103,6 +121,11 @@ try:
     assert send(guest, 'GET', path, 200)['comments'] == []
     assert not AnnotationForumPost.objects.filter(comment_id=pk).exists()
     send(moderator, 'PATCH', f'/api/platform/admin/site/comments/{pk}/', 200, {'status': 'published'})
+    outcome = wait_for('website_submission', lambda: AnnotationForumPost.objects.filter(comment_id=pk).first()
+                       or AnnotationForumEvent.objects.filter(key=f'post:{pk}',
+                           error='forum_creation_requires_reconciliation').first())
+    if isinstance(outcome, AnnotationForumEvent):
+        approve_fixture(author, _raw(topic, Comment.objects.get(pk=pk), 'essay'))
     root = wait_for('website_to_forum', lambda: AnnotationForumPost.objects.filter(comment_id=pk).first())
     native = forum.request('GET', f'/posts/{root.discourse_post_id}.json')
     assert native['username'] == forum.actor(author.pk)
@@ -115,7 +138,12 @@ try:
         'reply_to_post_number': root.post_number,
         'raw': 'Synthetic reply written on the isolated staging forum.',
     })
-    assert reply.get('id'), 'Discourse put the reply into native moderation.'
+    if not reply.get('id'):
+        approve_fixture(respondent, 'Synthetic reply written on the isolated staging forum.', root.discourse_topic_id)
+        linked = wait_for('approved_reply_webhook', lambda: AnnotationForumPost.objects.filter(
+            discourse_topic_id=root.discourse_topic_id, root=False).first())
+        reply = forum.request('GET', f'/posts/{linked.discourse_post_id}.json')
+        assert reply['username'] == forum.actor(respondent.pk)
     imported = wait_for('forum_to_website', lambda: AnnotationForumPost.objects.filter(
         discourse_post_id=reply['id'],
     ).first())
