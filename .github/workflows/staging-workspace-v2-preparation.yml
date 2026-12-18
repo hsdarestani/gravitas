@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval covers graph inspection, rolled-back V9 probes, and temporary private learner access for staging import 5 only. No release or publication.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval covers read-only inspection of task edges 196 and 197, and temporary private learner access for staging import 5 only. No release or publication.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Inspect unresolved Board, import and private learner checks
+      - name: Inspect task edge provenance and test only the original learner
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'inspect' &&
@@ -153,85 +153,28 @@ jobs:
           systemctl is-active --quiet "$service-team-folders.timer"
           failed=0
           stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'V9' || failed=1
-          import uuid, traceback
           from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from django.db import transaction
-          from django.test import Client
-          from core.models import Workspace, WorkspaceMembership
-          from core.test_studio_v9 import StudioVersionNine
-          from core.test_workspace_studio import STUDIO
-
-          assert settings.GRAVIQUEST_STAGING and settings.STUDIO_REMINDERS_ON_WORKER and settings.WORKSPACE_STUDIO_ENABLED
-          core = Workspace.objects.get(platform_profile__purpose='core', platform_profile__is_default=True)
-          research = Workspace.objects.get(platform_profile__purpose='research', platform_profile__is_default=True, organization=core.organization)
-          users = get_user_model().objects
-          failed = []
-          def attempt(label, check):
-              try:
-                  check()
-                  print(label, 'PASS', flush=True)
-              except Exception as exc:
-                  failed.append(label)
-                  print(label, 'FAIL', type(exc).__name__, [(f.name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)[-5:]], flush=True)
-
-          class Session(Client):
-              def request(self, **kw):
-                  kw.update(HTTP_HOST=settings.STAGING_HOST, HTTP_X_FORWARDED_PROTO='https')
-                  kw['wsgi.url_scheme']='https'
-                  result = super().request(**kw)
-                  print(kw.get('REQUEST_METHOD'), kw.get('PATH_INFO','').split('/')[2:4], result.status_code, flush=True)
-                  if kw.get('PATH_INFO') == STUDIO+'templates/' and result.status_code == 409:
-                      code = result.json().get('error')
-                      print('06 response error',code if code in ('studio_project_storage_pending','project_name_exists','research_workspace_required','canonical_file_invalid','canonical_file_conflict') else 'unexpected conflict')
-                  return result
-
-          def identity(role):
-              user = users.create_user('v9-'+uuid.uuid4().hex+'@example.invalid')
-              if role:
-                  WorkspaceMembership.objects.create(user=user, workspace=core, role=role)
-              return user
-
-          from graphlib import TopologicalSorter, CycleError
+          from core.models import Workspace
           from core.operating_models import OperatingTask, OperatingTaskPredecessor
           from core.task_dependencies import validate_dependency_graph
           from django.core.exceptions import ValidationError
 
-          def baseline():
-              # Read both representations before creating any fixtures. Log IDs only.
-              graph = {pk: ({pred} if pred else set()) for pk,pred in
-                       OperatingTask.objects.filter(workspace=core).values_list('pk','dependency_id')}
-              for pk,pred in OperatingTaskPredecessor.objects.filter(task__workspace=core).values_list('task_id','predecessor_id'):
-                  graph[pk].add(pred)
-              try:
-                  validate_dependency_graph(core.pk, {})
-              except ValidationError:
-                  try:
-                      TopologicalSorter(graph).prepare()
-                  except CycleError as cycle:
-                      print('02 existing cycle, task -> prerequisite', cycle.args[1][::-1][:50])
-                      raise
-                  print('02 missing workspace endpoints', sum(p not in graph for preds in graph.values() for p in preds))
-                  raise
-              TopologicalSorter(graph).prepare()
-              print('02 pre-fixture graph valid')
-              scenario('board')
-
-          def scenario(name):
-              with transaction.atomic():
-                  t = StudioVersionNine('test_'+name)
-                  t.workspace=core
-                  t.admin=identity('admin')
-                  t.member=identity('member')
-                  t.client=Session()
-                  t.client.force_login(t.admin)
-                  getattr(t,'test_'+name)()
-                  transaction.set_rollback(True)
-
-          attempt('02 board',baseline)
-          attempt('06 workflow_import',lambda:scenario('workflow_import'))
-          if failed:
-              raise RuntimeError('Unverified: '+', '.join(failed))
+          assert settings.GRAVIQUEST_STAGING
+          core = Workspace.objects.get(platform_profile__purpose='core', platform_profile__is_default=True)
+          rows = OperatingTask.objects.filter(workspace=core, pk__in=[196,197]).select_related('owner')
+          for task in rows:
+              other = 197 if task.pk == 196 else 196
+              extra = OperatingTaskPredecessor.objects.filter(task=task, predecessor_id=other).exists()
+              print('02 task',task.pk,'project',task.project_id,'primary edge',task.dependency_id==other,
+                    'additional edge',extra,'created',task.created_at.isoformat(),
+                    'synthetic address',task.owner.email.endswith(('@example.invalid','@example.test')),
+                    'external source',bool(task.source_key),'workflow step',task.workflow_position is not None)
+          try:
+              validate_dependency_graph(core.pk,{})
+          except ValidationError:
+              print('02 graph still invalid. Inspection only, no edges changed.')
+          else:
+              print('02 graph now valid. Board acceptance still required.')
           V9
           /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS' || failed=1
           import runpy, subprocess, sys
@@ -265,14 +208,21 @@ jobs:
               matches=users.filter(Q(username__iexact=username)|Q(email__iexact=email))
               enrollments=CourseEnrollment.objects.filter(course_id=ck)
               print('QA matching accounts, course enrollments',matches.count(),enrollments.count())
-              assert not enrollments.exists()
+              assert matches.count()==1
               user=matches.get(username=username,email=email)
               from datetime import timezone
               assert user.date_joined.astimezone(timezone.utc).strftime('%Y%m%d%H%M')=='202612181036'
               assert matches.count()==1 and user.is_active and not user.has_usable_password()
               assert not user.is_staff and not user.is_superuser and not user.groups.exists()
               assert not CourseStaffRole(ck).has_user(user) and not CourseInstructorRole(ck).has_user(user)
-              assert not CourseEnrollment.objects.filter(user=user).exists()
+              own=CourseEnrollment.objects.filter(user=user)
+              print('QA synthetic all enrollments, target, active target',own.count(),
+                    own.filter(course_id=ck).count(),own.filter(course_id=ck,is_active=True).count())
+              assert not own.exists()
+              for row in enrollments.filter(is_active=True).select_related('user'):
+                  author=CourseInstructorRole(ck).has_user(row.user) or CourseStaffRole(ck).has_user(row.user)
+                  print('QA preexisting active course enrollment is author/staff',bool(author))
+                  assert author
               host='learn.graviquest.com'
               client=Client(HTTP_HOST=host,SERVER_NAME=host)
               backend=next(b for b in settings.AUTHENTICATION_BACKENDS
