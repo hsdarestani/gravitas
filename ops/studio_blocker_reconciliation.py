@@ -346,15 +346,36 @@ def main():
             if key in excluded: return "excluded"
             if str(i) in mapped.get(t,{}): return "mapped"
             return "unverified"
+        # Project only numeric relationships for held and historical rows.
+        # Do not export task content, account names, tokens or file paths.
+        metadata = {}
+        wanted_keys = holds | set(owner_only) | set(rehearsal_only)
+        for entity in sorted({t for t,i in wanted_keys}):
+            table = table_name("core",entity)
+            for record in rows_for(dbs,"stage",table,stage_tables):
+                key = (entity, record.get("id"))
+                if key not in wanted_keys:
+                    continue
+                fields = {k:v for k,v in record.items()
+                          if k.endswith("_id") and type(v) is int}
+                if entity == "workspacestudiotrash":
+                    fields["kind"] = record.get("kind")
+                    if str(record.get("object_id")).isdigit():
+                        fields["object_id"] = int(record["object_id"])
+                metadata[key] = fields
         for row in reconciliation_rows:
+            row["source_refs"] = metadata.get((row["entity_type"],int(row["id"])),{})
             row["latest_state"] = state((row["entity_type"],int(row["id"])))
         dependent_rows, ledger = [], []
         for key in sorted(holds):
             t,i = key
             model, target_id = policy_target(key)
+            fields = metadata.get(key,{})
+            if t == "workspacestudiotrash" and fields.get("kind") == "task":
+                model, target_id = "operatingtask", fields.get("object_id")
             refs = sorted((edges.get(key,set()) & holds) - {key})
             row = {"entity_type":t,"id":i,"reasons":reasons[key],
-                   "held_dependencies":refs,"target_model":model,
+                   "source_refs":fields,"held_dependencies":refs,"target_model":model,
                    "target_id":int(target_id) if str(target_id).isdigit() else None}
             if model == "operatingtask" and row["target_id"] is not None:
                 row["task_project_id"] = task_by_id.get(row["target_id"],{}).get("project_id")
