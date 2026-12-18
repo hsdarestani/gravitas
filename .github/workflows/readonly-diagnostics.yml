@@ -238,7 +238,7 @@ jobs:
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
@@ -326,7 +326,7 @@ jobs:
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
@@ -608,7 +608,7 @@ jobs:
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
-      group: gravitas-studio-final-rehearsal
+      group: gravitas-studio-final-rehearsal-owner-approved
       cancel-in-progress: false
     permissions:
       contents: read
