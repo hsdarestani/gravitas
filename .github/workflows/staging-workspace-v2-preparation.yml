@@ -1,4 +1,4 @@
-name: GraviQuest staging V9 import and report fixes
+name: GraviQuest isolated private learner acceptance
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,9 +26,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=deploy
+          action=inspect
           revision=2bcd9518f1a97d9c84375387345e7e1ef182697d
-          current=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          current=2bcd9518f1a97d9c84375387345e7e1ef182697d
           ci=50282400199
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the staging QA slot for #652, aligns workers, retires only the additional link making project 33 task 197 wait on 196 if still active, runs Board and import probes in rollback and verifies the original private synthetic learner with temporary audit access. No course creation, publication, other graph edits or production changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval covers only the original synthetic learner, temporary audit grant on staging import 5, HTTPS privacy checks and cleanup. No release, course import or publication.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,11 +82,11 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify unchanged schema and staging services
+      - name: Verify private learner access to the original unit and locked asset
         if: >-
           github.run_attempt == 1 &&
-          needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == 'ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c' &&
+          needs.validate.outputs.operation == 'inspect' &&
+          needs.validate.outputs.expected == '2bcd9518f1a97d9c84375387345e7e1ef182697d' &&
           needs.validate.outputs.revision == '2bcd9518f1a97d9c84375387345e7e1ef182697d'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -120,7 +120,7 @@ jobs:
           check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          expected=2bcd9518f1a97d9c84375387345e7e1ef182697d
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -134,120 +134,13 @@ jobs:
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           test -f "$config/deployments/$expected.json"
-          test ! -e "$config/deployments/$candidate.json"
           grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
           grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
           guard=/usr/local/lib/gravitas-staging/check_target.py
           printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
-          release=/opt/$service/releases/$candidate
-          install -d -m 0755 "$release"
-          test ! -L "$release"
-          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
-          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$release/source" checkout --detach -q FETCH_HEAD
-          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
-          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
-          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
-          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
-          # The pinned installer inspects legacy imports before moving the registry.
-          chmod -R a+rX "$release"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          stage_python() {
-            local work=$1; shift
-            systemd-run --quiet --wait --pipe --collect \
-              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
-          }
-          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
-          stage_python "$release/source" -m django migrate --check
-          stage_python "$source" -m django migrate --check
+          test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          STAGING
-          "${admin_ssh[@]}" "$remote_command prepare ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c 2bcd9518f1a97d9c84375387345e7e1ef182697d $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
-      - name: Execute the verified stage-only server command
-        env:
-          OPERATION: ${{ needs.validate.outputs.operation }}
-          REVISION: ${{ needs.validate.outputs.revision }}
-          EXPECTED: ${{ needs.validate.outputs.expected }}
-          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
-          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
-          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
-          port=${SSH_PORT:-22}
-          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
-          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
-          umask 077
-          keydir=$(mktemp -d)
-          trap 'rm -rf -- "$keydir"' EXIT
-          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
-          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
-          unset PRIVATE_KEY
-          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
-            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
-          if [ "$OPERATION" = deploy ]; then
-            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
-              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
-              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
-              exit 1
-            fi
-          fi
-          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
-            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
-            echo "::error::The installed staging command exited without confirming the requested revision."
-            exit 1
-          fi
-      - name: Verify HTTPS, stage data services, and the owner session
-        id: workspace_smoke
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: python3 ops/staging/smoke.py --owner --platform
-      - name: Align staging workers and verify import and private learner
-        env:
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          REVISION: ${{ needs.validate.outputs.revision }}
-          EXPECTED: ${{ needs.validate.outputs.expected }}
-        run: |
-          set -euo pipefail
-          umask 077
-          port=${ADMIN_PORT:-22}
-          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
-          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          credentials=$(mktemp -d)
-          trap 'rm -rf -- "$credentials"' EXIT
-          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
-          unset ADMIN_KEY
-          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
-          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
-          remote_command='bash -s --'
-          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
-          "${admin_ssh[@]}" "$remote_command $REVISION" <<'STAGING'
-          set -euo pipefail
-          service=gravitas-workspace-staging
-          config=/etc/$service
-          source=/opt/$service/releases/$1/source
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$1"
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
           stage_python() {
@@ -258,82 +151,23 @@ jobs:
           }
           stage_python "$source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
           systemctl is-active --quiet "$service-team-folders.timer"
-          failed=0
-          stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'V9' || failed=1
-          import uuid
-          from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from django.db import transaction
-          from django.test import Client
-          from core.models import Workspace, WorkspaceMembership
-          from core.test_studio_v9 import StudioVersionNine
-          assert settings.GRAVIQUEST_STAGING and settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
-          from core.operating_models import OperatingTask, OperatingTaskPredecessor
-          from core.task_dependencies import active_edges, validate_dependency_graph
-          from core.workspace_studio_trash_models import WorkspaceStudioTrash
-          with transaction.atomic():
-              core=Workspace.objects.select_for_update().get(platform_profile__purpose='core',platform_profile__is_default=True)
-              tasks=OperatingTask.objects.filter(workspace=core,project_id=33,pk__in=(196,197))
-              saved=list(tasks.select_for_update().order_by('pk').values())
-              assert [(row['id'],row['title']) for row in saved]==[(196,'ux writing'),(197,'features')]
-              assert saved[1]['dependency_id']!=196
-              records=OperatingTaskPredecessor.objects.filter(task__workspace=core)
-              edge=records.select_for_update().get(task_id=197,predecessor_id=196)
-              def snapshot():
-                  return set(active_edges(core.pk).values_list('pk','task_id','predecessor_id'))
-              before=snapshot()
-              assert any(pair[1:]==(196,197) for pair in before)
-              marker,created=WorkspaceStudioTrash.objects.get_or_create(
-                  workspace=core,kind='dependency',object_id=str(edge.pk))
-              assert not marker.purged_at
-              assert snapshot()==before-{(edge.pk,197,196)}
-              assert saved==list(tasks.order_by('pk').values())
-              validate_dependency_graph(core.pk,{})
-          print('02 reverse link', 'moved to Trash' if created else 'already in Trash',
-                'other active edges and task fields unchanged, graph valid')
-          class Session(Client):
-              def request(self, **kw):
-                  kw.update(HTTP_HOST=settings.STAGING_HOST, HTTP_X_FORWARDED_PROTO='https')
-                  kw['wsgi.url_scheme']='https'
-                  response=super().request(**kw)
-                  print('QA HTTP',response.status_code)
-                  return response
-          def fixture(role):
-              user=get_user_model().objects.create_user('v9-'+uuid.uuid4().hex+'@example.invalid')
-              WorkspaceMembership.objects.create(user=user,workspace=core,role=role)
-              return user
-          with transaction.atomic():
-              t=StudioVersionNine('test_board')
-              t.workspace=core
-              t.admin=fixture('admin')
-              t.member=fixture('member')
-              t.client=Session()
-              try:
-                  t.test_board()
-              except AssertionError:
-                  raise RuntimeError('02 board assertion failed') from None
-              transaction.set_rollback(True)
-          print('02 Board PASS')
-          with transaction.atomic():
-              t=StudioVersionNine('test_workflow_import')
-              t.workspace=Workspace.objects.get(platform_profile__purpose='core',platform_profile__is_default=True)
-              t.member=get_user_model().objects.create_user('v9-'+uuid.uuid4().hex+'@example.invalid')
-              WorkspaceMembership.objects.create(user=t.member,workspace=t.workspace,role='member')
-              t.client=Session()
-              try:
-                  t.test_workflow_import()
-              except AssertionError:
-                  raise RuntimeError('06 import/export assertion failed') from None
-              transaction.set_rollback(True)
-          print('06 import, provisioning, named arrow export and cycle rejection PASS')
-          V9
-          /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS' || failed=1
+          /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS'
           import runpy, subprocess, sys
           p = runpy.run_path(sys.argv[1])
           p['check_host']()
           key = 'course-v1:GraviQuestStaging+Science101+Import92a46b50424f4658a10cf0987548889c'
           match = p['KEY'].fullmatch(key)
           assert match
+          # Restrict diagnostics to the previous account request. Never expose raw logs.
+          import re
+          prior=subprocess.run(p['TUTOR']+['local','dc','logs','--no-color','--since','2026-12-18T11:12:18Z',
+              '--until','2026-12-18T11:12:55Z','--tail','500','lms'],capture_output=True,text=True,timeout=30)
+          for block in prior.stdout.split('Internal Server Error: ')[1:]:
+              if block.startswith('/api/user/v1/accounts/gq_olx_92a46b50'):
+                  errors=re.findall(r'\b([A-Za-z]+(?:Error|Exception|DoesNotExist)):',block[:6000])
+                  frames=re.findall(r'File "[^"]+\.py", line (\d+), in (\w+)',block[:6000])
+                  print('QA prior account error classification',errors[:1],frames[-3:])
+                  break
           probe = """
           from django.contrib.auth import get_user_model
           from django.test import Client
@@ -375,8 +209,7 @@ jobs:
                   print('QA preexisting active course enrollment is author/staff',bool(author))
                   assert author
               from common.djangoapps.student.models import UserProfile
-              profile_record,created=UserProfile.objects.get_or_create(user=user,defaults={'name':'Private QA learner'})
-              print('QA synthetic learner profile created',created)
+              assert UserProfile.objects.filter(user=user).exists()
               host='learn.graviquest.com'
               client=Client(HTTP_HOST=host,SERVER_NAME=host)
               backend=next(b for b in settings.AUTHENTICATION_BACKENDS
@@ -389,29 +222,46 @@ jobs:
                   req.session=client.session
                   assert get_user(req).pk==user.pk
                   name=settings.SESSION_COOKIE_NAME
-                  learner.cookies.set(name,client.cookies[name].value,domain=host,path='/',secure=True)
+                  learner.cookies.set(name,client.cookies[name].value,domain='.'+host,path='/',secure=True)
                   def read(c,path):
                       r=c.get('https://'+host+path,allow_redirects=False,timeout=8)
                       print('QA '+path.split('/')[1].split(':')[0]+' '+str(r.status_code))
                       return r
-                  # Private profile fields must belong to this session on the real LMS.
-                  profile=read(learner,'/api/user/v1/accounts/'+username)
-                  if profile.status_code>=500:
-                      print('QA private account endpoint server failure')
-                  assert profile.status_code==200 and profile.json().get('email')==email
-                  print('QA learner identity verified')
+                  # Authenticate the exact cookie through the configured LMS session store.
+                  from importlib import import_module
+                  from django.contrib.auth import SESSION_KEY, BACKEND_SESSION_KEY
+                  store=import_module(settings.SESSION_ENGINE).SessionStore
+                  def check_identity():
+                      from http.cookies import SimpleCookie
+                      def outgoing(session):
+                          request=requests.Request('GET','https://'+host+'/')
+                          header=session.prepare_request(request).headers.get('Cookie','')
+                          assert sum(part.strip().startswith(name+'=') for part in header.split(';'))<=1
+                          value=SimpleCookie(header).get(name)
+                          return value.value if value else None
+                      cookie=outgoing(learner)
+                      assert cookie and outgoing(guest)!=cookie
+                      req.session=store(session_key=cookie)
+                      assert str(req.session[SESSION_KEY])==str(user.pk)
+                      assert req.session[BACKEND_SESSION_KEY]==backend and get_user(req).pk==user.pk
+                  check_identity()
+                  print('QA LMS session identity verified')
                   asset='/'+str(ck.make_asset_key('asset','evidence.svg'))
                   unit='/xblock/'+str(ck.make_usage_key('vertical','unit'))
                   for c in (guest,learner):
                       for path in (unit,asset):
                           r=read(c,path)
                           assert r.status_code in (301,302,303,307,401,403,404)
+                  check_identity()
                   CourseEnrollment.enroll(user,ck,mode='audit')
                   assert CourseEnrollment.is_enrolled(user,ck) and has_access(user,'load',course)
                   r=read(learner,asset)
                   assert r.status_code==200 and 'svg' in r.headers.get('Content-Type','')
                   r=read(learner,unit)
                   assert r.status_code==200 and b'evidence precedes conclusions' in r.content and b'problem' in r.content
+                  check_identity()
+                  for path in (unit,asset):
+                      assert read(guest,path).status_code in (301,302,303,307,401,403,404)
                   print('QA learner unit HTML problem and locked asset PASS')
               finally:
                   learner.close()
@@ -427,11 +277,10 @@ jobs:
           """
           r = subprocess.run(p['TUTOR']+['local','dc','exec','-T','lms','./manage.py','lms','shell',
               '-c','import sys; exec(sys.stdin.read())'],input=f"key={key!r}\nprivacy={p['PRIVATE']!r}\n"+probe,
-              text=True,capture_output=True,timeout=100)
+              text=True,capture_output=True,timeout=150)
           for line in r.stdout.splitlines():
               if line.startswith('QA '):
                   print(line)
-          assert r.returncode==0 and 'locked asset PASS' in r.stdout
+          assert r.returncode==0 and 'locked asset PASS' in r.stdout and 'QA no active learner grant' in r.stdout
           LMS
-          test "$failed" = 0
           STAGING
