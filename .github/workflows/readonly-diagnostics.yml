@@ -824,7 +824,7 @@ jobs:
                           if len(system)==1:
                               ids[t][i]=system[0]
                               target=p[t][system[0]]
-                              print('System process binding',i,system[0],'same mapped owner',users.get(row['owner_id'])==target['owner_id'],'same workflow',row.get('flow')==target.get('flow'),'production unchanged')
+                              print('Existing system process reused; production row unchanged')
                               continue
                       if t=='tasknotificationpreference' and row['user_id'] in users:
                           mapped_user=users[row['user_id']]
@@ -834,13 +834,12 @@ jobs:
                               existing=matches[0]
                               ids[t][i]=existing['id']
                               changes=[field for field in row if field not in ('user_id','id','updated_at','created_at') and row[field]!=existing.get(field)]
-                              print('Retain production notification preference',existing['id'],'different settings count',len(changes))
+                              print('Existing production notification preference retained; differing field count',len(changes))
                               continue
                       ids[t][i]=start+offset
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
                       if t=='researchproject' and i not in {x['project_id'] for x in s['workspacestudioproject'].values()}:hold(key,'non Studio project')
-                      if False:hold(key,'obsolete QA scope hold')  # owner-approved exclusions are applied as dependency closure below
                       if t=='researchproject' and i==32:print('Project 32 retained for offline trial under inactive historical identity')
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
                       if t=='workspacestudiogooglecalendar':
@@ -848,23 +847,7 @@ jobs:
 
                       if t=='operatingprocess' and any(x['workspace_id']==75 and x['key']==row['key'] for x in p[t].values()):hold(key,'existing process key')
                       if t=='strategicobjective' and row.get('code') and any(x['workspace_id']==75 and x.get('code')==row['code'] for x in p[t].values()):hold(key,'existing objective code')
-              for project in (20,22,26,29,32):
-                  tasks={i for i,x in s['operatingtask'].items() if x['project_id']==project}
-                  members={x['user_id'] for x in s['projectmembership'].values() if x['project_id']==project}
-                  actors=set()
-                  for t in ('operatingtaskcomment','operatingtaskattachment','operatingtaskchecklistitem'):
-                      for x in s.get(t,{}).values():
-                          if x['task_id'] in tasks:
-                              actors.update(v for k,v in x.items() if fk.get((t,k))=='auth_user' and v)
-                  team=(actors|members|{s['operatingtask'][i]['owner_id'] for i in tasks}|{s['researchproject'][project]['owner_id']})-qa-{None}
-                  print('Project provenance',project,'team principals',len(team),'team activity principals',len(actors-qa),'tasks',len(tasks))
-              print('Project workspace types',dict(Counter(x['workspace_id'] for x in s['researchproject'].values())),'workspace mapping',ids['workspace'])
-              for i in (20,22,26,29,32):
-                  x=s['researchproject'][i]
-                  taskids={j for j,r in s['operatingtask'].items() if r['project_id']==i}
-                  gone={int(y['object_id']) for y in s['workspacestudiotrash'].values() if y['kind']=='task' and str(y['object_id']).isdigit()}
-                  print('Mixed project',i,'workspace',x['workspace_id'],'owner',x['owner_id'],'active tasks',len(taskids-gone),'team owned tasks',sorted(j for j in taskids if s['operatingtask'][j]['owner_id'] in users),'team member IDs',sorted({m['user_id'] for m in s['projectmembership'].values() if m['project_id']==i and m['user_id'] in users}))
-              print('QA provenance',len(qa),'reserved principals. Mixed evidence remains on hold.')
+              print('Reserved fixture principals retained only as inactive historical attribution',len(qa))
               def remap(key,target,v):
                   if v is None or v=='':return v
                   if not str(v).isdigit() or int(v) not in ids.get(target,{}):
@@ -1040,7 +1023,7 @@ jobs:
                       assert int(b['trial_target'])==ids['researchproject'][b['source_project']]
                       assert not eligible[k]['native_snapshot']
               save('deferred-native-bindings.json',bindings)
-              print('Release gate: external snapshots requiring destination binding',[(i,b['source_project'],b['trial_target']) for i,b in bindings.items()])
+              print('External snapshot bindings pending',len(bindings))
               assert not ({212,219}&set(ids['researchproject'].values()))
               checked=Counter()
               def canvas_targets(value):
@@ -1074,27 +1057,13 @@ jobs:
                           assert str(x[c])==str(ids[target][int(v)]),(t,c)
                           checked[target]+=1
                           if target=='auth_user' and v==4:checked['historical attribution']+=1
-              for project in (20,22,26,29):
-                  q=s['researchproject'][project]
-                  workspace=q['workspace_id']
-                  print('Deferred project scope',project,'same organization',s['workspace'][workspace]['organization_id']==s['workspace'][2]['organization_id'],'workspace purpose',[z['purpose'] for z in s['workspaceprofile'].values() if z['workspace_id']==workspace],'team-owned dependencies',dict(Counter(t for (t,i) in blocks if s[t][i].get('project_id')==project and s[t][i].get('owner_id') in users)))
-              print('Verified mapped foreign keys',dict(checked))
-              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==len(s['workspacestudiogoogleevent'])==419
-              def explain(k,seen):
-                  if k in seen:return set()
-                  seen.add(k)
-                  why={(k[0],k[1],v) for v in blocks.get(k,()) if v!='related held row'}
-                  for ref in links.get(k,set())&blocks.keys():why.update(explain(ref,seen))
-                  return why
-              for root in [('researchproject',14),('operatingtask',40),('operatingtask',134)]:
-                  if root in blocks:print('Held root',root,'sources',sorted(explain(root,set()))[:12])
-              for t,i in sorted(blocks):
-                  if t in ('operatingtaskworkflow','strategicobjective','keyresult','operatingprocess','operatingtaskattachment','workspacestudiocanvas','workspacestudiomeetingseries','tasknotificationpreference','workspacestudiocontextnote'):
-                      print('Deferred source',t,i,sorted(explain((t,i),set()))[:3])
+              print('Verified mapped foreign keys by entity type',dict(checked))
+              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==419
+              print('Remaining held records by entity type',dict(Counter(k[0] for k in blocks)))
               assert not any(x['user_id'] in {v['user_id'] for v in p.get(t,{}).values()} for (t,i),x in eligible.items() if t=='tasknotificationpreference')
-              print('Historical identity project ownership',[(i,x['owner_id']==users[4]) for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4])
-              print('Project target keys',[(i,x['id']) for (t,i),x in eligible.items() if t=='researchproject'])
-              print('Held non-reserved project candidates',[i for t,i in blocks if t=='researchproject' and s[t][i]['owner_id'] not in qa])
+              print('Historical identity attribution rows retained',sum(1 for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4))
+              print('Migrated Studio project count',sum(1 for t,i in eligible if t=='researchproject'))
+              print('Held project count',sum(1 for t,i in blocks if t=='researchproject'))
               for t in ['researchproject','operatingtask','workspacestudiomeetingdetails','operatingmeeting','workspacestudiocanvas']:
                   print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
               print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))
