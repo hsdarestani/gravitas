@@ -95,6 +95,10 @@ def studio_notification_access(user):
 
     def scope_data(row):
         scope = row.payload.get('studio_scope') if isinstance(row.payload, dict) else None
+        if row.task_id:
+            from .platform_access import can_view
+            if not can_view(user, row.task):
+                return None
         if scope is None:
             return {}
         if not isinstance(scope, dict):

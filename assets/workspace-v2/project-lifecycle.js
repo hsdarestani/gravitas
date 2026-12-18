@@ -1,4 +1,4 @@
-export const ideaArea={id:'_ideas',title:'Ideas',icon:'light',lead:''};
+export const ideaArea={id:'_ideas',title:'Content bank',icon:'light',lead:''};
 export const isArchivedProject=flow=>flow?.state==='done'||flow?.state==='failed';
 export const projectInWork=flow=>flow&&!isArchivedProject(flow);
 

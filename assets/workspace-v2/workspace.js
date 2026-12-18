@@ -1,3 +1,8 @@
+import { contentBankUI } from './content-bank.js';
+import { projectStory } from './project-story.js';
+import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
+import { reminderWindow } from './personal-reminders.js';
+import { renderNoteMarkup, applyMarkup } from './note-markup.js';
 import {durationIssue,isDuration,isScheduleDate,maxTaskDays} from './task-schedule.js';
 import {effectiveTaskDates,offsetScheduleDate,rescheduledTasks,scheduleConflicts,workspaceSchedules} from './workflow-schedule.js';
 import {bindWorkflowTimeline,timelineLayout} from './workflow-timeline.js';
@@ -25,7 +30,7 @@ import { weightedMosaic } from './showroom-layout.js';
 
 import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
-import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage } from './workflow-markdown.js';
+import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
 import { workspaceApi } from './studio-api.js';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
@@ -33,7 +38,7 @@ import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
 import './workspace-activity.js';
 import { attachMeetingImport, meetingImportForm } from './meeting-import.js';
-import { canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from './studio-data.js';
+import { notificationRecord, canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from './studio-data.js';
 import { clearConfirmedNoteDraft, studioWrites } from './studio-writes.js';
 import { notebookSaves } from './notebook-saves.js';
 import { myWorkUI } from './my-work.js';
@@ -44,14 +49,14 @@ import { completionRecord, initializeProjectRecords, reportReady, upgradeProject
 import { eventsForDay, markRead, noteRecipients, notifications, recipientsFor, threadNotes } from './journal.js';
 
 import { mountGravityGrid } from './gravity-header.js';
-import { captureTemplate, dependencyChanges, materializeTemplate, milestoneScheduleImpact, reachable, starterTemplate, workflowStages } from './planning.js?v=parallel-dependencies';
+import { captureTemplate, materializeTemplate, reachable, starterTemplate, workflowStages } from './planning.js';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
 const taskDialog = document.querySelector('#task-dialog');
 const data = {};
 let stateLoaded = false;
-let personalWork;
+let personalWork,contentBank;
 let restoringRoute = false;
 const availableDetails = new Map();
 const pendingDetails = new Map();
@@ -71,11 +76,11 @@ const ui = {
   adminPlanning:'okrs', adminPlanArea:'', adminPlanOwner:'', adminMilestoneState:'', adminMeetingState:'',
   adminMeetingOwner:'', adminReportState:'', adminReportArea:'', adminActivityQuery:'', adminActivityType:'',
   adminActivityWindow:'', adminActivityLimit:30,
-  okr:'',kr:'',okrsView:'results', allGraph:newNetworkState(), areaGraphs:new Map(), areaViews:new Map(),
+  ideasView:'bank',okr:'',kr:'',okrsView:'results', allGraph:newNetworkState(), areaGraphs:new Map(), areaViews:new Map(),
   linkReturns:[], periods:{}, tableSort:new Map(), locatedTask:null, calendars:{mine:calendarState(),team:calendarState(),project:calendarState()},
-  page:'mine', myView:'focus', area:null, project:null, task:null, view:'flow', detail:'details', builderView:'graph', builderSnap:true,
+  page:'mine', myView:'board', area:null, project:null, task:null, view:'flow', detail:'details', builderView:'graph', builderSnap:true,
   archiveView:'projects', archiveArea:'', archiveOutcome:'', actor:null, own:'all', admin:'overview', editor:false, ownerFilter:null,
-  myWork:{filters:{query:'',project:'',priority:''}, draft:{private:true}, expanded:false, selected:new Set()},
+  myWork:{filters:{query:'',project:'',priority:''}, selected:new Set()},
   mobileOpen:false, zoom:null, adminFilter:'', linkStart:null, timeView:'layout', taskReturn:null,
   showroom:{scope:'mine',query:'',area:'',owner:'',status:'',size:'priority',color:'signal',page:0}, idea:null, meeting:null,
   expandedAreas:new Set(), inboxFilter:'all', dailyDate:today(), focusNote:null, replyNote:null, projectReply:null, focusProjectNote:null,
@@ -97,6 +102,9 @@ const builderEdits = new Map();
 const builderPlacements = new Map();
 const builderSavingTasks = new Set();
 const builderKey = id => ui.actor+'/'+id;
+const annotationKey='gq-workflow-arrow-details';
+let arrowDisplay={checklist:true,dod:true};
+try {Object.assign(arrowDisplay,JSON.parse(localStorage.getItem(annotationKey)));} catch {}
 let builderUnloadGuard=false;
 const retainBuilderWork=event=>{event.preventDefault();event.returnValue=true;};
 const newId = () => crypto.randomUUID();
@@ -104,7 +112,7 @@ const area = id => id===ideaArea.id?ideaArea:data.areas.find(item => item.id ===
 const project = id => data.projects.find(item => item.id === id);
 const taskRecord = id => data.tasks.find(item => item.id === id);
 const canSeeTask = item => canReadTask(item,ui.actor);
-const needsSchedule=item=>!isDuration(item.durationDays);
+const needsSchedule=item=>!item.dueDate&&isOpen(item);
 const task = id => {
   const item=taskRecord(id);
   return canSeeTask(item)?item:undefined;
@@ -127,14 +135,19 @@ const currentProject = () => project(ui.project);
 const currentActor = () => person(ui.actor);
 const activeTasks = () => data.tasks.filter(item=>!item.archived&&canSeeTask(item));
 const projectTasks = id => data.tasks.filter(item=>item.project===id&&!item.archived&&canSeeTask(item));
-const workingTasks = () => activeTasks().filter(item=>projectInWork(project(item.project)));
+const workingTasks = () => activeTasks().filter(item=>{
+  const flow=project(item.project);
+  return flow?.area!==ideaArea.id&&projectInWork(flow);
+});
 const rawProjectTasks = id => data.tasks.filter(item=>item.project===id&&!item.archived);
 function refreshDerivedSchedule() {
   projectSchedules=workspaceSchedules(data);
   for (const item of data.tasks) {
     if (item.archived||isArchivedProject(project(item.project))) continue;
-    const dates=projectSchedules.get(item.project)?.dates.get(item.id);
-    Object.assign(item,dates || effectiveTaskDates(item));
+    const enabled=project(item.project)?.deadlineMode!=='none';
+    const startDate=enabled?item.recordedStart:'';
+    const dueDate=enabled?item.recordedDue:'';
+    Object.assign(item,{startDate,dueDate,handoffDate:dueDate});
   }
 }
 const isAdmin = () => currentActor()?.role === 'Admin';
@@ -232,15 +245,17 @@ function announce(message,tone='') {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => node.classList.remove('show'), 3900);
 }
+try { document.documentElement.classList.toggle('wide-mode',localStorage.getItem('gq-wide')==='yes'); } catch {}
 function header() {
-  const location = ui.page === 'area' ? [area(ui.area)?.title, currentProject()?.title].filter(Boolean) : [{mine:'My work', inbox:'Inbox', daily:'Daily log', showroom:'Showroom', ideas:'Ideas', meetings:'Meetings',calendar:'Calendar',profile:'My profile', admin:'Admin', areas:'All areas', workload:'Team workload', templates:'Templates',archive:'Archive',okrs:'OKRs', allgraph:'All work graph'}[ui.page]];
+  const location = ui.page === 'area' ? [area(ui.area)?.title, currentProject()?.title].filter(Boolean) : [{mine:'My work', inbox:'Inbox', daily:'Daily log', showroom:'Showroom', ideas:'Content bank', meetings:'Meetings',calendar:'Calendar',profile:'My profile', admin:'Admin', areas:'All areas', workload:'Team workload', templates:'Templates',archive:'Archive',okrs:'OKRs', allgraph:'All work graph'}[ui.page]];
   const isLight = document.documentElement.dataset.theme === 'light';
   return `<header class="topbar">
+    ${iconButton('wide-mode',document.documentElement.classList.contains('wide-mode')?'Show sidebar':'Hide sidebar','layout','','icon-btn wide-switch')}
     ${iconButton('mobile-nav','Toggle navigation','menu','','icon-btn mobile-nav')}
-    <div class="breadcrumbs" aria-label="Current location"><span class="home-crumb">Workspace</span><span class="home-sep">${symbol('chevron')}</span>
-    ${location.map((part,i) => i===location.length-1 ? `<strong>${esc(part)}</strong>` : `<span>${esc(part)}</span>${symbol('chevron')}`).join('')}</div>
+    <div class="breadcrumbs" aria-label="Current location"><button class="home-crumb" data-action="page" data-value="mine" title="Go to My work">Workspace</button><span class="home-sep">${symbol('chevron')}</span>
+    ${location.map((part,i) => i===location.length-1 ? `<strong>${esc(part)}</strong>` : `<button data-action="area" data-value="${esc(ui.area)}">${esc(part)}</button>${symbol('chevron')}`).join('')}</div>
     <div class="top-actions">
-      <button type="button" class="btn top-search" data-action="search" aria-label="Search tasks">${symbol('search')} <span>Search tasks</span><kbd>Ctrl K</kbd></button>
+      <button type="button" class="btn top-search" data-action="search" aria-label="Search workspace">${symbol('search')} <span>Search workspace</span><kbd>Ctrl K</kbd></button>
       ${iconButton('theme',isLight?'Use dark theme':'Use light theme',isLight?'moon':'sun')}
     </div>
   </header>`;
@@ -287,7 +302,7 @@ function archivePage() {
 }
 
 function areaNavigation(group) {
-  const flows=data.projects.filter(flow=>flow.area===group.id&&projectInWork(flow));
+  const flows=group.id===ideaArea.id?[]:data.projects.filter(flow=>flow.area===group.id&&projectInWork(flow));
   const open=ui.expandedAreas.has(group.id);
   const current=(ui.page==='area'&&ui.area===group.id&&!isArchivedProject(currentProject()))||(ui.page==='ideas'&&group.id===ideaArea.id);
   return `<div class="area-nav">
@@ -307,11 +322,14 @@ function sidebar() {
       <div class="brand"><img src="/assets/workspace-v2/assets/graviquest.svg" alt="GraviQuest"><span>Team workspace</span></div>
       <nav aria-label="Workspace navigation">
         <div class="nav-group">
+          <div class="eyebrow">Personal</div>
           ${navButton('page','mine','My work','user',ui.page==='mine')}
           <button class="nav-button ${ui.page==='inbox'?'active':''}" data-action="page" data-value="inbox" type="button" ${ui.page==='inbox'?'aria-current="page"':''}>
             ${symbol('inbox')}<span>Inbox</span>${unread?`<span class="unread-count" aria-label="${unread} unread">${unread}</span>`:''}</button>
           ${navButton('page','daily','Daily log','journal',ui.page==='daily')}
           ${navButton('page','calendar','Calendar','timeline',ui.page==='calendar')}
+        </div><div class="nav-group">
+          <div class="eyebrow">Workspace</div>
           ${navButton('page','meetings','Meetings','people',ui.page==='meetings')}
           ${navButton('page','workload','Team workload','people',ui.page==='workload')}
           ${navButton('page','okrs','OKRs','target',ui.page==='okrs')}
@@ -327,7 +345,7 @@ function sidebar() {
         </div>
       </nav>
       <div class="identity"><button class="nav-button" type="button" data-action="page" data-value="profile" aria-label="My profile">
-        ${avatar(member,'large')}<span>${esc(member.name)}<small>${esc(roleTitle(member))}</small></span>${symbol('down','nav-arrow')}</button>${iconButton('page','My profile','edit','profile','icon-btn profile-shortcut')}<small class="local-label">${esc(data.workspace.name)}</small>${navButton('logout','','Sign out','left',false)}</div>
+        ${avatar(member,'large')}<span>${esc(member.name)}<small>${esc(roleTitle(member))}</small></span>${symbol('down','nav-arrow')}</button>${iconButton('page','My profile','edit','profile','icon-btn profile-shortcut')}<small class="local-label">${esc(data.workspace.name)}</small></div>
     </aside>`;
 }
 const pageSymbols={mine:'user',inbox:'inbox',daily:'journal',showroom:'layout',ideas:'light',meetings:'people',calendar:'timeline',profile:'user',workload:'people',templates:'layout',areas:'briefcase',archive:'inbox',okrs:'target',allgraph:'flow'};
@@ -339,6 +357,7 @@ function hero(eyebrow, title, description, actions = '') {
 }
 function areaPage() {
   const group = area(ui.area);
+  if (group.id===ideaArea.id) return ideasPage();
   const flow = currentProject();
   const items = flow ? projectTasks(flow.id) : [];
   const filtered=sortProjectTasks(items.filter(matchesProjectTask));
@@ -347,86 +366,126 @@ function areaPage() {
   const workflowPicker = iconButton('area',group.title+' projects','layout',group.id);
   const createWorkflow = canManageArea(group.id) ? button('new-workflow','New project','plus','primary',group.id) : '';
   if (!flow) {
-    if (group.id===ideaArea.id) return ideasPage();
     return workAreaViews(group,flows,createWorkflow);
   }
+  if(ui.editor&&ui.view==='flow')return `<header class="wf9-heading"><div><small>${esc(group.title)} / Workflow editor</small><h1>${esc(flow.title)}</h1></div>${button('editor','Done editing','check','primary')}</header>${canvas(flow,items)}`;
   const projectOwner=person(flow.owner);
   const hasCanvasItems=items.some(item=>item.status!=='idea')||flow.frames.length||projectNodes(flow).length;
   const idea=flow.area===ideaArea.id?ideaRecord(flow.ideaId):null;
   const navigation=isArchivedProject(flow)?button('page','Archive','inbox','ghost','archive'):workflowPicker;
-  const actions = ui.editor?button('editor','Finish editing','check','primary'):
-    (ui.linkReturns.at(-1)?.target===flow.id?button('return-linked-node','Back to '+(project(ui.linkReturns.at(-1).source)?.title||'source workflow'),'left','ghost'):'')+
-    navigation + (idea&&isActiveProject(flow)?ideaActions(idea):'') +
-    (!idea&&isActiveProject(flow)&&flow.id!=='unassigned'?iconButton('project-files','Project files in Nextcloud','file',flow.id):'') +
-    (!idea&&flow.canManageAccess&&flow.id!=='unassigned'?
-      button('project-access','Manage access','admin','ghost',flow.id)+trashButton('project',flow.id,'Delete project'):'') +
-    (!idea&&isActiveProject(flow)&&isAdmin()?iconButton('project-settings','Project settings','admin',flow.id):'') +
-    (canEdit(flow.id)&&(hasCanvasItems||ui.view!=='flow')?button('editor',hasCanvasItems?'Edit workflow':'Build workflow','edit','primary'):'')+
-    (canCreateTask(flow.id)?button('new-task','New task','plus',''):'');
-  const pendingDecisions=flow.updates?.filter(entry=>entry.decision&&!entry.resolution).length||0;
-  return `<header class="project-hero">
-    <canvas class="project-gravity" aria-hidden="true"></canvas>
+  const actions=idea?navigation+ideaActions(idea):
+    (canEdit(flow.id)?button('editor',ui.editor?'Done editing':hasCanvasItems?'Edit workflow':'Build workflow',ui.editor?'check':'edit','primary'):
+      isArchivedProject(flow)?button('page','Archive','inbox','ghost','archive'):'')+
+    (!ui.editor&&ui.view!=='flow'&&canCreateTask(flow.id)?button('new-task','New task','plus',''):'');
+  return `<header class="project-hero ${ui.view==='flow'?'workflow-hero':''}">
+
     <div class="hero">
       <div class="project-hero-title"><span class="project-emblem">${symbol(group.icon)}</span><div class="hero-copy">
         <div class="eyebrow">${esc(flow.sample?group.title+' · Sample project':group.title)}</div>
         <h1>${esc(flow.title)}</h1>${flow.description?`<p>${esc(flow.description)}</p>`:''}
       </div></div>
-      ${actions?`<div class="hero-actions">${actions}</div>`:''}
+      ${actions||!ui.editor?`<div class="hero-actions">${actions}
+        ${!idea&&!ui.editor?iconButton('workflow-project-options','Project actions','more',flow.id):''}</div>`:''}
     </div>
     <div class="project-meta">${projectStateChip(flow)}
       ${flow.workflowReview&&flow.workflowReview.state!=='active'?`<span class="status ${flow.workflowReview.active?'quiet':'attention'}">${esc(reviewStatusLabel(flow.workflowReview.state))}</span>`:''}
       <span class="project-owner">${avatar(projectOwner,'small')}${projectOwner?esc(projectOwner.name):'Owner unassigned'}</span>
-      <span class="progress-pill">${completionDial(done,items.length,done+' of '+items.length+' tasks done')}<strong>${done}/${items.length}</strong> done</span>
+      <span class="progress-pill"><span class="linear-done"><i style="width:${100*done/(items.length||1)}%"></i></span><strong>${done} / ${items.length}</strong> done</span>
       ${idea?ideaStatus(idea)+button('view','Idea notes','message','ghost','idea-notes'):''}${isArchivedProject(flow)?'<span class="status quiet">'+symbol('inbox')+'Archived</span>':''}
       ${flow.ideaSource?button('open-idea','Source idea','light','ghost',flow.ideaSource):''}
-      ${pendingDecisions?button('view','Decisions needed · '+pendingDecisions,'alert','project-decisions','updates'):''}
     </div>
     </header>
     ${ui.view!=='flow'?workflowScheduleCard(flow):''}
     <div class="project-viewbar">
       <div class="views project-views" role="tablist" aria-label="Project views">
         ${tab('view','flow','Flowchart','flow',ui.view)}${tab('view','stages','Stages','list',ui.view)}
-        ${tab('view','board','Board','board',ui.view)}${tab('view','updates','Milestones & updates','timeline',ui.view)}
-        ${tab('view','project-notes','Notes','message',ui.view)}${tab('view','project-report','Project report','journal',ui.view)}
+        ${tab('view','board','Board','board',ui.view)}${tab('view','updates','Milestones','timeline',ui.view)}
+        ${tab('view','project-notes','Notes','message',ui.view)}
         ${flow.id!=='unassigned'&&!idea?tab('view','workflow-review','Workflow review','check',ui.view):''}
       </div>
       ${extraProjectViews()}
     </div>
-    ${!ui.editor&&!['summary','updates','calendar','timeline','idea-notes','project-notes','project-report','workflow-review'].includes(ui.view)?projectFilters(items,filtered):''}
-    ${ui.view==='idea-notes'&&idea?ideaNotes(idea):ui.view === 'flow' ? canvas(flow,items) + workflowScheduleCard(flow) + (ui.editor||!isActiveProject(flow)?'':nextWork(items.filter(item=>item.owners.includes(ui.actor)))) :
+    ${!ui.editor&&!['flow','summary','updates','calendar','timeline','idea-notes','idea-bank','project-notes','project-report','workflow-review'].includes(ui.view)?projectFilters(items,filtered):''}
+    ${ui.view==='flow' ? canvas(flow,items)+projectWorkflowActions(flow,items) :
       ui.view==='stages' ? stagesView(flow,items,filtered) : ui.view==='updates' ? projectUpdates(flow) :
-      ui.view==='project-notes' ? projectNotes(flow) : ui.view==='project-report' ? projectNotebookPage(flow) :
+      ui.view==='project-notes' ? projectNotes(flow) :
       ui.view==='workflow-review'&&flow.id!=='unassigned'&&!idea?`<studio-workflow-review project-id="${esc(flow.id)}"></studio-workflow-review>`:
       ui.view==='calendar' ? calendar.page(ui.calendars.project,'project') : ui.view==='timeline' ? workflowScheduleTimeline(flow,items) :
       ui.view==='list' ? taskTable(filtered) : ui.view==='summary' ? projectSummary(flow,items) : taskBoard(filtered)}`;
+}
+
+const canRemindTask=(flow,item)=>Boolean(canManageProject(flow)&&(isAdmin()||flow.owner===ui.actor)&&
+  isOpen(item)&&item.owners[0]&&item.owners[0]!==ui.actor);
+const canSaveWorkflowTemplate=(flow,items)=>Boolean(flow&&(isAdmin()||flow.owner===ui.actor)&&
+  items.some(item=>item.visibility!=='private'&&item.status!=='idea'));
+function projectWorkflowActions(flow,items) {
+  if (flow.id==='unassigned'||ui.editor) return '';
+  return `<footer class="project-workflow-actions" data-note-region="workflow-actions" data-note-label="Workflow actions">
+    ${button('project-workflow-info','Workflow info','flow','ghost',flow.id)}
+    ${items.some(item=>canRemindTask(flow,item))?button('project-task-reminder','Remind assignee','clock','ghost',flow.id):''}
+    ${canSaveWorkflowTemplate(flow,items)?button('save-template','Save as template','layout','ghost'):''}
+    ${ui.view==='stages'&&canSaveWorkflowTemplate(flow,items)&&data.templates.some(entry=>entry.templateId)?button('revise-template','Save template revision','layout','ghost'):''}
+  </footer>`;
+}
+
+function projectWorkflowInfo(id) {
+  const flow=project(id);
+  if (!flow) return;
+  const visible=projectTasks(id);
+  const items=visible.filter(item=>item.status!=='idea');
+  const done=items.filter(item=>item.status==='done');
+  const blocked=items.filter(isBlocked);
+  const ideas=visible.length-items.length;
+  showDialog('Workflow info',`<article class="workflow-info-sheet">
+    <header><h3>${esc(flow.title)}</h3>${flow.description?`<p>${esc(flow.description)}</p>`:''}</header>
+    <dl class="workflow-info-stats"><div><dt>Workflow steps</dt><dd>${done.length}/${items.length} complete</dd></div>
+      <div><dt>Waiting on prerequisites</dt><dd>${blocked.length}</dd></div>
+      <div><dt>Owner</dt><dd>${esc(ownerName(flow.owner))}</dd></div>
+      <div><dt>Deadline</dt><dd>${flow.deadlineMode==='none'?'No deadlines':flow.scheduleDeadline?esc(asDate(flow.scheduleDeadline,true)):'Optional'}</dd></div></dl>
+    <div class="form-actions">${ideas?button('workflow-idea-basket',`Idea basket (${ideas})`,'light','ghost',flow.id):''}
+      ${button('close-dialog','Close','','ghost')}</div></article>`,'flow');
+}
+
+function remindTaskDialog(projectId,taskId='') {
+  const flow=project(projectId);
+  const pending=projectTasks(projectId).filter(item=>canRemindTask(flow,item));
+  if (!pending.length) return;
+  const selected=pending.find(item=>item.id===taskId)||pending[0];
+  formDialog('Remind assignee','task-reminder-form',`<input type="hidden" name="project" value="${esc(projectId)}">
+    ${selectField('task','Pending task',pending.map(item=>option(item.id,item.title+' · '+ownerName(item.owners[0]),selected.id)).join(''))}
+    <p class="task-nudge-preview" data-nudge-deadline></p>
+    <label class="field">Add a message <small>Optional</small><textarea name="note" maxlength="500" rows="3" placeholder="Add context for the assignee"></textarea></label>`,'Send reminder');
+  const form=dialog.querySelector('#task-reminder-form');
+  const showDeadline=()=>{
+    const item=task(form.elements.task.value);
+    const due=flow.deadlineMode==='none'?'':item?.dueDate||flow.scheduleDeadline;
+    form.querySelector('[data-nudge-deadline]').textContent=due?
+      `Inbox reminder to ${ownerName(item.owners[0])} for ${asDate(due,true)}.`:
+      `Inbox reminder to ${ownerName(item?.owners[0])}. This task has no deadline.`;
+  };
+  form.elements.task.addEventListener('change',showDeadline);
+  showDeadline();
+}
+
+function sendTaskReminder(form,fields) {
+  const item=task(fields.get('task'));
+  const flow=project(fields.get('project'));
+  if (!item||item.project!==flow?.id||!canRemindTask(flow,item)) return formError(form,'Choose a pending task assigned to another teammate.');
+  return runWrite(()=>workspaceApi.taskReminder(item.id,fields.get('note').trim()),result=>{
+    dialog.close();
+    announce('Reminder sent to '+result.recipient+'.','success');
+  },form,{silent:true});
 }
 const projectCutoff=flow=>flow.scheduleEndTime||'23:59';
 function scheduleFinishText(flow,plan) {
   return plan?.finish?`<time datetime="${plan.finish}T${projectCutoff(flow)}">${asDate(plan.finish,true)} · ${projectCutoff(flow)} Tehran</time>`:'Pending';
 }
 function workflowScheduleCard(flow) {
-  const plan=isArchivedProject(flow)&&flow.closedSchedule?flow.closedSchedule:projectSchedules.get(flow.id);
-  const label=plan?.invalid?'Check workflow dependencies':plan?.missing?plan.missing+' '+(plan.missing===1?'task needs':'tasks need')+' a duration':
-    plan?.unresolvedGates?'Waiting for a linked project schedule':plan?.hasWork?'Finish unavailable':'Add tasks to calculate';
-  const deadline=flow.scheduleDeadline;
-  const late=deadline && plan?.finish && plan.finish>deadline;
-  const target=flow.scheduleDuration && offsetScheduleDate(flow.scheduleStart,flow.scheduleDuration-1);
-  return `<section class="panel workflow-schedule" aria-label="Workflow schedule">
-    <div class="workflow-schedule-cell"><span class="tile-icon">${symbol('clock')}</span><div><small>Estimated effort window</small>
-      <strong>${plan?.days!=null?daysLabel(plan.days):label}</strong></div></div>
-    <div class="workflow-schedule-cell"><div><small>Project starts</small><strong>${flow.scheduleStart?asDate(flow.scheduleStart,true):'Choose a start date'}</strong></div></div>
-    <div class="workflow-schedule-cell"><div><small>Estimated finish</small><strong>${scheduleFinishText(flow,plan)}</strong></div></div>
-    ${canManageProject(flow)&&flow.id!=='unassigned'?iconButton('workflow-schedule','Edit workflow schedule','edit',flow.id,'icon-btn workflow-schedule-edit'):''}
-    ${deadline||target?`<div class="schedule-targets">
-      ${deadline?`<span>Deadline <time datetime="${esc(deadline)}">${asDate(deadline,true)}</time></span>`:''}
-      ${target?`<span>Planned duration ${daysLabel(flow.scheduleDuration)} · ${asDate(target,true)}</span>`:''}
-      ${late?`<strong class="impact-warning">${symbol('alert')} Estimated finish exceeds deadline</strong>`:''}
-    </div>`:''}
-    ${scheduleConflictList(plan?.conflicts)}
-    <details class="workflow-schedule-details"><summary>${plan?.reviewDays>0?'Includes '+daysLabel(plan.reviewDays)+' for review loops':'How the schedule is calculated'}</summary>
-      <p>All calendar days count. The project starts on day one, and the finish uses the end time for the last day. Dependency arrows set the order. Parallel paths and tasks without dependencies can run at the same time. The estimate includes all configured loop repeats, including optional ones.</p>
-    </details>
-  </section>`;
+  if (flow.id==='unassigned') return '';
+  const count=projectTasks(flow.id).filter(item=>isScheduleDate(item.dueDate)).length;
+  return `<section class="panel workflow-deadlines-summary" aria-label="Workflow deadlines">
+    ${symbol('clock')}<span>${flow.deadlineMode==='none'?'No deadlines':flow.scheduleDeadline?'Workflow due '+asDate(flow.scheduleDeadline,true):count+' tasks with deadlines'}</span>
+    ${canManageProject(flow)?button('workflow-schedule','Edit deadlines','edit','ghost',flow.id):''}</section>`;
 }
 
 function scheduleConflictList(conflicts=[]) {
@@ -437,29 +496,38 @@ function scheduleConflictList(conflicts=[]) {
 }
 
 function workflowScheduleTimeline(flow,items) {
+  if (flow.deadlineMode==='none') return workflowScheduleCard(flow);
   const tasks=items.filter(item=>item.status!=='idea'&&!item.archived);
   const timeline=timelineLayout(tasks,today(),flow.scheduleDeadline);
-  const marker=(name,x)=>`<i class="schedule-timeline-marker ${name}" style="--at:${x}%"></i>`;
-  const axis=marker('today',timeline.today)+(timeline.deadline===null?'':marker('deadline',timeline.deadline));
-  return `<section class="workflow-timeline" aria-label="Workflow timeline" data-timeline="${timeline.span}">
-    <p class="schedule-timeline-help">Drag a task along the timeline to shift its dates, or use its schedule button.</p>
+  const overdue=item=>item.dueDate&&item.status!=='done'&&item.dueDate<today();
+  const todayLine=`<i class="schedule-timeline-marker today" style="--at:${timeline.today}%"></i>`;
+  const deadline=timeline.deadline===null?'':`<i class="schedule-timeline-marker deadline" style="--at:${timeline.deadline}%"></i>`;
+  return `<section class="workflow-timeline workflow-dates" aria-label="Workflow timeline" data-timeline="${timeline.span}" data-first-date="${timeline.first}">
     <div class="schedule-timeline-scroll" tabindex="0" aria-label="Scrollable task timeline">
-      <div class="schedule-timeline-row schedule-timeline-heading"><strong>Task</strong>
-        <div class="schedule-timeline-track">${axis}${timeline.ticks.map(({date,x})=>`<time datetime="${date}" style="--at:${x}%">${asDate(date)}</time>`).join('')}</div>
+      <div class="schedule-timeline-row schedule-timeline-heading"><strong>Deadline</strong>
+        <div class="schedule-timeline-track">${todayLine}${deadline}
+          ${timeline.ticks.map(({date,x})=>`<time datetime="${date}" style="--at:${x}%">${asDate(date)}</time>`).join('')}
+          ${timeline.deadline!==null&&canManageProject(flow)?`<button type="button" class="timeline-pin workflow-pin"
+            data-schedule-bar="workflow" style="--at:${timeline.deadline}%" title="Drag the workflow deadline" aria-label="Move workflow deadline">${symbol('target')}</button>`:''}
+        </div>
       </div>
       ${timeline.rows.map(({item,bar})=>`<div class="schedule-timeline-row">
         <div class="schedule-timeline-task"><button type="button" class="text-link" data-action="task" data-value="${esc(item.id)}">${esc(item.title)}</button>
-          ${taskScheduleIcon(item)} <small>${esc(taskScheduleRange(item))}</small>
+          <small>${item.dueDate?asDate(item.dueDate):item.startDate?'Starts '+asDate(item.startDate):'Undated'}</small></div>
+        <div class="schedule-timeline-track">${todayLine}${deadline}
+          ${canChange(item)?`<button type="button"
+            class="${bar&&item.startDate&&item.dueDate?'schedule-timeline-bar':'timeline-pin'} ${overdue(item)?'late':''} ${!bar?'undated-pin':''}"
+            data-schedule-bar="${esc(item.id)}" ${bar?'':'data-undated'}
+            style="--at:${bar?.x??0}%;--span:${bar?.width??0}%" title="${bar?'Drag to reschedule':'Drag onto the timeline'}"
+            aria-label="${esc((bar?'Reschedule ':'Set deadline for ')+item.title)}">${bar&&item.startDate&&item.dueDate?'':symbol(bar?'target':'plus')}</button>`:
+            bar?`<span class="timeline-pin passive-pin" style="--at:${bar.x}%" aria-hidden="true">${symbol('target')}</span>`:''}
         </div>
-        <div class="schedule-timeline-track">${axis}${bar?canChange(item)?
-          `<button type="button" class="schedule-timeline-bar ${timing(item).tone}" data-schedule-bar="${esc(item.id)}"
-            style="--at:${bar.x}%;--span:${bar.width}%" title="${esc(item.title+' · '+taskScheduleRange(item))}" aria-label="${esc('Schedule '+item.title)}"></button>`:
-          `<span class="schedule-timeline-bar ${timing(item).tone}" style="--at:${bar.x}%;--span:${bar.width}%" aria-hidden="true"></span>`:
-          '<span class="schedule-timeline-undated">Unscheduled</span>'}</div>
       </div>`).join('') || '<p class="empty">Add tasks to schedule this workflow.</p>'}
     </div>
+    ${tasks.length?'<p class="schedule-timeline-help">Drag a date to move it. Drag an undated task’s + onto the timeline to set a deadline.</p>':''}
   </section>`;
 }
+
 function workAreaViews(group,flows,createWorkflow) {
   const view=ui.areaViews.get(group.id)||'graph';
   const settings=[['graph','Graph','flow'],['stages','Stages','list'],['board','Board','board'],['projects','Projects','briefcase']];
@@ -641,6 +709,7 @@ function builderSelectionBar(flow) {
   const label=keys.length>1?`${keys.length} selected`:selectionName(flow,current);
   const item=keys.length===1?task(current):null;
   const editable=keys.length===1 && ![current.startsWith('dependency:'),current.startsWith('layout:'),current.startsWith('loop:')].some(Boolean);
+  const namedArrow=keys.length===1&&arrowNameKeys(flow,current).length>0;
   const groupable=keys.length>1 && keys.every(key=>task(key)?.project===flow.id);
   return `<div class="builder-selection-bar" aria-label="Selected workflow items">
     <strong>${esc(label)}</strong>
@@ -649,47 +718,115 @@ function builderSelectionBar(flow) {
     ${editable&&!item?button('edit-selection','Edit','edit','ghost'):''}
     ${item&&canCreateTask(flow.id)?button('builder-duplicate','Duplicate','plus','ghost',current):''}
     ${groupable?button('builder-group','Make parallel','board','ghost'):''}
+    ${namedArrow?button('name-arrow',arrowName(flow,current)?'Rename':'Name arrow','edit','ghost',current):''}
     ${!item||canChange(item)?button('remove-selection',item?'Archive task':'Remove','trash','ghost remove-shape'):''}</div>`;
 }
-function builderControls(flow) {
-  const active=ui.builderView;
-  return `<div class="builder-controls">
-    <div class="segmented" aria-label="Workflow builder view">${[['graph','Graph','flow'],['list','Task list','list'],['schedule','Schedule','timeline']].map(([key,title,icon])=>
-      `<button type="button" data-action="builder-view" data-value="${key}" aria-pressed="${active===key}">${symbol(icon)} ${title}</button>`).join('')}</div>
-    ${canCreateTask(flow.id)?button('first-circle','Add task','plus','primary'):''}
-    <div class="builder-save-area" data-builder-save>${builderSaveIndicator(flow)}</div>
-  </div>`;
-}
 function builderToolbar(flow) {
-  const tool=ui.builderTool;
   const history=builderHistory.get(builderKey(flow.id));
-  return `<div class="editor-bar" aria-label="Workflow builder tools">
-    ${iconButton('builder-tool','Select','pointer','select','icon-btn builder-select '+(tool==='select'?'picked':''))}
-    <div class="builder-palette">
-      <button type="button" class="builder-tool builder-circle" data-action="builder-tool" data-value="place" draggable="true" aria-pressed="${tool==='place'}" title="Drag onto the canvas or select to place"><span class="palette-circle" aria-hidden="true"></span>Task</button>
-      <button type="button" class="builder-tool builder-project" data-action="builder-tool" data-value="project" draggable="true" aria-pressed="${tool==='project'}" title="Link an existing project">${symbol('briefcase')}Project</button>
-      <button type="button" class="builder-tool builder-rectangle" data-action="builder-tool" data-value="frame" draggable="true" aria-pressed="${tool==='frame'}" title="Draw a rectangle or drag one onto the canvas"><span class="palette-rectangle" aria-hidden="true"></span>Rectangle</button>
-      <button type="button" class="builder-tool" data-action="builder-tool" data-value="connect" aria-pressed="${tool==='connect'}" title="Connect two workflow items">${symbol('link')}Arrow</button>
+  const tool=ui.builderTool;
+  const mode={pan:'Pan',frame:'Section',loop:'Review loop',connect:'Connect',place:'Place task',project:'Place project'}[tool];
+  const undo=history?.previous('undo',flow.canvasRevision),redo=history?.previous('redo',flow.canvasRevision);
+  return `<div class="workflow-toolbar" aria-label="Workflow editing">
+    <div class="workflow-edit-actions">
+      ${button('workflow-add','Add','plus','primary')}
+      ${mode?button('builder-tool',mode+' · Exit','close','wf9-cancel','select'):button('builder-tool','Connect','link','ghost','connect')}
+      ${button('tidy-canvas','Tidy','fit','ghost')}
+      ${undo?iconButton('undo-canvas','Undo layout','undo'):''}
+      ${redo?iconButton('redo-canvas','Redo layout','redo'):''}
     </div>
-    ${button('builder-tool','Pan','pointer','ghost '+(tool==='pan'?'picked':''),'pan')}
-    ${button('tidy-canvas','Auto layout','fit','ghost')}
-    <button type="button" class="btn ghost" data-action="builder-snap" aria-pressed="${ui.builderSnap}">Snap to grid</button>
-    <button type="button" class="icon-btn" data-action="undo-canvas" title="Undo layout (Ctrl+Z)" aria-label="Undo layout" ${history?.previous('undo',flow.canvasRevision)?'':'disabled'}>${symbol('undo')}</button>
-    <button type="button" class="icon-btn" data-action="redo-canvas" title="Redo layout (Ctrl+Shift+Z)" aria-label="Redo layout" ${history?.previous('redo',flow.canvasRevision)?'':'disabled'}>${symbol('redo')}</button>
-    ${iconButton('builder-options','More workflow tools','more','','icon-btn builder-more')}
-    ${tool!=='select'?`<small>${({place:'Click to place a task.',project:'Click to place a project.',frame:'Drag to draw.',connect:ui.linkStart?'Choose a destination.':'Choose a starting point.',group:'Select tasks to group.',loop:ui.linkStart?'Choose a return task.':'Choose a review task.'})[tool]||''}</small>`:''}
+    ${tool==='connect'?`<small role="status">${ui.linkStart?'Choose a destination':'Choose a starting point'}</small>`:''}
+    <div class="builder-save-area" data-builder-save>${builderSaveIndicator(flow)}</div>
+    ${iconButton('builder-options','More editing tools','more')}
   </div>`;
 }
+const wf9Palette=[['#6bc6ff','#005c90'],['#ffb879','#8e450a'],['#58dabf','#006554'],['#c6a5ff','#65469b'],['#ff9bb5','#9d2854'],['#c0d978','#47630b'],['#edcf73','#785600'],['#84b1ff','#204e9d']];
+function wf9Owner(item){
+  const member=person(item.owners[0]);
+  if(!member)return {id:'none',short:'No owner',full:'Unassigned',color:'#a9b5bd',ink:'#455666'};
+  const index=Number(member.id);
+  const [color,ink]=wf9Palette[index%wf9Palette.length];
+  const given=member.name.replace(/^(Dr\.?|Prof\.?)\s+/i,'').trim().split(/\s+/)[0];
+  return {id:member.id,full:member.name,short:given.length>9?initials(member):given,color,ink};
+}
+function wf9Legend(flow,items){
+  const rows=items.filter(t=>t.status!=='idea');
+  const owners=new Map();
+  for(const item of rows){const o=wf9Owner(item);if(!owners.has(o.id))owners.set(o.id,{...o,count:0});owners.get(o.id).count++;}
+  if(!rows.length)return '';
+  const review=wf9Issues(rows);
+  return `<div class="wf9-legend"><div class="wf9-team" role="group" aria-label="Highlight tasks by owner">${[...owners.values()].map(o=>`<button type="button" class="wf9-owner" data-action="wf9-owner" data-value="${esc(o.id)}" style="--wf-color:${o.color};--wf-ink:${o.ink}" aria-pressed="false" title="Highlight ${esc(o.full)}" aria-label="Highlight ${esc(o.full)}, ${o.count} tasks"><i></i>${esc(o.short)} <small>${o.count}</small></button>`).join('')}</div>
+    ${review.length?`<button class="wf9-review" type="button" data-action="wf9-review" title="Review blockers, overdue work and missing owners">${symbol('alert')}${review.length} to review</button>`:''}</div>`;
+}
+function wf9Issues(rows){
+  const active=rows.filter(t=>t.status!=='idea'&&isOpen(t));
+  return active.map(t=>{
+    const reasons=[];
+    if(isOverdue(t))reasons.push('Overdue · '+asDate(t.dueDate));
+    if(!person(t.owners[0]))reasons.push('No owner');
+    if(t.canonicalStatus==='blocked')reasons.push(t.blockedReason||'Blocked');
+    const waiting=active.filter(child=>waitingSteps(child).includes(t.id));
+    if(waiting.length&&!hasBlockers(t))reasons.push('Holding up '+waiting.length+(waiting.length===1?' step':' steps'));
+    if(!reasons.length)return null;
+    return {t,reasons,waiting};
+  }).filter(Boolean);
+}
+function wf9Review(flow){
+  const rows=wf9Issues(projectTasks(flow.id));
+  showDialog('Workflow review points',`<div class="wf9-issues">${rows.map(({t,reasons,waiting})=>`<button type="button" data-action="wf9-find" data-value="${esc(t.id)}"><span><small>${esc(reasons.join(' · '))}</small><strong>${esc(t.title)}</strong><span>${esc(wf9Owner(t).full)}</span>${waiting.length?`<span>Waiting · ${esc(waiting.map(w=>w.title).join(', '))}</span>`:''}</span>${symbol('chevron')}</button>`).join('')}</div>`);
+}
+function workflowAddMenu() {
+  return `<div id="workflow-add-menu" popover="auto" class="workflow-add-menu" aria-label="Add to workflow">
+    <small data-add-context>Add to workflow</small>
+    ${[['task','Task','circle'],['project','Project link','briefcase'],['section','Section','rectangle']].map(([key,title,icon])=>
+      `<button type="button" data-action="workflow-add-kind" data-value="${key}">${symbol(icon)}<strong>${title}</strong>${symbol('chevron')}</button>`).join('')}
+  </div>`;
+}
+function toggleWorkflowAdd(source,trigger) {
+  const flow=currentProject(),menu=document.querySelector('#workflow-add-menu');
+  if (!canEdit(flow?.id)||!menu||!ui.editor) return;
+  if (builderDrafts.has(builderKey(flow.id))) return announce('Finish saving the layout before adding work.','danger');
+  if (menu.matches(':popover-open')&&menu.dataset.source===source) return menu.hidePopover();
+  const title=shapeTitle(flow,source);
+  menu.dataset.source=title?source:'';
+  menu.querySelector('[data-add-context]').textContent=title?'After '+title:'Add to workflow';
+  menu.querySelector('[data-value="task"]').hidden=!canCreateTask(flow.id);
+  menu.querySelector('[data-value="project"]').hidden=flow.id==='unassigned'||!data.projects.some(item=>allowsProjectLink(data.projects,flow.id,item.id));
+  menu.querySelector('[data-value="section"]').hidden=flow.id==='unassigned';
+  menu.showPopover();
+  const bounds=trigger.getBoundingClientRect();
+  menu.style.left=Math.max(8,Math.min(bounds.left,innerWidth-menu.offsetWidth-12))+'px';
+  menu.style.top=(bounds.bottom+menu.offsetHeight+10<innerHeight?bounds.bottom+7:Math.max(8,bounds.top-menu.offsetHeight-7))+'px';
+  menu.querySelector('button:not([hidden])')?.focus();
+}
+function addWorkflowShape(kind) {
+  const flow=currentProject(),menu=document.querySelector('#workflow-add-menu');
+  if (!canEdit(flow?.id)||!ui.editor||!menu) return;
+  const source=menu.dataset.source;
+  const from=workflowShape(flow,source);
+  const frame=flow.frames.find(entry=>frameKey(entry.id)===source);
+  const preferred=from?{x:from.x+205,y:from.y}:frame?{x:frame.x+frame.width+108,y:frame.y+60}:null;
+  const point=freeTaskPosition(flow.id,preferred);
+  menu.hidePopover();
+  if (kind==='task') return startCircle(point,{predecessorId:source});
+  if (kind==='project') return editProjectNode('',point,source);
+  if (kind==='section') {
+    const bounds=frameBox({x:point.x-85,y:point.y-60},{x:point.x+85,y:point.y+60});
+    return startRectangle(bounds,source);
+  }
+}
+
 function builderDraftForm() {
   const placement=ui.placement;
   if (!placement) return '';
   const {kind,input={},predecessorId,copy}=placement;
   const submitting=builderSavingTasks.has(placement.id);
   return `<form class="builder-inspector" id="canvas-task-form" ${submitting?'aria-busy="true"':''}>
-    ${predecessorId?`<strong class="builder-add-context">After ${esc(task(predecessorId)?.title || 'selected task')}</strong>`:''}
-    ${textField('title',kind==='frame'?'Rectangle name':'Task name',input.title,80)}
-    ${kind==='frame'?'':(copy?'':presetPicker(currentProject(),input.preset))+durationField(input.durationDays??1)+
-      textField('definition','Definition of Done',input.definition,160).replace(' required','')}
+    ${predecessorId?`<strong class="builder-add-context">After ${esc(shapeTitle(currentProject(),predecessorId) || 'selected work')}</strong>`:''}
+    ${textField('title',kind==='frame'?'Section name':'Task name',input.title,80)}
+    ${kind==='frame'?'':`<details class="quick-task-details"><summary>Checklist & Definition of Done</summary>
+        <label class="field">Checklist<textarea name="checklist" rows="3" placeholder="One item per line">${esc(input.checklist)}</textarea></label>
+        <label class="field">Definition of Done<textarea name="definition" rows="3" placeholder="One criterion per line">${esc(input.definition)}</textarea></label>
+      </details>`}
     <button class="btn primary" type="submit" ${submitting?'disabled':''}>${submitting?'Saving…':'Add'}</button>
     ${iconButton('cancel-placement','Cancel placement','close')}
     <p class="form-error" role="alert" ${placement.error?'':'hidden'}>${esc(placement.error)}</p></form>`;
@@ -715,15 +852,14 @@ function builderTaskProperties(flow, item) {
   return `<section class="builder-properties" aria-label="Task properties">
     ${allowed?`<form id="builder-task-properties" data-task="${esc(item.id)}" data-revision="${esc(draft?.revision??item.updatedAt)}" ${saving?'aria-busy="true"':''}>
       ${textField('title','Task name',fields.title??item.title,80)}
-      ${durationField(fields.durationDays??item.durationDays??'')}
+
       ${selectField('owner','Owner',choices)}
       <button class="btn primary" type="submit" ${saving?'disabled':''}>${saving?'Saving…':'Save task'}</button>
       ${draft?button('builder-discard-task-draft','Discard edits','','ghost',item.id):''}
       <p class="form-error" role="alert" ${draft?.error?'':'hidden'}>${esc(draft?.error)}</p>
     </form>`:''}
-    <div class="builder-property-actions"><span>Planned finish <strong>${taskFinish(item)}</strong></span>
-      ${allowed?button('schedule-task','Edit dates','clock','ghost',item.id):''}
-      ${canCreateTask(flow.id)?button('builder-after','Add following task','plus','ghost',item.id):''}
+    <div class="builder-property-actions">
+      ${allowed&&flow.deadlineMode!=='none'?button('schedule-task',item.dueDate?'Due '+asDate(item.dueDate):'Set deadline','clock','ghost',item.id):''}
     </div>
     <details class="builder-prerequisites"><summary>Prerequisites (${prerequisites.length})</summary>
       ${prerequisites.length?`<ul>${prerequisites.map(entry=>`<li><span>${esc(entry.title)}</span>
@@ -769,7 +905,7 @@ function matchesProjectTask(item) {
   const owner=ui.ownerFilter;
   if (owner==='unassigned'&&item.owners.length) return false;
   if (owner&&owner!=='unassigned'&&!item.owners.includes(owner==='mine'?ui.actor:owner)) return false;
-  if (ui.taskStatus && (ui.taskStatus==='blocked'?readableStatus(item)!=='Blocked':item.status!==ui.taskStatus)) return false;
+  if (ui.taskStatus && (ui.taskStatus==='blocked'?readableStatus(item)!=='Blocked':item.status!==ui.taskStatus||ui.view==='board'&&readableStatus(item)==='Blocked')) return false;
   const query=ui.taskQuery.trim().toLowerCase();
   return !query||item.title.toLowerCase().includes(query);
 }
@@ -788,9 +924,7 @@ function stagesView(flow,items,filtered,{areaView=false}={}) {
   const byId=new Map([...filtered,...links].map(item=>[item.id,item]));
   const stages=workflowStages(flow,[...items,...links]);
   return `<div class="stages-view" role="tabpanel" aria-label="Stages">
-    ${!areaView&&(isAdmin()||flow.owner===ui.actor)&&items.some(item=>item.visibility!=='private')?`<div class="stages-actions">
-      ${button('save-template','Save as template','layout','ghost')}
-      ${data.templates.some(entry=>entry.templateId)?button('revise-template','Save template revision','layout','ghost'):''}</div>`:''}
+    ${!areaView?projectWorkflowActions(flow,items):''}
     ${byId.size?`<ol class="stage-rail">${stages.map((stage,index)=>{
       const rows=stage.ids.map(id=>byId.get(id)).filter(Boolean);
       if (!rows.length) return '';
@@ -1045,63 +1179,84 @@ function applyPreset(form) {
   announce('Preset checklist and done criteria added.');
 }
 
-function markdownWorkflowDialog(source='', name='Workflow Markdown') {
-  formDialog(name,'workflow-md-form',
-    '<p class="dim">Edit or import the versioned JSON block. Import saves a new personal template; it never replaces a live project. Owners, dates, status, history and external project links are not portable.</p>'+
-    '<label class="field">Markdown file <input name="file" type="file" accept=".md,.markdown,text/markdown,text/plain"></label>'+
-    '<label class="field">Workflow definition <textarea name="source" rows="18" spellcheck="false" style="font-family:monospace;min-height:260px">'+esc(source)+'</textarea></label>'+
-    '<div class="form-actions">'+button('workflow-md-download','Export .md','download','ghost')+'</div>',
-    'Import as template');
+function markdownWorkflowDialog(source='') {
+  const flows=data.areas.filter(group=>/^area-\d+$/.test(group.id)&&canManageArea(group.id));
+  const defaultArea=currentProject()?.area;
+  formDialog('Workflow files','workflow-md-form',`<div class="workflow-transfer-actions">
+    <label class="workflow-upload btn ghost">${symbol('file')} Open file<input name="file" type="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
+    ${source?button('workflow-md-download','Export .md','download','ghost')+button('workflow-json-download','Export .json','download','ghost'):''}
+  </div>
+  <details class="workflow-prompt"><summary>${symbol('message')} AI prompt & writing rules</summary>
+    <p>Copy the prompt, add your notes and paste the AI’s JSON into the import field.</p>
+    <textarea id="workflow-ai-prompt" aria-label="AI prompt and workflow rules" rows="9" readonly>${esc(workflowPrompt)}</textarea>
+    ${button('workflow-copy-prompt','Copy prompt','file','ghost')}
+  </details>
+  <label class="field">Workflow Markdown or JSON
+    <textarea name="source" rows="10" spellcheck="false" placeholder="Paste your workflow here">${esc(source)}</textarea>
+  </label>
+  <div class="workflow-import-footer">${selectField('area','Import into',flows.map(group=>option(group.id,group.title,defaultArea)).join(''))}
+    <output class="dim" data-workflow-validation></output></div>
+  ${source?'<small class="dim">Export includes tasks, dates, checklists, dependencies and sections. Named dependencies are included. Project links and activity stay in the original project.</small>':''}`,
+  'Create workflow');
   const form=dialog.querySelector('#workflow-md-form');
+  const report=form.querySelector('[data-workflow-validation]');
+  const submit=form.querySelector('[type="submit"]');
   const download=form.querySelector('[data-action="workflow-md-download"]');
-  const updateExport=()=>{
+  const sourceInput=form.elements.source;
+  const validate=()=>{
     try {
-      parseWorkflowMarkdown(form.elements.source.value);
-      download.disabled=false;
-      download.title='';
+      const doc=parseWorkflowMarkdown(sourceInput.value);
+      const count=doc.workflow.tasks.length;
+      report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
+      submit.disabled=!flows.length;
+      if (download) download.disabled=false;
     } catch (error) {
-      download.disabled=true;
-      download.title=error.message;
+      report.textContent=sourceInput.value.trim()?error.message:'Import creates a new project.';
+      submit.disabled=true;
+      if (download) download.disabled=true;
     }
   };
-  form.elements.source.addEventListener('input',updateExport);
-  updateExport();
+  sourceInput.addEventListener('input',validate);
+  validate();
   form.elements.file.addEventListener('change',async()=>{
     const file=form.elements.file.files[0];
     if (!file) return;
     if (file.size>maxBytes) return formError(form,'Workflow file is too large.');
-    try {const value=await file.text();parseWorkflowMarkdown(value);if(form.isConnected){form.elements.source.value=value;updateExport();}}
+    try {const value=await file.text();if(form.isConnected){sourceInput.value=value;validate();}}
     catch(error){if(form.isConnected)formError(form,error.message);}
     finally{if(form.isConnected)form.elements.file.value='';}
   });
 }
 async function openWorkflowMarkdown(id) {
   const flow=project(id);
-  if (!flow || !canEdit(flow.id)) return;
-  if (!projectTasks(id).length) return announce(emptyWorkflowMessage);
+  if (!flow||!canEdit(flow.id)) return;
+  if (flow.id==='unassigned'||!projectTasks(id).some(item=>item.status!=='idea'&&item.visibility!=='private')) return markdownWorkflowDialog();
   try {
-    const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id),
-      name:flow.title.slice(0,120),description:(flow.description||'').slice(0,1600)});
-    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document),'Workflow text / Export');
+    const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id)});
+    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document));
   } catch(error){announce(error.message,'danger');}
 }
 function importWorkflowMarkdown(form,fields) {
   let document;
   try {document=parseWorkflowMarkdown(fields.get('source'));}
   catch(error){return formError(form,error.message);}
-  return runWrite(()=>workspaceApi.template({action:'import_markdown',document}),({id})=>previewTemplate(id),form);
+  const group=fields.get('area');
+  if (!/^area-\d+$/.test(group)||!canManageArea(group)) return formError(form,'Choose a work area.');
+  return runWrite(()=>workspaceApi.template({action:'import_workflow',document,process_id:Number(group.slice(5))}),
+    ({id})=>openProject(String(id),null,'flow',true),form);
 }
-function exportWorkflowMarkdown() {
+function exportWorkflowMarkdown(json=false) {
   const form=dialog.querySelector('#workflow-md-form');
   if (!form) return;
-  try {downloadWorkflow(workflowMarkdown(parseWorkflowMarkdown(form.elements.source.value)));}
+  try {const doc=parseWorkflowMarkdown(form.elements.source.value);downloadWorkflow(json?JSON.stringify(doc):workflowMarkdown(doc),json);}
   catch(error){formError(form,error.message);}
 }
+
 function saveTemplateDialog() {
   const flow=currentProject();
-  if (!flow || !(isAdmin()||flow.owner===ui.actor) || !projectTasks(flow.id).some(item=>item.visibility!=='private')) return;
+  if (!flow||!canSaveWorkflowTemplate(flow,projectTasks(flow.id))) return;
   formDialog('Save workflow template','template-form',
-    textField('name','Template name',flow.title+' workflow')+areaField('description','Description',flow.description)+
+    textField('name','Template name',(flow.title+' workflow').slice(0,100),100)+areaField('description','Description',flow.description)+
     '<p class="dim">New projects get the task structure and checklists. Assign owners and set dates when you plan the new project.</p>',
     'Save template');
 }
@@ -1131,10 +1286,6 @@ const decisionOutcomes = {
   changes:{label:'Changes requested',tone:'attention',icon:'edit'},
   rejected:{label:'Rejected',tone:'late',icon:'close'}
 };
-function decisionBadge(entry) {
-  if (!entry.resolution) return {label:'Decision needed',tone:'attention',icon:'alert'};
-  return decisionOutcomes[entry.resolution.outcome]||decisionOutcomes.recorded;
-}
 function milestoneResults(projectId,milestoneId) {
   return [...objectives,northStar].filter(Boolean).flatMap(objective=>objective.results.filter(result=>
     krData(result.id).links.some(link=>link.projectId===projectId&&link.milestoneId===milestoneId))
@@ -1155,113 +1306,59 @@ function openMilestoneResult(value) {
   const [objectiveId,resultId]=value.split('|');
   const item=objectiveById(objectiveId);
   if (!item?.results.some(result=>result.id===resultId)) return;
-  Object.assign(ui,{okr:objectiveId,kr:resultId,okrsView:'results',page:'okrs',task:null,editor:false,mobileOpen:false});
-  render();focusControl('select-kr',resultId);
+  openOkr(objectiveId,resultId);
 }
 function projectUpdates(flow) {
-  const editable=canManagePlan(flow);
-  const milestones=(flow.milestones||[]).slice().sort((a,b)=>Number(a.completed)-Number(b.completed)||a.deadline.localeCompare(b.deadline));
-  const updates=flow.updates||[];
-  const pending=updates.filter(update=>update.decision && !update.resolution).length;
-  return `<div class="project-planning" role="tabpanel" aria-label="Milestones and updates">
-    <section class="panel">
-      <div class="panel-head"><h2>${symbol('target')} Milestones</h2>${editable?button('milestone','Add milestone','plus','ghost'):''}</div>
-      ${milestones.length?`<ul class="planning-list">${milestones.map(entry=>{
-        const links=entry.tasks.map(task).filter(item=>item&&!item.archived);
-        const okrs=milestoneResults(flow.id,entry.id);
-        const complete=links.filter(item=>item.status==='done').length;
-        const days=dayIndex(entry.deadline)-dayIndex(today());
-        const tone=entry.completed?'done':days<0?'late':days<=2?'attention':'doing';
-        const status=entry.completed?'Reached':tone==='late'?'Overdue':tone==='attention'?'Due soon':'Upcoming';
-        return `<li class="milestone-row" data-milestone-id="${esc(entry.id)}" tabindex="-1">
-          <span class="milestone-diamond ${tone}" aria-hidden="true">${symbol(entry.completed?'check':tone==='late'?'clock':tone==='attention'?'alert':'target')}</span>
-          <div class="milestone-detail">
-            <div class="planning-title"><h3>${esc(entry.title)}</h3><span class="status ${tone}">${status}</span></div>
-            <p class="planning-meta"><time datetime="${esc(entry.deadline)}">${symbol('clock')}${entry.deadline?asDate(entry.deadline,true):'No planned deadline'}</time>
-              <span>${entry.owner?avatar(person(entry.owner),'small')+esc(ownerName(entry.owner)):symbol('user')+'Unassigned'}</span></p>
-            ${links.length?`<details class="milestone-linked"><summary>${completionDial(complete,links.length,complete+' of '+links.length+' linked tasks done')}${complete}/${links.length} linked tasks</summary>
-              <div class="planning-links">${links.map(item=>`<button type="button" class="text-link" data-action="task" data-value="${esc(item.id)}">${symbol(item.status==='done'?'check':item.icon)}${esc(item.title)}</button>`).join('')}</div></details>`:''}
-            ${okrs.length?`<div class="milestone-okr-links">${okrs.map(({objective,result})=>button('milestone-open-okr',objective.title+' · '+result.label,'target','ghost',objective.id+'|'+result.id)).join('')}</div>`:''}
-            ${editable?`<div class="planning-actions">${iconButton('milestone','Edit milestone','edit',entry.id)}
-              ${button('milestone-status',entry.completed?'Reopen':'Mark reached',entry.completed?'loop':'check',entry.completed?'ghost':'ghost mark-reached',entry.id)}</div>`:''}
-          </div></li>`;
-      }).join('')}</ul>`:`<div class="planning-empty visual-empty"><span class="tile-icon">${symbol('target')}</span><p>No milestones yet</p></div>`}
-    </section>
-    <section class="panel">
-      <div class="panel-head"><h2>${symbol('message')} Updates</h2>${editable?button('project-update','Post update','plus','ghost'):''}</div>
-      ${pending?`<div class="decisions-count">${symbol('alert')}${pending} ${pending===1?'decision':'decisions'} needed</div>`:''}
-      ${updates.length?`<ul class="planning-list">${updates.map(entry=>{const badge=decisionBadge(entry);return `<li data-project-update="${esc(entry.id)}" tabindex="-1">
-        <div class="update-meta">${avatar(person(entry.author),'small')} <strong>${esc(ownerName(entry.author))}</strong> <time datetime="${esc(entry.at)}">${shortTime(entry.at)}</time></div>
-        <p class="update-body">${esc(entry.body)}</p>
-        ${entry.decision?`<div class="decision-box ${badge.tone}">
-          <span class="status ${badge.tone}">${symbol(badge.icon)}${badge.label}</span>
-          <p>${esc(entry.decision)}</p>
-          ${entry.decider&&!entry.resolution?`<span class="decision-owner">${avatar(person(entry.decider),'small')}${esc(ownerName(entry.decider))}</span>`:''}
-          ${entry.resolution?`<div class="decision-resolution"><strong>${esc(ownerName(entry.resolution.by))}</strong><p>${esc(entry.resolution.body)}</p></div>`:
-            canResolveDecision(flow,entry)?button('resolve-decision','Record decision','check','ghost',entry.id):''}
-        </div>`:''}
-      </li>`;}).join('')}</ul>`:`<div class="planning-empty visual-empty"><span class="tile-icon">${symbol('message')}</span><p>No updates yet</p></div>`}
-    </section>
-  </div>`;
+  const editable=canManagePlan(flow)&&flow.id!=='unassigned';
+  const milestones=flow.milestones||[];
+  const deadline=flow.deadlineMode==='none'?'':flow.scheduleDeadline;
+  return `<section class="panel project-milestones" role="tabpanel" aria-label="Project milestones">
+    <header class="panel-head"><div><h2>${symbol('target')} Milestones</h2>
+      <small class="dim">${deadline?'Project due '+asDate(deadline,true):'No project deadline'}</small></div>
+      ${editable?button('add-project-milestone','Add milestone','plus','primary',flow.id):''}</header>
+    ${milestones.length?`<ul class="planning-list">${milestones.map((entry,index)=>{
+      const links=entry.tasks.map(task).filter(item=>item&&!item.archived);
+      const complete=links.filter(item=>item.status==='done').length;
+      const okrs=milestoneResults(flow.id,entry.id);
+      return `<li class="milestone-row" data-milestone-id="${esc(entry.id)}" tabindex="-1">
+        <span class="milestone-diamond ${entry.completed?'done':'doing'}" aria-hidden="true">${symbol(entry.completed?'check':'target')}</span>
+        <div class="milestone-detail">
+          <div class="planning-title"><h3>${esc(entry.title||'Milestone '+(index+1))}</h3>
+            <span class="status ${entry.completed?'done':'quiet'}">${entry.completed?'Complete':'Open'}</span></div>
+          ${links.length?`<details class="milestone-linked"><summary>${complete}/${links.length} linked tasks</summary>
+            <div class="planning-links">${links.map(item=>button('task',item.title,item.icon,'ghost',item.id)).join('')}</div></details>`:''}
+          ${okrs.length?`<div class="milestone-okr-links">${okrs.map(({objective,result})=>
+            button('milestone-open-okr',result.label,'target','ghost',objective.id+'|'+result.id)).join('')}</div>`:''}
+        </div>
+        ${editable?iconButton('milestone','Edit milestone links','link',entry.id):''}
+      </li>`;
+    }).join('')}</ul>`:'<p class="detail-empty">No milestones yet.</p>'}
+  </section>`;
+}
+function addProjectMilestone(id) {
+  const flow=project(id);
+  if (!canManagePlan(flow)||flow.id==='unassigned') return;
+  return runWrite(()=>workspaceApi.milestone(flow,null,{}));
 }
 function milestoneDialog(id,flow=currentProject()) {
   if (!canManagePlan(flow)) return;
+  if (!id) return addProjectMilestone(flow.id);
   const entry=(flow.milestones||[]).find(row=>row.id===id);
-  if (id&&!entry) return;
-  const candidates=projectTasks(flow.id).filter(item=>item.status!=='idea'||entry?.tasks.includes(item.id));
-  formDialog(entry?'Edit milestone':'Add milestone','milestone-form',
+  if (!entry) return;
+  const candidates=projectTasks(flow.id).filter(item=>item.status!=='idea'||entry.tasks.includes(item.id));
+  formDialog('Edit milestone links','milestone-form',
     `<input type="hidden" name="id" value="${esc(id)}"><input type="hidden" name="project-id" value="${esc(flow.id)}">`+
-    textField('title','Milestone name',entry?.title)+
-    `<label class="field">Deadline<input type="date" name="deadline" value="${esc(entry?.deadline)}" required></label>`+
-    selectField('owner','Milestone owner',data.team.map(member=>option(member.id,member.name,entry?entry.owner:flow.owner)).join(''))+
-    (candidates.length?visualTaskChoices('milestone-task','Linked tasks',candidates,entry?.tasks):'')+
-    milestoneOkrPicker(flow,entry)+'<div data-schedule-impact hidden></div>',entry?'Save milestone':'Add milestone');
+    (candidates.length?visualTaskChoices('milestone-task','Linked tasks',candidates,entry.tasks):'')+
+    milestoneOkrPicker(flow,entry),'Save links');
 }
 function saveMilestone(form,fields,flow) {
   if (!canManagePlan(flow)) return;
-  const id=fields.get('id');
-  const entry=(flow.milestones||[]).find(row=>row.id===id);
-  if (id&&!entry) return;
-  const title=fields.get('title').trim();
-  const deadline=fields.get('deadline');
-  if (!title || !deadline || !Number.isFinite(dayIndex(deadline))) return formError(form,'Enter a milestone name and deadline.');
-  const items=projectTasks(flow.id);
-  const requested=fields.getAll('milestone-task');
-  const tasks=items.filter(item=>requested.includes(item.id)).map(item=>item.id);
-  const owner=person(fields.get('owner'))?.id || '';
-  if (!owner) return formError(form,'Choose a milestone owner.');
-  const impact=milestoneScheduleImpact(items,tasks,deadline);
-  if (entry && deadline!==entry.deadline && reviewSchedule(form,[id,deadline,...tasks],
-    `<p>${displayDateChange(entry.deadline,deadline)}</p>`+
-    impactRows('Linked tasks',impact.linked,impact.conflicts,item=>item.dueDate||item.startDate)+
-    (impact.conflicts.length?'<p>Highlighted tasks are scheduled after this milestone.</p>':'<p>No linked task is scheduled after this milestone.</p>'))) return;
-  runWrite(()=>workspaceApi.milestone(flow,entry,{title,due_date:deadline,owner_id:Number(owner),task_ids:tasks.map(Number),
-    result_ids:fields.getAll('milestone-okr').filter(resultById).map(Number)}),()=>dialog.close(),form);
-}
-function toggleMilestone(id) {
-  const flow=currentProject();
-  if (!canManagePlan(flow)) return;
-  const entry=(flow.milestones||[]).find(row=>row.id===id);
+  const entry=(flow.milestones||[]).find(row=>row.id===fields.get('id'));
   if (!entry) return;
-  runWrite(()=>workspaceApi.milestone(flow,entry,{completed:!entry.completed}));
-}
-function postUpdateDialog() {
-  const flow=currentProject();
-  if (!canManagePlan(flow)) return;
-  formDialog('Post project update','project-update-form',
-    '<label class="field">Short update<textarea name="body" maxlength="500" required></textarea></label>'+
-    '<label class="field">Decision needed (optional)<textarea name="decision" maxlength="280"></textarea></label>'+
-    selectField('decider','Decision owner',option('','Unassigned','')+data.team.map(member=>option(member.id,member.name,'')).join('')),
-    'Post update');
-}
-function saveProjectUpdate(form,fields,flow) {
-  if (!canManagePlan(flow)) return;
-  const body=fields.get('body').trim(), decision=fields.get('decision').trim();
-  const decider=person(fields.get('decider'))?.id || '';
-  if (!body) return formError(form,'Write a short update.');
-  if (decider&&!decision) return formError(form,'Describe the decision for the selected owner.');
-  runWrite(()=>workspaceApi.project(flow,'post_update',{body,decision,decider_id:decider?Number(decider):null}),
-    ()=>dialog.close(),form);
+  const requested=fields.getAll('milestone-task');
+  const tasks=projectTasks(flow.id).filter(item=>requested.includes(item.id)).map(item=>Number(item.id));
+  return runWrite(()=>workspaceApi.milestone(flow,entry,{task_ids:tasks,
+    result_ids:fields.getAll('milestone-okr').filter(resultById).map(Number)}),()=>dialog.close(),form);
 }
 const canResolveDecision = (flow,entry) => Boolean(flow?.state==='active'&&entry?.decision&&!entry.resolution&&
   (isAdmin()||flow.owner===ui.actor||entry.decider===ui.actor));
@@ -1289,11 +1386,21 @@ function focusControl(action,value) {
 const krData = id => data.okrs.results[id]||{checkIns:[],links:[]};
 const krEdit = id => isAdmin()||data.okrs.owners[id]===ui.actor||
   [...objectives,northStar].filter(Boolean).some(objective=>objective.results.some(kr=>kr.id===id)&&data.okrs.owners[objective.id]===ui.actor);
-function openOkr(id) {
-  const item=objectiveById(id);
-  Object.assign(ui,{okr:item?.id||'',kr:item?.results[0]?.id||'',okrsView:'results',page:'okrs',task:null,editor:false,mobileOpen:false});
-  render();app.querySelector('main h1')?.focus({preventScroll:true});
+
+const boardObjectives = () => [northStar,...objectives].filter(Boolean);
+
+function revealObjective(id) {
+  document.getElementById('okr-lane-'+id)?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
+function openOkr(id, resultId='') {
+  const item=objectiveById(id);
+  Object.assign(ui,{okr:item?.id||'',kr:'',okrsView:'results',page:'okrs',task:null,editor:false,mobileOpen:false});
+  render();
+  if (item) revealObjective(item.id);
+  if (resultId&&item?.results.some(result=>result.id===resultId)) openOkrResult(resultId);
+  else app.querySelector('main h1')?.focus({preventScroll:true});
+}
+
 function okrEvidence(kr) {
   const count=krData(kr.id).checkIns.length;
   return count?`${count} check-in${count===1?'':'s'}`:'No check-ins';
@@ -1310,65 +1417,113 @@ function krSummary(kr) {
   </span>`;
 }
 
-function okrPage() {
-  const active=objectiveById(ui.okr);
-  return `<div class="okr-page" dir="ltr">${active?okrObjective(active):okrOverview()}</div>`;
-}
 
-function okrOverview() {
-  const north=northStar?.results[0];
+function okrPage() {
+  const lanes=boardObjectives();
   const actions=isAdmin()?button('okr-edit','New objective','plus','primary','objective')+
     button('okr-import','Import OKRs','upload','ghost'):'';
-  return hero('Team workspace','OKRs','Objectives and key results',actions)+
-    (north?`<section class="okr-north panel">
-      <span class="okr-north-mark">${symbol('target')}</span><div><small>North Star · End of month six</small>
-      <h2>${esc(northStar.title)}</h2><p>${esc(northStar.subtitle)}</p></div><div class="okr-north-measure">${krSummary(north)}</div>
-      ${button('open-okr','Open North Star','target','ghost',northStar.id)}</section>`:'')+
-    (!north&&!objectives.length?'<p class="empty">No objectives yet.</p>':'')+
-    `<div class="okr-overview">${objectives.map((item,index)=>{
-      const owner=person(data.okrs.owners[item.id]);
-      const count=item.results.length;
-      const updated=item.results.filter(kr=>krData(kr.id).current!=null||krData(kr.id).checkIns.length).length;
-      return `<article class="panel okr-overview-card">
-        <header class="okr-card-header"><span class="okr-code">${esc(item.code)}</span>
-          ${isAdmin()?okrMoveButtons('objective',item.id,index,objectives.length):''}</header>
-        <h2>${esc(item.title)}</h2>${item.subtitle?`<p class="okr-text">${esc(item.subtitle)}</p>`:''}
-        <div class="okr-card-meta"><span>${count} key result${count===1?'':'s'} · ${updated} with updates</span>
-          ${owner?`<span class="okr-owner">${avatar(owner,'small')}${esc(owner.name)}</span>`:''}</div>
-        ${button('open-okr','View '+item.title,'right','ghost',item.id)}
-      </article>`;
-    }).join('')}</div>`;
+  return `<div class="okr-page okr-board-page" dir="ltr">
+    <header class="okr-board-header">
+      <div class="okr-board-heading"><span class="okr-board-mark">${symbol('target')}</span><div>
+        <h1 tabindex="-1">OKRs</h1>
+        <p>${lanes.length} ${lanes.length===1?'objective':'objectives'} <span aria-hidden="true">·</span> ${lanes.reduce((total,lane)=>total+lane.results.length,0)} key results</p>
+      </div></div>
+      ${actions?`<div class="okr-board-actions">${actions}</div>`:''}
+    </header>
+    ${lanes.length?`<div class="okr-board" role="region" aria-label="Objectives board" tabindex="0">
+      ${lanes.map((lane,index)=>okrLane(lane,index)).join('')}
+    </div>`:'<p class="empty panel">No objectives yet.</p>'}
+  </div>`;
 }
 
-function okrObjective(active) {
-  const selected=active.results.find(kr=>kr.id===ui.kr)||active.results[0];
-  const actions=button('open-okr','All OKRs','left','ghost')+(isAdmin()?
-    button('okr-edit','Edit objective','edit','ghost','objective|'+active.id)+button('okr-edit','New key result','plus','primary','result'):'');
-  const header=hero(active.code||'OKRs',active.title,active.subtitle||active.quarter,actions);
-  const own=person(data.okrs.owners[active.id]);
-  const details=`<section class="okr-detail-top panel"><span class="tile-icon">${symbol('user')}</span>
-    <div><small>Objective owner</small><strong>${esc(own?.name||'Unassigned')}</strong></div>
-    ${active.dueDate?`<small>Due ${asDate(active.dueDate,true)}</small>`:''}</section>`;
-  if (!selected) return header+details+'<p class="empty">No key results yet.</p>';
-  const info=krData(selected.id);
-  const activeIndex=active.results.indexOf(selected);
-  return header+details+
-    `<div class="views" role="tablist" aria-label="OKR views">${tab('okr-view','results','Overview','target',ui.okrsView)}${tab('okr-view','checkins','Check-ins','clock',ui.okrsView)}</div>
-    <div class="okr-layout">
-      <div class="okr-main">
-        <section class="panel okr-results"><div class="panel-head"><h2>Key results</h2>
-          ${isAdmin()?okrMoveButtons('result',selected.id,activeIndex,active.results.length):''}</div>
-          ${active.results.map(kr=>`<button type="button" class="okr-result" aria-pressed="${selected.id===kr.id}" data-action="select-kr" data-value="${kr.id}">
-            <span class="okr-result-label"><span class="okr-code">${esc(kr.code)}</span><strong>${esc(kr.label)}</strong></span>
-            ${krSummary(kr)}</button>`).join('')}</section>
-        ${ui.okrsView==='results'?okrMonthlyTimeline(selected)+okrLinkedMilestones(active):
-          `<section class="panel okr-milestones"><div class="panel-head"><h2>Check-ins</h2></div>
-          ${info.checkIns.length?`<div class="okr-history">${info.checkIns.slice().reverse().map(check=>`<article><strong>${check.value==null?'Qualitative update':metricValue(check.value,selected.unit)}</strong>
-            <small>${esc(ownerName(check.actor))} · ${shortTime(check.at)}</small>${check.note?`<p>${richText(check.note)}</p>`:''}</article>`).join('')}</div>`:
-            '<p class="detail-empty">No check-ins for this result yet.</p>'}</section>`}
+function okrLane(lane,index) {
+  const owner=person(data.okrs.owners[lane.id]);
+  return `<section id="okr-lane-${esc(lane.id)}" class="okr-lane okr-lane-${index%4}" aria-labelledby="okr-heading-${esc(lane.id)}">
+    <header class="okr-lane-head">
+      <div class="okr-lane-meta">
+        <span class="okr-lane-code">${symbol('target')}${esc(lane===northStar?'North Star':lane.code||'Objective')}</span>
+        ${iconButton('okr-objective-details','Details for '+lane.title,'more',lane.id)}
       </div>
-      ${okrResultDetails(selected,info,own)}
-    </div>`;
+      <h2 id="okr-heading-${esc(lane.id)}">${esc(lane.title)}</h2>
+      ${owner?`<span class="okr-owner">${avatar(owner,'small')}${esc(owner.name)}</span>`:''}
+    </header>
+    <ul class="okr-lane-cards">
+      ${lane.results.map(result=>`<li>${okrBoardCard(result)}</li>`).join('')||'<li class="okr-lane-empty">No key results yet</li>'}
+    </ul>
+  </section>`;
+}
+
+function okrBoardCard(result) {
+  const owner=person(data.okrs.owners[result.id]);
+  const priorities=[...new Set((result.priority||'').match(/\bP[0-2]\b/gi)||[])].map(code=>code.toUpperCase());
+  const total=result.monthly.length;
+  const complete=result.monthly.filter(row=>okrMilestoneProgress(row)===100).length;
+  const milestones=result.monthly.slice(0,3);
+  const average=milestones.length?milestones.reduce((sum,row)=>sum+okrMilestoneProgress(row),0)/milestones.length:null;
+  const percent=average===null?null:Math.round(average);
+  return `<button type="button" class="okr-board-card" data-action="select-kr" data-value="${esc(result.id)}"
+    aria-haspopup="dialog" aria-label="${esc(result.label+', milestones')}">
+    <span class="okr-board-card-top"><span class="okr-code">${esc(result.code)}</span>
+      ${priorities.map(code=>`<small class="okr-priority-label">${esc(code)}</small>`).join('')}
+      ${symbol('list','okr-card-menu')}</span>
+    <strong>${esc(result.label)}</strong>
+    <span class="okr-milestone-average">${percent===null?'<small>No milestone progress</small>':
+      `<span><small>Milestone progress</small><strong>${percent}%</strong></span>
+      <progress value="${average}" max="100" aria-label="Average progress of ${milestones.length} ${milestones.length===1?'milestone':'milestones'}"${total>3?' title="Average of the first three milestones"':''}></progress>`}</span>
+    <span class="okr-board-card-footer"><span title="${complete} of ${total} milestones complete">${symbol('checklist')}
+      ${total?complete+'/'+total+' milestones':'No milestones'}</span>
+      ${owner?`<span title="${esc(owner.name)}">${avatar(owner,'small')}</span>`:''}</span>
+  </button>`;
+}
+
+function openOkrObjectiveDetails(id) {
+  const objective=objectiveById(id);
+  if (!objective) return;
+  Object.assign(ui,{okr:id,kr:''});
+  updateStudioRoute();
+  const owner=person(data.okrs.owners[id]);
+  const index=objectives.indexOf(objective);
+  showDialog(objective.title,`<div class="okr-objective-sheet">
+    <div class="okr-objective-meta"><span class="okr-code">${esc(objective.code)}</span>
+      ${owner?`<span class="okr-owner">${avatar(owner,'small')}${esc(owner.name)}</span>`:''}
+      ${objective.dueDate?`<span>Due ${asDate(objective.dueDate,true)}</span>`:''}</div>
+    ${objective.subtitle?`<p class="okr-text">${esc(objective.subtitle)}</p>`:''}
+    ${isAdmin()?`<div class="okr-board-actions">
+      ${button('okr-edit','Edit objective','edit','ghost','objective|'+id)}
+      ${button('okr-edit','New key result','plus','primary','result')}
+      ${index>=0?okrMoveButtons('objective',id,index,objectives.length):''}</div>`:''}</div>`,'target');
+}
+
+function openOkrResult(id,view='milestones') {
+  const objective=boardObjectives().find(lane=>lane.results.some(result=>result.id===id));
+  const result=objective?.results.find(kr=>kr.id===id);
+  if (!result) return;
+  Object.assign(ui,{okr:objective.id,kr:result.id,okrsView:view});
+  updateStudioRoute();
+  const info=krData(id);
+  const owner=person(data.okrs.owners[objective.id]);
+  const resultIndex=objective.results.indexOf(result);
+  const section=view==='details'
+    ? okrResultDetails(result,info,owner)+okrLinkedMilestones({results:[result]})+
+      (isAdmin()?okrMoveButtons('result',id,resultIndex,objective.results.length):'')
+    : view==='checkins'
+      ? `<section class="okr-drawer-checkins"><h3>Check-ins</h3>
+        ${info.checkIns.length?`<div class="okr-history">${info.checkIns.slice().reverse().map(check=>`<article>
+          <strong>${check.value==null?'Qualitative update':metricValue(check.value,result.unit)}</strong>
+          <small>${esc(ownerName(check.actor))} · ${shortTime(check.at)}</small>
+          ${check.note?`<p>${richText(check.note)}</p>`:''}</article>`).join('')}</div>`:
+          '<p class="detail-empty">No check-ins yet.</p>'}
+        ${krEdit(id)?button('okr-check-in','Log check-in','edit','ghost',id):''}</section>`
+      : okrMilestoneMenu(result);
+  showDialog('Key result',`<div class="okr-result-drawer">
+    <div class="okr-result-heading"><small>${esc(objective.code)} ${symbol('chevron')} ${esc(result.code)}</small>
+      <h3>${esc(result.label)}</h3>${result.target!=null?krSummary(result):''}</div>
+    <div class="okr-drawer-nav" role="group" aria-label="Key result menu">
+      ${[['milestones','Milestones','checklist'],['details','Details','file'],['checkins','Check-ins','clock']].map(([key,label,icon])=>
+        `<button type="button" data-action="okr-drawer-view" data-value="${key}" aria-pressed="${view===key}">${symbol(icon)}${label}</button>`).join('')}
+    </div>${section}
+  </div>`,'list');
+  dialog.querySelector('[aria-pressed="true"][data-action="okr-drawer-view"]')?.focus({preventScroll:true});
 }
 
 function okrLinkedMilestones(objective) {
@@ -1399,7 +1554,6 @@ function okrResultDetails(selected,info,objectiveOwner) {
   const owner=person(data.okrs.owners[selected.id]);
   const links=info.links.map(okrLinkedWork).filter(Boolean);
   return `<aside class="panel okr-inspector" aria-label="Selected key result">
-    <header class="okr-inspector-title"><span class="okr-code">${esc(selected.code)}</span><h2>${esc(selected.label)}</h2></header>
     ${selected.detail?`<p class="okr-text dim">${esc(selected.detail)}</p>`:''}
     ${selected.targetText?`<section class="okr-target"><h3>Month 6 target</h3><div class="okr-target-copy">${selected.targetText.split('\n').filter(Boolean).map(line=>`<p>${esc(line)}</p>`).join('')}</div></section>`:''}
     ${selected.priority?`<h3>Priority</h3>${okrPriority(selected.priority)}`:''}
@@ -1452,19 +1606,81 @@ function okrMoveButtons(kind,id,index,count) {
     ${index<count-1?iconButton('okr-move','Move later','down',kind+'|'+id+'|1'):''}</span>`;
 }
 
-function okrMonthlyTimeline(result) {
-  return `<section class="panel okr-monthly">
-    <div class="panel-head"><h2>Monthly milestones</h2>
-      ${isAdmin()?button('okr-edit','Add milestone','plus','ghost','milestone'):''}</div>
-    ${result.monthly.length?`<ol class="okr-month-list">${result.monthly.map((row,index)=>`<li class="okr-month-row">
-      <span class="okr-month-marker ${row.completed?'is-complete':''}">${symbol(row.completed?'check':'target')}</span>
-      <div class="okr-month-content"><div class="okr-month-meta"><strong>Month ${row.month}</strong>
-        <span>${row.completed?'Complete':row.due_date?'Due '+asDate(row.due_date,true):'Planned'}</span></div>
-        <p class="okr-text">${esc(row.title)}</p></div>
-      ${isAdmin()?`<div class="okr-record-actions">${iconButton('okr-edit','Edit monthly milestone','edit','milestone|'+row.id)}
-        ${okrMoveButtons('milestone',row.id,index,result.monthly.length)}</div>`:''}</li>`).join('')}</ol>`:
-      '<p class="detail-empty">No monthly milestones have been set for this key result.</p>'}
+
+function okrMilestoneProgress(row) {
+  const value=row.progress_percent;
+  return Number.isInteger(value)&&value>=0&&value<=100 ? value : row.completed?100:0;
+}
+function okrMilestoneMenu(result) {
+  return `<section class="okr-milestone-menu" aria-label="Monthly milestones">
+    <header><h3>Monthly milestones</h3>${isAdmin()?iconButton('okr-edit','Add milestone','plus','milestone'):''}</header>
+    ${result.monthly.length?`<ol>${result.monthly.map(row=>{
+      const progress=okrMilestoneProgress(row);
+      return `<li><button type="button" data-action="okr-month-card" data-value="${esc(row.id)}"
+        aria-label="${esc(row.title)}" aria-haspopup="dialog">
+        <span class="okr-month-badge ${progress===100?'complete':''}">${progress===100?symbol('check'):'M'+esc(row.month)}</span>
+        <span class="okr-month-label"><small>Month ${esc(row.month)}${row.due_date?' · '+asDate(row.due_date):''}</small><strong>${esc(row.title)}</strong></span>
+        <span class="okr-month-percent">${progress}%</span>${symbol('chevron')}
+      </button></li>`;
+    }).join('')}</ol>`:'<p class="detail-empty">No monthly milestones yet.</p>'}
   </section>`;
+}
+function openOkrMonthCard(id) {
+  const result=selectedOkrResult();
+  const row=result?.monthly.find(item=>String(item.id)===id);
+  if (!row) return;
+  const value=okrMilestoneProgress(row);
+  const admin=isAdmin();
+  const status=value===100?'Complete':value===0?'Not started':'In progress';
+  const indicator=`<div class="okr-progress-title">${admin?'<label for="okr-progress-slider">Milestone progress</label>':'<strong>Milestone progress</strong>'}
+    <output id="okr-milestone-percent" ${admin?'for="okr-progress-slider"':''}>${value}%</output></div>
+    ${admin?`<input class="okr-progress-slider" id="okr-progress-slider" type="range" name="percent" min="0" max="100" step="1"
+      value="${value}" style="--okr-fill:${value}%" aria-valuetext="${value}%">`:
+      `<progress max="100" value="${value}" aria-label="Milestone progress"></progress>`}`;
+  showDialog('Milestone',`<article class="okr-month-card">
+    <button class="okr-card-back" type="button" data-action="okr-back-to-milestones">${symbol('left')} Milestones</button>
+    <div class="okr-month-card-meta"><span>Month ${esc(row.month)}</span>
+      ${row.due_date?`<time datetime="${esc(row.due_date)}">Due ${asDate(row.due_date,true)}</time>`:''}
+      <span class="okr-month-card-state">${status}</span></div>
+    <h3>${esc(row.title)}</h3>
+    ${row.description?`<p class="okr-text">${esc(row.description)}</p>`:''}
+    ${admin?`<form id="okr-progress-form" class="okr-progress-panel">
+      <input type="hidden" name="milestone" value="${esc(id)}">
+      <input type="hidden" name="result" value="${esc(result.id)}">
+      <input type="hidden" name="objective" value="${esc(ui.okr)}">
+      <input type="hidden" name="previous" value="${value}">
+      ${indicator}
+      <p class="form-error" role="alert" hidden></p>
+      <div class="form-actions">
+        ${button('okr-edit','Edit milestone','edit','ghost','milestone|'+id)}
+        <button class="btn primary" type="submit" disabled>Save progress</button>
+      </div>
+    </form>`:`<div class="okr-progress-panel">${indicator}</div>`}
+  </article>`,'target');
+  const form=dialog.querySelector('#okr-progress-form');
+  form?.addEventListener('input',event=>{
+    const input=event.target;
+    if (input.name!=='percent') return;
+    input.style.setProperty('--okr-fill',input.value+'%');
+    form.querySelector('output').value=input.value+'%';
+    input.setAttribute('aria-valuetext',input.value+'%');
+    form.querySelector('[type="submit"]').disabled=input.valueAsNumber===value;
+  });
+  dialog.querySelector('.okr-card-back')?.focus({preventScroll:true});
+}
+function saveOkrMilestoneProgress(form,fields) {
+  if (!isAdmin()) return formError(form,'Only an admin can edit milestone progress.');
+  const objective=objectiveById(fields.get('objective'));
+  const result=objective?.results.find(item=>item.id===fields.get('result'));
+  const row=result?.monthly.find(item=>String(item.id)===fields.get('milestone'));
+  const value=Number(fields.get('percent')),previous=Number(fields.get('previous'));
+  if (!row||!fields.has('percent')||!Number.isInteger(value)||value<0||value>100) {
+    return formError(form,'Enter a percentage from 0 to 100.');
+  }
+  return runWrite(()=>workspaceApi.okrs({
+    action:'milestone_progress',kind:'milestone',id:row.id,parent_id:okrItemId(result.id),
+    objective_id:okrItemId(objective.id),progress_percent:value,expected_progress:previous,
+  }),()=>openOkrMonthCard(String(row.id)),form,{scope:'okr-milestone:'+row.id});
 }
 
 const okrInput = (name,label,value='',type='text',attrs='') =>
@@ -1497,6 +1713,7 @@ function okrManageDialog(value) {
   formDialog((id?'Edit ':'New ')+type,'okr-manage-form',
     `<input type="hidden" name="kind" value="${kind}"><input type="hidden" name="id" value="${esc(id)}">
       ${base}${detail}${okrInput('due_date','Deadline',row?.dueDate||row?.due_date,'date')}
+      ${id&&kind==='milestone'?okrMoveButtons(kind,id,selected.monthly.indexOf(row),selected.monthly.length):''}
       ${id?button('okr-archive',kind==='milestone'?'Remove milestone':'Archive '+type,'archive','ghost',value):''}`,
     'Save '+type);
 }
@@ -1513,6 +1730,7 @@ function saveOkrManaged(form,fields) {
     values.owner_id=Number(values.owner_id)||null;
   }
   return runWrite(()=>workspaceApi.okrs({...values,...okrParents(kind),action:'save'}),result=>{
+    if (kind==='milestone') return openOkrMonthCard(String(result.id));
     dialog.close();
     if (kind==='objective') ui.okr='objective-'+result.id;
     if (kind==='result') ui.kr=String(result.id);
@@ -1525,7 +1743,12 @@ function archiveOkr(value) {
   const message=kind==='milestone'?'Remove this monthly milestone?':'Archive this '+(kind==='result'?'key result?':'objective and hide its key results?');
   if (!window.confirm(message)) return;
   return runWrite(()=>workspaceApi.okrs({kind,id:okrItemId(id),...okrParents(kind),action:kind==='milestone'?'remove':'archive'}),
-    ()=>{dialog.close();if (kind==='objective') ui.okr='';if (kind==='result') ui.kr='';},dialog.querySelector('form'));
+    ()=>{
+      if (kind==='milestone') return openOkrResult(ui.kr);
+      dialog.close();
+      if (kind==='objective') ui.okr='';
+      if (kind==='result') ui.kr='';
+    },dialog.querySelector('form'));
 }
 
 function moveOkr(value) {
@@ -1727,7 +1950,7 @@ function graphBody() {
           ${primary.owners.length?`<div class="network-owners">${memberAvatars(primary.owners)} ${esc(primary.owners.map(ownerName).join(', '))}</div>`:''}
           ${primary.description?`<p class="dim">${esc(primary.description)}</p>`:''}
           ${button('network-open','Open '+graphTypes[primary.kind][0].toLowerCase(),graphTypes[primary.kind][1],'primary',primary.key)}
-          ${primary.kind==='task'?button('task-to-meeting','Add to meeting','people','ghost',primary.id):''}
+          ${primary.kind==='task'&&meetingProject(task(primary.id)?.project)?button('task-to-meeting','Add project to meeting','people','ghost',primary.id):''}
           ${!focused?button('network-focus','Focus connections','search','ghost',primary.key):''}</div>`:''}
         <div class="network-legend"><strong>Node types</strong>${Object.entries(graphTypes).map(([kind,[label,icon]])=>
           `<span class="kind-${kind}"><i>${symbol(icon)}</i>${label}</span>`).join('')}
@@ -1879,48 +2102,41 @@ function workloadTask(row) {
 }
 
 function canvas(flow,items) {
-  const graphical=flow.frames.length || projectNodes(flow).length || items.some(item=>item.status!=='idea') || task(ui.locatedTask)?.project===flow.id;
-  const hasSchedule=canvasItems(flow,items).some(item=>item.startDate||item.dueDate);
-  const displayedOwners=data.team.filter(member=>items.some(item=>item.owners.includes(member.id)));
-  const live=isActiveProject(flow)?items.filter(item=>item.status==='doing'):[];
-  const edit=canEdit(flow.id)&&!ui.editor;
-  const graphVisible=!ui.editor||ui.builderView==='graph';
-  return `<section class="panel canvas-panel" aria-label="Workflow canvas">
-    <div class="panel-head"><div class="label-line">
-      ${ui.editor?`<h2 class="canvas-heading">Builder</h2>`:hasSchedule?`<div class="segmented" aria-label="Workflow layout">
-        <button type="button" data-action="time-view" data-value="layout" aria-pressed="${ui.timeView==='layout'}">${symbol('flow')} Dependencies</button>
-        <button type="button" data-action="time-view" data-value="schedule" aria-pressed="${ui.timeView==='schedule'}">${symbol('clock')} By date</button>
-      </div>`:`<h2 class="canvas-heading">Dependencies</h2>`}</div>
-      <div class="tools">
-        ${hasSchedule&&ui.timeView==='schedule'&&!ui.editor?button('jump-today','Today','','ghost today-button'):''}
-        ${graphVisible&&(graphical||ui.editor)?`${iconButton('zoom-out','Zoom out','minus','','toolbar-btn')}<span class="zoom-text mono">100%</span>${iconButton('zoom-in','Zoom in','plus','','toolbar-btn')}${iconButton('fit','Fit workflow to canvas','fit','','toolbar-btn')}`:''}
-        ${(edit||ui.editor)&&(graphical||flow.canvasVersions?.length)?iconButton('canvas-versions','Canvas versions','clock','','toolbar-btn'):''}
-        ${canEdit(flow.id)&&flow.id!=='unassigned'?(items.length?
-          button('workflow-md-text','Workflow text / Export','file','ghost',flow.id):
-          `<button class="btn ghost" type="button" disabled aria-describedby="empty-workflow-export">${symbol('file')}Workflow text / Export</button>
-           <span id="empty-workflow-export" class="help">${esc(emptyWorkflowMessage)}</span>`):''}
-      </div>
+  const graphical=flow.frames.length||projectNodes(flow).length||items.some(item=>item.status!=='idea');
+  const enabled=flow.deadlineMode!=='none';
+  const schedule=enabled&&ui.timeView==='schedule';
+  const canAuthor=canEdit(flow.id);
+  const now=items.find(t=>t.status==='doing'&&!hasBlockers(t))||items.find(t=>t.status==='backlog'&&!hasBlockers(t));
+  return `<section class="panel canvas-panel workflow-surface wf9 ${ui.editor?'wf9-editor':''}" aria-label="Workflow canvas" data-note-region="workflow-canvas">
+    <div class="workflow-header" data-note-region="workflow-controls" data-note-label="Workflow controls">
+      ${ui.editor&&!schedule?builderToolbar(flow):''}
+      ${ui.editor&&!schedule?'':`<div class="segmented workflow-views" role="group" aria-label="Workflow view">
+        <button type="button" data-action="time-view" data-value="layout" aria-pressed="${!schedule}">${symbol('flow')} Flow</button>
+        <button type="button" data-action="time-view" data-value="schedule" aria-pressed="${schedule}" ${enabled?'':'disabled'}>${symbol('timeline')} Timeline</button>
+      </div>`}
+      ${now&&!ui.editor&&!schedule&&isActiveProject(flow)?`<button class="jump-now" data-action="open-project-task" data-value="${esc(now.id)}" title="Open ${esc(now.title)}"><i></i><b>${now.status==='doing'?'In progress':'Up next'}</b><span>${esc(now.title)}</span>${now.dueDate?`<small>${asDate(now.dueDate)}</small>`:''}${symbol('chevron')}</button>`:''}
+      ${ui.editor&&!schedule?'':`<div class="workflow-utilities">
+        ${canAuthor&&flow.id!=='unassigned'?button('workflow-schedule',enabled?'Deadlines':'No deadlines','clock','ghost',flow.id).replace('<button','<button aria-label="Edit deadlines" title="Edit deadlines"'):''}
+        ${iconButton('wf9-options','Workflow options','more')}
+      </div>`}
     </div>
-    ${ui.editor?builderControls(flow)+(graphVisible?builderToolbar(flow):''):live.length?`<div class="mission-strip">
-      <span class="mission-label"><span class="mission-dot" aria-hidden="true"></span>In progress</span>
-      ${live.map(item=>button('locate-mission',item.title,item.icon,'mission-task',item.id)).join('')}</div>`:''}
-    ${ui.editor?'<div class="builder-layout">':''}
-    ${graphVisible?`<div class="canvas-shell canvas-space">
+    ${!schedule&&graphical?wf9Legend(flow,items):''}
+    ${ui.editor&&!schedule?'<div class="builder-layout">':''}
+    ${schedule?workflowScheduleTimeline(flow,items):`<div class="canvas-shell canvas-space">
       <canvas class="canvas-sky" aria-hidden="true"></canvas>
-      ${graphical||ui.editor?`<div class="canvas ${ui.editor?'builder-canvas '+ui.builderTool:''}" tabindex="0" aria-label="${hasSchedule&&ui.timeView==='schedule'&&!ui.editor?'Workflow by date. Today is '+asDate(today(),true)+'.':'Workflow diagram.'} Scroll to see more."><div class="graph-space"><div class="graph"></div></div></div>`:
-        `<div class="canvas empty visual-empty"><span class="tile-icon">${symbol('flow')}</span><h2>Start with a task circle</h2>
-          ${edit?button('editor','Build workflow','plus','primary'):`<p>${isActiveProject(flow)?'The project owner can build this workflow.':'This project is closed.'}</p>`}</div>`}
-      ${graphical&&!ui.editor?'<div class="canvas-minimap" hidden><button type="button" aria-label="Workflow map. Press Enter to center the view." title="Click the map to pan"></button></div>':''}
-      ${ui.editor&&!graphical&&!ui.placement&&ui.builderTool==='select'?`<div class="canvas-starter">
-        <button class="canvas-seed-circle" type="button" data-action="first-circle" aria-label="Add first task circle">${symbol('plus')}</button>
-        <strong>Add the first task</strong><small>Use the circle or drag Task from the toolbar.</small></div>`:''}
-    </div>`:ui.builderView==='list'?builderTaskList(flow,items):
-      typeof workflowScheduleTimeline==='function'?workflowScheduleTimeline(flow,items):workflowScheduleCard(flow)}
-    ${ui.editor?`<aside data-builder-inspector>${builderInspector(flow)}</aside></div>`:''}
-    ${graphical&&!ui.editor?`<div class="canvas-bottom">
-      ${displayedOwners.length?`<div class="legend-owners" role="group" aria-label="Filter by owner">${displayedOwners.map(member=>`<button type="button" class="legend-btn" aria-pressed="${ui.ownerFilter===member.id}" data-action="filter" data-value="${member.id}">${avatar(member,'small')}${esc(member.name)}</button>`).join('')}</div>`:''}
-      <div class="state-key">${flow.layoutArrows.length&&ui.timeView==='layout'?'<span><i class="layout-key"></i>Layout arrow</span>':''}<span class="doing">${symbol('play')}Doing</span><span class="done">${symbol('check')}Done</span><span class="blocked">${symbol('lock')}Blocked</span></div>
-    </div>`:''}
+      ${graphical||ui.editor?`<div class="canvas ${ui.editor?'builder-canvas '+ui.builderTool:''}" tabindex="0"
+        aria-label="Workflow diagram. Scroll to see more."><div class="graph-space"><div class="graph"></div></div></div>`:
+        `<div class="canvas empty visual-empty"><span class="tile-icon">${symbol('flow')}</span><h2>No work in this workflow yet</h2>
+          ${canAuthor?button('editor','Build workflow','plus','primary'):''}</div>`}
+      ${ui.editor&&!graphical&&!ui.placement&&ui.builderTool==='select'?`<div class="canvas-starter"><button class="canvas-seed-circle" type="button"
+        data-action="workflow-add" aria-label="Add first workflow item">${symbol('plus')}</button><strong>Add the first step</strong></div>`:''}
+      ${graphical||ui.editor?`<div class="workflow-zoom">
+        ${iconButton('zoom-out','Zoom out','minus','','toolbar-btn')}<span class="zoom-text mono">100%</span>${iconButton('zoom-in','Zoom in','plus','','toolbar-btn')}${iconButton('fit','Fit workflow to canvas','fit','','toolbar-btn')}
+      </div><div class="canvas-minimap" hidden><button type="button" aria-label="Workflow map. Press Enter to center the view." title="Click the map to pan"></button></div>`:''}
+      ${ui.editor?`<div class="parallel-drop" data-parallel-drop="" hidden>${symbol('board')} Drop to group in parallel</div>`:''}
+    </div>`}
+    ${ui.editor&&!schedule?`<aside data-builder-inspector>${builderInspector(flow)}</aside></div>${workflowAddMenu()}`:''}
+    ${ui.editor&&!schedule&&graphical?`<footer class="workflow-footer"><span><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + click to select tasks</span><span>Drag selected tasks to group them</span></footer>`:''}
   </section>`;
 }
 
@@ -1984,25 +2200,27 @@ function taskLocateIcon(item) {
   return iconButton('locate-task','Show '+item.title+' in flowchart','flow',item.id,'icon-btn task-locate-button');
 }
 function taskMeetingIcon(item) {
-  return iconButton('task-to-meeting','Add '+item.title+' to meeting','people',item.id,'icon-btn task-meeting-button');
+  const flow=meetingProject(item.project);
+  return flow?iconButton('task-to-meeting','Add '+flow.title+' to meeting','people',item.id,'icon-btn task-meeting-button'):'';
 }
 function taskScheduleIcon(item) {
   return canChange(item) ? iconButton('schedule-task','Schedule '+item.title,'clock',item.id,'icon-btn task-schedule-button') : '';
 }
 
 function taskBoard(items,{areaView=false}={}) {
-  return `<div class="board" aria-label="Task status board">${Object.entries(statuses).map(([key,label])=>{
-    const lane=items.filter(item=>item.status===key);
-    const mark={idea:'light',backlog:'circle',doing:'play',done:'check'}[key];
+  return `<div class="board" aria-label="Task status board">${Object.entries({backlog:statuses.backlog,doing:statuses.doing,blocked:'Blocked',done:statuses.done,idea:statuses.idea}).map(([key,label])=>{
+    const lane=items.filter(item=>(readableStatus(item)==='Blocked'?'blocked':item.status)===key);
+    const mark={idea:'light',backlog:'circle',doing:'play',done:'check',blocked:'lock'}[key];
     return `<section class="lane lane-${key}" data-board-lane="${key}" aria-label="${label}"><div class="detail-line lane-head"><h2>${symbol(mark)}${label} <small>${lane.length}</small></h2>
       ${canCreateTask(ui.project)&&(key==='idea'||key==='backlog')?iconButton('new-task',`Add to ${label}`,'plus',key):''}</div>
+      ${key==='idea'&&!areaView&&canCreateTask(ui.project)&&ui.project!=='unassigned'?button('bank-pick-material','Add from content bank','link','ghost bank-pick-material',ui.project):''}
       ${lane.map(item=>{
         const checks=item.checklist.length, completed=item.checklist.filter(entry=>entry.done).length;
         const blocked=isOpen(item)&&hasBlockers(item);
         return `<div class="board-task-actions"><button class="task-card cue-${cardCue(item)}" type="button" data-action="task" data-value="${item.id}" draggable="${canChange(item)}">
           <span class="board-card-title">${symbol(item.icon)}<strong>${esc(item.title)}</strong>${blocked?`<span class="board-blockers" title="Waiting on prerequisites" aria-label="Waiting on prerequisites">${symbol('lock')}</span>`:''}</span>
           ${areaView?`<small class="board-project-context">${symbol('briefcase')}${esc(project(item.project)?.title)}</small>`:''}
-          <span class="task-reference-state">${durationBadge(item)}${taskFinish(item)}</span>
+          <span class="task-reference-state">${taskFinish(item)}</span>
           <span class="task-reference-footer">${compactTaskOwners(item)}
             ${checks?`<small class="reference-progress">${symbol('checklist')}${completed}/${checks}</small>`:''}</span>
           ${checks?`<span class="tile-meter ${completed===checks?'complete':''}" role="progressbar" aria-label="Checklist" aria-valuemin="0" aria-valuemax="${checks}" aria-valuenow="${completed}"><span style="width:${completed/checks*100}%"></span></span>`:''}
@@ -2049,6 +2267,7 @@ function bindBoard() {
     event.preventDefault();
     const item=dragged,target=lane.dataset.boardLane;
     clear();
+    if(readableStatus(item)==='Blocked'&&item.status===target)return announce('Resolve the blockers on this task first.','danger');
     changeStatus(item,target);
   });
   board.addEventListener('dragend',clear);
@@ -2062,7 +2281,6 @@ function taskModal(item) {
   const editable = canChange(item);
   const clock = timing(item);
   const flow = project(item.project);
-  const needsDuration=item.status!=='idea'&&needsSchedule(item);
   const primaryAction = {
     idea: button('status','Move to backlog','inbox','primary','backlog'),
     backlog: `<button type="button" class="btn primary" data-action="status" data-value="doing" ${canWork?'':'disabled'}>${symbol('play')}Start task</button>`,
@@ -2073,14 +2291,14 @@ function taskModal(item) {
   }[item.status];
   const statusAction=item.workflowState==='pending'
     ? button('detail','Workflow & QA','flow','primary','workflow')
-    : needsDuration&&item.status!=='done'?button('schedule-task','Set duration','timeline','primary',item.id):primaryAction;
+    : primaryAction;
   return `<div class="task-modal-head task-hero" style="--task-tone:${esc(person(item.owners[0])?.color||'#78bee8')}">${dialogGrip()}
     <div class="task-hero-mark" aria-hidden="true">${symbol(item.icon)}</div>
     <div class="task-modal-title">
       <div class="task-hero-crumb">${esc(area(flow.area)?.title)} ${symbol('chevron')} ${esc(flow.title)}</div>
       <h2 id="task-dialog-title">${esc(item.title)}</h2>
       <div class="task-hero-state">${statusChip(item)}${item.visibility==='private'?'<span class="status private-badge">'+symbol('lock')+'Private</span>':''}
-        ${needsDuration?'<span class="status attention">'+symbol('timeline')+'Needs duration</span>':''}</div>
+      </div>
     </div>
     <div class="tools task-hero-tools">${ui.taskTrail?.length?iconButton('task-back','Go back to previous task','left'): ''}
       ${editable?iconButton('edit-task','Edit task','edit',item.id):''}
@@ -2093,9 +2311,8 @@ function taskModal(item) {
       <div class="task-fact-owners">${item.owners.length?item.owners.map(id=>`<span><i aria-hidden="true">${avatar(person(id),'small')}</i>${esc(ownerName(id))}</span>`).join(''):'<strong>Unassigned</strong>'}</div>
     </section>
     <section class="task-fact">
-      <h3>${symbol('timeline')} Duration</h3>
-      <strong>${taskDurationText(item)}</strong>
-      <small class="task-planned-range">${taskScheduleRange(item)}</small>
+      <h3>${symbol('timeline')} Dates</h3>
+      <strong class="task-planned-range">${taskScheduleRange(item)}</strong>
       ${item.handoffDate&&item.handoffDate!==item.dueDate?`<small>Reviews through ${asDate(item.handoffDate)}</small>`:taskFinish(item,true)}
     </section>
     <section class="task-fact task-priority">
@@ -2105,15 +2322,18 @@ function taskModal(item) {
   </div>
   <div class="task-card-actions">
     ${button('locate-task','Show in flowchart','flow','ghost',item.id)}
-    ${button('task-to-meeting','Add to meeting','people','ghost',item.id)}
-    ${editable?button('schedule-task','Edit schedule','clock','ghost',item.id):''}
+    ${item.bankSource&&data.contentBank[item.bankSource.scope]?.cards.some(card=>card.id===item.bankSource.id)?
+      button('bank-source-card','Open source material','link','ghost',JSON.stringify([item.bankSource.scope,item.bankSource.id])):''}
+    ${canRemindTask(flow,item)?button('remind-assigned-task','Remind assignee','clock','ghost',item.id):''}
+    ${meetingProject(item.project)?button('task-to-meeting','Add project to meeting','people','ghost',item.id):''}
+    ${editable&&flow.deadlineMode!=='none'?button('schedule-task','Edit dates','clock','ghost',item.id):''}
   </div>
   <div class="views task-tabs" role="tablist" aria-label="Task views">${tab('detail','details','Overview','',ui.detail)}${tab('detail','notes',`Notes (${item.notes.length})`,'message',ui.detail)}${tab('detail','history','History','clock',ui.detail)}${tab('detail','workflow','Workflow & QA','flow',ui.detail)}</div>
   <div class="task-scroll">${studioTaskBody(item,pending,ownRounds,editable)}</div>
   ${ui.detail === 'details' && editable ? `<div class="task-modal-footer">
-    ${needsDuration?'<p>A duration is required to continue.</p>':item.status==='doing'&&!checklistReady(item)?'<p>Complete the checklist and Definition of Done.</p>':'<span></span>'}
+    ${item.status==='doing'&&!checklistReady(item)?'<p>Complete the checklist and Definition of Done.</p>':'<span></span>'}
     <div class="tools">${item.status==='doing' ? button('status','Return to backlog','','ghost','backlog') : ''}
-      ${item.status==='doing'&&revision&&canWork&&!needsDuration?`<button type="button" class="btn" data-action="run-loop" data-value="${esc(revision.id)}" ${checklistReady(item)?'':'disabled'}>${symbol('loop')}Request revision</button>`:''}${statusAction}</div>
+      ${item.status==='doing'&&revision&&canWork?`<button type="button" class="btn" data-action="run-loop" data-value="${esc(revision.id)}" ${checklistReady(item)?'':'disabled'}>${symbol('loop')}Request revision</button>`:''}${statusAction}</div>
   </div>` : item.archived && item.canEdit ? `<div class="task-modal-footer">${button('restore-task','Restore task','loop')}</div>` : ''}`;
 }
 function checkRows(item, key, editable) {
@@ -2121,7 +2341,7 @@ function checkRows(item, key, editable) {
   return `<ul class="checks check-items">${item[key].map((entry,i)=>`<li class="check-collaboration-row">
     <label for="${key}-${i}"><input type="checkbox" id="${key}-${i}" data-check="${key}" data-index="${i}" ${entry.done?'checked':''} ${canEditChecklist?'':'disabled'}><span>${markMentions(entry.label)}</span></label>
     ${checklistAttribution(entry)}
-    ${canEditChecklist&&entry.id?`<details class="check-collaboration-edit"><summary>Edit item</summary>
+    ${canEditChecklist&&entry.id?`<details class="check-collaboration-edit"><summary aria-label="Edit checklist item" title="Edit checklist item">${symbol('more')}</summary>
       <form data-workspace-form="checklist-edit-form" aria-label="Edit checklist item" data-checklist-id="${esc(entry.id)}">
         <label class="field">Item<input name="title" data-mentions maxlength="500" required value="${esc(entry.label)}"></label>
         <label class="field">Assigned to<select name="assignee">${option('','Unassigned',entry.assignedTo)}${data.team.map(member=>option(member.id,member.name,entry.assignedTo)).join('')}</select></label>
@@ -2183,12 +2403,14 @@ function noteThread(entries,{scope,replyId,focusId,canPost,canManage=()=>false})
   const replying=entries.find(note=>note.id===replyId);
   const projectNote=scope.startsWith('project/');
   const replyAction=projectNote?'reply-project-note':'reply-note';
-  return `<div class="task-notes">${threadNotes(entries).map(({note,depth,parent})=>`<div class="note-thread-row ${parent?'thread-reply':''}" style="--depth:${Math.min(depth,3)}">
-    <article class="note ${focusId===note.id?'focused-note':''}" data-note-id="${esc(note.id)}" tabindex="-1">
+  const ranked=[...entries].sort((left,right)=>Number(Boolean(right.pinnedAt))-Number(Boolean(left.pinnedAt)));
+  return `<div class="task-notes">${threadNotes(ranked).map(({note,depth,parent})=>`<div class="note-thread-row ${parent?'thread-reply':''}" style="--depth:${Math.min(depth,3)}">
+    <article class="note ${focusId===note.id?'focused-note':''} ${note.pinnedAt?'is-pinned':''}" data-note-id="${esc(note.id)}" tabindex="-1">
       <div class="detail-line">${avatar(person(note.actor),'small')}<strong>${esc(ownerName(note.actor))}</strong><time datetime="${esc(note.at)}">${shortTime(note.at)}</time>
-        ${note.updatedAt&&note.updatedAt!==note.at?`<small title="${esc(localReportTime(note.updatedAt))}">Edited</small>`:''}</div>
+        ${note.updatedAt&&note.updatedAt!==note.at?`<small title="${esc(localReportTime(note.updatedAt))}">Edited</small>`:''}
+        ${note.pinnedAt?'<small class="note-pin-label">Kept at top</small>':''}</div>
       ${parent?`<small class="reply-to">${symbol('reply')} ${esc(ownerName(parent.actor))}</small>`:''}
-      <p>${richText(note.body,true)}</p>
+      <div class="note-markup" dir="auto">${renderNoteMarkup(note.body,text=>richText(text,true))}</div>
       ${canPost?button(replyAction,'Reply','reply','ghost reply-button',note.id):''}
       ${canPost&&(note.actor===ui.actor||canManage())?`<details class="check-collaboration-edit"><summary>Edit note</summary>
         <form data-workspace-form="existing-note-edit" data-note-id="${esc(note.id)}" data-edit-scope="${esc(scope)}">
@@ -2201,14 +2423,22 @@ function noteThread(entries,{scope,replyId,focusId,canPost,canManage=()=>false})
   </div>`).join('') || '<p class="detail-section dim">No notes yet.</p>'}
   ${canPost&&!replying?noteComposer(scope,null):''}</div>`;
 }
+function annotationEntry(type,id,title) {
+  const route=type==='project'?studioRoute():null;
+  if (route) route.delete('view');
+  return `<button type="button" class="btn ghost" data-context-notes data-note-type="${type}" data-note-id="${esc(id)}"
+    data-note-title="${esc(title)}" data-note-mode="pin" ${route?`data-note-route="${esc(route)}"`:''}>${symbol('pin')} Pin on page</button>`;
+}
 function notes(item) {
-  return noteThread(item.notes,{scope:'task/'+item.id,replyId:ui.replyNote,focusId:ui.focusNote,
-    canPost:item.canComment&&isActiveProject(project(item.project)),canManage:isAdmin});
+  const canPost=item.canComment&&isActiveProject(project(item.project));
+  return (canPost?annotationEntry('task',item.id,item.title):'')+
+    noteThread(item.notes,{scope:'task/'+item.id,replyId:ui.replyNote,focusId:ui.focusNote,canPost,canManage:isAdmin});
 }
 function projectNotes(flow) {
   const entries=flow.notes||[];
   return `<section class="panel project-notes" aria-label="Project notes">
-    <header class="panel-head"><span class="tile-icon">${symbol('message')}</span><h2>Project notes</h2><small class="dim">${entries.length}</small></header>
+    <header class="panel-head"><span class="tile-icon">${symbol('message')}</span><h2>Project notes</h2>
+      ${isActiveProject(flow)?annotationEntry('project',flow.id,flow.title):''}</header>
     ${noteThread(entries,{scope:'project/'+flow.id,replyId:ui.projectReply,focusId:ui.focusProjectNote,
       canPost:isActiveProject(flow),canManage:()=>flow.canManageAccess})}</section>`;
 }
@@ -2358,12 +2588,12 @@ function focusView() {
   return `<section class="focus-lead" aria-label="Next action">
     <span class="focus-lead-icon">${symbol(candidate?.icon||'check')}</span><div class="focus-lead-copy">
       <h2>Next action</h2>
-      ${candidate?`<strong>${esc(candidate.title)}</strong><p>${esc(project(candidate.project)?.title)} · ${needsSchedule(candidate)?'Needs a duration':candidate.status==='doing'?'In progress':'Ready to start'}</p>
+      ${candidate?`<strong>${esc(candidate.title)}</strong><p>${esc(project(candidate.project)?.title)} · ${candidate.status==='doing'?'In progress':'Ready to start'}</p>
         <div class="focus-lead-signals">${needsSchedule(candidate)?'':taskFinish(candidate)}
           ${handoffs?`<span>${symbol('flow')} ${handoffs} ${handoffs===1?'task':'tasks'} waiting on this</span>`:''}</div>`:
         `<strong>${waiting.length?'Your work is waiting on prerequisites':'Nothing ready to start right now'}</strong>`}
     </div>
-    ${candidate?button('task',needsSchedule(candidate)?'Open to set duration':candidate.status==='doing'?'Continue task':'Open task','', 'focus-lead-action',candidate.id):''}
+    ${candidate?button('task',candidate.status==='doing'?'Continue task':'Open task','', 'focus-lead-action',candidate.id):''}
   </section>
   <div class="focus-grid">
     ${focusSection('Today','timeline',todayList,'No active or due tasks.','focus-today')}
@@ -2372,11 +2602,33 @@ function focusView() {
     ${focusSection('Blocked by your work','flow',impact,'No tasks are waiting on you.','focus-impact',holdingCopy)}
   </div>`;
 }
+function myWorkMeetings(actor=ui.actor) {
+  const sessions=upcomingMeetings().filter(meeting=>meetingParticipant(meeting,actor)&&!meeting.completedAt&&
+    !meeting.google?.cancelled&&meetingStart(meeting)+(meetingDuration(meeting)||30)*60000>Date.now())
+    .sort((a,b)=>meetingStart(a)-meetingStart(b));
+  if (!sessions.length) return '';
+  return `<section class="panel my-work-meetings ${sessions.length===1?'one-session':''}" aria-label="My meetings">
+    <div class="panel-head"><h2>${symbol('people')} Meetings</h2><small class="dim">${sessions.length} upcoming</small></div>
+    <div class="my-work-meeting-grid">${sessions.slice(0,4).map(meeting=>`<article>
+      <span class="meeting-date-tile"><strong>${esc(meeting.date.slice(8))}</strong><small>${esc(asDate(meeting.date).split(' ')[0])}</small></span>
+      <div><strong>${esc(meeting.title)}</strong><small>${esc(meetingWhen(meeting))} · ${esc(ownerName(meeting.owner))}</small></div>
+      ${button('my-work-meeting-agenda','Agenda','checklist','ghost',meeting.id)}
+    </article>`).join('')}</div>
+    ${sessions.length>4?`<details><summary>See ${sessions.length-4} more</summary><div class="my-work-meeting-grid">${sessions.slice(4).map(meeting=>
+      button('my-work-meeting-agenda',meeting.title+' · '+asDate(meeting.date),'people','ghost',meeting.id)).join('')}</div></details>`:''}
+  </section>`;
+}
+function meetingDuration(meeting) {
+  const minutes=time=>{const [hour,minute]=String(time||'').split(':').map(Number);return hour*60+minute;};
+  return minutes(meeting.end)-minutes(meeting.time);
+}
 function myWork() {
   const date=asDate(today(),true);
   const dateChip=`<time class="date-chip" datetime="${today()}" title="Workspace time · Tehran">${symbol('timeline')}${date}</time>`;
-  const views=`<div class="views my-work-views" role="tablist" aria-label="My work views">${tab('my-view','focus','Focus','target',ui.myView)}${tab('my-view','board','Board','board',ui.myView)}${tab('my-view','tasks','List','checklist',ui.myView)}${tab('my-view','calendar','Calendar','timeline',ui.myView)}${tab('my-view','showroom','Showroom','layout',ui.myView)}</div>`;
-  const heading=hero('Personal workspace','My work','',dateChip)+views;
+  const views=`<div class="views my-work-views" role="tablist" aria-label="My work views">${tab('my-view','board','Board','board',ui.myView)}${tab('my-view','focus','Focus','target',ui.myView)}${tab('my-view','tasks','List','checklist',ui.myView)}${tab('my-view','calendar','Calendar','timeline',ui.myView)}${tab('my-view','showroom','Showroom','layout',ui.myView)}</div>`;
+  const peer=isAdmin()&&ui.myView==='board'?ui.myWork.peer:null;
+  const heading=hero('Personal workspace','My work','',dateChip)+views+
+    (ui.myView==='calendar'?'':myWorkMeetings(peer?.id||ui.actor));
   if (ui.myView==='focus') return heading+focusView();
   if (ui.myView==='board') return heading+personalWork.page();
   if (ui.myView==='calendar') return heading+calendar.page(ui.calendars.mine,'mine');
@@ -2393,6 +2645,8 @@ function myWork() {
     ${flows.length?`<section class="work-card-section"><h2>${symbol('flow')} Workflows</h2><div class="work-card-grid">${flows.map(flow=>miniWorkflow(flow,selected.filter(item=>item.project===flow.id))).join('')}</div></section>`:''}`;
 }
 const inboxReasons = {
+  'personal-reminder':['clock','Reminder'],
+  'task-nudge':['clock','Sent a task reminder'],
   'context-note':['message','Added contextual feedback'],
   'studio.checklist':['check','Sent a checklist update'],
   mention:['message','Mentioned you'],
@@ -2412,16 +2666,21 @@ function inbox() {
     `<div class="views" role="tablist" aria-label="Inbox filters">${tab('inbox-filter','all',`All (${all.length})`,'inbox',ui.inboxFilter)}${tab('inbox-filter','unread',`Unread (${unread.length})`,'circle',ui.inboxFilter)}</div>
     <section class="panel inbox-feed" aria-label="Notifications">
       ${entries.map(event=>{
-        const [icon,label]=inboxReasons[event.reason] || ['inbox',event.url?event.text:'Sent an update'];
+        const automatic=systemReminderTypes[event.reason];
+        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',event.url?event.text:'Sent an update'];
         const item=task(event.task),idea=ideaRecord(event.idea);
         return `<article class="inbox-event ${event.read?'read':'unread'}">
-          <button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">
+          ${automatic?`<a class="inbox-open inbox-system" href="${esc(systemReminderLink(event))}" data-action="inbox-open" data-value="${event.id}">`:
+            `<button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">`}
             <span class="inbox-mark">${symbol(icon)}</span><span class="inbox-event-copy">
-              <strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
-              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>
-              ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}</span>
+              ${automatic?`<strong>${esc(event.text)}</strong><span class="inbox-reference">${esc(label)}${event.reason==='meeting-agenda'?' · '+esc(ownerName(event.actor)):''}</span>`:
+              event.reason==='personal-reminder'?`<strong>${esc(event.text)}</strong><span class="inbox-reference">Reminder · ${reminderTypes[event.reminderType]||'Personal'}</span>`:
+              `<strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
+              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>`}
+              ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}
+              ${automatic?`<span class="inbox-cta">${esc(automatic.action)} ${symbol('chevron')}</span>`:''}</span>
             <time datetime="${event.at}">${shortTime(event.at)}</time>
-          </button>
+          ${automatic?'</a>':'</button>'}
           ${event.read?'':iconButton('inbox-read','Mark notification read','check',event.id)}
         </article>`;
       }).join('') || `<div class="empty inbox-empty">${symbol('inbox')}<h2>${ui.inboxFilter==='unread'?'You’re caught up':'No notifications yet'}</h2></div>`}
@@ -2513,7 +2772,7 @@ function dailyBlock(block,editable=true) {
       <input type="text" ${editable?'':'readonly'} aria-label="Image caption" data-daily-field="caption" data-block="${block.id}" value="${esc(block.caption)}" maxlength="180" placeholder="Add a caption">
     </div>`;
   } else if (block.type==='task'||block.type==='meeting') {
-    content=task(block.task)?taskLinkCard(task(block.task)):taskReference(block.task);
+    content=block.projectRef?objectLink(block.projectRef):task(block.task)?taskLinkCard(task(block.task)):taskReference(block.task);
     if (block.type==='meeting') content=`<p class="notebook-source">${symbol('people')}${esc(meetingRecord(block.meeting)?.title||'Meeting follow-up')}</p>`+content;
   } else if (block.type==='activity') {
     const event=visibleActivity().find(item=>item.id===block.event);
@@ -2535,9 +2794,6 @@ function dailyPage() {
       <input type="date" id="daily-date" aria-label="Daily log date" value="${ui.dailyDate}">
       ${iconButton('daily-day','Next day','chevron','1')}
       ${ui.dailyDate!==today()?button('daily-today','Today','clock','ghost'):''}</div>`)+notebook();
-}
-function projectNotebookPage(flow) {
-  return notebook(flow);
 }
 function notebook(flow=null) {
   const editable=canEditNotebook();
@@ -2695,7 +2951,7 @@ function adminProjects() {
           ${flow.state==='active'?`<small class="project-task-count ${needsUpdate?'admin-update-due':''}" title="${esc(updated)}">${lastUpdate&&needsUpdate?'Update due':esc(updated)}</small>`:''}</div>
         <div class="admin-project-actions">
           ${button('open-project-summary',flow.state!=='active'?'Closing report':reportReady(flow)?'Review report':'KPIs & report','journal','ghost',flow.id)}
-          ${iconButton('admin-open-updates','Milestones and updates for '+flow.title,'timeline',flow.id)}
+          ${iconButton('admin-open-updates','Milestones for '+flow.title,'timeline',flow.id)}
           ${iconButton('admin-project-tasks','Tasks for '+flow.title,'checklist',flow.id)}
           ${flow.canManageAccess&&flow.area!==ideaArea.id?iconButton('project-access','Manage access for '+flow.title,'admin',flow.id):''}
           ${isActiveProject(flow)&&flow.area!==ideaArea.id?iconButton('project-settings','Project settings for '+flow.title,'edit',flow.id):''}
@@ -2718,6 +2974,22 @@ function adminTasks() {
     ${adminSelect('admin-task-project','Filter tasks by project',[['','All projects'],...data.projects.map(flow=>[flow.id,flow.title])],ui.adminProjectFilter)}${periodFilter('admin')}
   </div></div>${taskTable(rows,true)}`;
 }
+function projectReportIndex() {
+  const flows=data.projects.filter(flow=>flow.id!=='unassigned'&&!flow.ideaId)
+    .sort((a,b)=>Number(isArchivedProject(a))-Number(isArchivedProject(b))||a.title.localeCompare(b.title));
+  return `<section class="admin-story-index" aria-label="Project reports">
+    <header><h2>Project reports</h2><p>Review the work, decisions, and milestones recorded for each project.</p></header>
+    <div class="admin-story-grid">${flows.map(flow=>{
+      const steps=projectTasks(flow.id).filter(item=>item.status!=='idea');
+      const done=steps.filter(item=>item.status==='done').length;
+      const reached=flow.milestones.filter(item=>item.completed).length;
+      return `<article class="panel admin-story-card"><header><span class="tile-icon">${symbol(area(flow.area)?.icon||'flow')}</span>
+        <div><small>${esc(area(flow.area)?.title)}</small><h3>${esc(flow.title)}</h3></div>${projectStateChip(flow)}</header>
+        <div class="admin-story-stats">${completionDial(done,steps.length,done+' of '+steps.length+' steps done')}
+          <span><strong>${done}/${steps.length}</strong> steps done</span><span><strong>${reached}/${flow.milestones.length}</strong> milestones</span></div>
+        ${reportControls('project-story/'+flow.id)}</article>`;
+    }).join('')||'<p class="dim">No projects to report yet.</p>'}</div></section>`;
+}
 function admin() {
   const view=ui.admin;
   const actions = view==='people' ? (stagingAccounts()?button('manage-staging-accounts','Manage access','people','ghost'):'')+
@@ -2730,13 +3002,13 @@ function admin() {
     `<div class="views admin-tabs" role="tablist" aria-label="Admin views">
       ${tab('admin','overview','Overview','admin',view)}${tab('admin','projects','Projects','flow',view)}
       ${tab('admin','tasks','Tasks','checklist',view)}${tab('admin','planning','Planning','target',view)}
-      ${tab('admin','meetings','Meetings','people',view)}${tab('admin','reports','Reports','journal',view)}
+      ${tab('admin','meetings','Meetings','people',view)}${tab('admin','reports','Project reports','journal',view)}
       ${tab('admin','people','People','user',view)}${tab('admin','areas','Work areas','layout',view)}
       ${tab('admin','data-management','Data Management','trash',view)}
       ${tab('admin','workflow-reviews','Workflow Review','check',view)}
       ${tab('admin','activity','Activity log','clock',view)}${data.pulsarControl?tab('admin','pulsar','Pulsar','pulsar',view):''}</div>`+
     (view==='overview'?adminUI.overview():view==='projects'?adminProjects():view==='tasks'?adminTasks():
-      view==='planning'?adminUI.planning():view==='meetings'?adminUI.meetingIndex():view==='reports'?adminUI.reportIndex():
+      view==='planning'?adminUI.planning():view==='meetings'?adminUI.meetingIndex():view==='reports'?projectReportIndex():
       view==='activity'?'<studio-admin-activity></studio-admin-activity>':view==='workflow-reviews'?'<studio-workflow-review-queue></studio-workflow-review-queue>':
       view==='data-management'?'<section class="panel admin-index" data-studio-data-management="admin"></section>':
       view==='pulsar'&&data.pulsarControl?'<pulsar-control></pulsar-control>':`<section class="panel">
@@ -2766,6 +3038,45 @@ function viewPage() {
   if (ui.page==='areas') return hero('Team workspace','Work areas','Choose a work area to see its workflows and tasks.') + workspaceCards();
   return area(ui.area) ? areaPage() : myWork();
 }
+let boardObserver;
+function boardNavigation(){
+  boardObserver?.disconnect();
+  const selector='.my-work-board,.content-bank-board,.okr-board,.board';
+  const board=app.querySelector(selector);
+  if(!board)return;
+  const host=app.querySelector('.my-work-toolbar,.bank-head,.okr-board-header,.project-viewbar,.work-area-views');
+  if(!host)return;
+  const group=document.createElement('div');
+  group.className='lane-pager';
+  group.innerHTML=['Previous','Next'].map(label=>`<button type="button" class="icon-btn" title="${label} column" aria-label="${label} column">${symbol('chevron')}</button>`).join('');
+  if(board.matches('.board')){
+    group.classList.add('project-pager');
+    board.before(group);
+    if(board.clientWidth<600){
+      const lane=board.querySelector('.lane:has(.task-card)');
+      if(lane)board.scrollLeft=lane.getBoundingClientRect().left-board.getBoundingClientRect().left;
+    }
+  }else host.append(group);
+  const [prev,next]=group.children;
+  const update=()=>{
+    const track=app.querySelector(selector);
+    if(!track)return;
+    const max=track.scrollWidth-track.clientWidth;
+    group.hidden=max<2;
+    prev.disabled=track.scrollLeft<=1;
+    next.disabled=max-track.scrollLeft<=1;
+  };
+  group.onclick=e=>{
+    const track=app.querySelector(selector);
+    if(!track||!e.target.closest('button'))return;
+    const step=track.firstElementChild.offsetWidth+(parseFloat(getComputedStyle(track).columnGap)||0);
+    track.scrollBy({left:(prev.contains(e.target)?-1:1)*step,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  };
+  boardObserver=new ResizeObserver(update);
+  boardObserver.observe(board.closest('[data-my-work-results]')||board);
+  board.parentElement.addEventListener('scroll',update,true);
+  update();
+}
 function render() {
   if (!stateLoaded) return;
   guardBuilderDrafts();
@@ -2776,6 +3087,7 @@ function render() {
   renderedRoute=route;
   const focused = document.activeElement;
   const previousNetwork=app.querySelector('.network-viewport');
+  const okrScroll=!navigate&&app.querySelector('.okr-board')?.scrollLeft;
   const networkScroll=!navigate&&previousNetwork&&[previousNetwork.scrollLeft,previousNetwork.scrollTop];
   const graphScroll = document.querySelector('.canvas');
   const previousScroll = graphScroll && [graphScroll.scrollLeft,graphScroll.scrollTop];
@@ -2786,6 +3098,12 @@ function render() {
   resizeWorkflowGraph=undefined;
   unmountGravityGrid?.();
   app.innerHTML = sidebar() + header() + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
+  boardNavigation();
+  for(const tab of app.querySelectorAll('.views .tab[aria-selected=true]')){
+    const tabs=tab.parentElement;
+    if(tabs.scrollWidth>tabs.clientWidth)tabs.scrollLeft=tab.getBoundingClientRect().left-tabs.getBoundingClientRect().left-(tabs.clientWidth-tab.offsetWidth)/2;
+  }
+  if (okrScroll) app.querySelector('.okr-board').scrollLeft=okrScroll;
   const activityView=app.querySelector('studio-admin-activity');
   if (activityView) activityView.directory={team:data.team,areas:data.areas,projects:data.projects};
   const workflowReview=app.querySelector('studio-workflow-review');
@@ -2798,6 +3116,8 @@ function render() {
   });
   const grids=[...app.querySelectorAll('.project-gravity,.canvas-sky')].map(grid=>mountGravityGrid(grid,{sky:grid.classList.contains('canvas-sky')}));
   unmountGravityGrid=()=>grids.forEach(unmount=>unmount());
+  contentBank?.populateImages(app);
+  if (dialog.open&&dialog.querySelector('.bank-card-detail')) contentBank?.populateImages(dialog);
   if (ui.page==='daily'||projectNotebook()) {hydrateDailyImages();resizeLogFields();}
   if (ui.page==='allgraph'||areaGraph()) {
     const viewport=app.querySelector('.network-viewport');
@@ -2807,7 +3127,10 @@ function render() {
   if (ui.page==='mine'&&ui.myView==='showroom') bindShowroom();
   if (ui.page==='mine'&&ui.myView==='board') personalWork.bind();
   if (ui.page==='area' && currentProject() && ui.view==='flow') setupGraph(navigate?null:previousScroll);
-  bindWorkflowTimeline(app.querySelector('[data-timeline]'),(id,days)=>scheduleTaskDialog(id,'',days));
+  bindWorkflowTimeline(app.querySelector('[data-timeline]'),(id,days,date)=>{
+    if (id==='workflow') workflowScheduleDialog(ui.project,days);
+    else scheduleTaskDialog(id,'',days,date);
+  });
   if (ui.page==='area' && currentProject() && ui.view==='board' && isActiveProject(currentProject()) ||
     areaDashboard()&&ui.areaViews.get(ui.area)==='board') bindBoard();
   renderTaskDialog();
@@ -2844,8 +3167,8 @@ function renderTaskDialog() {
 const bounds = (group, nodes) => {
   const members = group.members.map(id=>nodes.get(id)).filter(Boolean);
   if (!members.length) return null;
-  return { x: Math.min(...members.map(n=>n.x))-66, y: Math.min(...members.map(n=>n.y))-61,
-    right:Math.max(...members.map(n=>n.x))+66, bottom:Math.max(...members.map(n=>n.y))+53,
+  return { x: Math.min(...members.map(n=>n.x))-78, y: Math.min(...members.map(n=>n.y))-61,
+    right:Math.max(...members.map(n=>n.x))+78, bottom:Math.max(...members.map(n=>n.y))+103,
     middle:(Math.min(...members.map(n=>n.y)) + Math.max(...members.map(n=>n.y))) / 2,
     members:group.members,title:group.title,id:group.id };
 };
@@ -2892,23 +3215,26 @@ function graphParts(flow,items,showFrames=true) {
     const from = nodes.get(start), to = nodes.get(end);
     if (!from || !to) continue;
     const sourceGroup=groupsByMember.get(start), destinationGroup=groupsByMember.get(end);
-    const sameGroup = sourceGroup && sourceGroup===destinationGroup;
-    const fromGroup=!sameGroup && sourceGroup?.members.every(id=>edgePairs.has(id+'/'+end)) ? sourceGroup : null;
-    const toGroup=!sameGroup && destinationGroup?.members.every(id=>edgePairs.has(start+'/'+id)) ? destinationGroup : null;
+    if (sourceGroup && sourceGroup===destinationGroup) continue;
+    const fromGroup=sourceGroup?.members.every(id=>edgePairs.has(id+'/'+end)) ? sourceGroup : null;
+    const toGroup=destinationGroup?.members.every(id=>edgePairs.has(start+'/'+id)) ? destinationGroup : null;
     const id = `${fromGroup?.id || start}/${toGroup?.id || end}`;
     const hot = from.status==='done' && to.status==='doing' && to.owners.includes(ui.actor);
     const entry=visEdges.get(id);
     if (entry) {entry.hot ||= hot;entry.edges.push([start,end]);}
     else visEdges.set(id,{d:flowPath(from,to,fromGroup,toGroup),hot,edges:[[start,end]],
+      annotation:{x:((fromGroup?.right??from.x+39)+(toGroup?.x??to.x-39))/2,
+        y:((fromGroup?.middle??from.y)+(toGroup?.middle??to.y))/2},
       fromTitle:fromGroup?.title || from.title,toTitle:toGroup?.title || to.title});
   }
   const loops = flow.loops.filter(loop=>nodes.has(loop.from)&&nodes.has(loop.to)).map((loop,i)=>({ ...loop,...loopPath(nodes.get(loop.from),nodes.get(loop.to),flow.id==='video1'&&i<2?0:i,groups) }));
   const width = Math.max(870,...items.map(item=>item.x+(item.targetProjectId?linkedHalfWidth+18:57)),(placement?.x||0)+(placement?.width||40)+17,...frames.map(({frame})=>frame.x+frame.width+16),...groups.map(group=>group.right+16));
-  const height = Math.max(478,...items.map(item=>item.y+61),(placement?.y||0)+(placement?.height||45)+16,...frames.map(({frame})=>frame.y+frame.height+16),...groups.map(group=>group.bottom+16),...loops.map(loop=>loop.y+21));
+  const height = Math.max(478,...items.map(item=>item.y+99),(placement?.y||0)+(placement?.height||45)+16,...frames.map(({frame})=>frame.y+frame.height+16),...groups.map(group=>group.bottom+16),...loops.map(loop=>loop.y+21));
   return { frames,groups,visEdges,loops,width,height };
 }
 function nodeView(item) {
   const owners = item.owners.map(person).filter(Boolean);
+  const identity=wf9Owner(item);
   const tints = owners.map(member=>`color-mix(in srgb,${member.color} 30%,var(--surface))`);
   const fill = tints.length>1 ? `conic-gradient(from 0deg,${tints.map((tint,i)=>`${tint} ${i/tints.length*100}% ${(i+1)/tints.length*100}%`).join(',')})` : tints[0] || 'var(--surface)';
   const state = readableStatus(item);
@@ -2924,18 +3250,22 @@ function nodeView(item) {
   const active=isActiveProject(project(item.project))&&item.status==='doing';
   const shiny=active;
   const mine=active&&item.owners.includes(ui.actor);
-  const classes = ['node','orbit-'+tone,clock.tone,shiny?'active-node':'',mine?'mission-mine':'',state==='Blocked'?'blocked-node':'',item.id===ui.task?'selected':'',located?'located-task':'',
+  const classes = ['node','workflow-orbit','orbit-'+tone,clock.tone,shiny?'active-node':'',mine?'mission-mine':'',state==='Blocked'?'blocked-node':'',item.id===ui.task?'selected':'',located?'located-task':'',
     ui.editor?'in-editor':'',ui.editor&&ui.builderTool!=='select'?'connecting':'',
     ui.editor&&(ui.linkStart===item.id||ui.builderSelection.has(item.id))?'connect-source':''].join(' ');
-  return `<button type="button" class="${classes}" data-action="task" data-value="${item.id}" aria-label="${esc(item.title+', '+stateLabel+', '+(owners.map(member=>member.name).join(', ')||'unassigned')+', '+(isDuration(item.durationDays)?taskDurationText(item)+', ':'')+clock.due)}" aria-pressed="${item.id===ui.task||ui.builderSelection.has(item.id)}"
-    style="left:${item.x-39}px;top:${item.y-39}px;--node-fill:${fill};--node-owner-stroke:${owners.length?owners[0].color+'99':'var(--border-strong)'}">
+  return `<button type="button" class="${classes}" data-wf-owner="${esc(identity.id)}" data-action="task" data-value="${item.id}" aria-label="${esc(item.title+', '+stateLabel+', '+(owners.map(member=>member.name).join(', ')||'unassigned')+(item.dueDate?', due '+asDate(item.dueDate):''))}" title="${esc(item.title+' · '+identity.full+' · '+stateLabel)}" aria-pressed="${item.id===ui.task||ui.builderSelection.has(item.id)}"
+    style="left:${item.x-39}px;top:${item.y-39}px;--wf-color:${identity.color};--wf-ink:${identity.ink};--node-fill:${fill};--node-owner-stroke:${owners.length?owners[0].color+'99':'var(--border-strong)'}">
     ${active?`<span class="node-dial" aria-hidden="true"></span><span class="node-now" aria-hidden="true">Now</span>`:''}
-    ${located?`<span class="located-task-flag">${item.archived?'Archived':item.status==='idea'?'Idea basket':'Selected task'}</span>`:''}${symbol(item.icon,'node-type')}<span class="node-label">${esc(item.title)}</span>
-    ${owners.length||isDuration(item.durationDays)?`<span class="tiny-owners" aria-hidden="true">${[owners.map(initials).join(' · '),isDuration(item.durationDays)?item.durationDays+'d':''].filter(Boolean).join(' / ')}</span>`:''}
-    ${signal?`<span class="node-signal" aria-hidden="true">${symbol(signal)}</span>`:''}</button>`+
-    (ui.editor?shapePort(item.id,item.title,`left:${item.x+35}px;top:${item.y-8}px`)+
-      (canCreateTask(item.project)?`<button type="button" class="node-add-next" data-action="builder-after" data-value="${esc(item.id)}"
-        style="left:${item.x+29}px;top:${item.y+23}px" aria-label="${esc('Add a task after '+item.title)}" title="Add following task">${symbol('plus')}</button>`: ''):'');
+    ${located?`<span class="located-task-flag">${item.archived?'Archived':item.status==='idea'?'Idea basket':'Selected task'}</span>`:''}
+    ${symbol(signal||item.icon,'node-type')}
+    <span class="tiny-owners" aria-hidden="true">${esc(identity.short)}</span>
+    <span class="node-label">${esc(item.title)}${item.dueDate?`<small>${asDate(item.dueDate)}</small>`:''}</span></button>`+
+    (ui.editor?shapePort(item.id,item.title,`left:${item.x+35}px;top:${item.y-8}px`)+workflowPlus(item):'');
+}
+function workflowPlus(item,half=39) {
+  const label='Add after '+item.title;
+  return `<button type="button" class="node-add-next" data-action="workflow-add" data-value="${esc(item.id)}"
+    style="left:${item.x+half-10}px;top:${item.y-40}px" aria-label="${esc(label)}" title="${esc(label)}">${symbol('plus')}</button>`;
 }
 function rectangleStyle(frame) {
   return `left:${frame.x}px;top:${frame.y}px;width:${frame.width}px;height:${frame.height}px`;
@@ -2954,6 +3284,7 @@ function frameView({frame,parent}) {
 function parallelView(group) {
   const key=groupKey(group.id);
   return `<div class="parallel ${ui.linkStart===key||ui.builderSelection.has(key)?'shape-source':''}" style="left:${group.x}px;top:${group.y}px;width:${group.right-group.x}px;height:${group.bottom-group.y}px">
+    <div class="parallel-drop-layer" data-parallel-drop="${esc(group.id)}" aria-hidden="true"></div>
     ${ui.editor?`<button class="parallel-title parallel-shape" data-action="builder-shape" data-value="${key}" type="button">${esc(group.title)}</button>${shapePort(key,group.title)}`:
       `<span class="parallel-title">${esc(group.title)}</span>`}</div>`;
 }
@@ -2969,6 +3300,64 @@ function diagramPaths(flow,model,items) {
     id,label:`${shapeTitle(flow,from)} to ${shapeTitle(flow,to)}`,
     d:shapes.has(from)&&shapes.has(to)?shapeArrow(shapes.get(from),shapes.get(to)):''
   })).filter(arrow=>arrow.d);
+}
+function arrowNameKeys(flow,key) {
+  if(!flow||!key)return [];
+  if(key.startsWith('dependency:')) {
+    return (graphParts(flow,canvasItems(flow)).visEdges.get(key.slice(11))?.edges||[]).map(([a,b])=>'dependency:'+a+'/'+b);
+  }
+  if(key.startsWith('layout:')&&flow.layoutArrows.some(a=>a.id===key.slice(7)))return [key];
+  if(key.startsWith('loop:')&&flow.loops.some(a=>a.id===key.slice(5)))return [key];
+  return [];
+}
+function arrowName(flow,key) {
+  return [...new Set(arrowNameKeys(flow,key).map(id=>flow.arrowLabels?.[id]).filter(Boolean))].join(' / ');
+}
+function arrowNameDialog(key) {
+  const flow=currentProject();
+  if(!ui.editor||!canEdit(flow?.id)||!arrowNameKeys(flow,key).length)return;
+  formDialog('Name connection','arrow-name-form',`<div class="arrow-edit-context">${symbol('link')}<span>${esc(selectionName(flow,key))}</span></div>
+    <input type="hidden" name="key" value="${esc(key)}">
+    <label class="field">Connection name <small class="dim">Optional</small><input type="text" name="name" maxlength="60" placeholder="e.g. Approved for production" value="${esc(arrowName(flow,key))}" autocomplete="off"></label>
+    <p class="arrow-edit-hint">Leave blank to remove the name. Checklist and Definition of Done appear below a named connection.</p>`,'Save name');
+}
+function saveArrowName(form,fields,flow) {
+  const key=fields.get('key'), name=String(fields.get('name')||'').trim();
+  if(!ui.editor||!canEdit(flow?.id)||name.length>60)return formError(form,'Enter a name of up to 60 characters.');
+  const keys=arrowNameKeys(flow,key);
+  if(!keys.length)return formError(form,'This connection is no longer available.');
+  const arrowLabels={...flow.arrowLabels};
+  for(const id of keys){if(name)arrowLabels[id]=name;else delete arrowLabels[id];}
+  const previous=flow.arrowLabels;
+  flow.arrowLabels=arrowLabels;
+  if(builderDrafts.has(builderKey(flow.id))){flow.arrowLabels=previous;return formError(form,'Finish saving the layout first.');}
+  persistCanvas(flow,()=>dialog.close(),form);
+}
+function wireNameTag(name,key) {
+  if(name&&ui.editor)return `<button type="button" class="wire-name" data-action="select-arrow" data-value="${esc(key)}" title="${esc(name)}" aria-label="Select connection ${esc(name)}">${esc(name)}</button>`;
+  return name?`<span class="wire-name" title="${esc(name)}">${esc(name)}</span>`:'';
+}
+function handoffBadge(flow,key,edge,schedule) {
+  const name=[...new Set(edge.edges.map(([a,b])=>flow.arrowLabels?.['dependency:'+a+'/'+b]).filter(Boolean))].join(' / ');
+  if (!name&&(schedule||!arrowDisplay.checklist&&!arrowDisplay.dod)) return '';
+  const from=[...new Set(edge.edges.map(([start])=>start))];
+  const to=[...new Set(edge.edges.map(([,end])=>end))];
+  const sources=from.map(task).filter(Boolean);
+  const checks=sources.flatMap(item=>item.workflowChecklist||[]);
+  const criteria=sources.flatMap(item=>item.dod);
+  const signature=esc(JSON.stringify([from,to]));
+  const label=esc('Handoff from '+edge.fromTitle+' to '+edge.toTitle);
+  const badge=(entries,position,icon,title)=>entries.length?`<button type="button" class="handoff-badge ${position}"
+    data-action="workflow-handoff" data-value="${signature}" title="${title}" aria-label="${title}. ${label}">
+    ${symbol(icon)}<span>${entries.length}</span></button>`:'';
+  const check=!schedule&&arrowDisplay.checklist?badge(checks,name?'named-check':'above','checklist','Checklist'):'';
+  const dod=!schedule&&arrowDisplay.dod?badge(criteria,name?'named-dod':'below','target','Definition of Done'):'';
+  return `<div class="handoff-annotations ${name?'named-handoff':''}" data-wire-anchor="${esc('dependency:'+key)}" style="left:${edge.annotation.x}px;top:${edge.annotation.y}px">
+    ${wireNameTag(name,'dependency:'+key)}${name?`<div class="handoff-badges-below">${check}${dod}</div>`:check+dod}</div>`;
+}
+function otherArrowAnnotation(flow,key) {
+  const name=flow.arrowLabels?.[key];
+  return name?`<div class="handoff-annotations named-handoff" data-wire-anchor="${esc(key)}">${wireNameTag(name,key)}</div>`:'';
 }
 function drawGraph(flow,items,graph,schedule=null) {
   const visibleItems=schedule?.items || items;
@@ -2988,17 +3377,38 @@ function drawGraph(flow,items,graph,schedule=null) {
     ${schedule.ticks.map(tick=>`<div class="date-tick" style="--axis-x:${tick.x}px"><span>${asDate(tick.date)}</span></div>`).join('')}
     <div class="date-tick now-tick" style="--axis-x:${schedule.xToday}px"><span>Today · ${asDate(schedule.date)}</span></div>
     ${schedule.unplannedAt?`<div class="date-tick undated" style="--axis-x:${schedule.unplannedAt}px"><span>Unscheduled</span></div>`:''}</div>` : '';
-  const arrowMarkup=(key,d,category,marker,label)=>`<path class="wire ${category} ${ui.builderSelection.has(key)?'wire-selected':''}" marker-end="url(#${marker})" d="${d}"/>
+  const arrowMarkup=(key,d,category,marker,label)=>`<path data-wire-key="${esc(key)}" class="wire ${category} ${ui.builderSelection.has(key)?'wire-selected':''}" marker-end="url(#${marker})" d="${d}"/>
     ${ui.editor?`<path class="wire-hit" d="${d}" role="button" tabindex="0" data-action="select-arrow" data-value="${key}" aria-label="${esc(label)}" aria-pressed="${ui.builderSelection.has(key)}"/>`:''}`;
   graph.innerHTML = axis + frames.map(frameView).join('') + groups.map(parallelView).join('') + `<svg class="wires" ${ui.editor?'aria-label="Workflow arrows"':'aria-hidden="true"'} width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>
       ${pointer('arrow','var(--wire)')}${pointer('hot-arrow','var(--accent)')}${pointer('loop-arrow','var(--loop)')}${pointer('layout-arrow','var(--layout-wire)')}</defs>
       ${[...visEdges.entries()].map(([key,edge])=>arrowMarkup('dependency:'+key,edge.d,edge.hot?'hot':'',edge.hot?'hot-arrow':'arrow',`Task arrow from ${edge.fromTitle} to ${edge.toTitle}`)).join('')}
       ${schedule?'':diagramPaths(flow,model,visibleItems).map(arrow=>arrowMarkup('layout:'+arrow.id,arrow.d,'diagram-wire','layout-arrow','Layout arrow from '+arrow.label)).join('')}
       ${loops.map(loop=>arrowMarkup('loop:'+loop.id,loop.d,'loop','loop-arrow','Review loop from '+task(loop.from)?.title)).join('')}</svg>
+      ${[...visEdges.entries()].map(([key,edge])=>handoffBadge(flow,key,edge,schedule)).join('')}
+      ${schedule?'':diagramPaths(flow,model,visibleItems).map(a=>otherArrowAnnotation(flow,'layout:'+a.id)).join('')}
+      ${loops.map(loop=>otherArrowAnnotation(flow,'loop:'+loop.id)).join('')}
       ${visibleItems.map(item=>item.targetProjectId?projectNodeView(flow,item):nodeView(item)).join('')}${detachedNode?nodeView(detachedNode):''}
       ${ui.editor&&ui.placement?.kind==='frame'?`<span class="draft-frame" aria-hidden="true" style="${rectangleStyle(ui.placement)}">${symbol('rectangle')}</span>`:''}
       ${ui.editor&&ui.placement?.kind==='circle'?`<span class="node draft-node" style="left:${ui.placement.x-39}px;top:${ui.placement.y-39}px" aria-hidden="true">${symbol('plus')}</span>`:''}
       ${loops.map(loop=>`<button type="button" class="loop-chip" data-action="${ui.editor?'select-arrow':'loop-info'}" data-value="${ui.editor?'loop:'+loop.id:loop.id}" aria-label="${esc(task(loop.from)?.title+' review loop, '+loop.count+' of '+loop.target+' passes')} " style="left:${loop.x}px;top:${loop.y}px">${symbol('loop')}${loop.count}/${loop.target} passes</button>`).join('')}`;
+  const highlighted=graph.closest('.wf9')?.querySelector('.wf9-owner[aria-pressed="true"]');
+  if(highlighted)for(const node of graph.querySelectorAll('[data-wf-owner]')){
+    node.classList.toggle('wf9-dim',node.dataset.wfOwner!==highlighted.dataset.value);
+    node.classList.toggle('wf9-focused',node.dataset.wfOwner===highlighted.dataset.value);
+  }
+  const paths=new Map([...graph.querySelectorAll('[data-wire-key]')].map(path=>[path.dataset.wireKey,path]));
+  for(const annotation of graph.querySelectorAll('[data-wire-anchor]')){
+    const path=paths.get(annotation.dataset.wireAnchor);
+    if(!path)continue;
+    const midpoint=path.getPointAtLength(path.getTotalLength()/2);
+    // Keep vertical labels to the side of the line, without obscuring it.
+    const before=path.getPointAtLength(Math.max(0,path.getTotalLength()/2-5));
+    const after=path.getPointAtLength(Math.min(path.getTotalLength(),path.getTotalLength()/2+5));
+    annotation.classList.toggle('vertical-wire',Math.abs(after.y-before.y)>Math.abs(after.x-before.x)*2);
+    annotation.style.left=midpoint.x+'px';annotation.style.top=midpoint.y+'px';
+    const title=annotation.querySelector('.wire-name');
+    if(title&&!annotation.classList.contains('vertical-wire'))title.style.maxWidth=Math.max(65,Math.min(145,path.getTotalLength()-12))+'px';
+  }
   return model;
 }
 function renderCanvasMap(container,viewport,items,layout) {
@@ -3010,7 +3420,7 @@ function renderCanvasMap(container,viewport,items,layout) {
     ${items.map(item=>item.targetProjectId?`<rect x="${item.x-25}" y="${item.y-12}" width="50" height="24" rx="4" class="mini-linked-project"/>`:`<circle cx="${item.x}" cy="${item.y}" r="15" class="${item.status}"/>`).join('')}
     <rect class="minimap-window" rx="15" vector-effect="non-scaling-stroke"/>
   </svg>`;
-  const windowMark=control.querySelector('rect');
+  const windowMark=control.querySelector('.minimap-window');
   let scale,xOffset,yOffset;
   function updateWindow() {
     windowMark.setAttribute('x',Math.max(0,(viewport.scrollLeft-xOffset)/scale));
@@ -3040,13 +3450,13 @@ function setupGraph(previousScroll) {
   const canvasNode = graph.closest('.canvas');
   const spacer = graph.parentElement;
   const zoomText = document.querySelector('.zoom-text');
-  const schedule=ui.timeView==='schedule'&&!ui.editor?planLayout(items):null;
+  const schedule=null;
   const layout = drawGraph(flow,items,graph,schedule);
   const minimap=canvasNode.parentElement.querySelector('.canvas-minimap');
   const map=renderCanvasMap(minimap,canvasNode,schedule?.items||items,layout);
   const resize = () => {
     const fit = Math.min(1,canvasNode.clientWidth/layout.width,canvasNode.clientHeight/layout.height);
-    const scale = ui.zoom ?? Math.max(.66,Math.min(1,canvasNode.clientWidth/layout.width));
+    const scale = ui.zoom ?? Math.max(.73,fit);
     const offset = Math.max(0,(canvasNode.clientWidth-layout.width*scale)/2);
     const yOffset = schedule ? 0 : Math.max(0,(canvasNode.clientHeight-layout.height*scale)/2);
     graph.style.transform = `translate(${offset}px,${yOffset}px) scale(${scale})`;
@@ -3055,7 +3465,7 @@ function setupGraph(previousScroll) {
     canvasNode.dataset.scale = scale;
     canvasNode.dataset.fit = fit;
     if (schedule) canvasNode.dataset.today = offset+schedule.xToday*scale;
-    zoomText.textContent = Math.round(scale*100)+'%';
+    if (zoomText) zoomText.textContent = Math.round(scale*100)+'%';
     map?.(scale,offset,yOffset);
   };
   observer = new ResizeObserver(resize);
@@ -3070,6 +3480,9 @@ const shapeMime = 'application/x-graviquest-workflow-shape';
 function bindBuilder(canvasNode,graph,flow,items) {
   let gesture=null;
   let skipClick=false;
+  const dropZone=canvasNode.closest('.canvas-shell').querySelector('.parallel-drop');
+  const pickTarget=event=>document.elementsFromPoint(event.clientX,event.clientY)
+    .find(element=>element.hasAttribute('data-parallel-drop'));
   const pointerWire=document.createElementNS('http://www.w3.org/2000/svg','path');
   pointerWire.classList.add('builder-preview-wire');
   const marquee=document.createElement('div');
@@ -3163,7 +3576,7 @@ function bindBuilder(canvasNode,graph,flow,items) {
     const handle=ports.get(item.id);
     if (handle) {handle.style.left=item.x+half-4+'px';handle.style.top=item.y-8+'px';}
     const add=addButtons.get(item.id);
-    if (add) {add.style.left=item.x+29+'px';add.style.top=item.y+23+'px';}
+    if (add) {add.style.left=item.x+half-10+'px';add.style.top=item.y-40+'px';}
   }
   graph.addEventListener('pointermove',event=>{
     if (!gesture||event.pointerId!==gesture.id) return;
@@ -3179,9 +3592,23 @@ function bindBuilder(canvasNode,graph,flow,items) {
       graph.setPointerCapture(event.pointerId);
       if (gesture.mode==='wire') graph.querySelector('.wires').append(pointerWire);
       if (['box','draw-frame'].includes(gesture.mode)) graph.append(marquee);
-      if (gesture.mode==='move') gesture.node.classList.add('moving');
+      if (gesture.mode==='move') {
+        gesture.node.classList.add('moving');
+        gesture.canGroup=gesture.entries.length>1&&gesture.entries.every(entry=>task(entry.item.id)?.project===flow.id);
+        if (gesture.canGroup) {
+          dropZone.hidden=false;
+          graph.classList.add('parallel-drag');
+        }
+      }
     }
     if (gesture.mode==='move') {
+      if (gesture.canGroup) {
+        const target=pickTarget(event);
+        for (const highlight of canvasNode.closest('.canvas-shell').querySelectorAll('[data-parallel-drop].drop-hover')) {
+          highlight.classList.toggle('drop-hover',highlight===target);
+        }
+        target?.classList.add('drop-hover');
+      }
       for (const {item,x,y} of moveSelection(gesture.entries,gesture.anchor,dx,dy,ui.builderSnap&&!event.altKey)) {
         Object.assign(item,{x,y});
         moveTaskNode(item);
@@ -3225,7 +3652,14 @@ function bindBuilder(canvasNode,graph,flow,items) {
     if (action.mode==='move') {
       action.node.classList.remove('moving');
       ui.builderSelection=new Set(action.entries.map(entry=>entry.item.id));
-      persistCanvas(flow);
+      const target=action.canGroup?pickTarget(event):null;
+      dropZone.hidden=true;
+      dropZone.classList.remove('drop-hover');
+      graph.classList.remove('parallel-drag');
+      if (target) {
+        for (const {item,x,y} of action.entries) Object.assign(item,{x,y});
+        if (!builderGroup(target.dataset.parallelDrop)) render();
+      } else persistCanvas(flow);
     }
     if (action.mode==='frame-move'||action.mode==='resize') {
       ui.builderSelection=new Set([frameKey(action.frame.id)]);
@@ -3251,6 +3685,7 @@ function bindBuilder(canvasNode,graph,flow,items) {
     if (gesture?.mode==='resize') Object.assign(gesture.frame,gesture.base);
     if (gesture?.mode==='frame-move') for (const {item,x,y} of gesture.carry) Object.assign(item,{x,y});
     gesture=null;pointerWire.remove();marquee.remove();
+    dropZone.hidden=true;graph.classList.remove('parallel-drag');
     canvasNode.classList.remove('builder-panning');
     render();
   });
@@ -3264,7 +3699,7 @@ function bindBuilder(canvasNode,graph,flow,items) {
 function showDialog(title,content,editorIcon='') {
   if (!dialog.open) lastFocus=document.activeElement;
   clearReportPreview();
-  dialog.classList.remove('workspace-picker-dialog','template-preview-dialog','report-preview-dialog','project-access-dialog');
+  dialog.classList.remove('workspace-picker-dialog','template-preview-dialog','report-preview-dialog','project-access-dialog','personal-check-dialog');
   delete dialog.dataset.templatePreview;
   dialog.classList.toggle('editor-dialog',Boolean(editorIcon));
   dialog.innerHTML=`<div class="dialog-head">${dialogGrip()}<div class="dialog-heading">${editorIcon?`<span class="editor-mark">${symbol(editorIcon)}</span>`:''}
@@ -3278,8 +3713,16 @@ dialog.addEventListener('close',()=>{
   if (dialog.open) return;
   dataManager.cancel();
   clearReportPreview();
+  const closingOkrResult=ui.page==='okrs'&&dialog.querySelector('.okr-result-drawer,.okr-month-card');
   dialog.replaceChildren();
-  if (lastFocus?.isConnected) lastFocus.focus({preventScroll:true});
+  if (closingOkrResult&&ui.kr) {
+    const resultId=ui.kr;
+    ui.kr='';
+    const route=new URLSearchParams(location.hash.slice(1));
+    route.delete('result');
+    history.replaceState(null,'',location.pathname+location.search+'#'+route);
+    focusControl('select-kr',resultId);
+  } else if (lastFocus?.isConnected) lastFocus.focus({preventScroll:true});
 });
 const option = (value,label,selected) => `<option value="${esc(value)}" ${value===selected?'selected':''}>${esc(label)}</option>`;
 const textField = (name,label,value='',max=80) => `<label class="field">${label}<input type="text" name="${name}" value="${esc(value)}" maxlength="${max}" required></label>`;
@@ -3348,8 +3791,7 @@ function editTaskDialog(item,startingStatus = 'backlog') {
       ${personTiles('owners','Owner',item?.owners || [ui.actor],true)}
       ${personTiles('contributors','Contributors',item?.collaboratorIds || [])}
       `)}
-    ${taskEditorSection('schedule',`${durationField(item?.durationDays,(item?.status||startingStatus)!=='idea')}
-      <small class="dim">Planned dates follow the project start and dependencies.</small>
+    ${taskEditorSection('schedule',`
       <label class="field importance-field"><span>Importance <output for="task-importance">${item?.importance ?? 5} / 10</output></span>
       <input id="task-importance" type="range" name="importance" min="1" max="10" value="${item?.importance ?? 5}">
       <span class="importance-ends"><small>Low</small><small>Critical</small></span></label>
@@ -3643,21 +4085,35 @@ function areaDialog(group) {
     ${textField('title','Work area name',group?.title,180)}
     ${selectField('lead','Work area lead',option('','Unassigned',group?.lead||'')+data.team.map(member=>option(member.id,member.name,group?.lead)).join(''))}`,'Save work area');
 }
-function identityDialog() {
-  showDialog('Switch demo teammate',`<p class="dim" style="margin-bottom:9px">Try each person’s assignments and permissions in this browser.</p>
-    ${data.team.map(member=>`<button type="button" class="person-choice" data-action="switch-person" data-value="${member.id}">${avatar(member)}<span>${esc(member.name)} · ${esc(roleTitle(member))}</span>${member.id===ui.actor?symbol('check'):''}</button>`).join('')}`);
-}
 function searchDialog() {
-  showDialog('Search tasks',`<input id="search-field" type="search" aria-label="Search by task, workflow, or area" autofocus placeholder="Task, workflow, or area"><div class="search-results" id="search-results"></div>`);
+  if(dialog.open||taskDialog.open)return;
+  showDialog('Search workspace',`<input id="search-field" type="search" aria-label="Find pages, projects and tasks" autofocus placeholder="Find pages, projects and tasks…"><div class="search-results" id="search-results"></div>`);
   updateSearch('');
+  const input=dialog.querySelector('#search-field');
+  input.addEventListener('keydown',e=>{
+    if(!['ArrowDown','ArrowUp','Enter'].includes(e.key))return;
+    e.preventDefault();
+    const rows=[...dialog.querySelectorAll('#search-results button')];
+    if(!rows.length)return;
+    const i=rows.findIndex(x=>x.classList.contains('picked'));
+    if(e.key==='Enter')return rows[i]?.click();
+    rows[i]?.classList.remove('picked');
+    const next=rows[(i+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length];
+    next.classList.add('picked'); next.scrollIntoView({block:'nearest'});
+  });
 }
 function updateSearch(query) {
-  const normalized=query.trim().toLowerCase();
-  const matches=workingTasks().filter(item=>{
-    const flow=project(item.project);
-    return [item.title,flow?.title,area(flow?.area)?.title].some(value=>value?.toLowerCase().includes(normalized));
-  }).slice(0,15);
-  document.querySelector('#search-results').innerHTML=matches.map(item=>`<button type="button" data-action="open-project-task" data-value="${item.id}"><span>${esc(item.title)}</span><small class="dim">${esc(project(item.project)?.title)}</small></button>`).join('')||'<p class="dim">No matching tasks.</p>';
+  const match=title=>title?.toLowerCase().includes(query.trim().toLowerCase());
+  const row=(action,id,title,mark,meta='')=>`<button type="button" data-action="${action}" data-value="${esc(id)}">${symbol(mark)}<span>${esc(title)}</span><small>${esc(meta||'')}</small></button>`;
+  const group=(title,rows)=>rows.length?`<div class="eyebrow">${title}</div>`+rows.join(''):'';
+  const pages=[...document.querySelectorAll('.sidebar nav [data-action=page],.identity [data-action=page].nav-button')].map(btn=>[btn.dataset.value,btn.dataset.value==='profile'?'My profile':btn.querySelector('span').textContent.trim()]).filter(([,title])=>match(title)).map(([id,title])=>row('page',id,title,pageSymbols[id]||'layout'));
+  const areas=[ideaArea,...data.areas].filter(a=>match(a.title)).map(a=>row('area',a.id,a.title,a.icon));
+  const projects=data.projects.filter(f=>f.area!==ideaArea.id&&projectInWork(f)&&match(f.title)).map(f=>row('workflow',f.id,f.title,'flow',area(f.area)?.title));
+  const tasks=workingTasks().filter(t=>[t.title,project(t.project)?.title,area(project(t.project)?.area)?.title].some(match)).map(t=>row('open-project-task',t.id,t.title,'checklist',project(t.project)?.title));
+  const box=dialog.querySelector('#search-results');
+  box.innerHTML=group('Projects',projects)+group('Pages',pages)+group('Work areas',areas)+group('Tasks',tasks)||'<p class="empty">No results. Try a shorter search.</p>';
+  box.querySelector('button')?.classList.add('picked');
+  box.onclick=e=>{if(e.target.closest('button'))dialog.close()};
 }
 function chooseArea(id) {
   if (!area(id)) return;
@@ -3669,6 +4125,7 @@ function chooseArea(id) {
 function openProject(id,item=null,view='',startBuilding=false,locatedTask=null) {
   const flow=project(id);
   if (!flow) return;
+  if (flow.area===ideaArea.id) return openIdea(flow.ideaId);
   resetBuilder();
   if (ui.project!==id) {ui.canvasUndo=[];ui.periods.project='';ui.calendars.project=calendarState();}
   ui.replyNote=null;ui.projectReply=null;ui.focusProjectNote=null;
@@ -3709,6 +4166,7 @@ function showTask(id,detail='details') {
 }
 const canChange = item => Boolean(item?.canEdit && !item.archived && isActiveProject(project(item.project)));
 function taskMoveError(item,target) {
+  if(target==='blocked')return 'Tasks appear here automatically while they have unresolved blockers.';
   if (!canChange(item)) return 'Only a task owner, project owner or admin can move this task.';
   const flow=project(item.project);
   if (!Object.hasOwn(statuses,target)) return 'Choose a valid status.';
@@ -3737,7 +4195,6 @@ function changeStatus(item,target) {
   if (!item||item.status===target) return;
   const error=taskMoveError(item,target);
   if (error) return announce(error,'danger');
-  if (target!=='idea'&&needsSchedule(item)) return scheduleTaskDialog(item.id,target);
   runWrite(()=>workspaceApi.patch(item,{status:canonicalStatus[target]}),null,null,{scope:'task:'+item.id});
 }
 function passDialog(item,loop) {
@@ -3806,7 +4263,10 @@ function refreshBuilderSelection() {
     wire.setAttribute('aria-pressed',String(marked));
     wire.previousElementSibling.classList.toggle('wire-selected',marked);
   }
-  panel.querySelector('[data-builder-inspector]').innerHTML=builderInspector(flow);
+  const inspector=panel.querySelector('[data-builder-inspector]');
+  if(!inspector)return;
+  inspector.innerHTML=builderInspector(flow);
+  if(ui.builderSelection.size===1&&innerWidth<721)requestAnimationFrame(()=>inspector.scrollIntoView({block:'nearest'}));
   refreshBuilderSaveIndicator();
 }
 function editBuilderSelection() {
@@ -3926,19 +4386,20 @@ function removeBuilderSelection() {
 function tidyCanvas() {
   const flow=currentProject();
   if (!canEdit(flow?.id)) return false;
+  const changed=arrangeCanvas(flow);
+  if (changed) persistCanvas(flow);
+  ui.timeView='layout';ui.zoom=null;
+  document.querySelector('.canvas')?.scrollTo(0,0);
+  return changed;
+}
+function arrangeCanvas(flow) {
   const items=[...rawProjectTasks(flow.id),...projectNodes(flow)];
   const improved=tidyWorkflow(flow,items);
   const changes=[
     ...[...improved.tasks].map(([id,box])=>[linkedNode(flow,id)||taskRecord(id),box]),
     ...[...improved.frames].map(([id,box])=>[flow.frames.find(item=>item.id===id),box])
   ].filter(([item,box])=>Object.entries(box).some(([field,value])=>item[field]!==value));
-  if ((items.length||flow.frames.length)&&(changes.length||!flow.layoutReady)) {
-    for (const [item,box] of changes) Object.assign(item,box);
-    flow.layoutReady=true;
-    persistCanvas(flow);
-  }
-  ui.timeView='layout';ui.zoom=null;
-  document.querySelector('.canvas')?.scrollTo(0,0);
+  for (const [item,box] of changes) Object.assign(item,box);
   return changes.length>0;
 }
 
@@ -3972,8 +4433,8 @@ function startCircle(point, {predecessorId='',copy=null}={}) {
   ui.placement={kind:'circle',id:newId(),predecessorId,copy,
     x:gridCoordinate(point.x,53,3900,ui.builderSnap),
     y:gridCoordinate(point.y,56,3900,ui.builderSnap),
-    input:copy?{title:('Copy of '+copy.title).slice(0,80),durationDays:copy.durationDays,
-      definition:copy.dod.map(entry=>entry.label).join(' ').slice(0,160)}:{}};
+    input:copy?{title:('Copy of '+copy.title).slice(0,80),
+      checklist:(copy.workflowChecklist||[]).map(entry=>entry.title).join('\n'), definition:copy.dod.map(entry=>entry.label).join('\n')}:{}};
   builderPlacements.set(builderKey(ui.project),ui.placement);
   render();
   app.querySelector('#canvas-task-form [name="title"]')?.focus();
@@ -3985,7 +4446,7 @@ function frameAtPoint(flow,point) {
   const nearest=frameHierarchy(flow.frames).slice().reverse().find(({frame})=>containsPoint(frame,point));
   return nearest ? frameKey(nearest.frame.id) : '';
 }
-function startRectangle(box) {
+function startRectangle(box,predecessorId='') {
   if (!ui.editor||!canEdit(ui.project)) return;
   if (builderDrafts.has(builderKey(ui.project))) return announce('Finish saving the layout before adding a rectangle.','danger');
   const existing=builderPlacements.get(builderKey(ui.project));
@@ -3995,7 +4456,7 @@ function startRectangle(box) {
     return app.querySelector('#canvas-task-form [name="title"]')?.focus();
   }
   resetBuilder();
-  ui.placement={kind:'frame',id:newId(),input:{},...box};
+  ui.placement={kind:'frame',id:newId(),predecessorId,input:{},...box};
   builderPlacements.set(builderKey(ui.project),ui.placement);
   render();
   document.querySelector('#canvas-task-form input')?.focus();
@@ -4030,22 +4491,23 @@ function shapeTitle(flow,key) {
   const item=workflowShape(flow,key);
   return item?.project===flow.id&&!item.archived&&item.status!=='idea'?item.title:undefined;
 }
-function connectShapes(flow,from,to,form=null) {
+function connectShapes(flow,from,to) {
   if (!canEdit(flow.id)||!shapeTitle(flow,from)||!shapeTitle(flow,to)) return;
   if (shapeKind(from)==='frame'||shapeKind(to)==='frame') {
     if (from===to || flow.layoutArrows.some(arrow=>arrow.from===from&&arrow.to===to)) return;
     flow.layoutArrows.push({id:newId(),from,to});
     return persistCanvas(flow,()=>{ui.linkStart=null;});
   }
-  const result=dependencyChanges(flow,endpointMembers(flow,from),endpointMembers(flow,to),
-    id=>workflowShape(flow,id),hasBlockers);
-  if (result.error) return form ? formError(form,result.error) : announce(result.error,'danger');
-  const done=()=>{ui.linkStart=null;if (form) dialog.close();};
+  const result=connectEdges(flow,endpointMembers(flow,from),endpointMembers(flow,to));
+  if (result.error) return announce(result.error,'danger');
   if (linkedNode(flow,from)||linkedNode(flow,to)) {
     flow.edges=result.edges;
-    return persistCanvas(flow,done,form);
+    return persistCanvas(flow,()=>{ui.linkStart=null;});
   }
-  return runWrite(()=>workspaceApi.dependencies(result.added.map(([a,b])=>({from:a,to:b,action:'add'}))),done,form);
+  const edges=result.edges.filter(([a,b])=>!flow.edges.some(([prior,next])=>prior===a&&next===b));
+  runWrite(()=>workspaceApi.dependencies(edges.map(([a,b])=>({from:a,to:b,action:'add'}))),()=>{
+    ui.linkStart=null;
+  });
 }
 function showLayoutArrows() {
   const flow=currentProject();
@@ -4088,6 +4550,22 @@ function saveCanvasTask(form,fields,flow) {
   document.querySelector(`.node[data-value="${created.id}"]`)?.focus({preventScroll:true});
   announce('Task circle added.');
 }
+function connectEdges(flow,from,to) {
+  const next={...flow,edges:flow.edges.slice()};
+  for (const start of from) for (const end of to) {
+    const fromItem=workflowShape(flow,start),toItem=workflowShape(flow,end);
+    if (fromItem?.project!==flow.id||toItem?.project!==flow.id) return {error:'Choose two steps in this workflow.'};
+    if (reachable(next,end).has(start)) return {error:'This dependency would create a cycle. Use a review loop for repeated work.'};
+    if (next.edges.some(([a,b])=>a===start&&b===end)) continue;
+    if (!toItem.targetProjectId&&['doing','done'].includes(toItem.status)&&(fromItem.status!=='done'||hasBlockers(fromItem))) return {error:'A task already started cannot gain an unfinished prerequisite.'};
+    next.edges.push([start,end]);
+  }
+  if (next.edges.length===flow.edges.length) return {error:'These tasks are already connected.'};
+  if (flow.groups.some(group=>group.members.some(id=>group.members.some(other=>other!==id&&reachable(next,id).has(other))))) {
+    return {error:'This dependency makes two tasks in a parallel group wait on one another.'};
+  }
+  return {edges:next.edges};
+}
 function selectBuilderShape(id,extend=false) {
   const flow=currentProject();
   const tool=ui.builderTool;
@@ -4122,15 +4600,11 @@ function saveBuilderTaskProperties(form, fields, flow) {
   const item=task(form.dataset.task);
   if (!ui.editor||!canChange(item)||flow?.id!==item.project) return;
   const title=fields.get('title').trim();
-  const duration=fields.get('durationDays');
   const owner=fields.get('owner');
   if (!title) return formError(form,'Enter a task name.');
-  const issue=durationIssue(duration);
-  if (issue) return formError(form,issue);
   if (owner!==item.owners[0]&&!person(owner)) return formError(form,'Select an active workspace member.');
   const changes={};
   if (title!==item.title) changes.title=title;
-  if (Number(duration)!==item.durationDays) changes.duration_days=Number(duration);
   if (owner!==item.owners[0]) changes.owner_id=Number(owner);
   const key=builderKey('task/'+item.id);
   if (!Object.keys(changes).length) {
@@ -4161,36 +4635,52 @@ function saveBuilderTaskProperties(form, fields, flow) {
     if (!form.isConnected && ui.project===item.project && ui.builderSelection.has(item.id)) refreshBuilderSelection();
   });
 }
-function builderGroup() {
+function builderGroup(target='') {
   const flow=currentProject();
-  if (!flow||!canEdit(flow.id)) return;
-  const members=[...ui.builderSelection];
-  if (members.length<2||members.some(id=>linkedNode(flow,id))) return;
-  if (flow.groups.some(group=>group.members.some(id=>members.includes(id)))) {
-    announce('Choose tasks that do not already belong to a parallel group.');
-    return;
+  if (!flow||!canEdit(flow.id)||builderDrafts.has(builderKey(flow.id))) return false;
+  const existing=flow.groups.find(group=>group.id===target);
+  const selected=[...ui.builderSelection];
+  const members=[...new Set([...(existing?.members||[]),...selected])];
+  if (members.length<2||members.some(id=>task(id)?.project!==flow.id)) return false;
+  if (flow.groups.some(group=>group!==existing&&group.members.some(id=>members.includes(id)))) {
+    announce('A task can belong to one parallel group.','danger');
+    return false;
   }
   if (members.some(id=>members.some(other=>other!==id&&reachable(flow,id).has(other)))) {
-    announce('Parallel tasks must be independent.');
-    return;
+    announce('Parallel tasks must be independent.','danger');
+    return false;
   }
-  const named=flow.groups.length?'Parallel tasks '+(flow.groups.length+1):'Parallel tasks';
-  flow.groups.push({id:newId(),title:named,members});
+  const visibleFrames=frameHierarchy(flow.frames).slice().reverse();
+  const destination=visibleFrames.find(({frame})=>containsPoint(frame,task(members[0])))?.frame;
+  const home=id=>visibleFrames.find(({frame})=>containsPoint(frame,task(id)))?.frame;
+  if (members.some(id=>home(id)!==destination)) {
+    announce('Move the selected tasks into the same section before grouping.','danger');
+    return false;
+  }
+  const group=existing||{id:newId(),title:flow.groups.length?'Parallel tasks '+(flow.groups.length+1):'Parallel tasks'};
+  group.members=members;
+  if (!existing) flow.groups.push(group);
   resetBuilder();
+  ui.builderSelection.add(groupKey(group.id));
+  arrangeCanvas(flow);
   persistCanvas(flow);
-}
-function builderOptions() {
-  if (!canEdit(ui.project)) return;
-  showDialog('Manage workflow',
-    `<div class="builder-settings">
-      ${button('tidy-canvas','Tidy layout','fit')}
-      ${button('builder-tool','Draw review loop','loop','','loop')}
-      ${button('dependencies','Task dependencies','link')}${button('layout-arrows','Layout arrows','flow')}
-      ${button('groups','Parallel groups','board')}${button('loops','Review loops','loop')}
-      ${button('move-task','Move by coordinates','fit')}
-    </div>`);
+  return true;
 }
 
+function builderOptions(){if(canEdit(ui.project))wf9Menu(true);}
+function wf9Menu(edit){
+  const flow=currentProject();
+  const group=(title,body)=>body?`<section><h3>${title}</h3>${body}</section>`:'';
+  const fit=button('fit','Fit to canvas','fit');
+  const view=(!edit&&ui.timeView==='schedule'?'':button('workflow-arrow-options','Arrow visibility','checklist'))+
+    (edit&&flow.deadlineMode!=='none'?button('wf9-timeline','Timeline','timeline'):'')+
+    (edit&&flow.id!=='unassigned'?button('workflow-schedule','Edit deadlines','clock','',flow.id):'')+
+    (canEdit(flow.id)?button('workflow-md-text','Import, export & AI prompt','file','',flow.id):'');
+  showDialog(edit?'Workflow tools':'Workflow options',`<div class="wf9-menu">
+    ${edit?group('Draw and arrange',button('builder-tool','Pan canvas','pointer','','pan')+button('builder-tool','Draw section','rectangle','','frame')+button('builder-tool','Draw review loop','loop','','loop')+`<button type="button" class="btn" data-action="builder-snap" aria-pressed="${ui.builderSnap}">${symbol('layout')}Snap to grid</button>`+button('move-task','Move by coordinates','fit')):''}
+    ${edit?group('Manage',button('canvas-versions','Canvas versions','clock')+button('dependencies','Task dependencies','link')+button('layout-arrows','Layout arrows','flow')+button('groups','Parallel groups','board')+button('loops','Review loops','loop')):''}
+    ${group('View and sharing',view||fit)}</div>`);
+}
 function displayDateChange(previous,next) {
   const label=date=>date?asDate(date,true):'Unscheduled';
   return `<span class="date-comparison"><span class="date-before"><small>Current</small><del>${label(previous)}</del></span>${symbol('chevron')}<span class="date-after"><small>Proposed</small><strong>${label(next)}</strong></span></span>`;
@@ -4253,118 +4743,70 @@ function applySchedulePreset(mode,trigger) {
   if (isDuration(estimate.value)) due.value=offsetScheduleDate(next,Number(estimate.value)-1);
   start.dispatchEvent(new Event('input',{bubbles:true}));
 }
-function scheduleTaskDialog(id,target='',shift=0) {
+function scheduleTaskDialog(id,_target='',shift=0,newDue='') {
   const item=task(id);
   if (!canChange(item)) return;
-  const movable=item.project!=='unassigned' && !target;
-  formDialog('Schedule task','task-schedule-form',`<input type="hidden" name="id" value="${esc(item.id)}">
-    <input type="hidden" name="target" value="${esc(target)}">
+  const flow=project(item.project);
+  if (flow?.deadlineMode==='none') return workflowScheduleDialog(flow.id);
+  formDialog('Task dates','task-schedule-form',`<input type="hidden" name="id" value="${esc(item.id)}">
     <input type="hidden" name="scheduleRevision" value="${esc(item.updatedAt)}">
     <p class="schedule-task-name">${symbol(item.icon)} <strong>${esc(item.title)}</strong></p>
     <div class="schedule-date-fields">
-      ${scheduleDateInput('startDate','Start date',offsetScheduleDate(item.startDate,shift))}
-      ${scheduleDateInput('dueDate','Deadline',offsetScheduleDate(item.dueDate,shift))}
+      ${scheduleDateInput('startDate','Start date',offsetScheduleDate(item.recordedStart,shift))}
+      ${scheduleDateInput('dueDate','Deadline',newDue||offsetScheduleDate(item.recordedDue,shift))}
     </div>
-    ${durationField(item.durationDays,Boolean(target))}
-    ${quickScheduleDates()}
-    ${movable?`<label class="field">Apply date change<select name="scheduleMode">
-      <option value="only">Change only this task</option>
-      <option value="dependents">Reschedule dependent tasks</option>
-      <option value="remaining">Shift the remaining workflow</option>
-    </select></label>`:''}
-    <div data-schedule-impact hidden></div>`,target&&statuses[target]?'Set duration and move to '+statuses[target]:'Save schedule');
-  dialog.querySelector(shift?'[name="scheduleMode"],[name="startDate"]':'[name="startDate"]').focus();
+    <div class="form-actions">
+      ${button('quick-due','Tomorrow','','ghost','1')}${button('quick-due','In one week','','ghost','7')}
+      ${button('quick-due','Clear deadline','','ghost','clear')}
+    </div>`,'Save dates');
+  dialog.querySelector('[name="dueDate"]').focus();
 }
 function saveTaskSchedule(form,fields) {
   const item=task(fields.get('id'));
-  if (!canChange(item)) return;
-  const target=fields.get('target');
+  if (!canChange(item)||project(item.project)?.deadlineMode==='none') return;
   const startDate=fields.get('startDate'),dueDate=fields.get('dueDate');
-  const estimate=fields.get('durationDays');
-  const duration=estimate?Number(estimate):null;
-  const issue=durationIssue(estimate,Boolean(target));
-  if (issue) return formError(form,issue);
-  if ((startDate&&!isScheduleDate(startDate))||(dueDate&&!isScheduleDate(dueDate))||
-      (startDate&&dueDate&&dueDate<startDate)) return formError(form,'Choose a deadline on or after the start date.');
-  const revision=fields.get('scheduleRevision');
-  if (target) {
-    return runWrite(()=>workspaceApi.patch({...item,updatedAt:revision},{
-      duration_days:duration,start_date:startDate||null,due_date:dueDate||null,status:canonicalStatus[target],
-    }),()=>dialog.close(),form,{scope:'task:'+item.id});
-  }
-  const flow=project(item.project);
-  const plan=projectSchedules.get(item.project);
-  const dates=new Map(plan?.dates);
-  if (!dates.has(item.id)) dates.set(item.id,effectiveTaskDates(item));
-  const proposed=effectiveTaskDates({...item,recordedStart:startDate,recordedDue:dueDate,durationDays:duration},
-    plan?.estimatedDates?.get(item.id));
-  const edits=rescheduledTasks(flow,projectTasks(item.project),dates,item,proposed,fields.get('scheduleMode')||'only');
-  const affected=[...edits].filter(([id])=>id!==item.id).map(([id])=>task(id));
-  if (affected.some(other=>!canChange(other))) return formError(form,'Some affected tasks cannot be edited with your current permissions. Choose Change only this task or ask the workflow owner to reschedule them.');
-  for (const [id,next] of edits) dates.set(id,next);
-  const conflicts=flow?scheduleConflicts(flow,dates).filter(({from,to})=>edits.has(from)||edits.has(to)):[];
-  const shortWindow=startDate&&dueDate&&duration&&(dayIndex(dueDate)-dayIndex(startDate)+1<duration);
-  if ((affected.length||conflicts.length||shortWindow) && reviewSchedule(form,[item.id,revision,startDate,dueDate,duration,...[...edits]],()=>
-    impactRows('Tasks with shifted dates',affected,[],other=>edits.get(other.id)?.dueDate)+scheduleConflictList(conflicts)+
-    (shortWindow?'<p class="impact-warning">The time before the deadline is shorter than the task estimate.</p>':''))) return;
-  const updates=[...edits].map(([id,next])=>({
-    id:Number(id),
-    expected_updated_at:id===item.id?revision:task(id).updatedAt,
-    start_date:(id===item.id?startDate:next.startDate)||null,
-    due_date:(id===item.id?dueDate:next.dueDate)||null,
-    duration_days:id===item.id?duration:task(id).durationDays,
-  }));
-  return runWrite(()=>workspaceApi.taskSchedule(updates),()=>dialog.close(),form,{
-    scope:updates.length===1?'task:'+item.id:null,reconcile:false,
-    apply:result=>{
-      for (const row of result.tasks) {
-        const saved=taskRecord(String(row.id));
-        if (saved) Object.assign(saved,{recordedStart:row.start_date||'',recordedDue:row.due_date||'',
-          durationDays:row.duration_days,updatedAt:row.updated_at});
-      }
-      return true;
-    },
-  });
+  if (startDate&&!isScheduleDate(startDate)||dueDate&&!isScheduleDate(dueDate)||
+      startDate&&dueDate&&startDate>dueDate) return formError(form,'Choose a deadline on or after the start date.');
+  const updates=[{id:Number(item.id),expected_updated_at:fields.get('scheduleRevision'),
+    start_date:startDate||null,due_date:dueDate||null,duration_days:item.durationDays}];
+  return runWrite(()=>workspaceApi.taskSchedule(updates),()=>dialog.close(),form,{scope:'task:'+item.id});
 }
-function workflowScheduleDialog(id) {
+function workflowScheduleDialog(id,shift=0) {
   const flow=project(id);
   if (!canManageProject(flow)||flow.id==='unassigned') return;
-  formDialog('Workflow schedule','workflow-schedule-form',`<input type="hidden" name="id" value="${esc(id)}">
+  const mode=flow.deadlineMode||'optional';
+  formDialog('Workflow deadlines','workflow-schedule-form',`<input type="hidden" name="id" value="${esc(id)}">
     <input type="hidden" name="scheduleRevision" value="${flow.canvasRevision}">
-    <div class="schedule-date-fields">
-      ${scheduleDateInput('scheduleStart','Workflow start',flow.scheduleStart,true)}
-      ${scheduleDateInput('deadline','Workflow deadline',flow.scheduleDeadline)}
-    </div>
-    <label class="field">Planned duration (days)<input type="number" name="scheduleDuration" min="1" max="${maxTaskDays}" step="1" value="${esc(flow.scheduleDuration)}"></label>
-    ${quickScheduleDates()}
-    <label class="field">Finish time on the last day (Tehran)<input type="time" name="scheduleEndTime" value="${esc(projectCutoff(flow))}" required></label>
-    <p class="dim">Task durations, dependencies and review loops determine the forecast. Tasks with fixed dates keep those dates.</p>
-    <div data-schedule-impact hidden></div>`,'Save workflow schedule');
+    <fieldset class="deadline-modes"><legend class="sr-only">Deadline mode</legend>
+      <label>${symbol('flow')}<span><strong>No deadlines</strong><small>Plan with dependencies.</small></span>
+        <input type="radio" name="mode" value="none" ${mode==='none'?'checked':''}></label>
+      <label>${symbol('clock')}<span><strong>Optional deadlines</strong><small>Date the workflow or individual tasks.</small></span>
+        <input type="radio" name="mode" value="optional" ${mode==='optional'?'checked':''}></label>
+    </fieldset>
+    <div class="workflow-deadline-date" ${mode==='none'?'hidden':''}>
+      ${scheduleDateInput('deadline','Workflow deadline',offsetScheduleDate(flow.scheduleDeadline,shift))}
+      <div class="form-actions">${button('quick-due','In one week','','ghost','7')}${button('quick-due','Clear deadline','','ghost','clear')}</div>
+    </div>`,'Save deadlines');
+  const form=dialog.querySelector('#workflow-schedule-form');
+  form.addEventListener('change',event=>{
+    if (event.target.name==='mode') form.querySelector('.workflow-deadline-date').hidden=event.target.value==='none';
+  });
 }
 function saveWorkflowSchedule(form,fields) {
   const flow=project(fields.get('id'));
   if (!canManageProject(flow)||flow.id==='unassigned') return;
-  const startDate=fields.get('scheduleStart'),endTime=fields.get('scheduleEndTime');
-  const deadline=fields.get('deadline'),duration=fields.get('scheduleDuration');
-  if (!isScheduleDate(startDate)||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(endTime) ||
-      (deadline&&(!isScheduleDate(deadline)||deadline<startDate))) return formError(form,'Set a valid workflow start and finish time. A deadline must fall on or after the start.');
-  if (durationIssue(duration,false)) return formError(form,durationIssue(duration,false));
+  const mode=fields.get('mode');
+  const deadline=mode==='none'?flow.scheduleDeadline:fields.get('deadline');
+  if (deadline&&!isScheduleDate(deadline)) return formError(form,'Choose a valid deadline.');
   const revision=Number(fields.get('scheduleRevision'));
-  const plans=workspaceSchedules(data,{projectId:flow.id,startDate});
-  const finish=plans.get(flow.id)?.finish;
-  if ((flow.scheduleStart!==startDate || (deadline && finish>deadline)) &&
-      reviewSchedule(form,[flow.id,revision,startDate,endTime,deadline,duration],()=>
-        scheduleImpactMarkup(flow,plans)+(deadline&&finish>deadline?'<p class="impact-warning">The forecast exceeds the selected deadline.</p>':''))) return;
   return runWrite(()=>workspaceApi.workflowSchedule({...flow,canvasRevision:revision},{
-    start_date:startDate,end_time:endTime,deadline:deadline||'',duration_days:duration?Number(duration):null,
-  }),()=>dialog.close(),form,{reconcile:false,apply:result=>{
-    const saved=project(flow.id);
-    if (saved) Object.assign(saved,{canvasRevision:result.revision,scheduleStart:result.schedule.start_date,
-      scheduleEndTime:result.schedule.end_time,scheduleDeadline:result.schedule.deadline,
-      scheduleDuration:result.schedule.duration_days,savedCanvas:{...saved.savedCanvas,...result.schedule}});
-    return true;
-  }});
+    deadline,deadline_mode:mode,
+  }),()=>{
+    if (mode==='none') ui.timeView='layout';
+    dialog.close();
+  },form);
 }
+
 function reviewSchedule(form,values,content) {
   const signature=JSON.stringify(values);
   if (form.dataset.approvedImpact===signature) return false;
@@ -4395,18 +4837,14 @@ function saveTask(form,fields) {
   const title=fields.get('title').trim();
   const owners=fields.getAll('owners');
   const status=fields.get('startingStatus')||'backlog';
-  const duration=fields.get('durationDays');
-  const issue=durationIssue(duration,(item?.status||status)!=='idea');
-  if (issue) return editorError(form,'schedule',issue,form.elements.durationDays);
   const definition=fields.getAll('dod').map(label=>label.trim()).filter(Boolean).join('\n');
   if (!title) return editorError(form,'details','Enter a task name.',form.elements.title);
   if (owners.length!==1) return editorError(form,'details','Select one accountable owner.');
-  if (!definition) return editorError(form,'checklist','Enter the Definition of Done.');
   const changes={
     title,description:fields.get('description').trim(),owner_id:Number(owners[0]),
     contributor_ids:fields.getAll('contributors').map(Number),
     priority:priorityByImportance(Number(fields.get('importance'))),
-    definition_of_done:definition, duration_days:duration ? Number(duration) : null,
+    definition_of_done:definition,
     checklist:fields.getAll('checklist').map(text=>text.trim()).filter(Boolean),
   };
   if (fields.has('visibility')) {
@@ -4430,7 +4868,7 @@ function saveTask(form,fields) {
   const request=()=>item
     ? workspaceApi.patch({id:item.id, updatedAt:fields.get('expectedUpdatedAt')}, changes)
     : workspaceApi.create({...changes,
-        project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status],
+        project_id:flow.id==='unassigned'?null:Number(flow.id), status:canonicalStatus[status], duration_days:null,
         client_create_id:createId,
       });
   return runWrite(request,result=>{
@@ -4514,24 +4952,24 @@ function saveGroup(form,fields,flow) {
   const group={id:existing?.id||newId(),title,members};
   if (existing) Object.assign(existing,group);
   else flow.groups.push(group);
+  arrangeCanvas(flow);
   persistCanvas(flow,()=>dialog.close(),form);
 }
 function saveDependency(form,fields,flow) {
   const remove=fields.get('remove');
-  const from=fields.get('from'),to=fields.get('to');
-  if (remove && (from || to)) return formError(form,'Add or remove a dependency in a single change.');
-  if (!remove) {
-    if (!from || !to) return formError(form,'Choose both endpoints or an existing dependency to remove.');
-    return connectShapes(flow,from,to,form);
+  const from=endpointMembers(flow,fields.get('from'));
+  const to=endpointMembers(flow,fields.get('to'));
+  if (remove && (from.length || to.length)) return formError(form,'Add or remove a dependency in a single change.');
+  const edge=remove ? flow.edges[Number(remove)] : null;
+  if (!edge && (!from.length || !to.length)) return formError(form,'Choose both endpoints or an existing dependency to remove.');
+  const changes=edge ? [{from:edge[0],to:edge[1],action:'remove'}]
+    : from.flatMap(a=>to.map(b=>({from:a,to:b,action:'add'})));
+  if (changes.every(change=>linkedNode(flow,change.from)||linkedNode(flow,change.to))) {
+    if (edge) flow.edges=flow.edges.filter(item=>item!==edge);
+    else flow.edges=[...flow.edges,...changes.map(change=>[change.from,change.to])];
+    return persistCanvas(flow,()=>{ui.linkStart=null;dialog.close();},form);
   }
-  const edge=flow.edges[Number(remove)];
-  if (!edge) return formError(form,'Choose an existing dependency to remove.');
-  const done=()=>{ui.linkStart=null;dialog.close();};
-  if (edge.some(id=>linkedNode(flow,id))) {
-    flow.edges=flow.edges.filter(item=>item!==edge);
-    return persistCanvas(flow,done,form);
-  }
-  return runWrite(()=>workspaceApi.dependencies([{from:edge[0],to:edge[1],action:'remove'}]),done,form);
+  return runWrite(()=>workspaceApi.dependencies(changes),()=>{ui.linkStart=null;dialog.close();},form);
 }
 function saveLoop(form,fields,flow) {
   const existing=flow.loops.find(loop=>loop.id===fields.get('id'));
@@ -4602,7 +5040,7 @@ function calendarSource(scope,start,end) {
       date:milestone.deadline,done:milestone.completed,area:flow.area,owners:flow.owner?[flow.owner]:[]});
   }
   for (const meeting of meetingsInWindow(data,start,end)) {
-    const refs=[...meeting.refs,...meeting.followups].filter(taskRefVisible);
+    const refs=meetingProjectRefs([...meeting.refs,...meeting.followups]);
     const related=refs.map(ref=>ref.startsWith('workflow:')?project(ref.slice(9)):ref.startsWith('task:')?project(task(ref.slice(5))?.project):null).filter(Boolean);
     if (own&&meeting.owner!==ui.actor&&!(meeting.participants||[]).includes(ui.actor)&&!related.some(flow=>flow.owner===ui.actor)&&!refs.some(ref=>ref.startsWith('task:')&&taskIds.has(ref.slice(5)))) continue;
     if (specific&&!related.some(flow=>included.has(flow.id))) continue;
@@ -4641,7 +5079,8 @@ function createCalendar() {
 
 function profilePage() {
   const member=currentActor();
-  return hero('Personal workspace','My profile','')+
+  return hero('Personal workspace','My profile','',button('logout','Sign out','exit','ghost')+
+    (isAdmin()?button('my-work-members','Team boards','people','ghost'):''))+
     `<div class="profile-layout"><aside class="panel profile-cover" style="--person:${esc(member.color)}">
       ${avatar(member,'large')}<h2>${esc(member.name)}</h2>
       ${member.pronouns?`<p>${esc(member.pronouns)}</p>`:''}<p>${esc(roleTitle(member))}</p>
@@ -4660,8 +5099,154 @@ function profilePage() {
           <p class="form-error" role="alert" hidden></p>
           <div class="form-actions"><button type="submit" class="btn primary">${symbol('check')} Save profile</button></div>
         </form>
-      </section></div>`;
+      </section></div>`+profileReminders();
 }
+const reminderTypes={custom:'Personal',task:'Task',project:'Project',meeting:'Meeting'};
+const reminderRepeats={once:'Once',daily:'Daily',weekly:'Weekly'};
+const systemReminderTypes={
+  'daily-report':{label:'Daily report',action:'Open daily report',icon:'journal'},
+  'meeting-agenda':{label:'Admin reminder',action:'Open meeting agenda',icon:'people'},
+};
+const systemReminderLink=entry=>entry.reason==='daily-report'
+  ?'#page=daily&date='+encodeURIComponent(entry.reminderTarget)
+  :'#page=meetings&meeting='+encodeURIComponent(entry.reminderTarget)+'&agenda=1';
+let reminderTimer,deliveringReminders=false;
+const reminderTime=value=>new Date(value).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const reminderInput=value=>{
+  const date=new Date(value);
+  return new Date(+date-date.getTimezoneOffset()*60000).toISOString().slice(0,16);
+};
+
+function reminderChoices(type) {
+  if (type==='task') return activeTasks().map(item=>[item.id,item.title]);
+  if (type==='project') return data.projects.filter(flow=>flow.id!=='unassigned'&&!flow.ideaId).map(flow=>[flow.id,flow.title]);
+  if (type==='meeting') return data.meetings.filter(item=>/^\d+$/.test(item.id)&&!item.completedAt).map(item=>[item.id,item.title]);
+  return [];
+}
+function profileReminders() {
+  return `<section class="panel profile-reminders" aria-label="Reminders">
+    <header><div class="profile-reminders-heading"><span class="tile-icon">${symbol('clock')}</span>
+      <div><h2>Reminders</h2><small>Delivered to your Inbox</small></div></div>
+      ${button('reminder-edit','New reminder','plus','primary')}</header>
+    <form id="system-reminder-form" class="system-reminder-settings">
+      <label class="field">${symbol('journal')} Daily report reminder <small>Workspace time · Tehran</small>
+        <input type="time" name="reportTime" required value="${esc(data.reminderSettings.reportTime||defaultReminderSettings.reportTime)}"></label>
+      <label class="field">${symbol('people')} Meeting reminder <small>Hours before the meeting</small>
+        <input type="number" name="meetingLeadHours" min=".25" max="168" step=".25" required value="${esc(data.reminderSettings.meetingLeadHours??defaultReminderSettings.meetingLeadHours)}"></label>
+      <button class="btn ghost" type="submit">Save reminder times</button><p class="form-error" role="alert" hidden></p>
+    </form>
+    <div class="profile-reminder-list">${data.reminders.map(row=>{
+      const window=reminderWindow(row);
+      const label=row.paused?'Paused':window.due!==undefined?'Due now':window.next?reminderTime(window.next):'Delivered';
+      const related=reminderChoices(row.type).find(([id])=>id===row.target)?.[1];
+      return `<article class="profile-reminder-row">
+        <div><strong>${esc(row.title)}</strong><small>${reminderTypes[row.type]} · ${reminderRepeats[row.repeat]}${related?' · '+esc(related):''}</small></div>
+        <span class="reminder-date">${esc(label)}</span>
+        ${iconButton('reminder-edit','Edit '+row.title,'edit',row.id)}
+        ${row.repeat!=='once'||!row.deliveredAt?iconButton('reminder-pause',(row.paused?'Resume ':'Pause ')+row.title,row.paused?'play':'clock',row.id):''}</article>`;
+    }).join('')||'<p class="detail-empty">No reminders yet.</p>'}</div>
+  </section>`;
+}
+function editReminder(id) {
+  const row=data.reminders.find(entry=>String(entry.id)===id);
+  formDialog(row?'Edit reminder':'New reminder','reminder-form',`
+    <input type="hidden" name="id" value="${esc(id)}">
+    ${textField('title','Remind me to',row?.title,100)}
+    <div class="reminder-form-grid">
+      ${selectField('type','Remind me about',Object.entries(reminderTypes).map(([key,label])=>option(key,label,row?.type||'custom')).join(''))}
+      ${selectField('repeat','Repeat',Object.entries(reminderRepeats).map(([key,label])=>option(key,label,row?.repeat||'once')).join(''))}
+    </div>
+    <label class="field reminder-target" hidden>Related item<select name="target"></select></label>
+    <label class="field">Date and time <small>Your device’s local time</small><input type="datetime-local" name="at" required value="${reminderInput(row?.at||Date.now()+3600000)}"></label>
+    <label class="field">Note<textarea name="note" rows="3" maxlength="800">${esc(row?.note)}</textarea></label>
+    ${row?button('reminder-remove','Delete reminder','trash','ghost',row.id):''}`, 'Save reminder');
+  const form=dialog.querySelector('#reminder-form');
+  const populate=()=>{
+    const type=form.elements.type.value;
+    const target=form.elements.target;
+    target.parentElement.hidden=type==='custom';
+    target.disabled=type==='custom';
+    target.required=type!=='custom';
+    const choices=reminderChoices(type);
+    if (type===row?.type&&row.target&&!choices.some(([id])=>id===row.target)) choices.push([row.target,'Previously linked item']);
+    target.innerHTML=option('','Choose an item',row?.target||'')+choices.map(([id,title])=>option(id,title,row?.target||'')).join('');
+  };
+  form.elements.type.addEventListener('change',populate);
+  populate();
+}
+function saveReminder(form,fields) {
+  const title=fields.get('title').trim();
+  const at=Date.parse(fields.get('at'));
+  if (!title||!Number.isFinite(at)) return formError(form,'Enter a title and a valid date and time.');
+  return runWrite(()=>workspaceApi.reminders({action:'save',id:fields.get('id')||null,title,
+    at:new Date(at).toISOString(),type:fields.get('type'),target:fields.get('target')||'',repeat:fields.get('repeat'),
+    note:fields.get('note').trim()}),()=>dialog.close(),form);
+}
+
+function refreshReminderIndicator() {
+  const entry=app.querySelector('[data-action="page"][data-value="inbox"]');
+  const count=inboxEvents().filter(event=>!event.read).length;
+  let badge=entry?.querySelector('.unread-count');
+  if (!count) return badge?.remove();
+  if (!entry) return;
+  if (!badge) {
+    badge=document.createElement('span');
+    badge.className='unread-count';
+    entry.append(badge);
+  }
+  badge.textContent=String(count);
+  badge.setAttribute('aria-label',count+' unread');
+}
+// Delivery belongs to the durable server worker. Refresh only the Inbox projection.
+function schedulePersonalReminders(){
+  clearTimeout(reminderTimer);
+  reminderTimer=setTimeout(deliverPersonalReminders,60000);
+}
+async function deliverPersonalReminders(){
+  if(!stateLoaded||document.hidden||deliveringReminders||writes.busy()) return schedulePersonalReminders();
+  deliveringReminders=true;
+  try {
+    const result=await workspaceApi.inbox();
+    data.notifications=result.notifications.map(notificationRecord);
+    data.reminders=result.my_reminders;
+    if(ui.page==='inbox'&&!dialog.open&&!taskDialog.open) render();
+    else refreshReminderIndicator();
+  } catch { /* Reconcile after reconnecting. */ }
+  finally {deliveringReminders=false;schedulePersonalReminders();}
+}
+document.addEventListener('visibilitychange',()=>{
+  if (document.visibilityState==='visible'&&stateLoaded) deliverPersonalReminders();
+});
+
+function openPersonalChecklist(focus='') {
+  if (ui.myWork.peer) return;
+  const items=data.personalChecklist;
+  const done=items.filter(row=>row.done).length;
+  const open=items.filter(row=>!row.done),complete=items.filter(row=>row.done);
+  const rowMarkup=row=>`<li class="personal-check-row ${row.done?'is-complete':''}">
+    <label><input type="checkbox" data-personal-check="${row.id}" ${row.done?'checked':''}><span class="personal-check-box" aria-hidden="true">${symbol('check')}</span><span class="personal-check-text">${esc(row.text)}</span></label>
+    ${iconButton('personal-check-remove','Remove '+row.text,'close',row.id)}</li>`;
+  showDialog('My checklist',`<section class="personal-checklist">
+    <div class="personal-checklist-progress">
+      <div class="personal-check-dial" style="--pct:${items.length?Math.round(done/items.length*100):0}%"><span>${done}/${items.length}</span></div>
+      <div class="personal-check-meta"><strong>${open.length?open.length+' left to do':items.length?'All done':'Ready to plan'}</strong>
+      <span>${symbol('lock')} Private to you</span></div>
+    </div>
+    <form id="personal-check-form">
+      <label class="sr-only" for="personal-check-title">New checklist item</label>
+      <input id="personal-check-title" name="text" maxlength="160" required placeholder="Write a checklist item…">
+      <button type="submit" class="btn primary">${symbol('plus')} Add</button><p class="form-error" role="alert" hidden></p>
+    </form>
+    <div class="personal-check-groups">
+      <div class="personal-check-section-title">To do <span>${open.length}</span></div>
+      <ul>${open.map(rowMarkup).join('')||'<li class="personal-check-empty">Nothing left here.</li>'}</ul>
+      ${complete.length?`<div class="personal-check-section-title">Completed <span>${complete.length}</span></div><ul>${complete.map(rowMarkup).join('')}</ul>`:''}
+    </div></section>`,'checklist');
+  dialog.classList.add('personal-check-dialog');
+  const target=[...dialog.querySelectorAll('[data-personal-check]')].find(input=>input.dataset.personalCheck===focus);
+  (target||dialog.querySelector('#personal-check-title'))?.focus();
+}
+
 async function saveProfile(form,fields) {
   const submit=form.querySelector('[type="submit"]');
   if (submit.disabled) return;
@@ -4750,6 +5335,13 @@ async function workflowReportSections(flow) {
   return sections;
 }
 async function buildReport(source,includeImages) {
+  if (source.startsWith('project-story/')) {
+    const flow=project(source.slice('project-story/'.length));
+    if (!isAdmin()||!flow||flow.ideaId||flow.id==='unassigned') return null;
+    const detail=await workspaceApi.projectReportData(flow.id);
+    return projectStory(flow,detail,{formatDate:date=>asDate(date,true),ownerName,
+      areaName:area(flow.area)?.title||'Workspace',stages:workflowStages(flow,projectTasks(flow.id))});
+  }
   if (source.startsWith('workflow-report/')) {
     const flow=project(source.slice(16));
     if (!flow) return null;
@@ -4770,7 +5362,7 @@ async function buildReport(source,includeImages) {
         sections.push({kind:'image',text:block.caption||block.filename||'Attached image',imageId:block.id});
       }
       if (['task','meeting'].includes(block.type)) {
-        const reference=reportReference('task:'+block.task,{kind:block.type,detail:meetingRecord(block.meeting)?.title});
+        const reference=reportReference(block.projectRef||'task:'+block.task,{kind:block.type,detail:meetingRecord(block.meeting)?.title});
         if (reference) sections.push(reference);
       }
       if (block.type==='activity'&&events.has(block.event)) {
@@ -4792,12 +5384,12 @@ async function buildReport(source,includeImages) {
     if (!meeting) return null;
     const sections=[];
     if (meeting.agenda.length) sections.push(reportHeading('Agenda'),...meeting.agenda.map(item=>reportCheck(item.text,item.done)));
-    const links=meeting.refs.map(ref=>reportReference(ref)).filter(Boolean);
-    const followups=meeting.followups.map(ref=>reportReference(ref)).filter(Boolean);
+    const links=meetingProjectRefs(meeting.refs).map(ref=>reportReference(ref)).filter(Boolean);
+    const followups=meetingProjectRefs(meeting.followups).map(ref=>reportReference(ref)).filter(Boolean);
     if (links.length) sections.push(reportHeading('Discussion material'),...links);
     if (meeting.note) sections.push(reportText(meeting.note,'note'));
     if (meeting.decisions) sections.push(reportHeading('Decisions'),reportText(meeting.decisions));
-    if (followups.length) sections.push(reportHeading('Follow-up tasks'),...followups);
+    if (followups.length) sections.push(reportHeading('Follow-up projects'),...followups);
     const meta=reportMeta(['Writer',meeting.reportAuthor&&ownerName(meeting.reportAuthor)],
       ['Meeting owner',!meeting.reportAuthor||meeting.reportAuthor!==meeting.owner?ownerName(meeting.owner):''],
       ['Meeting date',asDate(meeting.date,true)],['Time',meeting.time+(meeting.end?' – '+meeting.end:'')+' (Tehran)'],
@@ -4864,8 +5456,13 @@ async function exportWorkspaceReport(value,trigger) {
   finally { trigger.disabled=false; }
 }
 
+function focusMeetingAgenda() {
+  const agenda=app.querySelector('.meeting-checklist');
+  agenda?.scrollIntoView({block:'nearest'});
+  (agenda?.querySelector('input[name="label"]')||agenda)?.focus({preventScroll:true});
+}
 function meetingChecklist(meeting) {
-  const editable=Boolean(!meeting.completedAt&&data.canCreateTask);
+  const editable=!meeting.completedAt&&!meeting.google?.cancelled&&(isAdmin()||meetingParticipant(meeting,ui.actor));
   const complete=meeting.agenda.filter(entry=>entry.done).length;
   return `<div class="detail-line"><h3>${symbol('checklist')} Agenda</h3><small class="dim mono">${complete}/${meeting.agenda.length}</small></div>
     ${meeting.agenda.length?`<div class="check-progress"><span style="width:${100*complete/meeting.agenda.length}%"></span></div>
@@ -4874,11 +5471,11 @@ function meetingChecklist(meeting) {
         const author=member?.name||entry.author_name;
         const canManage=editable&&(isAdmin()||meeting.owner===ui.actor||String(entry.author_id)===ui.actor);
         return `<li class="check-collaboration-row"><label for="agenda-${i}">
-          <input type="checkbox" id="agenda-${i}" data-meeting-check="${esc(meeting.id)}" data-index="${i}" ${entry.done?'checked':''} ${editable?'':'disabled'}>
+          <input type="checkbox" id="agenda-${i}" data-meeting-check="${esc(meeting.id)}" data-index="${i}" ${entry.done?'checked':''} ${canManage?'':'disabled'}>
           <span>${markMentions(entry.text)}</span></label>
           ${checklistAttribution({done:entry.done,author,createdAt:entry.created_at,assignedName:entry.assigned_name,
             completedBy:entry.completed_by_name,completedAt:entry.completed_at,editedBy:entry.edited_by_name,editedAt:entry.edited_at})}
-          ${canManage?`<details class="check-collaboration-edit"><summary>Edit item</summary>
+          ${canManage?`<details class="check-collaboration-edit"><summary aria-label="Edit checklist item" title="Edit checklist item">${symbol('more')}</summary>
             <form data-workspace-form="meeting-edit-check" data-index="${i}">
               <label class="field">Item<input name="title" data-mentions maxlength="160" required value="${esc(entry.text)}"></label>
               <label class="field">Assigned to<select name="assignee">${option('','Unassigned')}${data.team.filter(member=>!isMeetingServiceAccount(member)).map(member=>option(member.id,member.name,String(entry.assigned_to_id))).join('')}</select></label>
@@ -4944,7 +5541,7 @@ function projectNodeView(flow,node) {
     style="left:${node.x-linkedHalfWidth}px;top:${node.y-39}px">
     <span class="linked-node-mark">${symbol('briefcase')}${symbol('link','linked-node-chain')}</span>
     <strong>${esc(node.title)}</strong><small>${esc(label)}</small></button>
-    ${ui.editor?shapePort(node.id,node.title,`left:${node.x+linkedHalfWidth-4}px;top:${node.y-8}px`):''}`;
+    ${ui.editor?shapePort(node.id,node.title,`left:${node.x+linkedHalfWidth-4}px;top:${node.y-8}px`)+workflowPlus(node,linkedHalfWidth):''}`;
 }
 function linkedReference(flow,node,interactive=true) {
   const {target,gate,requirement}=linkDetails(node);
@@ -4980,7 +5577,7 @@ function milestoneOptions(target,selected='') {
   return option('','Whole project marked Done',selected)+(target?.milestones||[]).map(entry=>
     option(entry.id,entry.title+(entry.completed?' · Reached':''),selected)).join('');
 }
-function editProjectNode(id='',point=null) {
+function editProjectNode(id='',point=null,source='') {
   const flow=currentProject();
   if (!ui.editor||!canEdit(flow?.id)) return;
   const prior=linkedNode(flow,id);
@@ -4992,11 +5589,10 @@ function editProjectNode(id='',point=null) {
     option(item.id,(area(item.area)?.title||'Workspace')+' / '+item.title,selected?.id)).join('');
   const location=point||prior||freeTaskPosition(flow.id);
   formDialog(prior?'Edit project link':'Add project node','linked-project-form',`
-      <input type="hidden" name="id" value="${esc(id)}">
+      <input type="hidden" name="id" value="${esc(id)}"><input type="hidden" name="source" value="${esc(source)}">
       <input type="hidden" name="x" value="${location.x}"><input type="hidden" name="y" value="${location.y}">
       ${selectField('target','Linked project',options)}
-      ${selectField('milestone','Unlock following steps when',milestoneOptions(selected,prior?.milestoneId))}
-      <p class="dim">Connect the project node with arrows to set the handoff order.</p>`,
+      ${selectField('milestone','Unlock following steps when',milestoneOptions(selected,prior?.milestoneId))}`,
     prior?'Save link':'Add project node');
 }
 function saveProjectNode(form,fields,flow) {
@@ -5012,7 +5608,14 @@ function saveProjectNode(form,fields,flow) {
   const node=prior||{id:'project-link-'+newId(),x:Math.min(3900,Math.max(75,Math.round(x))),y:Math.min(3900,Math.max(56,Math.round(y)))};
   canvasSnapshot(flow);
   Object.assign(node,{targetProjectId:target.id,milestoneId});
-  if (!prior) {flow.projectNodes ||= [];flow.projectNodes.push(node);}
+  if (!prior) {
+    flow.projectNodes ||= [];
+    flow.projectNodes.push(node);
+    const source=fields.get('source');
+    if (shapeKind(source)==='frame') flow.layoutArrows.push({id:newId(),from:source,to:node.id});
+    else if (source&&shapeTitle(flow,source)) flow.edges.push([source,node.id]);
+    arrangeCanvas(flow);
+  }
   resetBuilder();ui.builderSelection.add(node.id);
   return persistCanvas(flow,()=>dialog.close(),form);
 }
@@ -5060,7 +5663,19 @@ const handlers = {
   },
   'workflow-md-import':()=>markdownWorkflowDialog(),
   'workflow-md-text':openWorkflowMarkdown,
-  'workflow-md-download':exportWorkflowMarkdown,
+  'workflow-md-download':()=>exportWorkflowMarkdown(),
+  'workflow-json-download':()=>exportWorkflowMarkdown(true),
+  'workflow-copy-prompt':async()=>{
+    const prompt=dialog.querySelector('#workflow-ai-prompt');
+    try {
+      await navigator.clipboard.writeText(prompt.value);
+      announce('AI prompt copied.','success');
+    } catch {
+      prompt.focus();
+      prompt.select();
+      announce('Press Ctrl+C or ⌘+C to copy the selected prompt.');
+    }
+  },
   'preview-report':previewWorkspaceReport,
   'report-reference':openReportReference,
   'export-report':exportWorkspaceReport,
@@ -5082,7 +5697,7 @@ const handlers = {
     note?.scrollIntoView({block:'start'});note?.focus({preventScroll:true});
   },
   'pin-meeting-note':toggleMeetingPin,
-  'open-okr':openOkr,
+  'open-okr':id=>openOkr(id),
   'network-open':openNetworkNode,
   'network-node':key=>{
     if (!networkState().inspect) return openNetworkNode(key);
@@ -5092,8 +5707,11 @@ const handlers = {
   'network-focus':key=>{networkState().focus=key||'';refreshNetwork({center:Boolean(key)});},
   'network-fit':fitNetwork,
   'network-zoom':step=>{networkState().zoom=Math.max(8,Math.min(160,networkState().zoom+Number(step)*15));refreshNetwork();},
-  'select-kr':id=>{if (resultById(id)) {ui.kr=id;render();focusControl('select-kr',id);}},
-  'okr-view':value=>{ui.okrsView=value;render();focusControl('okr-view',value);},
+  'select-kr':id=>openOkrResult(id),
+  'okr-objective-details':openOkrObjectiveDetails,
+  'okr-drawer-view':view=>openOkrResult(ui.kr,view),
+  'okr-month-card':openOkrMonthCard,
+  'okr-back-to-milestones':()=>openOkrResult(ui.kr),
   'okr-check-in':okrCheckInDialog,
   'okr-edit':okrManageDialog,
   'okr-archive':archiveOkr,
@@ -5103,6 +5721,25 @@ const handlers = {
   'okr-unlink':removeOkrLink,
   'okr-project-milestone':openOkrMilestone,
   'task-to-meeting':taskMeetingDialog,
+  'my-work-meeting-agenda':id=>{openMeeting(id);focusMeetingAgenda();},
+  'reminder-edit':editReminder,
+  'reminder-pause':id=>{
+    const row=data.reminders.find(entry=>String(entry.id)===id);
+    if(row) runWrite(()=>workspaceApi.reminders({action:'pause',id,paused:!row.paused}));
+  },
+  'reminder-remove':id=>{
+    if (confirm('Delete this reminder?')) runWrite(()=>workspaceApi.reminders({action:'remove',id}),()=>dialog.close());
+  },
+  'pin-thread-note':value=>{
+    const [scope,id]=value.split('|');
+    const [type,owner]=scope.split('/');
+    const row=type==='project'?project(owner):task(owner);
+    const note=row?.notes.find(entry=>entry.id===id);
+    if (!note||note.parentId||!(note.actor===ui.actor||isAdmin()||type==='project'&&row.canManageAccess)) return;
+    runWrite(()=>workspaceApi.pinNote(type,owner,id,!note.pinnedAt));
+  },
+  'personal-checklist':()=>openPersonalChecklist(),
+  'personal-check-remove':id=>runWrite(()=>workspaceApi.myWork({action:'check-remove',id}),()=>openPersonalChecklist()),
   'meeting-done':toggleMeetingDone,
   'enable-google-calendar':()=>runWrite(()=>workspaceApi.connectGoogleCalendar(),()=>{
     ui.page='meetings'; render(); announce('Google Calendar import queued.','success');
@@ -5140,6 +5777,14 @@ const handlers = {
   'meeting-series-window':repeatWindowDialog,
   'meeting-to-daily':meetingToDaily,
   'daily-save-retry':()=>{if (canEditNotebook()) notebookWrites.retry(notebookKey(projectNotebook(),ui.dailyDate));},
+  'wide-mode':()=>{
+    const wide=document.documentElement.classList.toggle('wide-mode');
+    try { localStorage.setItem('gq-wide',wide?'yes':'no'); } catch {}
+    const control=document.querySelector('.wide-switch');
+    control.title=wide?'Show sidebar':'Hide sidebar';
+    control.setAttribute('aria-label',control.title);
+    window.dispatchEvent(new Event('resize'));
+  },
   'mobile-nav':()=>{ui.mobileOpen=!ui.mobileOpen;render();},
   theme:()=>{
     const theme=document.documentElement.dataset.theme==='light'?'dark':'light';
@@ -5149,14 +5794,7 @@ const handlers = {
   },
   search:searchDialog,
   'close-dialog':()=>dialog.close(),
-  identity:identityDialog,
-  'switch-person':id=>{
-    if (!person(id)) return;
-    ui.actor=id;ui.myView='focus';ui.projectReply=null;ui.focusProjectNote=null;ui.calendars.mine=calendarState();ui.inboxFilter='all';ui.mobileOpen=false;ui.editor=false;resetBuilder();ui.canvasUndo=[];ui.ownerFilter=null;ui.taskQuery='';ui.taskStatus='';ui.myProject='';ui.task=null;
-    if (ui.page==='admin'&&!isAdmin()) ui.page='mine';
-    dialog.close();dialog.replaceChildren();render();announce('Viewing as '+currentActor().name+'.');
-  },
-  page:id=>{ if (id==='admin'&&!isAdmin()) return; ui.page=id;ui.task=null;ui.editor=false;resetBuilder();ui.mobileOpen=false;render(); },
+  page:id=>{ if (id==='admin'&&!isAdmin()) return; ui.myWork.peer=null; ui.page=id;ui.task=null;ui.editor=false;resetBuilder();ui.mobileOpen=false;render(); },
   area:chooseArea,
   'area-view':value=>{if (areaDashboard()) {ui.areaViews.set(ui.area,value);render();focusControl('area-view',value);}},
   'toggle-area':id=>{
@@ -5249,14 +5887,20 @@ const handlers = {
   ])),
   'use-reviewed-template':id=>{if (dialog.dataset.templatePreview===id) newFlowDialog('',null,id);},
   'save-template':saveTemplateDialog,
+  'project-workflow-info':projectWorkflowInfo,
+  'project-task-reminder':remindProject=>remindTaskDialog(remindProject),
+  'remind-assigned-task':id=>{const item=task(id);if(item) remindTaskDialog(item.project,id);},
+  'workflow-idea-basket':id=>{
+    openProject(id,null,'board');
+    app.querySelector('[data-board-lane="idea"]')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  },
   'revise-template':reviseTemplateDialog,
   'template-version':previewTemplateVersion,
   'edit-preset':editPreset,
   'apply-preset':(_id,trigger)=>applyPreset(trigger.form),
   milestone:id=>milestoneDialog(id),
   'milestone-open-okr':openMilestoneResult,
-  'milestone-status':toggleMilestone,
-  'project-update':postUpdateDialog,
+  'add-project-milestone':addProjectMilestone,
   'resolve-decision':id=>resolveDecisionDialog(id),
   'apply-schedule':(_value,trigger)=>{
     const form=trigger.form;
@@ -5322,11 +5966,17 @@ const handlers = {
   },
   'edit-task':id=>{ if (canChange(task(id))) editTaskDialog(task(id)); },
   'schedule-task':id=>scheduleTaskDialog(id),
-  'workflow-schedule':workflowScheduleDialog,
+  'quick-due':(value,trigger)=>{
+    const {elements}=trigger.closest('form');
+    const field=elements.dueDate||elements.deadline;
+    field.value=value==='clear'?'':offsetScheduleDate(today(),Number(value));
+    field.focus();
+  },
+  'workflow-schedule':id=>workflowScheduleDialog(id),
   'schedule-preset':applySchedulePreset,
   'open-project-task':id=>{const item=task(id); if(item) openProject(item.project,item);},
   task:(id,trigger,event)=>{
-    if (ui.editor&&trigger.classList.contains('in-editor')) selectBuilderShape(id,event.shiftKey);
+    if (ui.editor&&trigger.classList.contains('in-editor')) selectBuilderShape(id,(event.shiftKey||event.ctrlKey||event.metaKey));
     else if (task(id)) {
       if (trigger.closest('#task-dialog')&&id!==ui.task) {
         ui.taskTrail||=[];
@@ -5368,7 +6018,13 @@ const handlers = {
     if (ui.editor&&id!=='flow') {ui.editor=false;ui.initialBuilder=null;resetBuilder();}
     ui.view=id;render();
   },
-  'my-view':id=>{if (['focus','board','tasks','calendar','showroom'].includes(id)) {ui.myView=id;ui.task=null;render();focusControl('my-view',id);}},
+  'ideas-view':id=>{
+    if (!['bank','workflows'].includes(id)) return;
+    ui.ideasView=id;
+    render();
+    focusControl('ideas-view',id);
+  },
+  'my-view':id=>{if (id!=='board') ui.myWork.peer=null;if (['focus','board','tasks','calendar','showroom'].includes(id)) {ui.myView=id;ui.task=null;render();focusControl('my-view',id);}},
   own:id=>{ui.own=id;ui.task=null;render();},
 
   admin:id=>{if(isAdmin()){ui.admin=id;render();}},
@@ -5378,13 +6034,16 @@ const handlers = {
     ui.adminPlanning=id;render();focusControl('admin-plan',id);
   },
   'admin-open-updates':id=>{if (isAdmin()) openProject(id,null,'updates');},
-  'admin-open-notebook':id=>{if (isAdmin()) openProject(id,null,'project-report');},
+  'admin-open-notebook':()=>{if (isAdmin()) {ui.admin='reports';render();}},
   'admin-open-decision':value=>{
     if (!isAdmin()) return;
     const [id,decision]=value.split('|');
-    openProject(id,null,'updates');
-    const row=[...app.querySelectorAll('[data-project-update]')].find(el=>el.dataset.projectUpdate===decision);
-    row?.scrollIntoView({block:'center'});row?.focus({preventScroll:true});
+    const flow=project(id);
+    const entry=flow?.updates?.find(row=>row.id===decision);
+    if (!entry) return;
+    showDialog('Project decision',`<p class="dim">${esc(flow.title)}</p>
+      <h3>${esc(entry.decision)}</h3>${entry.body?`<p>${esc(entry.body)}</p>`:''}
+      ${canResolveDecision(flow,entry)?button('admin-resolve-decision','Record decision','check','ghost',value):''}`,'message');
   },
   'admin-edit-milestone':value=>{
     if (!isAdmin()) return;
@@ -5438,20 +6097,71 @@ const handlers = {
     render();
   },
   'first-circle':()=>startCircle(freeTaskPosition(ui.project)),
+  'workflow-add':toggleWorkflowAdd,
+  'workflow-add-kind':addWorkflowShape,
+  'workflow-arrow-options':()=>{
+    showDialog('Arrow visibility',`<div class="arrow-options">
+      <label><input data-arrow-toggle="checklist" type="checkbox" ${arrowDisplay.checklist?'checked':''}> Show checklist</label>
+      <label><input data-arrow-toggle="dod" type="checkbox" ${arrowDisplay.dod?'checked':''}> Show Definition of Done</label>
+    </div>`);
+    dialog.querySelector('.arrow-options').addEventListener('change',event=>{
+      const field=event.target;
+      arrowDisplay[field.dataset.arrowToggle]=field.checked;
+      try {localStorage.setItem(annotationKey,JSON.stringify(arrowDisplay));} catch {}
+      render();
+    });
+  },
+  'workflow-handoff':value=>{
+    const [from,to]=JSON.parse(value);
+    const source=from.map(task).filter(Boolean);
+    const destination=to.map(id=>shapeTitle(currentProject(),id)).filter(Boolean);
+    showDialog('Handoff to '+destination.join(' / '),`<div class="handoff-details">${source.map(item=>
+      `<section><h3>${esc(item.title)}</h3>${[
+        ['Checklist',(item.workflowChecklist||[]).map(entry=>({label:entry.title,done:entry.is_completed})),arrowDisplay.checklist],
+        ['Definition of Done',item.dod,arrowDisplay.dod]
+      ].filter(([,entries,shown])=>shown&&entries.length).map(([title,entries])=>`<div><h4>${title}</h4><ul>${entries.map(entry=>
+        `<li>${symbol(entry.done?'check':'circle')}${esc(entry.label)}</li>`).join('')}</ul></div>`).join('')}</section>`).join('')}</div>`);
+  },
+  'workflow-area':id=>{dialog.close();chooseArea(id);},
+  'workflow-project-options':id=>{
+    const flow=project(id);
+    showDialog('Project actions',`<div class="builder-settings">
+      ${ui.linkReturns.at(-1)?.target===id?button('return-linked-node','Back to source workflow','left'):''}
+      ${button('workflow-area','Work area projects','layout','',flow.area)}
+      ${isActiveProject(flow)&&id!=='unassigned'?button('project-files','Project files','file','',id):''}
+      ${flow.canManageAccess?button('project-access','Manage access','admin','',id)+trashButton('project',id,'Delete project'):''}
+      ${isAdmin()&&isActiveProject(flow)?button('project-settings','Project settings','admin','',id):''}
+      ${canCreateTask(id)?button('new-task','Task details form','plus'):''}
+    </div>`);
+  },
   editor:()=>{
     if (!canEdit(ui.project)) return;
     const finishing=ui.editor;
+    if(finishing){
+      const dirty=projectTasks(ui.project).find(t=>builderEdits.has(builderKey('task/'+t.id)));
+      if(dirty){
+        setBuilderSelection(dirty.id);
+        focusGraphTask(dirty.id);
+        app.querySelector('#builder-task-properties [name="title"]')?.focus();
+        return announce('Save or discard the edits to '+dirty.title+' before leaving the editor.','danger');
+      }
+      if(ui.placement&&Object.values(ui.placement.input||{}).some(Boolean)){
+        app.querySelector('.builder-inspector input:not([type=hidden])')?.focus();
+        return announce('Finish adding this item or cancel it first.','danger');
+      }
+    }
     if (finishing&&builderDrafts.has(builderKey(ui.project))) return announce('Save or discard the current layout changes before closing the editor.','danger');
     if (!finishing) ui.viewBeforeEdit=ui.view;
     ui.initialBuilder=!finishing&&isAdmin()&&currentProject().owner!==ui.actor?ui.project:null;
     ui.editor=!finishing;ui.view=finishing?(ui.viewBeforeEdit||'flow'):'flow';
     resetBuilder();
+    ui.timeView='layout';
     if (!finishing) {
       ui.builderView='graph';
       ui.placement=builderPlacements.get(builderKey(ui.project))||null;
     }
     render();
-    if (!finishing) app.querySelector('[data-action="first-circle"],.builder-palette .builder-circle')?.focus({preventScroll:true});
+    if (!finishing) app.querySelector('.workflow-edit-actions [data-action="workflow-add"]')?.focus({preventScroll:true});
   },
   'builder-view':id=>{
     if (!ui.editor||!['graph','list','schedule'].includes(id)) return;
@@ -5460,7 +6170,7 @@ const handlers = {
     app.querySelector(`[data-action="builder-view"][data-value="${id}"]`)?.focus({preventScroll:true});
   },
   'builder-select-task':(id,_trigger,event)=>{
-    if (ui.editor&&task(id)?.project===ui.project) setBuilderSelection(id,event.shiftKey);
+    if (ui.editor&&task(id)?.project===ui.project) setBuilderSelection(id,(event.shiftKey||event.ctrlKey||event.metaKey));
   },
   'builder-after':id=>{
     const item=task(id);
@@ -5507,7 +6217,7 @@ const handlers = {
     ui.timeView=id;ui.zoom=null;
     document.querySelector('.canvas')?.scrollTo(0,0);
     render();
-    if (id==='schedule' && matchMedia('(max-width:720px)').matches) jumpToday();
+
   },
   'locate-mission':id=>{
     if (focusGraphTask(id)) return;
@@ -5540,13 +6250,31 @@ const handlers = {
   'edit-project-node':editProjectNode,
   'open-linked-project':openLinkedProject,
   'return-linked-node':returnToLinkedNode,
-  'builder-shape':(id,_trigger,event)=>{if(ui.editor&&canEdit(ui.project))selectBuilderShape(id,event.shiftKey);},
+  'builder-shape':(id,_trigger,event)=>{if(ui.editor&&canEdit(ui.project))selectBuilderShape(id,(event.shiftKey||event.ctrlKey||event.metaKey));},
   'select-arrow':(id,_trigger,event)=>{
     if (!ui.editor||!canEdit(ui.project)) return;
     const changeTool=ui.builderTool!=='select';
-    ui.builderTool='select';ui.linkStart=null;setBuilderSelection(id,event.shiftKey);
+    ui.builderTool='select';ui.linkStart=null;setBuilderSelection(id,(event.shiftKey||event.ctrlKey||event.metaKey));
     if (changeTool) render();
   },
+  'wf9-options':()=>wf9Menu(false),
+  'wf9-owner':(id,trigger)=>{
+    const parent=trigger.closest('.wf9');
+    const active=trigger.getAttribute('aria-pressed')!=='true';
+    for(const chip of parent.querySelectorAll('.wf9-owner'))chip.setAttribute('aria-pressed',String(active&&chip===trigger));
+    for(const node of parent.querySelectorAll('[data-wf-owner]')){
+      node.classList.toggle('wf9-dim',active&&node.dataset.wfOwner!==id);
+      node.classList.toggle('wf9-focused',active&&node.dataset.wfOwner===id);
+    }
+  },
+  'wf9-review':()=>wf9Review(currentProject()),
+  'wf9-find':id=>{
+    if(dialog.open)dialog.close();
+    if(ui.editor){ui.builderTool='select';ui.linkStart=null;setBuilderSelection(id);}
+    focusGraphTask(id);
+  },
+  'wf9-timeline':()=>{dialog.close();handlers['time-view']('schedule');},
+  'name-arrow':arrowNameDialog,
   'edit-selection':editBuilderSelection,
   'remove-selection':removeBuilderSelection,
   'undo-canvas':()=>restoreBuilderHistory('undo'),
@@ -5574,7 +6302,7 @@ const handlers = {
     flow.layoutArrows=flow.layoutArrows.filter(arrow=>arrow.id!==id);
     persistCanvas(flow,()=>dialog.close());
   },
-  'builder-group':builderGroup,
+  'builder-group':()=>builderGroup(),
   'builder-options':builderOptions,
   'canvas-versions':showCanvasVersions,
   'restore-canvas-version':confirmCanvasRestore,
@@ -5619,10 +6347,6 @@ const handlers = {
   'run-loop':id=>{
     const item=task(ui.task), loop=rounds(item).find(entry=>entry.id===id);
     if (!loop||!visibleLoop(loop)||!canChange(item)) return;
-    const unscheduled=[item,...repeatedTasks(project(item.project),loop)].filter(needsSchedule);
-    const editable=unscheduled.find(canChange);
-    if (editable) return scheduleTaskDialog(editable.id);
-    if (unscheduled.length) return announce('Ask the project owner to estimate the remaining review steps.','danger');
     passDialog(item,loop);
   }
 };
@@ -5638,11 +6362,21 @@ function changeZoom(step) {
   ui.zoom=Math.min(1.65,Math.max(.20,next));
   resizeWorkflowGraph?.();
 }
+dialog.addEventListener('change',event=>{
+  const field=event.target;
+  if (!field.dataset.personalCheck||ui.myWork.peer) return;
+  const id=field.dataset.personalCheck;
+  runWrite(()=>workspaceApi.myWork({action:'check-toggle',id,done:field.checked}),()=>openPersonalChecklist(id),
+    field.closest('.personal-checklist')?.querySelector('form'),{onFailure:()=>{field.checked=!field.checked;}});
+});
 document.addEventListener('click',event=>{
+  const format=event.target.closest('[data-note-format]');
+  if (format) applyMarkup(format.closest('form')?.elements.body,format.dataset.noteFormat);
   const trigger=event.target.closest('[data-action]');
+  if(trigger?.closest('.wf9-menu')&&trigger.dataset.action!=='builder-snap')dialog.close();
   if (trigger && !trigger.disabled) {
     if (trigger.dataset.studioPending||unsupportedActions.has(trigger.dataset.action)) return announce('This action is unavailable in the current preview.','danger');
-    const handler = handlers[trigger.dataset.action] || personalWork?.actions[trigger.dataset.action];
+    const handler = handlers[trigger.dataset.action] || personalWork?.actions[trigger.dataset.action] || contentBank?.actions[trigger.dataset.action];
     handler?.(trigger.dataset.value ?? '',trigger,event);
   }
 
@@ -5885,14 +6619,15 @@ document.addEventListener('submit',event=>{
   const flow=currentProject();
   const item=task(ui.task);
   if (studioForms.has(formId)) return studioForms.get(formId)(form,fields,item,flow);
+  if (contentBank?.forms[formId]) return contentBank.forms[formId](form,fields);
   if (personalWork?.forms[formId]) return personalWork.forms[formId](form,fields);
   if (formId==='calendar-note-form'||formId==='calendar-read-note') return calendar.submit(form,fields);
   if (form.querySelector('.form-error')) formError(form,'This action is unavailable in the current preview.');
 });
 const showroomDefaults={
-  overdue:'#fa908c',attention:'#eac171',done:'#85d7a4',ready:'#7dbdeb',idea:'#b6a9da',closed:'#a3a5b6',unassigned:'#8a9cab'
+  overdue:'#c9705f',attention:'#c9a86c',done:'#6f9c8f',ready:'#7fb6dc',idea:'#d4c9be',closed:'#9aa8ac',unassigned:'#748c98'
 };
-const areaColors=['#8fcfe7','#91d9b8','#bfaae8','#f2bc83','#e9a5b9','#9cb5ea','#d8cb86'];
+const areaColors=['#7fb6dc','#d4c9be','#1c6288','#9aa8ac','#01486d','#b0c9d8','#a49687'];
 
 function showroomColor(key,mode) {
   const custom=data.showroomColors[mode+':'+key];
@@ -5963,7 +6698,7 @@ function showroomPage() {
     f.color==='area'?data.areas.map(group=>[group.id,group.title]):Object.entries(cardCues).map(([key,entry])=>[key,entry.label]);
   const select=(key,label,values)=>`<label class="field"><span>${label}</span><select data-showroom="${key}">${values.map(([id,name])=>option(id,name,f[key])).join('')}</select></label>`;
   return `<div class="showroom-toolbar panel">
-      <label class="project-search">${symbol('search')}<input type="search" id="showroom-query" aria-label="Search showroom tasks" placeholder="Search tasks" value="${esc(f.query)}"></label>
+      <label class="project-search">${symbol('search')}<input type="search" id="showroom-query" aria-label="Search showroom tasks" placeholder="Search workspace" value="${esc(f.query)}"></label>
       ${select('scope','Scope',[['mine','My work'],['workspace','Workspace']])}
       ${select('area','Area',[['','All areas'],...data.areas.map(group=>[group.id,group.title])])}
       ${select('owner','Owner',[['','All teammates'],...data.team.map(member=>[member.id,member.name])])}
@@ -6034,8 +6769,6 @@ function taskScheduleRange(item) {
   return start?'Starts '+asDate(start,true):'No planned dates';
 }
 function taskFinish(item,relative=false) {
-  if (needsSchedule(item)) return relative?'':`<span class="task-deadline-label ${isOpen(item)?'near':''}">${symbol('timeline')}
-    ${isOpen(item)?'Needs duration':'—'}</span>`;
   if (!isScheduleDate(item.dueDate)) return relative?'':'<span class="task-deadline-label">Pending</span>';
   const {tone,due,days}=timing(item);
   if (relative&&(days===null||item.status==='done')) return '';
@@ -6129,27 +6862,13 @@ function objectLink(ref) {
   return `<button type="button" class="reference-tile" data-action="${action}" data-value="${esc(id)}">${simpleReference(item.title,subtitle,kind==='idea'?'light':kind==='meeting'?'people':group?.icon||'flow',detail)}${symbol('chevron','reference-arrow')}</button>`;
 }
 function openIdea(id) {
-  const item=ideaRecord(id);
-  if (!item) return;
-  if (item.state!=='brought') return openProject(item.draftProject);
   if (dialog.open) dialog.close();
-  Object.assign(ui,{page:'ideas',idea:id,project:null,task:null,editor:false,mobileOpen:false});
+  Object.assign(ui,{page:'ideas',idea:null,project:null,task:null,editor:false,mobileOpen:false});
   render();
+  if (id) app.querySelector(`[data-bank-thread="legacy-idea-${CSS.escape(String(id))}"]`)?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 function ideasPage() {
-  const source=ideaRecord(ui.idea);
-  const promoted=data.ideas.filter(idea=>idea.state==='brought'&&project(idea.project));
-  const drafts=data.projects.filter(flow=>flow.area===ideaArea.id&&projectInWork(flow));
-  return hero('Work area','Ideas','',button('edit-idea','New idea','plus','primary'))+
-    (drafts.length?projectList(drafts,'Idea workflows'):`<section class="panel empty"><span class="tile-icon">${symbol('light')}</span>
-      <h2>No open ideas</h2>${button('edit-idea','Start an idea','plus','ghost')}</section>`)+
-    (source?.state==='brought'?`<section class="panel project-document source-idea">
-      <header class="panel-head"><h2>${esc(source.title)}</h2>${ideaStatus(source)}</header>
-      ${source.body?`<p class="document-note">${richText(source.body)}</p>`:''}
-      ${button('workflow','Open project','flow','primary',source.project)}
-      ${ideaNotes(source)}</section>`:'')+
-    (promoted.length?`<details class="panel promoted-ideas"><summary>${symbol('check')} Promoted ideas <span>${promoted.length}</span></summary>
-      <div class="reference-grid">${promoted.map(item=>objectLink('idea:'+item.id)).join('')}</div></details>`:'');
+  return contentBank.page();
 }
 function ideaNotes(item) {
   return `<section class="panel document-section idea-notes"><h3>${symbol('message')} Idea notes</h3>
@@ -6239,7 +6958,7 @@ function meetingsPage() {
     ? `<span class="dim">${calendar.error?'Google Calendar sync is retrying':calendar.last_sync?(calendar.push_active?'Google Calendar · Change notifications':'Google Calendar · Periodic check'):'Google Calendar import queued'}</span>`
     : calendar.authorized
       ? button('enable-google-calendar','Sync GraviQuest calendar','calendar','ghost')
-      : '<a class="button ghost" href="/api/calendar/google/connect/?next=/workspace-v2%23page%3Dmeetings">Connect Google Calendar</a>';
+      : '<span class="dim">Google Calendar requires the connected Workspace.</span>';
   return hero('Workspace','Meetings','',status+actions)+meetingsPanel();
 }
 function isMeetingServiceAccount(member) {
@@ -6252,8 +6971,8 @@ function meetingsPanel(archived=false) {
   const current=meetingRecord(ui.meeting);
   const selected=current&&Boolean(current.completedAt)===archived?current:null;
   const series=selected&&meetingSeriesRecord(selected.seriesId);
-  const linked=selected?.refs.filter(taskRefVisible)||[];
-  const followups=selected?.followups.filter(taskRefVisible)||[];
+  const linked=meetingProjectRefs(selected?.refs);
+  const followups=meetingProjectRefs(selected?.followups);
   const participants=(selected?.participants||[]).filter(id=>!isMeetingServiceAccount(person(id)));
   const now=today(), period=ui.periods.meetings;
   const available=archived?data.meetings:listedMeetings(period);
@@ -6283,7 +7002,7 @@ function meetingsPanel(archived=false) {
       </div></header>
       ${selected.area&&area(selected.area)?`<div class="document-meta">${esc(area(selected.area).title)}</div>`:''}
       <section class="document-section"><h3>Participants</h3>${participants.length?`<div class="reference-grid">${participants.map(id=>`<div class="document-meta">${esc(ownerName(id))}</div>`).join('')}</div>`:'<p class="dim">No additional participants.</p>'}</section>
-      <section class="document-section meeting-checklist">${meetingChecklist(selected)}</section>
+      <section class="document-section meeting-checklist" tabindex="-1">${meetingChecklist(selected)}</section>
       ${linked.length?`<section class="document-section"><h3>${symbol('link')} Discussion material</h3><div class="reference-grid">${linked.map(objectLink).join('')}</div></section>`:''}
       <section class="document-section" id="meeting-report" tabindex="-1">
         <div class="detail-line meeting-report-head"><h3>${symbol('journal')} Meeting report</h3>${reportControls('meeting')}</div>
@@ -6294,7 +7013,7 @@ function meetingsPanel(archived=false) {
           </div>`:''}
           <p class="document-note">${richText(selected.note)}</p></div>`:'<p class="dim">No meeting notes yet.</p>'}
         ${selected.decisions?`<h4>Decisions</h4><p class="document-note">${richText(selected.decisions)}</p>`:''}
-        ${followups.length?`<h4>Follow-up tasks</h4><div class="reference-grid">${followups.map(objectLink).join('')}</div>
+        ${followups.length?`<h4>Follow-up projects</h4><div class="reference-grid">${followups.map(objectLink).join('')}</div>
           <div class="report-import">${button('meeting-to-daily','Add follow-ups to Daily log','journal','',selected.id)}</div>`:''}</section>`:
         `<div class="empty feature-empty">${symbol('people')}<h2>Choose a session</h2><p>Open a meeting to see its agenda, linked work, and report.</p></div>`}</section></div>`;
 }
@@ -6314,34 +7033,32 @@ function toggleMeetingDone(id) {
   openMeeting(id);
   announce(reopened?'Meeting reopened.':'Meeting moved to Archive.','success');
 }
-function taskMeetingDialog(id) {
-  const item=task(id);
-  if (!item) return;
-  const meetings=upcomingMeetings().filter(meetingOwnerCanEdit).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
-  if (!meetings.length) return showDialog('Add to meeting','<p class="dim">No open meetings you manage are available.</p>');
-  formDialog('Add to meeting','task-meeting-form',`<input type="hidden" name="task" value="${esc(id)}">
-    <div class="reference-tile">${taskContext(item)}</div>
-    ${selectField('meeting','Meeting',meetings.map(entry=>option(entry.id,entry.title+' · '+meetingWhen(entry))).join(''))}
-    ${selectField('section','Add to',option('refs','Discussion')+option('followups','Follow-ups'))}`,'Add task');
+function meetingProject(id) {
+  const flow=project(id);
+  return flow&&/^\d+$/.test(flow.id)&&!flow.ideaId?flow:null;
 }
-function saveTaskMeeting(form,fields) {
-  const item=task(fields.get('task')),meeting=meetingRecord(fields.get('meeting')),section=fields.get('section');
-  if (!item||!meetingOwnerCanEdit(meeting)||!['refs','followups'].includes(section))
-    return formError(form,'Choose an open meeting you manage.');
-  const ref='task:'+item.id;
-  if (meeting[section].includes(ref)) return formError(form,'This task is already in that section.');
-  meeting[section].push(ref);
-  storeMeeting(meeting);
-  recordTask('Added '+item.title+' to a meeting',item,{meeting:meeting.id,kind:'meeting'});
-  dialog.close();
-  announce('Added to '+meeting.title+' · '+(section==='refs'?'Discussion':'Follow-ups')+'.','success');
+function meetingProjectRefs(refs=[]) {
+  return [...new Set(refs.map(ref=>{
+    const [kind,id]=ref.split(':');
+    const flow=meetingProject(kind==='task'?task(id)?.project:
+      kind==='idea'?ideaRecord(id)?.project:['workflow','project'].includes(kind)?id:'');
+    return flow?'workflow:'+flow.id:'';
+  }).filter(Boolean))];
+}
+function taskMeetingDialog(id) {
+  const flow=meetingProject(task(id)?.project);
+  if (!flow) return;
+  const meetings=upcomingMeetings().filter(meetingOwnerCanEdit).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  if (!meetings.length) return showDialog('Add project to meeting','<p class="dim">No open meetings you manage are available.</p>');
+  formDialog('Add project to meeting','task-meeting-form',`<input type="hidden" name="project" value="${esc(flow.id)}">
+    ${objectLink('workflow:'+flow.id)}
+    ${selectField('meeting','Meeting',meetings.map(entry=>option(entry.id,entry.title+' · '+meetingWhen(entry))).join(''))}
+    ${selectField('section','Add to',option('refs','Discussion')+option('followups','Follow-ups'))}`,'Add project');
 }
 function meetingReferences() {
-  const workflows=data.projects.map(flow=>({value:'workflow:'+flow.id,label:flow.title+' · Workflow',content:simpleReference(flow.title,area(flow.area)?.title+' · Workflow','flow',projectStateChip(flow)),search:flow.title+' '+area(flow.area)?.title+' workflow'}));
-  const ideas=data.ideas.map(item=>({value:'idea:'+item.id,label:item.title+' · Idea',content:simpleReference(item.title,area(item.area)?.title+' · Idea','light',ideaStatus(item)),search:item.title+' '+area(item.area)?.title+' idea'}));
-  const tasks=activeTasks().map(item=>({value:'task:'+item.id,label:item.title+' · '+project(item.project)?.title,content:taskContext(item),
-    search:item.title+' '+project(item.project)?.title+' '+area(project(item.project)?.area)?.title+' task'}));
-  return {all:[...workflows,...ideas,...tasks],tasks};
+  return data.projects.filter(flow=>meetingProject(flow.id)).map(flow=>({value:'workflow:'+flow.id,
+    label:flow.title,content:simpleReference(flow.title,area(flow.area)?.title||'Project','flow',projectStateChip(flow)),
+    search:flow.title+' '+(area(flow.area)?.title||'')}));
 }
 function editMeetingDialog(id) {
   const item=meetingRecord(id);
@@ -6374,11 +7091,11 @@ function editMeetingDialog(id) {
 
     ${areaField('note','Meeting report',item?.note)}
     <details class="reference-shelf" ${item?.refs.length?'open':''}><summary>${symbol('link')} Discussion material</summary>
-      <input type="search" class="reference-search" data-reference-search placeholder="Find a workflow, idea, or task" aria-label="Search discussion material">
-      ${referenceChoices('refs',refs.all,item?.refs)}</details>
+      <input type="search" class="reference-search" data-reference-search placeholder="Find a project" aria-label="Search discussion material">
+      ${referenceChoices('refs',refs,meetingProjectRefs(item?.refs))}</details>
     <details class="reference-shelf" ${item?.followups.length?'open':''}><summary>${symbol('checklist')} Report follow-ups</summary>
-      <input type="search" class="reference-search" data-reference-search placeholder="Find a task" aria-label="Search follow-up tasks">
-      ${referenceChoices('followups',refs.tasks,item?.followups)}</details>`, 'Save meeting');
+      <input type="search" class="reference-search" data-reference-search placeholder="Find a project" aria-label="Search follow-up projects">
+      ${referenceChoices('followups',refs,meetingProjectRefs(item?.followups))}</details>`, 'Save meeting');
   dialog.classList.add('workspace-picker-dialog');
   const form=dialog.querySelector('#meeting-form');
   const initialSelection = new FormData(form);
@@ -6463,17 +7180,16 @@ function meetingToDaily(id) {
   const item=meetingRecord(id);
   if (!item) return;
   const current=currentLog(ui.actor,item.date);
-  const used=new Set(current?.blocks.filter(block=>block.task).map(block=>block.task));
-  const targets=item.followups.map(ref=>task(ref.slice(5))).filter(task=>task&&!used.has(task.id));
+  const used=new Set(current?.blocks.filter(block=>block.projectRef).map(block=>block.projectRef));
+  const targets=meetingProjectRefs(item.followups).filter(ref=>!used.has(ref));
   if (!targets.length) return announce('These follow-ups are already in your daily log.');
   Object.assign(ui,{page:'daily',dailyDate:item.date,task:null});
   const report=editLog(ui.actor,item.date);
-  report.blocks.push(...targets.map(task=>({id:newId(),type:'task',task:task.id,addedAt:new Date().toISOString()})));
+  report.blocks.push(...targets.map(projectRef=>({id:newId(),type:'meeting',projectRef,meeting:id,addedAt:new Date().toISOString()})));
   saveLog(report);
-  announce('Added '+targets.length+' follow-up '+(targets.length===1?'task':'tasks')+' to your '+asDate(item.date)+' log.','success');
-  Object.assign(ui,{page:'daily',dailyDate:item.date,task:null});render();
+  render();
+  announce('Added '+targets.length+' follow-up '+(targets.length===1?'project':'projects')+' to your daily log.','success');
 }
-
 function moveDailyBlock(id,index) {
   if (!canEditNotebook()) return;
   const report=currentLog(),blocks=report?.blocks;
@@ -6554,9 +7270,7 @@ const dataManager=dataManagement({
 });
 
 
-const unsupportedActions = new Set([
-  'identity', 'switch-person',
-]);
+const unsupportedActions = new Set();
 function markUnsupported(root) {
   for (const control of root.querySelectorAll('[data-action]')) {
     if (unsupportedActions.has(control.dataset.action)||
@@ -6567,11 +7281,10 @@ function markUnsupported(root) {
   }
 }
 
-function updateStudioRoute() {
-  if (restoringRoute) return;
+function studioRoute() {
   const route = new URLSearchParams();
-  if (ui.page !== 'mine') route.set('page',ui.page);
-  if (ui.page === 'mine' && ui.myView !== 'focus') route.set('view',ui.myView);
+  route.set('page',ui.page);
+  if (ui.page === 'mine' && ui.myView !== 'board') route.set('view',ui.myView);
   if (ui.page === 'archive' && ui.archiveView !== 'projects') route.set('view',ui.archiveView);
   if (ui.page === 'admin' && ui.admin !== 'overview' && ui.admin !== 'pulsar') route.set('view',ui.admin);
   if (ui.page === 'admin' && ui.admin === 'pulsar' && data.pulsarControl) {
@@ -6585,32 +7298,40 @@ function updateStudioRoute() {
     if (ui.view !== 'flow') route.set('view',ui.view);
   }
   if (ui.task) route.set('task',ui.task);
+  if (ui.page==='daily') route.set('date',ui.dailyDate);
   if (ui.meeting&&(ui.page==='meetings'||ui.page==='archive'&&ui.archiveView==='meetings')) route.set('meeting',ui.meeting);
   if (ui.page==='okrs'&&ui.okr) {
     route.set('objective',ui.okr);
     if (ui.kr) route.set('result',ui.kr);
   }
-  const hash = route.size ? '#'+route : '';
+  return route;
+}
+function updateStudioRoute() {
+  if (restoringRoute) return;
+  const hash='#'+studioRoute();
   if (location.hash !== hash) history.pushState(null,'',location.pathname+location.search+hash);
 }
 
 function restoreStudioRoute() {
   const route = new URLSearchParams(location.hash.slice(1));
   const page = route.get('page');
-  const views = ['flow','stages','board','updates','project-notes','project-report','calendar','timeline','list','summary','workflow-review'];
+  const views = ['flow','stages','board','updates','project-notes','calendar','timeline','list','summary','workflow-review'];
   const flow = project(route.get('project'));
-  const group = area(flow?.area||route.get('area'));
+  const legacyIdea=route.get('area')==='ideas'||route.has('project')&&data.ideas.some(idea=>idea.draftProject===route.get('project'));
+  const group = area(flow?.area||(legacyIdea?ideaArea.id:route.get('area')));
   restoringRoute = true;
   ui.page = page==='area'&&group ? 'area' : page==='admin'&&isAdmin() ? page : Object.hasOwn(pageSymbols,page) ? page : 'mine';
   const adminViews=['projects','tasks','planning','meetings','reports','people','areas','data-management','workflow-reviews','activity'];
   if (data.pulsarControl) adminViews.push('pulsar');
   ui.admin = page==='admin'&&adminViews.includes(route.get('view'))?route.get('view'):'overview';
-  ui.myView = ['focus','board','tasks','calendar','showroom'].includes(route.get('view')) ? route.get('view') : 'focus';
+  ui.myView = ['focus','board','tasks','calendar','showroom'].includes(route.get('view')) ? route.get('view') : 'board';
+  if (page==='daily'&&isScheduleDate(route.get('date'))) ui.dailyDate=route.get('date');
   if (page==='archive') ui.archiveView=['projects','meetings','tasks','trash'].includes(route.get('view'))?route.get('view'):'projects';
   ui.project = flow?.id || null;
+  if (group?.id===ideaArea.id) ui.project=null;
   ui.area = group?.id || null;
   ui.view = views.includes(route.get('view')) ? route.get('view') : 'flow';
-  ui.task = task(route.get('task'))?.id || null;
+  ui.task = group?.id===ideaArea.id?null:task(route.get('task'))?.id || null;
   ui.detail = ['details','notes','history','workflow'].includes(route.get('detail'))?route.get('detail'):'details';
   ui.editor = false;
   const meeting=meetingRecord(route.get('meeting'));
@@ -6622,25 +7343,33 @@ function restoreStudioRoute() {
   if (page==='okrs') {
     const objective=objectiveById(route.get('objective'));
     ui.okr=objective?.id||'';
-    ui.kr=objective?.results.find(result=>result.id===route.get('result'))?.id||objective?.results[0]?.id||'';
+    ui.kr=objective?.results.find(result=>result.id===route.get('result'))?.id||'';
   }
   if (page==='allgraph'&&route.has('selected')) ui.allGraph.selected=route.get('selected');
-  if (page==='ideas'&&ideaRecord(route.get('idea'))) ui.idea=route.get('idea');
+  ui.idea=null;
   if (flow&&route.get('noteType')==='canvas') {
     const target=route.get('noteObject');
     ui.builderSelection=new Set([target?.startsWith('node:')?target.slice(5):target].filter(Boolean));
   }
   if (group) ui.expandedAreas.add(group.id);
   render();
+  if (ui.page==='okrs'&&ui.okr) revealObjective(ui.okr);
+  if (ui.page==='okrs'&&ui.kr) openOkrResult(ui.kr);
+  else if (dialog.open&&dialog.querySelector('.okr-result-drawer,.okr-month-card')) dialog.close();
   restoringRoute = false;
+  if (route.has('agenda')&&meeting) focusMeetingAgenda();
   if (route.has('contextNote')) studioContextNotes.openNote(route.get('contextNote'));
 }
 
 function setStudioState(payload) {
+  contentBank ||= contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
+    showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl:url=>imageUrls.add(url),
+    projectChoices:()=>data.projects.filter(flow=>flow.id!=='unassigned'&&flow.area!==ideaArea.id&&canManageProject(flow)&&(isAdmin()||flow.owner===ui.actor)),
+    openIdeaTask:result=>openProject(String(result.project),task(String(result.id)),'board')});
   personalWork ||= myWorkUI({
-    app,dialog,data,ui,workspaceApi,esc,symbol,button,iconButton,option,textField,selectField,durationField,
+    app,dialog,data,ui,workspaceApi,render,avatar,blocked:item=>isOpen(item)&&(item.canonicalStatus==='blocked'||item.blockedByDependency||hasBlockers(item)),esc,symbol,button,iconButton,option,textField,selectField,
     formDialog,formError,today,task,project,openProject,workingTasks,involved,canChange,canManageArea,canManageProject,isAdmin,
-    announce,runWrite,updateConfirmedTask,insertConfirmedTask,taskMoveError,needsSchedule,scheduleTaskDialog,
+    announce,runWrite,updateConfirmedTask,insertConfirmedTask,taskMoveError,
     duration:durationBadge,owners:compactTaskOwners,
     status:item=>item.blockedByDependency||['blocked','needs_review','retest'].includes(item.canonicalStatus)?statusChip(item):'',
     deadline:item=>{
@@ -6668,6 +7397,7 @@ function setStudioState(payload) {
     area,person,ownerName,avatar,project,visibleActivity,projectTasks,visibleWorkReport,isOpen,isBlocked,isOverdue,
     reportReady,objectives,northStar,krData,shortTime,meetingWhen,taskRefVisible,projectStateChip,kpiDisplay,activity});
   stateLoaded = true;
+  schedulePersonalReminders();
 }
 
 async function loadTaskDetails(item) {
@@ -6690,7 +7420,7 @@ async function loadTaskDetails(item) {
   return promise;
 }
 
-async function runWrite(request, complete, form, {scope=null, apply, reconcile=true, renderConfirmation=render, onFailure}={}) {
+async function runWrite(request, complete, form, {scope=null, apply, reconcile=true, renderConfirmation=render, onFailure, silent=false}={}) {
   const formAlert=form?.querySelector('.form-error');
   if (form?.hasAttribute('aria-busy')) return;
   const finish=writes.begin(scope);
@@ -6712,7 +7442,7 @@ async function runWrite(request, complete, form, {scope=null, apply, reconcile=t
   if (remove) remove.disabled=true;
   if (formAlert) formAlert.hidden=true;
   form?.setAttribute('aria-busy','true');
-  if (!form && scope!==null) announce('Saving…');
+  if (!silent&&!form&&scope!==null) announce('Saving…');
   let committed = false;
   let shown = false;
   const success = result => result?.canonical_sync === 'pending'
@@ -6726,13 +7456,13 @@ async function runWrite(request, complete, form, {scope=null, apply, reconcile=t
       shown = true;
       complete?.(result);
       renderConfirmation();
-      announce(success(result),'success');
+      if (!silent) announce(success(result),'success');
     }
     if (!reconcile || (reconcile==='fallback'&&shown)) return;
     await writes.refresh();
     if (!shown) complete?.(result);
     render();
-    announce(success(result),'success');
+    if (!silent) announce(success(result),'success');
   } catch (error) {
     const message = committed ? 'Saved. Reload the workspace to see the updated records.' : error.message;
     if (!committed) onFailure?.(message);
@@ -6829,7 +7559,7 @@ async function projectAccessDialog(id) {
       <div class="project-access-heading"><h3>People</h3><small>${result.people.length} members</small></div>
       <ul class="project-access-list">${rows||'<li>No active Core members.</li>'}</ul>
       <div class="project-access-footer"><div>${bulkButton('team',teammates,'Share with current team')}${bulkButton('admins',admins,'Grant eligible admins access')}</div>
-      <a class="text-link" href="/workspace/research/projects/${Number(id)}/overview" target="_blank" rel="noopener noreferrer">Advanced project controls</a></div></section>`,'admin');
+      </div></section>`,'admin');
     dialog.classList.add('project-access-dialog');
   } catch (error) {
     if (sequence !== projectAccessRequest || !dialog.open || !dialog.querySelector('[data-project-access-status]')) return;
@@ -7064,11 +7794,25 @@ async function installWorkflowDialog(id) {
   }
 }
 
-function readInbox(ids, open) {
-  runWrite(()=>workspaceApi.markRead(ids),open);
+function readInbox(ids) {
+  if (!ids.length) return;
+  const read=new Set(ids.map(String));
+  return runWrite(()=>workspaceApi.markRead(ids),null,null,{
+    reconcile:false,apply:()=>{
+      for (const entry of data.notifications) if (read.has(entry.id)) entry.read=true;
+      return true;
+    },renderConfirmation:()=>{if(ui.page==='inbox') render();else refreshReminderIndicator();},
+  });
 }
 
 const studioForms = new Map(Object.entries({
+  'task-reminder-form':sendTaskReminder,
+  'reminder-form':saveReminder,
+  'system-reminder-form':(form,fields)=>runWrite(()=>workspaceApi.reminders({action:'settings',
+    reportTime:fields.get('reportTime'),meetingLeadHours:Number(fields.get('meetingLeadHours'))}),null,form),
+  'arrow-name-form':(form,fields,_item,flow)=>saveArrowName(form,fields,flow),
+  'personal-check-form':(form,fields)=>runWrite(()=>workspaceApi.myWork({action:'check-add',text:fields.get('text')}),
+    ()=>openPersonalChecklist(),form),
   'task-form': saveTask,
   'add-member-form': (form,fields)=>runWrite(()=>workspaceApi.addMember({
     email:fields.get('email').trim(),role:fields.get('role'),
@@ -7084,6 +7828,7 @@ const studioForms = new Map(Object.entries({
   'reset-staging-account-form': (form,fields)=>runWrite(()=>workspaceApi.resetTeamPassword(fields.get('id'),fields.get('password')),()=>dialog.close(),form),
   'area-form':saveArea,
   'task-preset-form':savePreset,
+  'okr-progress-form':saveOkrMilestoneProgress,
   'okr-manage-form':saveOkrManaged,
   'okr-import-form':saveOkrImport,
   'move-form':(form,fields,_item,flow)=>{
@@ -7126,7 +7871,6 @@ const studioForms = new Map(Object.entries({
   'workflow-form': saveWorkflow,
   'project-note-form': (form,fields,_item,flow)=>saveProjectNote(form,fields,flow),
   'milestone-form': (form,fields,_item,flow)=>saveMilestone(form,fields,flow),
-  'project-update-form': (form,fields,_item,flow)=>saveProjectUpdate(form,fields,flow),
   'decision-form': (form,fields,_item,flow)=>resolveDecision(form,fields,flow),
   'okr-check-in-form': saveOkrCheckIn,
   'okr-link-form': saveOkrLink,
@@ -7222,10 +7966,12 @@ const studioForms = new Map(Object.entries({
     iteration:Number(fields.get('iteration')), feedback:fields.get('feedback'),
   }),()=>dialog.close(),form),
   'task-meeting-form': (form,fields)=>{
-    const item=task(fields.get('task')),meeting=meetingRecord(fields.get('meeting')),key=fields.get('section')==='refs'?'refs':'followups';
-    if (!item || !meeting || !meetingOwnerCanEdit(meeting)) return formError(form,'Choose a meeting you can edit.');
+    const flow=meetingProject(fields.get('project')),meeting=meetingRecord(fields.get('meeting')),key=fields.get('section');
+    if (!flow||!meeting||!meetingOwnerCanEdit(meeting)||!['refs','followups'].includes(key)) {
+      return formError(form,'Choose a project and a meeting you can edit.');
+    }
     runWrite(()=>workspaceApi.meeting(meeting.id,{
-      append_task_reference:{section:key,task_id:Number(item.id)},
+      append_project_reference:{section:key,project_id:Number(flow.id)},
     }),()=>dialog.close(),form);
   },
   'builder-task-properties': (form,fields,_item,flow)=>saveBuilderTaskProperties(form,fields,flow),
@@ -7240,34 +7986,38 @@ const studioForms = new Map(Object.entries({
     const placement=ui.placement;
     if (!flow||!placement) return formError(form,'Choose a position.');
     const key=builderKey(flow.id);
-    const preset=taskPresets(flow.area).find(entry=>entry.id===fields.get('preset'));
-    const title=fields.get('title').trim()||preset?.title;
+    const title=fields.get('title').trim();
     if (builderDrafts.has(key)) return formError(form,'Save or discard the current layout changes first.');
     if (placement.kind==='frame') {
-      if (!title) return formError(form,'Name the rectangle.');
-      const {id,x,y,width,height}=placement;
+      if (!title) return formError(form,'Name the section.');
+      const {id,x,y,width,height,predecessorId}=placement;
       const frame={id,title,x,y,width,height};
       flow.frames.push(frame);
+      if (predecessorId) flow.layoutArrows.push({id:newId(),from:predecessorId,to:frameKey(frame.id)});
+      arrangeCanvas(flow);
       return persistCanvas(flow,()=>{
         builderPlacements.delete(key);
         resetBuilder();ui.builderSelection.add(frameKey(frame.id));
       },form);
     }
     if (!canCreateTask(flow.id)||builderSavingTasks.has(placement.id)) return;
-    const duration=fields.get('durationDays');
-    const definition=fields.get('definition')?.trim()||(preset?.dod||[]).join('\n');
-    if (!title || durationIssue(duration) || !definition) return formError(form,'Set the task name, duration, and Definition of Done.');
+    if (!title) return formError(form,'Enter a task name.');
+    const lines=name=>(fields.get(name)||'').split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    const checklist=lines('checklist'),definition=lines('definition');
+    if ([checklist,definition].some(entries=>entries.length>40||entries.some(line=>line.length>160))) {
+      return formError(form,'Use up to 40 items with 160 characters per line.');
+    }
     const {copy,predecessorId,id:createId,x,y}=placement;
     builderSavingTasks.add(createId);
     form.inert=true;
     refreshBuilderSaveIndicator();
     runWrite(()=>workspaceApi.create({
-      title, owner_id:Number(copy?.owners[0]||flow.owner||ui.actor), status:'ready', duration_days:Number(duration),
+      title, owner_id:Number(copy?.owners[0]||flow.owner||ui.actor), status:'ready', duration_days:null,
       project_id:flow.id==='unassigned'?null:Number(flow.id), priority:copy?priorityByImportance(copy.importance):'p2',
-      definition_of_done:definition, checklist:preset?.checklist||[],
+      definition_of_done:definition.join('\n'), checklist,
       ...(copy?{description:copy.description,...(copy.visibility==='private'?{visibility:'private'}:{})}:{}),
       ...(flow.id==='unassigned'?{}:{canvas_position:{x,y}}),
-      ...(predecessorId&&flow.id!=='unassigned'?{canvas_predecessor_id:Number(predecessorId)}:{}),
+      ...(predecessorId&&flow.id!=='unassigned'?{canvas_predecessor_id:predecessorId}:{}),
       client_create_id:createId,
     }),result=>{
       builderSavingTasks.delete(createId);
@@ -7275,7 +8025,7 @@ const studioForms = new Map(Object.entries({
       if (ui.project!==flow.id||!ui.editor) return;
       resetBuilder();ui.builderSelection.add(String(result.id));
     },form,{
-      scope:'create:'+createId, apply:result=>insertConfirmedTask(data,result),
+      scope:'create:'+createId,
       onFailure:message=>{placement.error=message;},
     }).finally(()=>{
       form.inert=false;
@@ -7338,10 +8088,19 @@ Object.assign(handlers,{
   },
   'inbox-read-all':()=>readInbox(inboxEvents().filter(event=>!event.read).map(event=>event.id)),
   'inbox-read':id=>readInbox([id]),
-  'inbox-open':id=>{
-    const entry=inboxEvents().find(event=>event.id===id);
+  'inbox-open':(id,_trigger,event)=>{
+    const entry=inboxEvents().find(item=>item.id===id);
     if (!entry) return;
-    if (entry.url?.startsWith('/workspace-v2#')) {
+    if (systemReminderTypes[entry.reason]) {
+      event?.preventDefault();
+      history.pushState(null,'',location.pathname+location.search+systemReminderLink(entry));
+      restoreStudioRoute();
+    } else if (entry.reason==='personal-reminder') {
+      if (entry.reminderType==='task'&&task(entry.reminderTarget)) showTask(entry.reminderTarget);
+      else if (entry.reminderType==='project'&&project(entry.reminderTarget)) openProject(entry.reminderTarget);
+      else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
+      else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
+    } else if (entry.url?.startsWith('/workspace-v2#')) {
       history.pushState(null,'',entry.url);
       restoreStudioRoute();
     } else {
@@ -7396,11 +8155,25 @@ function studioNotesContexts() {
   return options;
 }
 
+function notesModal() {
+  return dialog.open?dialog:taskDialog.open?taskDialog:null;
+}
+function studioNotesSurface() {
+  const modal=notesModal();
+  const root=modal||app.querySelector('#main');
+  const label=modal?.querySelector('h2')?.textContent||root?.querySelector('h1')?.textContent||'Workspace';
+  const key=modal?.querySelector('.dialog-body > form[id], .editor-form[id]')?.getAttribute('id')||
+    (modal===taskDialog?'task-'+ui.detail:modal?.id+'-'+label);
+  return {route:studioRoute().toString(),key:modal?key.slice(0,180):'page',root,label:label.slice(0,120)};
+}
 const studioContextNotes=mountContextNotes({
-  contexts:studioNotesContexts,
-  modal:()=>dialog.open?dialog:taskDialog.open?taskDialog:null,
-  icon:symbol('message'),
-  announce,
+  contexts:studioNotesContexts,modal:notesModal,surface:studioNotesSurface,
+  navigate:route=>{
+    if (dialog.open) dialog.close();
+    history.pushState(null,'',location.pathname+location.search+'#'+new URLSearchParams(route));
+    restoreStudioRoute();
+  },
+  icon:symbol('message'),symbol,announce,
 });
 document.addEventListener('studio-workflow-review-updated',({detail})=>{
   const flow=project(detail.projectId);
@@ -7435,18 +8208,20 @@ function persistCanvas(flow, complete, form) {
   const nodes=projectNodes(flow).map(({id,targetProjectId,milestoneId,x,y})=>({id,targetProjectId,milestoneId:milestoneId||'',x,y}));
   const handoffs=flow.edges.filter(([from,to])=>linkedNode(flow,from)||linkedNode(flow,to));
   const canvas={positions, frames:flow.frames, groups:flow.groups, arrows:flow.layoutArrows, start_date:flow.scheduleStart||'',
-    end_time:projectCutoff(flow), nodes, handoffs, loops:flow.loops};
+    end_time:projectCutoff(flow), nodes, handoffs, loops:flow.loops, arrow_labels:Object.fromEntries(Object.entries(flow.arrowLabels||{}).filter(([key])=>key.startsWith('dependency:')?flow.edges.some(e=>key==='dependency:'+e.join('/')):key.startsWith('layout:')?flow.layoutArrows.some(a=>key==='layout:'+a.id):flow.loops.some(l=>key==='loop:'+l.id)))};
   return saveBuilderCanvas(flow,canvas,'',complete,form);
 }
 
 function builderSaveIndicator(flow) {
   const pending=builderDrafts.get(builderKey(flow.id));
-  const taskDraft=[...ui.builderSelection].map(id=>builderEdits.get(builderKey('task/'+id))).find(Boolean);
+  const unsaved=projectTasks(flow.id).filter(t=>builderEdits.has(builderKey('task/'+t.id)));
+  const taskDraft=unsaved.map(t=>builderEdits.get(builderKey('task/'+t.id))).find(Boolean);
   const taskSaving=builderSavingTasks.has(ui.placement?.id)||[...ui.builderSelection].some(id=>builderSavingTasks.has(id));
   const status=navigator.onLine===false?'Offline':taskSaving||pending?.state==='saving'?'Saving':
     pending?.state==='error'||pending?.state==='conflict'||taskDraft?.error||ui.placement?.error?'Retry required':
     pending||taskDraft||ui.placement&&Object.values(ui.placement.input||{}).some(Boolean)?'Unsaved changes':'Saved';
   return `<span class="builder-save-label" role="status">${status}${pending?.error?' · '+esc(pending.error):''}</span>
+    ${unsaved.length&&!ui.builderSelection.has(unsaved[0].id)?button('wf9-find','Review edits','edit','ghost',unsaved[0].id):''}
     ${pending&& !['saving','conflict'].includes(pending.state)?button('builder-retry','Retry layout save','loop','ghost'):''}
     ${pending&&pending.state!=='saving'?button('builder-use-saved','Discard layout changes','undo','ghost'):''}`;
 }
@@ -7470,7 +8245,7 @@ function setCanvasGeometry(flow,canvas) {
   const taskEdges=flow.edges.filter(edge=>edge.every(id=>!id.startsWith('project-link-')));
   Object.assign(flow,{
     edges:[...taskEdges,...(canvas.handoffs||[])], groups:canvas.groups||[], frames:canvas.frames||[],
-    positions:canvas.positions||{}, layoutArrows:canvas.arrows||[], loops:canvas.loops||[], projectNodes:canvas.nodes||[],
+    positions:canvas.positions||{}, layoutArrows:canvas.arrows||[], loops:canvas.loops||[], projectNodes:canvas.nodes||[], arrowLabels:canvas.arrow_labels||{},
   });
   const items=rawProjectTasks(flow.id);
   const automatic=items.some(item=>!flow.positions[item.id])?tidyWorkflow(flow,items).tasks:null;
@@ -7566,6 +8341,11 @@ function removeStudioSelection() {
     }
     if (edges.some(edge=>edge.some(id=>linkedNode(flow,id)))) return announce('Select task or project arrows separately.');
     return runWrite(()=>workspaceApi.dependencies(edges.map(([from,to])=>({from,to,action:'remove'}))),resetBuilder);
+  }
+  if(selected.every(id=>kind(id)==='loop')){
+    if(flow.loops.some(loop=>selected.includes('loop:'+loop.id)&&loop.count))return announce('Review loops with recorded passes cannot be removed.','danger');
+    flow.loops=flow.loops.filter(loop=>!selected.includes('loop:'+loop.id));
+    return persistCanvas(flow,resetBuilder);
   }
   if (selected.every(id=>['frame','group','layout'].includes(kind(id))||linkedNode(flow,id))) {
     flow.projectNodes=projectNodes(flow).filter(node=>!selected.includes(node.id));

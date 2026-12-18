@@ -116,6 +116,7 @@ class KeyResult(models.Model):
 
 
 class KeyResultMilestone(models.Model):
+    progress_percent = models.PositiveSmallIntegerField(null=True)
     result = models.ForeignKey(KeyResult, on_delete=models.CASCADE, related_name='monthly_milestones')
     month = models.PositiveSmallIntegerField()
     title = models.TextField()

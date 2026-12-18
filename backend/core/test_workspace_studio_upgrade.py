@@ -101,7 +101,7 @@ class WorkspaceUpgradeTests(TestCase):
         self.assertIn('studio_workflow_approve', [item['action'] for item in audit.json()['events']])
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(self.root+'admin/activity/').status_code, 403)
-        self.assertEqual(self.client.get(self.root+f'projects/{project.pk}/report-data/').status_code, 404)
+        self.assertEqual(self.client.get(self.root+f'projects/{project.pk}/report-data/').status_code, 403)
 
     def test_context_note_retry_and_access_rechecked(self):
         task = self.task('Shared task')

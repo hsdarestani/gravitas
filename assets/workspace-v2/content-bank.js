@@ -1,0 +1,274 @@
+import { markupButtons, renderNoteMarkup } from './note-markup.js';
+
+const kinds={note:['Note','message'],link:['Link','link'],markdown:['Markdown','file'],image:['Image','image']};
+export const threadIcons={video:'Video',journal:'Journal',book:'Research',image:'Visuals',light:'Ideas',target:'Planning',link:'Links',messages:'Discussion'};
+export const threadTones={violet:'Mist',blue:'Sky',mint:'Slate',amber:'Sisal',rose:'Ocean'};
+const maxMarkdown=160*1024;
+const initialContentBank=()=>({threads:[],cards:[]});
+async function imageBlob(id){
+  const response=await fetch('/api/workspace-v2/content-bank/images/'+encodeURIComponent(id)+'/');
+  return response.ok?response.blob():null;
+}
+export function contentLink(value) {
+  try {
+    const url=new URL(value);
+    return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url:null;
+  } catch {return null;}
+}
+
+export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
+  showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl,projectChoices,openIdeaTask}) {
+  function postCard(file,payload){
+    if (!file?.size||payload.kind!=='image') return workspaceApi.contentBank(payload);
+    const form=new FormData();
+    form.set('payload',JSON.stringify(payload));
+    form.set('image',file);
+    return workspaceApi.contentBank(form);
+  }
+  let scope='workspace';
+  const board=()=>data.contentBank[scope]||initialContentBank(scope);
+  const threadById=id=>board().threads.find(item=>item.id===id);
+  const cardById=id=>board().cards.find(item=>item.id===id);
+  const typeOf=card=>kinds[card.kind]||kinds.note;
+  const cover=(card,preview=false)=>card.kind==='image'?`<div class="bank-image${preview?' bank-image-large':''}">
+      <img data-bank-image="${esc(card.asset)}" alt="${esc(card.title)}" hidden><span>${symbol('image')}</span>
+    </div>`:'';
+  const caption=card=>card.kind==='link'?contentLink(card.url)?.hostname:
+    card.kind==='markdown'?card.filename:card.kind==='image'?card.filename:card.body?.split('\n').find(Boolean)?.replace(/[*_=`]/g,'');
+  const marker=card=>`<span class="bank-kind bank-kind-${esc(card.kind)}">${symbol(typeOf(card)[1])} ${typeOf(card)[0]}</span>`;
+  const toneOf=(thread,index=0)=>Object.hasOwn(threadTones,thread.tone)?thread.tone:Object.keys(threadTones)[index%5];
+  const iconOf=(thread,index=0)=>Object.hasOwn(threadIcons,thread.icon)?thread.icon:['video','journal','book'][index%3];
+  const appearance=(thread,index)=>`data-bank-tone="${toneOf(thread,index)}"`;
+
+  function cardView(card) {
+    const author=person(String(card.author));
+    return `<button type="button" class="bank-card" data-action="bank-open-card" data-value="${esc(card.id)}" aria-label="${esc(card.title)}" aria-haspopup="dialog">
+      ${cover(card)}<span class="bank-card-body">${marker(card)}
+      <strong>${esc(card.title)}</strong>${caption(card)?`<small>${esc(caption(card).slice(0,115))}</small>`:''}
+      ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}</span>
+    </button>`;
+  }
+
+  function threadCards(thread) {
+    const cards=board().cards.filter(card=>card.thread===thread.id);
+    return `<div class="bank-cards">${cards.map(cardView).join('')}</div>
+      ${thread.legacy?'':button('bank-new-card','Add material','plus','ghost bank-add',thread.id)}`;
+  }
+
+  function lane(thread,index) {
+    const children=board().threads.filter(child=>child.parent===thread.id);
+    const total=board().cards.filter(card=>card.thread===thread.id||children.some(child=>child.id===card.thread)).length;
+    return `<section class="bank-lane" data-bank-thread="${esc(thread.id)}" ${appearance(thread,index)} aria-label="${esc(thread.title)}">
+      <header class="bank-lane-head">
+        <span class="bank-lane-icon">${symbol(iconOf(thread,index))}</span>
+        <h3>${esc(thread.title)}</h3><span class="bank-count">${total}</span>
+      </header>
+      ${threadCards(thread)}
+      ${children.map(child=>{
+        const count=board().cards.filter(card=>card.thread===child.id).length;
+        return `<details class="bank-subthread" ${appearance(child)} open>
+          <summary><span class="bank-subthread-icon">${symbol(iconOf(child))}</span><strong>${esc(child.title)}</strong><span class="bank-count">${count}</span></summary>
+          ${threadCards(child)}</details>`;
+      }).join('')}
+      ${thread.legacy?'':button('bank-new-thread','New subthread','messages','ghost bank-subthread-add',thread.id)}
+    </section>`;
+  }
+
+  function page(nextScope='workspace') {
+    scope=nextScope;
+    const rows=board().threads.filter(thread=>!thread.parent);
+    return `<section class="content-bank" aria-label="Content bank">
+      <header class="bank-head"><span class="bank-head-emblem">${symbol('layout')}</span><div>
+        <h2>Content bank</h2><p>${board().cards.length} saved ${board().cards.length===1?'item':'items'}</p></div>
+        ${button('bank-new-thread','New thread','plus','primary')}</header>
+      <div class="content-bank-board" role="region" aria-label="Content threads" tabindex="0">
+        ${rows.map(lane).join('')}
+      </div>
+    </section>`;
+  }
+
+  async function populateImages(root=app) {
+    for (const image of root.querySelectorAll('img[data-bank-image]')) {
+      const blob=await imageBlob(image.dataset.bankImage).catch(()=>null);
+      if (!blob||!image.isConnected) continue;
+      const url=URL.createObjectURL(blob);
+      keepUrl(url);
+      image.src=url;
+      image.hidden=false;
+    }
+  }
+
+  function newThread(parent) {
+    const row=threadById(parent);
+    if (parent&&!row) return;
+    formDialog(row?'New subthread':'New thread','content-bank-thread-form',
+      `<input type="hidden" name="parent" value="${esc(parent)}">
+      <input type="hidden" name="scope" value="${esc(scope)}">
+      ${row?`<p class="dim">Inside ${esc(row.title)}</p>`:''}
+      <div class="bank-thread-preview" data-bank-tone="${toneOf(row||{})}"><span class="bank-lane-icon" data-thread-preview-icon>${symbol(row?iconOf(row):'light')}</span><strong data-thread-preview-name>${row?'New subthread':'New thread'}</strong></div>
+      ${textField('title','Thread name','',70)}
+      <fieldset class="bank-thread-choices"><legend>Icon</legend>${Object.entries(threadIcons).map(([id,label])=>
+        `<label title="${esc(label)}"><input type="radio" name="icon" value="${id}" aria-label="${esc(label)}" ${id===(row?iconOf(row):'light')?'checked':''}><span>${symbol(id)}</span></label>`).join('')}</fieldset>
+      <fieldset class="bank-thread-choices"><legend>Color</legend>${Object.entries(threadTones).map(([id,label])=>
+        `<label data-bank-tone="${id}" title="${label}"><input type="radio" name="tone" value="${id}" aria-label="${label}" ${id===toneOf(row||{})?'checked':''}><span class="bank-tone-swatch"></span></label>`).join('')}</fieldset>`,'Create thread');
+    const form=dialog.querySelector('#content-bank-thread-form');
+    form.addEventListener('input',()=>{
+      form.querySelector('.bank-thread-preview').dataset.bankTone=form.elements.tone.value;
+      form.querySelector('[data-thread-preview-icon]').innerHTML=symbol(form.elements.icon.value);
+      form.querySelector('[data-thread-preview-name]').textContent=form.elements.title.value.trim()||'New '+(row?'subthread':'thread');
+    });
+  }
+
+  function editCard(threadId,previous) {
+    const thread=threadById(threadId);
+    if (!thread) return;
+    formDialog(previous?'Edit material':'Add material','content-bank-card-form',
+      `<input type="hidden" name="scope" value="${esc(scope)}">
+      <input type="hidden" name="thread" value="${esc(threadId)}">
+      <input type="hidden" name="id" value="${esc(previous?.id)}">
+      <div class="bank-editor-context">${symbol('layout')} ${esc(thread.title)}</div>
+      <fieldset class="bank-type-picker"><legend class="sr-only">Material type</legend>
+        ${Object.entries(kinds).map(([key,[label,icon]])=>`<label>
+          <input type="radio" name="kind" value="${key}" ${(previous?.kind||'note')===key?'checked':''}
+            ${previous&&previous.kind!==key?'disabled':''}>
+          <span>${symbol(icon)} ${label}</span></label>`).join('')}</fieldset>
+      <label class="field">Title<input name="title" maxlength="120" value="${esc(previous?.title)}" required></label>
+      <label class="field" data-bank-link hidden>Web address<input name="url" type="url" value="${esc(previous?.url)}" placeholder="https://"></label>
+      <label class="field" data-bank-file hidden><span>File</span><input name="file" type="file"><small data-bank-file-help></small></label>
+      <label class="field"><span data-bank-copy-label>Note</span>
+        <textarea name="body" rows="5" maxlength="${maxMarkdown}" placeholder="Add context, a draft, or a caption">${esc(previous?.body)}</textarea></label>
+      ${markupButtons()}`,previous?'Save material':'Add to thread');
+    const form=dialog.querySelector('#content-bank-card-form');
+    function syncFields() {
+      const kind=form.elements.kind.value;
+      const file=form.elements.file;
+      file.accept=kind==='image'?'image/png,image/jpeg,image/webp,image/gif,image/avif':'.md,.markdown,.txt,text/markdown,text/plain';
+      file.parentElement.hidden=!['markdown','image'].includes(kind);
+      file.disabled=file.parentElement.hidden;
+      file.required=kind==='image'&&!previous;
+      form.elements.url.parentElement.hidden=kind!=='link';
+      form.elements.url.disabled=kind!=='link';
+      form.elements.url.required=kind==='link';
+      form.elements.body.maxLength=kind==='markdown'?maxMarkdown:6000;
+      form.querySelector('[data-bank-file-help]').textContent=kind==='image'?'PNG, JPEG, WebP, GIF or AVIF · up to 12 MB':
+        'Upload a Markdown file or write Markdown below.';
+      form.querySelector('[data-bank-copy-label]').textContent=kind==='markdown'?'Markdown':kind==='note'?'Note':'Description';
+    }
+    form.addEventListener('change',event=>{
+      if (event.target.name==='kind') {form.elements.file.value='';syncFields();}
+      if (event.target.name==='file'&&event.target.files[0]&&!form.elements.title.value) {
+        form.elements.title.value=event.target.files[0].name.replace(/\.[^.]+$/,'').slice(0,120);
+      }
+    });
+    syncFields();
+  }
+
+  function openCard(id) {
+    const card=cardById(id),url=card&&contentLink(card.url);
+    if (!card) return;
+    const editable=!card.legacy&&(!card.author||String(card.author)===data.actor||data.team.some(member=>member.id===data.actor&&member.role==='Admin'));
+    showDialog(card.title,`<article class="bank-card-detail">
+      <header>${marker(card)}<small>${esc(threadById(card.thread)?.title)}</small></header>
+      ${cover(card,true)}
+      ${url?`<a class="bank-external" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${symbol('link')}${esc(url.hostname)} ${symbol('chevron')}</a>`:''}
+      ${card.body?`<div class="bank-preview-note note-markup">${renderNoteMarkup(card.body)}</div>`:''}
+      <div class="form-actions">
+        ${card.kind==='markdown'||card.kind==='image'?button('bank-download','Download file','download','ghost',id):''}
+        ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
+        ${editable?button('bank-edit-card','Edit material','edit','ghost',id)+iconButton('bank-remove-card','Remove material','trash',id):''}
+      </div></article>`,typeOf(card)[1]);
+    populateImages(dialog);
+  }
+
+  function sendToProject(id) {
+    const card=cardById(id), projects=projectChoices();
+    if (!card||!projects.length) return;
+    formDialog('Add to project as idea','content-bank-project-form',`<input type="hidden" name="id" value="${esc(id)}">
+      <input type="hidden" name="scope" value="${esc(scope)}">
+      <div class="bank-editor-context">${marker(card)} <strong>${esc(card.title)}</strong></div>
+      <label class="field">Project<select name="project" aria-label="Project" required>${projects.map(flow=>option(flow.id,flow.title)).join('')}</select></label>`, 'Add idea');
+  }
+
+  function chooseMaterial(projectId) {
+    const flow=projectChoices().find(row=>row.id===projectId);
+    const bank=data.contentBank.workspace||initialContentBank('workspace');
+    if (!flow) return;
+    if (!bank.cards.length) return showDialog('Add an idea from the content bank','<p>Add materials in Ideas to use them in a project.</p>');
+    formDialog('Add an idea from the content bank','content-bank-project-form',`
+      <input type="hidden" name="project" value="${esc(projectId)}"><input type="hidden" name="scope" value="workspace">
+      <div class="bank-editor-context">${symbol('flow')} ${esc(flow.title)}</div>
+      <label class="field">Material<select name="id" aria-label="Material" required>${bank.threads.map(thread=>{
+        const cards=bank.cards.filter(card=>card.thread===thread.id);
+        return cards.length?`<optgroup label="${esc(thread.title)}">${cards.map(card=>option(card.id,card.title+' · '+typeOf(card)[0])).join('')}</optgroup>`:'';
+      }).join('')}</select></label>`, 'Add idea');
+  }
+
+  async function saveCard(form,fields) {
+    if (form.dataset.saving) return;
+    const kind=fields.get('kind'),file=fields.get('file'),id=fields.get('id'),prior=cardById(id);
+    const title=fields.get('title').trim();
+    let body=fields.get('body').trim(),asset=prior?.asset,filename=prior?.filename;
+    const url=kind==='link'?contentLink(fields.get('url')):null;
+    if (!title||!kinds[kind]||kind==='link'&&!url) return formError(form,'Enter a title and a valid web address if adding a link.');
+    form.dataset.saving='true';
+
+    try {
+      if (file?.size&&kind==='markdown') {
+        if (file.size>maxMarkdown||!(/\.(md|markdown|txt)$/i.test(file.name))) throw new Error('Choose a Markdown or text file up to 160 KB.');
+        body=(await file.text()).trim();
+        filename=file.name;
+      }
+      if (file?.size&&kind==='image') {
+        asset=undefined;
+        filename=file.name;
+      }
+      if (['note','markdown'].includes(kind)&&!body||kind==='image'&&!asset&&!file?.size) throw new Error('Add the note or choose a file.');
+      await runWrite(()=>postCard(file,{action:'save-card',scope:fields.get('scope'),
+        thread:fields.get('thread'),id,kind,title,body,url:url?.href,asset,filename}),result=>{
+        if (form.isConnected) openCard(String(result.id));
+      },form);
+    } catch(error) {
+      if(form.isConnected) formError(form,error.message);
+    } finally {
+      delete form.dataset.saving;
+    }
+  }
+
+  async function download(id) {
+    const card=cardById(id);
+    if (!card) return;
+    const blob=card.kind==='image'?await imageBlob(card.asset).catch(()=>null):new Blob([card.body],{type:'text/markdown'});
+    if (!blob) return announce('The image is unavailable in this browser.','danger');
+    const url=URL.createObjectURL(blob);
+    const anchor=document.createElement('a');
+    anchor.href=url;
+    anchor.download=card.filename||(card.title+'.md');
+    anchor.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+
+  return {page,populateImages,actions:{
+    'bank-new-thread':newThread,
+    'bank-new-card':id=>editCard(id),
+    'bank-open-card':openCard,
+    'bank-source-card':value=>{const [previous,id]=JSON.parse(value);scope=previous;openCard(id);},
+    'bank-send-project':sendToProject,
+    'bank-pick-material':chooseMaterial,
+    'bank-edit-card':id=>{const card=cardById(id);if(card) editCard(card.thread,card);},
+    'bank-download':download,
+    'bank-remove-card':id=>{
+      const card=cardById(id);
+      if (!card||!confirm('Remove this material from the content bank?')) return;
+      return runWrite(()=>workspaceApi.contentBank({action:'remove-card',scope,id}),()=>{
+        dialog.close();
+      });
+    },
+  },forms:{
+    'content-bank-thread-form':(form,fields)=>runWrite(()=>workspaceApi.contentBank({action:'add-thread',
+      title:fields.get('title').trim(),parent:fields.get('parent'),scope:fields.get('scope'),
+      icon:fields.get('icon'),tone:fields.get('tone')}),()=>dialog.close(),form),
+    'content-bank-project-form':(form,fields)=>runWrite(()=>workspaceApi.contentBank({action:'add-to-project',
+      scope:fields.get('scope'),id:fields.get('id'),project:fields.get('project')}),result=>openIdeaTask(result),form),
+    'content-bank-card-form':saveCard,
+  }};
+}

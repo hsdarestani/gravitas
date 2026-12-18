@@ -1,4 +1,7 @@
 import json
+import re
+from uuid import uuid4
+from django.views.decorators.http import require_GET
 
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST
@@ -19,30 +22,31 @@ from .workspace_studio_projects import _create_project
 from .workspace_studio_trash_models import exclude_trashed
 
 
-COLUMN_STATUSES = {WorkStatus.DRAFT, WorkStatus.READY, WorkStatus.ACTIVE, WorkStatus.WAITING, WorkStatus.DONE}
+COLUMN_STATUSES = {WorkStatus.BLOCKED, WorkStatus.DRAFT, WorkStatus.READY, WorkStatus.ACTIVE, WorkStatus.WAITING, WorkStatus.DONE}
 
 
 def _update_columns(user, payload):
     proposed = payload.get('columns')
-    if not isinstance(proposed, list) or len(proposed) not in (0, len(COLUMN_STATUSES)):
+    if not isinstance(proposed, list) or len(proposed) > 12:
         return error('invalid_my_work_columns', 400)
     columns = []
     for column in proposed:
         if not isinstance(column, dict) or set(column) != {'status', 'label'}:
             return error('invalid_my_work_columns', 400)
         status, label = column['status'], column['label']
-        if (not isinstance(status, str) or status not in COLUMN_STATUSES
+        if (not isinstance(status, str) or (status not in COLUMN_STATUSES and not re.fullmatch(r'custom-[a-f0-9-]{36}', status))
                 or not isinstance(label, str) or not 1 <= len(label.strip()) <= 30):
             return error('invalid_my_work_columns', 400)
         columns.append({'status': status, 'label': label.strip()})
-    if columns and (len({item['status'] for item in columns}) != len(COLUMN_STATUSES)
-                    or len({item['label'].casefold() for item in columns}) != len(COLUMN_STATUSES)):
+    if columns and ('blocked' not in {item['status'] for item in columns} or len({item['status'] for item in columns}) != len(columns)
+                    or len({item['label'].casefold() for item in columns}) != len(columns)):
         return error('invalid_my_work_columns', 400)
     preferences, _ = WorkspaceStudioPreferences.objects.select_for_update().get_or_create(user=user)
     if preferences.my_work_columns != payload.get('expected'):
         return error('my_work_columns_changed', 409)
     preferences.my_work_columns = columns
-    preferences.save(update_fields=['my_work_columns'])
+    preferences.placements = {k: v for k, v in preferences.placements.items() if v in {c['status'] for c in columns}}
+    preferences.save(update_fields=['my_work_columns', 'placements'])
     return JsonResponse({'ok': True, 'columns': columns})
 
 
@@ -124,6 +128,23 @@ def studio_my_work(request, workspace):
     action = payload.get('action')
     if action == 'columns':
         return _update_columns(user, payload)
+    if action in ('check-add', 'check-toggle', 'check-remove', 'move'):
+        prefs, _ = WorkspaceStudioPreferences.objects.select_for_update().get_or_create(user=user)
+        if action == 'move':
+            return move_card(request, workspace, prefs, payload)
+        checks = prefs.personal_checks
+        row = next((x for x in checks if x['id'] == payload.get('id')), None)
+        text = payload.get('text')
+        if action == 'check-add' and isinstance(text, str) and 0 < len(text.strip()) <= 160 and len(checks) < 100:
+            checks.append({'id': str(uuid4()), 'text': text.strip(), 'done': False})
+        elif action == 'check-remove' and row:
+            checks.remove(row)
+        elif action == 'check-toggle' and row and type(payload.get('done')) is bool:
+            row['done'] = payload['done']
+        else:
+            return error('invalid_personal_check', 400)
+        prefs.save(update_fields=['personal_checks'])
+        return JsonResponse({'ok': True})
     if action not in ('attach', 'create_workflow') or payload.get('confirm_access') is not True:
         return error('invalid_my_work_action', 400)
     selected = payload.get('tasks')
@@ -153,3 +174,56 @@ def studio_my_work(request, workspace):
             return created
         project = _projects_for_workspace(workspace).get(pk=json.loads(created.content)['id'])
     return _move_tasks(request, project, tasks, create=action == 'create_workflow')
+
+
+@require_GET
+@studio_access
+def peer_board(request, workspace, member_id):
+    if core_role(request.user, workspace) not in ('admin', 'owner'):
+        return error('permission_denied', 403)
+    member = workspace.memberships.filter(user_id=member_id, user__is_active=True).select_related('user').first()
+    if not member:
+        return error('member_not_found', 404)
+    prefs = WorkspaceStudioPreferences.objects.filter(user=member.user).first()
+    placements = {}
+    if prefs and prefs.placements:
+        tasks = OperatingTask.objects.filter(workspace=workspace, pk__in=prefs.placements).exclude(status='archived')
+        for task in exclude_trashed(tasks, workspace, 'task'):
+            if can_view(request.user, task) and can_view(member.user, task):
+                placements[str(task.pk)] = prefs.placements[str(task.pk)]
+    return JsonResponse({'ok': True, 'columns': prefs.my_work_columns if prefs else [], 'placements': placements})
+
+
+def move_card(request, workspace, prefs, data):
+    from .workspace_studio_api import studio_task, _predecessors
+    target, pk = data.get('target'), data.get('id')
+    allowed = {c['status'] for c in prefs.my_work_columns} or COLUMN_STATUSES
+    if type(pk) is not int or not isinstance(target, str) or target not in allowed | {'blocked'}:
+        return error('invalid_my_work_columns', 400)
+    row = exclude_trashed(OperatingTask.objects.select_for_update().filter(
+        workspace=workspace, pk=pk), workspace, 'task').exclude(status='archived').first()
+    if (not row or not can_view(request.user, row) or not can_edit(request.user, row)
+            or row.workflow_state == 'approved' or row.project_id and row.project.archived
+            or row.owner_id != request.user.pk and not row.studio_contributors.filter(pk=request.user.pk).exists()):
+        return error('permission_denied', 403)
+    if row.updated_at.isoformat() != data.get('expected_updated_at'):
+        return error('task_changed_elsewhere', 409)
+    if target != 'blocked' and any(v not in ('done', 'archived') for v in _predecessors(workspace, [row])[pk].values()):
+        return error('task_prerequisites_incomplete', 409)
+    if target.startswith('custom-'):
+        if row.status == 'blocked':
+            return error('task_prerequisites_incomplete', 409)
+        prefs.placements[str(pk)] = target
+    else:
+        from copy import copy
+        patch = copy(request)
+        patch.method = 'PATCH'
+        patch._body = json.dumps({'status': target, 'expected_updated_at': row.updated_at.isoformat(),
+                                  'blocked_reason': (row.blocked_reason or 'Blocked on My Work board')
+                                  if target == 'blocked' else ''}).encode()
+        response = studio_task(patch, pk)
+        if response.status_code >= 400:
+            return response
+        prefs.placements.pop(str(pk), None)
+    prefs.save(update_fields=['placements'])
+    return JsonResponse({'ok': True})

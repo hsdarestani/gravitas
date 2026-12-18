@@ -17,7 +17,7 @@ export function timelineLayout(items, today, workflowDeadline) {
     const bar=start ? {x:position(start),width:Math.max(1,dayIndex(finish)-dayIndex(start)+1)/span*100} : null;
     return {item,bar};
   });
-  return {span,ticks,rows,today:position(today),deadline:workflowDeadline ? position(workflowDeadline) : null};
+  return {first,span,ticks,rows,today:position(today),deadline:workflowDeadline ? position(workflowDeadline) : null};
 }
 
 export function bindWorkflowTimeline(timeline, onOpen) {
@@ -28,23 +28,28 @@ export function bindWorkflowTimeline(timeline, onOpen) {
   timeline.addEventListener('pointerdown',event=>{
     const button=event.target.closest('[data-schedule-bar]');
     if (!button || !event.isPrimary || event.button!==0) return;
-    drag={button, x:event.clientX, width:button.parentElement.clientWidth, pointer:event.pointerId, days:0};
+    const track=button.parentElement.getBoundingClientRect();
+    drag={button, x:event.clientX, width:track.width, left:track.left, pointer:event.pointerId, days:0, moved:false};
     button.setPointerCapture(event.pointerId);
   });
   timeline.addEventListener('pointermove',event=>{
     if (!drag || drag.pointer!==event.pointerId || !drag.width) return;
     const dx=event.clientX-drag.x;
-    drag.days=Math.abs(dx)<4 ? 0 : Math.round(dx/drag.width*span);
-    drag.button.style.setProperty('--shift',drag.days/span*100*drag.width+'px');
+    drag.moved=Math.abs(dx)>=4;
+    drag.days=drag.moved?Math.round(dx/drag.width*span):0;
+    drag.button.style.setProperty('--shift',drag.days/span*drag.width+'px');
+    if (drag.button.hasAttribute('data-undated')&&drag.moved) {
+      drag.drop=offsetScheduleDate(timeline.dataset.firstDate,Math.min(span-1,Math.max(0,Math.round((event.clientX-drag.left)/drag.width*span))));
+    } else drag.drop='';
   });
   const finish=event=>{
     if (!drag || drag.pointer!==event.pointerId) return;
-    const {button,days}=drag;
+    const {button,days,drop}=drag;
     drag=undefined;
     button.style.removeProperty('--shift');
-    if (event.type==='pointerup' && days) {
+    if (event.type==='pointerup' && (days||drop)) {
       handledClick=button;
-      onOpen(button.dataset.scheduleBar,days);
+      onOpen(button.dataset.scheduleBar,drop?0:days,drop);
       setTimeout(()=>{if (handledClick===button) handledClick=undefined;},0);
     }
   };

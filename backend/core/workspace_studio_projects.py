@@ -13,6 +13,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from . import nextcloud_bridge
+from .operating_models import OperatingMilestone
 from .canonical_projects import active, suppress
 from .canonical_studio_exports import queue_studio_export, studio_audit
 from .layer_access import module_access
@@ -400,7 +401,7 @@ def studio_project(request, workspace, project_id=None):
     if type(data.get('revision')) is not int or data['revision'] != studio.revision:
         return error('project_changed_elsewhere', 409)
     if action in ('edit', 'move_area'):
-        if project.archived or not (admin or project.owner_id == user.pk):
+        if project.archived or not admin:
             return error('permission_denied', 403)
         if action == 'edit' and (not _text(data.get('title'), 220, True)
                                  or not _text(data.get('description', ''), 6000)):
@@ -464,6 +465,12 @@ def studio_project(request, workspace, project_id=None):
         if action == 'reopen':
             if not project.archived:
                 return error('invalid_project_state', 409)
+            last = studio.completions[-1] if studio.completions else {}
+            for item in OperatingMilestone.objects.select_for_update().filter(
+                    workspace=workspace, project=project, status=WorkStatus.DONE,
+                    pk__in=last.get('automaticMilestones', {})):
+                item.status = last['automaticMilestones'][str(item.pk)]
+                item.save(update_fields=['status', 'updated_at'])
             studio.outcome = ''
             project.archived = False
         else:
@@ -480,7 +487,15 @@ def studio_project(request, workspace, project_id=None):
                     return error('closing_report_required', 400)
                 report = {'author': str(user.pk), 'body': data['body'].strip(), 'updatedAt': timezone.now().isoformat()}
             tasks = project.operating_tasks.exclude(status=WorkStatus.ARCHIVED).values_list('pk', 'status')
+            automatic = {}
+            if action == 'done':
+                for item in exclude_trashed(OperatingMilestone.objects.select_for_update().filter(
+                        project=project, workspace=workspace).exclude(status__in=['done', 'archived']), workspace, 'milestone'):
+                    automatic[str(item.pk)] = item.status
+                    item.status = WorkStatus.DONE
+                    item.save(update_fields=['status', 'updated_at'])
             studio.completions.append({
+                'automaticMilestones': automatic,
                 **report, 'outcome': action, 'closedBy': str(user.pk), 'closedAt': timezone.now().isoformat(),
                 'kpis': studio.kpis, 'tasksAtClose': [{'id': str(pk), 'done': status == WorkStatus.DONE} for pk, status in tasks],
             })
@@ -538,7 +553,8 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         item.status = WorkStatus.DONE if data['completed'] else WorkStatus.ACTIVE
         item.save(update_fields=('status', 'updated_at'))
     else:
-        title, owner_id = data.get('title'), data.get('owner_id')
+        title = item.title if item else 'Milestone ' + str(OperatingMilestone.objects.filter(project=project).count()+1)
+        owner_id = item.owner_id if item else project.owner_id
         task_ids, result_ids = data.get('task_ids', []), data.get('result_ids', [])
         if not _text(title, 220, True) or type(owner_id) is not int:
             return error('invalid_milestone_fields', 400)
@@ -546,7 +562,8 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
                for ids in (task_ids, result_ids)):
             return error('invalid_milestone_links', 400)
         try:
-            due = date.fromisoformat(data['due_date'])
+            canvas = getattr(getattr(project, 'studio_layout', None), 'canvas', {})
+            due = date.fromisoformat(canvas['deadline']) if canvas.get('deadline') and canvas.get('deadline_mode') != 'none' else None
         except (KeyError, TypeError, ValueError):
             return error('invalid_due_date', 400)
         owner = WorkspaceMembership.objects.filter(workspace=workspace, user_id=owner_id, user__is_active=True).select_related('user').first()
@@ -1240,7 +1257,35 @@ def studio_template(request, workspace):
     from .workflow_portable import SCHEMA, document_fits, validate_portable_workflow, portable_ids
 
     action = data.get('action')
+    from .workflow_portable import v2_document, v2_snapshot
+    if action == 'import_workflow':
+        from . import operating_api
+        process_id = data.get('process_id')
+        if type(process_id) is not int or not operating_api._editable(request, workspace):
+            return error('permission_denied', 403)
+        Workspace.objects.select_for_update().get(pk=workspace.pk)
+        area = OperatingProcess.objects.select_for_update().filter(workspace=workspace, active=True, pk=process_id).first()
+        if not area or (area.owner_id != user.pk and core_role(user, workspace) not in ('owner', 'admin')):
+            return error('permission_denied', 403)
+        document = data.get('document')
+        try:
+            snapshot = v2_snapshot(document)
+        except (ValidationError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            return error('invalid_workflow_document', 400)
+        result = _create_project(request, workspace, {
+            'title': document['name'], 'description': document.get('description',''), 'owner_id': user.pk,
+            'process_id': process_id, 'start_date': timezone.localdate().isoformat(),
+        })
+        if result.status_code == 201:
+            project = ResearchProject.objects.get(pk=json.loads(result.content)['id'])
+            _apply_snapshot(workspace, project, user, snapshot, None)
+        return result
+    v2 = action == 'export_markdown' and 'name' not in data
+    if v2:
+        data['name'] = 'Workflow'
     if action == 'import_markdown':
+        if core_role(user, workspace) not in ('owner','admin'):
+            return error('permission_denied', 403)
         document = data.get('document')
         if (not isinstance(document, dict) or set(document) != {'schema', 'name', 'description', 'workflow'}
                 or document['schema'] != SCHEMA or not document_fits(document)
@@ -1281,6 +1326,8 @@ def studio_template(request, workspace):
     project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
     if not _project_scope(user, workspace, project):
         return error('project_not_found', 404)
+    if action is None and project.owner_id != user.pk and core_role(user, workspace) not in ('owner', 'admin'):
+        return error('permission_denied', 403)
     candidates = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace,project=project), workspace, 'task').exclude(
         status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
             'checklist_items',
@@ -1288,7 +1335,9 @@ def studio_template(request, workspace):
     with access_batch(user, candidates):
         rows = [task for task in candidates if can_view(user, task)
                 and getattr(policy_for(task), 'visibility', None) not in ('private', 'specific')]
-    if action == 'export_markdown' and len(rows) != len(candidates):
+    if v2 or action is None:
+        rows = [r for r in rows if r.status != WorkStatus.DRAFT]
+    if not v2 and action == 'export_markdown' and len(rows) != len(candidates):
         return error('workflow_export_restricted_tasks', 409)
     if not rows and action == 'export_markdown':
         return error('workflow_export_empty', 400)
@@ -1317,6 +1366,14 @@ def studio_template(request, workspace):
         'layoutArrows': [arrow for arrow in canvas.get('arrows', []) if {arrow['from'], arrow['to']} <= shapes],
         'loops': [{**loop,'count':0} for loop in canvas.get('loops',[]) if {loop['from'],loop['to']} <= ids],
     }
+    if v2:
+        try:
+            return JsonResponse({'ok': True, 'document': v2_document(project, rows, snapshot, canvas)})
+        except (ValidationError, KeyError, TypeError, AttributeError):
+            return error('invalid_workflow_document', 400)
+    if action is None:
+        snapshot['labels'] = [[a,b,canvas['arrow_labels'][f'dependency:{a}/{b}']] for a,b in snapshot['edges']
+                              if f'dependency:{a}/{b}' in canvas.get('arrow_labels', {})]
     if action == 'export_markdown':
         # Do not silently omit linked projects or cross-project prerequisites.
         if canvas.get('nodes') or canvas.get('handoffs') or any(
@@ -1354,8 +1411,6 @@ def studio_template(request, workspace):
 
 
 def _materialize_template(workspace, project, author, template, duration):
-    from .operating_models import OperatingTaskPredecessor
-
     if type(duration) is not int or not 1 <= duration <= 3650:
         return False
     if not isinstance(template, str):
@@ -1384,13 +1439,19 @@ def _materialize_template(workspace, project, author, template, duration):
         steps = definition['steps']
         snapshot = {'tasks':[{'id':str(i),'title':step,'dod':[step]} for i,step in enumerate(steps)],
                     'edges':[[str(i),str(i+1)] for i in range(len(steps)-1)],'frames':[],'groups':[],'loops':[]}
+    return _apply_snapshot(workspace, project, author, snapshot, duration)
+
+
+def _apply_snapshot(workspace, project, author, snapshot, duration):
+    from .operating_models import OperatingTaskPredecessor
     by_id = {}
     for item in snapshot['tasks']:
         importance = item.get('importance', 5)
         priority = 'p0' if importance >= 9 else 'p1' if importance >= 7 else 'p2' if importance >= 4 else 'p3'
         task = OperatingTask.objects.create(
             workspace=workspace, project=project, owner_id=project.owner_id, title=item['title'],
-            description=item.get('description',''), priority=priority,
+            description=item.get('description',''), priority=priority, due_date=item.get('due'),
+            source_metadata={'studio_schedule': {'start_date': item['start']}} if item.get('start') else {},
             definition_of_done='\n'.join(item.get('dod') or item.get('checklist') or [item['title']]),
             status=WorkStatus.DRAFT if item.get('idea') else WorkStatus.READY, studio_duration_days=item.get('durationDays') or duration,
         )
@@ -1403,6 +1464,11 @@ def _materialize_template(workspace, project, author, template, duration):
     def remap(shape):
         return str(by_id[shape].pk) if shape in by_id else shape
 
+    if 'mode' in snapshot:
+        canvas.canvas.update(deadline_mode=snapshot['mode'],deadline=snapshot['deadline'])
+    if snapshot.get('labels') or snapshot.get('loop_labels'):
+        canvas.canvas['arrow_labels'] = {**snapshot.get('loop_labels',{}), **{
+            f'dependency:{remap(a)}/{remap(b)}': name for a,b,name in snapshot.get('labels', [])}}
     canvas.canvas.update({
         'positions': {str(by_id[item['id']].pk):{'x':item['x'],'y':item['y']} for item in snapshot['tasks'] if 'x' in item},
         'frames':snapshot['frames'],
