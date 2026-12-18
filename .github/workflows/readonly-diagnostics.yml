@@ -781,6 +781,7 @@ jobs:
               if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
               print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
 
+          EXCLUDED_PROJECTS={20,22,26,29}
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -977,11 +978,60 @@ jobs:
                   if t=='workspacestudiogoogleevent':
                       links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
                   if t=='workspacestudioproject':links['researchproject',s[t][i]['project_id']].add((t,i))
+              # Exclude only the four owner-approved QA project roots and their exclusive
+              # dependent records. A dependency reachable from any other Studio project is shared
+              # and remains eligible.
+              children=defaultdict(set)
+              for child_key in rows:
+                  child_type,child_id=child_key
+                  source=s[child_type][child_id]
+                  for field,value in source.items():
+                      parent_type=fk.get((child_type,field))
+                      if parent_type and value is not None and str(value).isdigit():
+                          parent=(parent_type,int(value))
+                          if parent in rows:children[parent].add(child_key)
+                  project_id=source.get('project_id')
+                  if project_id is not None and str(project_id).isdigit() and ('researchproject',int(project_id)) in rows:
+                      children[('researchproject',int(project_id))].add(child_key)
+                  if child_type=='workspacestudiotrash':
+                      kind=source.get('kind'); object_id=source.get('object_id')
+                      model={'project':'researchproject','task':'operatingtask','meeting':'operatingmeeting','dependency':'operatingtaskpredecessor'}.get(kind)
+                      if model and object_id is not None and str(object_id).isdigit():
+                          parent=(model,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
+              studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
+              excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              def dependent_closure(roots):
+                  seen=set(roots); stack=list(roots)
+                  while stack:
+                      parent=stack.pop()
+                      for child in children.get(parent,()):
+                          if child not in seen:
+                              seen.add(child);stack.append(child)
+                  return seen
+              excluded_closure=dependent_closure(excluded_roots)
+              real_closure=dependent_closure(real_roots)
+              excluded_keys=excluded_roots | (excluded_closure-real_closure)
+              for key in list(rows):
+                  if key not in excluded_keys and links[key]&excluded_keys:
+                      hold(key,'references owner-excluded QA project scope')
+              excluded_counts=Counter(t for t,i in excluded_keys)
+              excluded_calendar_events=sum(1 for t,i in excluded_keys if t=='workspacestudiogoogleevent')
+              for t,i in excluded_keys:
+                  rows.pop((t,i),None)
+                  blocks.pop((t,i),None)
+                  ids.get(t,{}).pop(i,None)
               while True:
                   bad={k for k in rows if k not in blocks and links[k]&blocks.keys()}
                   if not bad:break
                   for k in bad:hold(k,'related held row')
               eligible={k:x for k,x in rows.items() if k not in blocks}
+              source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
+              eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
+              assert source_calendar_events==419 and eligible_calendar_events==source_calendar_events-excluded_calendar_events
+              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_record_counts':dict(excluded_counts),'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,'shared_dependencies_preserved':True})
+              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
               for i,b in bindings.items():
                   k=('workspacestudiotrash',i)
                   assert b['snapshot']==s[k[0]][i]['native_snapshot']
