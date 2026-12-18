@@ -100,7 +100,7 @@ def row_workspace_ids(r):
    try:out.add(int(value))
    except (TypeError,ValueError):pass
  return out
-# Compute exclusive dependency closure for all owner-approved excluded projects.
+# Compute exclusive dependency closure for approved excluded projects and workspaces.
 excluded_dependency_links=defaultdict(set)
 for ps,p in projects.items():
  pid=int(ps)
@@ -112,12 +112,22 @@ for ps,p in projects.items():
   excluded_dependency_links[key].update(linked)
 excluded_dependency_keys={key for key,linked in excluded_dependency_links.items()
                           if linked and linked.issubset(EXCLUDED_PROJECT_IDS)}
+excluded_workspace_dependency_keys=set()
+for r in held:
+ for wid in row_workspace_ids(r)&EXCLUDED_WORKSPACE_IDS:
+  key=(r.get("entity_type"),r.get("id"))
+  linked=set(pl.get(key,set())) | pids(r) | set(workspace_projects.get(wid,set()))
+  if not any(pid not in EXCLUDED_PROJECT_IDS for pid in linked):
+   excluded_workspace_dependency_keys.add(key)
+excluded_dependency_keys.update(excluded_workspace_dependency_keys)
 disp={}
 for r in held:
  key=(r.get("entity_type"),r.get("id")); ps=pids(r); us=users(r)
  linked_project_scope=set(excluded_dependency_links.get(key,set())) | set(pl.get(key,set())) | ps
+ row_workspaces=row_workspace_ids(r)
+ for wid in row_workspaces: linked_project_scope.update(workspace_projects.get(wid,set()))
  shared_with_real_project=any(x not in EXCLUDED_PROJECT_IDS for x in linked_project_scope)
- exclusively_excluded=(not shared_with_real_project) and ((bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or key in excluded_dependency_keys)
+ exclusively_excluded=(not shared_with_real_project) and ((bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or key in excluded_dependency_keys or bool(row_workspaces&EXCLUDED_WORKSPACE_IDS))
  reasons=set(r.get("hold_reasons") or [])|{x[2] for x in r.get("root_causes",[]) if len(x)>2}
  unresolved=sorted(x for x in us if not iok(x))
  if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA project(s) #20, #22, #26 or #29"
