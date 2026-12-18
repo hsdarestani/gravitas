@@ -88,7 +88,8 @@ def essay_editor(request, depth):
                 # Production independently authenticates the editor and resolves its own binding.
                 return HttpResponseRedirect('https://graviquest.com/api/topics/answer-that-looked-right/'
                                             f'essays/{depth}/editor/?open=source')
-            return _open_version_source(project, request.user, item.source_path)
+            query = urlencode({'file': item.source_path})
+            return HttpResponseRedirect(f'/workspace/research/projects/{project.pk}/structure?{query}')
         return JsonResponse({'ok': True, 'versions_url':
                              f'/api/platform/projects/{project.pk}/topic-essays/{depth}/versions/'})
     except PermissionError:
