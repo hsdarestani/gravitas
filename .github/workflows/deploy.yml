@@ -12,6 +12,8 @@ on:
       - '.github/workflows/operational-acceptance.yml'
       - '.github/workflows/readly-infrastructure.yml'
       - 'ops/readly/**'
+      - 'ops/studio_targeted_diagnostic.py'
+      - 'ops/studio_resolution.py'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:
