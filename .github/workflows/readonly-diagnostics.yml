@@ -1177,9 +1177,10 @@ jobs:
                           target_grant['expires_at']=None
                           adjusted_grant_keys.add(grant_key)
                       else:
-                          timestamps=[v for v in (member.get('created_at'),policy_src.get('created_at')) if v]
-                          created_at=max(timestamps) if timestamps else None
-                          updated_at=max([*timestamps,*[v for v in (policy_src.get('updated_at'),) if v]]) if timestamps else policy_src.get('updated_at')
+                          created_values=[v for v in (member.get('created_at'),policy_src.get('created_at')) if v]
+                          updated_values=[v for v in (member.get('created_at'),policy_src.get('created_at'),policy_src.get('updated_at')) if v]
+                          created_at=max(created_values) if created_values else None
+                          updated_at=max(updated_values) if updated_values else None
                           grant={'id':next_grant_id,'content_type_id':policy_dst['content_type_id'],
                                  'object_id':policy_dst['object_id'],'user_id':dest_uid,'role':member_role,
                                  'granted_by':policy_dst.get('created_by'),'expires_at':None,
@@ -1188,7 +1189,7 @@ jobs:
                           synthetic_acl_keys.add(('accessgrant',next_grant_id))
                           next_grant_id+=1
                   expected_users={users[int(m['user_id'])] for m in source_members
-                                  if int(m['user_id']) in users}
+                                  if int(m['user_id']) in users and int(m['user_id']) not in qa}
                   expected_users.update(users[int(g['user_id'])] for g in s.get('accessgrant',{}).values()
                                         if g['content_type_id']==policy_src['content_type_id']
                                         and int(g['object_id'])==int(policy_src['object_id'])
@@ -1288,6 +1289,10 @@ jobs:
                       for item in value:yield from canvas_targets(item)
               for (t,i),x in eligible.items():
                   if t=='auth_user':continue
+                  if (t,i) in synthetic_acl_keys:
+                      assert t=='accessgrant' and x['role'] in role_rank and x['expires_at'] is None
+                      checked['workspace ACL grants']+=1
+                      continue
                   if t=='workspacestudiocanvas':
                       expected=[ids['researchproject'][n] for n in canvas_targets(s[t][i])]
                       assert list(canvas_targets(x))==expected
