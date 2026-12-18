@@ -204,6 +204,7 @@ jobs:
           python3 -m py_compile ops/studio_resolution.py
           python3 - <<'PY'
           from pathlib import Path
+          import re, textwrap
           s=Path('ops/studio_resolution.py').read_text()
           for forbidden in ('import subprocess','import psycopg','import requests','socket.create_connection','docker exec','psql'):
               assert forbidden not in s, f'Unexpected external/database capability: {forbidden}'
@@ -218,7 +219,10 @@ jobs:
           assert 'studio-final-rehearsal' in w
           assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
           assert 'source_calendar_events-excluded_calendar_events' in w
-          print('Resolver and isolated rehearsal exclusion guards passed; no production migration enabled')
+          m=re.search(r'          python3 -I -u - "\\$1" <<\x27PY\x27\\n(.*?)\\n          PY\\n          STUDIO',w,re.S)
+          assert m, 'Could not extract final rehearsal Python block'
+          compile(textwrap.dedent(m.group(1)), 'studio-final-rehearsal-inline', 'exec')
+          print('Resolver and isolated rehearsal code compile; QA exclusions and safety guards passed')
           PY
 
   studio-resolution:
