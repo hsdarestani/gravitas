@@ -105,7 +105,9 @@ class StudioVersionNine(TestCase):
         self.assertEqual(OperatingTask.objects.get(pk=pk).status, 'draft')
         self.assertEqual(self.state()['content_bank']['workspace']['cards'][0]['id'], card)
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
     def test_workflow_import(self):
+        from .studio_storage import team_folder_pending
         area = OperatingProcess.objects.create(workspace=self.workspace,key='v9',name='Area',owner=self.member)
         self.client.force_login(self.member)
         doc = {'schema':'graviquest.workflow/v2','name':'New flow','workflow':{'tasks':[
@@ -114,6 +116,7 @@ class StudioVersionNine(TestCase):
         payload = dict(action='import_workflow', document=doc, process_id=area.pk)
         result = self.post('templates/', payload)
         self.assertEqual(result.status_code, 201, result.content)
+        self.assertTrue(team_folder_pending(result.json()['id']))
         exported = self.post('templates/', dict(action='export_markdown', project_id=result.json()['id']))
         self.assertEqual(exported.json()['document']['workflow']['arrowNames'][0]['name'], 'Approved')
         doc['workflow']['tasks'][0]['after']=['b']

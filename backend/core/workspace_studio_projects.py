@@ -594,7 +594,7 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
                         status=201 if milestone_id is None else 200)
 
 
-def _create_project(request, workspace, data, private=False):
+def _create_project(request, workspace, data, private=False, *, workflow_snapshot=None):
     user = request.user
     title, description, kpis = data.get('title'), data.get('description', ''), data.get('kpis', [])
     if not _text(title, 160 if private else 220, True) or not _text(description, 6000) or not _valid_kpis(kpis):
@@ -629,6 +629,9 @@ def _create_project(request, workspace, data, private=False):
         from .workspace_studio_workflow_review import create_workflow_draft
 
         create_workflow_draft(project)
+    # Build the initial graph atomically before queue_team_folder locks subsequent writes.
+    if workflow_snapshot is not None:
+        _apply_snapshot(workspace, project, user, workflow_snapshot, None)
     if data.get('template') and not _materialize_template(workspace, project, user, data['template'], data.get('duration')):
         transaction.set_rollback(True)
         return error('invalid_workflow_template', 400)
@@ -1272,14 +1275,10 @@ def studio_template(request, workspace):
             snapshot = v2_snapshot(document)
         except (ValidationError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
             return error('invalid_workflow_document', 400)
-        result = _create_project(request, workspace, {
+        return _create_project(request, workspace, {
             'title': document['name'], 'description': document.get('description',''), 'owner_id': user.pk,
             'process_id': process_id, 'start_date': timezone.localdate().isoformat(),
-        })
-        if result.status_code == 201:
-            project = ResearchProject.objects.get(pk=json.loads(result.content)['id'])
-            _apply_snapshot(workspace, project, user, snapshot, None)
-        return result
+        }, workflow_snapshot=snapshot)
     v2 = action == 'export_markdown' and 'name' not in data
     if v2:
         data['name'] = 'Workflow'
