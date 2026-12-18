@@ -1044,6 +1044,32 @@ jobs:
               conflicting_project_workspaces=sorted((pid, int(s['researchproject'][pid]['workspace_id'])) for pid in studio_project_ids-EXCLUDED_PROJECTS
                                                      if int(s['researchproject'][pid]['workspace_id']) in EXCLUDED_WORKSPACES)
               if conflicting_project_workspaces:
+                  evidence=[]
+                  for pid,wid in conflicting_project_workspaces:
+                      project=s['researchproject'][pid]
+                      owner=s['auth_user'].get(project.get('owner_id'),{})
+                      owner_email=norm(owner.get('email'))
+                      project_tasks={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id')==pid}
+                      project_meetings={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id')==pid}
+                      project_members=[x for x in s.get('projectmembership',{}).values() if x.get('project_id')==pid]
+                      project_canvases=[x for x in s.get('workspacestudiocanvas',{}).values() if x.get('project_id')==pid]
+                      project_profiles=[x for x in s.get('researchprojectprofile',{}).values() if x.get('project_id')==pid]
+                      counts={t:sum(1 for x in s.get(t,{}).values() if isinstance(x,dict) and x.get('project_id')==pid)
+                              for t in ('operatingtask','operatingmeeting','projectmembership','researchprojectprofile','workspacestudiocanvas','workspacestudiotrash','accessgrant','objectpolicy','workspacestudiocheckin','workspacestudionotebook')}
+                      evidence.append({'project_id':pid,'workspace_id':wid,
+                          'owner_is_fixture':owner_email.endswith(('@example.test','@example.invalid')),
+                          'owner_active':bool(owner.get('is_active')),
+                          'owner_has_exact_mapping':project.get('owner_id') in users,
+                          'project_name_present':bool(project.get('name') or project.get('title')),
+                          'task_count':len(project_tasks),'meeting_count':len(project_meetings),
+                          'membership_count':len(project_members),'profile_count':len(project_profiles),
+                          'canvas_count':len(project_canvases),'direct_dependency_counts':counts})
+                  workspace=s['workspace'].get(3,{})
+                  workspace_owner=s['auth_user'].get(workspace.get('owner_id'),{})
+                  workspace_profiles=[x.get('purpose') for x in s.get('workspaceprofile',{}).values() if x.get('workspace_id')==3]
+                  print('Workspace conflict sanitized evidence:',json.dumps({
+                      'workspace_id':3,'workspace_owner_is_fixture':norm(workspace_owner.get('email')).endswith(('@example.test','@example.invalid')),
+                      'workspace_profiles':workspace_profiles,'projects':evidence},sort_keys=True),flush=True)
                   print('Workspace conflict evidence (project_id, workspace_id):', repr(conflicting_project_workspaces), flush=True)
               assert not (real_project_workspaces & EXCLUDED_WORKSPACES), (
                   'synthetic-only workspace unexpectedly owns a real Studio project; conflicting (project_id, workspace_id): '
