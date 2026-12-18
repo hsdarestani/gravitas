@@ -590,12 +590,12 @@ jobs:
 
   studio-inventory:
     name: Studio isolated final migration rehearsal (offline only)
+    needs: studio-resolution
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      (contains(github.event.head_commit.message, '[studio-final-rehearsal]') ||
-       (contains(github.event.head_commit.message, '[studio-layout-trial]') &&
-        github.event.before == 'd4624cb0b9d0fff2cf08398f394c685f1119b6aa'))
+      contains(github.event.head_commit.message, '[studio-final-rehearsal]') &&
+      needs.studio-resolution.result == 'success'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -605,7 +605,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Preserve mapped notification preferences in the offline Core trial
+      - name: Run final isolated migration rehearsal from approved resolution plan
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
