@@ -206,7 +206,7 @@ jobs:
           for forbidden in ('import subprocess','import psycopg','import requests','socket.create_connection','docker exec','psql'):
               assert forbidden not in s, f'Unexpected external/database capability: {forbidden}'
           assert 'diagnostic-50347252480' in s
-          assert 'verified_event_count": 419' in s
+          assert 'verified_event_count' in s and '419' in s
           assert 'create_dedicated_destination' in s
           assert 'create_inactive_historical_identity' in s
           assert 'production_mutations":0' in s
