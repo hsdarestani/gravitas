@@ -594,7 +594,7 @@ def diagnostic_report(s,p,ids,links,held,nc_loaded):
         if row.get('kind')!='project' or project_id is None:continue
         folder_id=int(snap['folder_id'])
         source=[x for x in stage_folders if str(x.get('folder_id'))==str(folder_id)]
-        target_project=ids.get('researchproject',{}).get(project_id)
+        target_project=None if project_id==29 else ids.get('researchproject',{}).get(project_id)
         target_mount=f'GRV-{target_project:06d}' if isinstance(target_project,int) else None
         target=[x for x in prod_folders if x.get('mount_point')==target_mount] if target_mount else []
         groups=[x for x in stage_groups if str(x.get('folder_id'))==str(folder_id)]
