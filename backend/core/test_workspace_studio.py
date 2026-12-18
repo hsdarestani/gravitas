@@ -1036,6 +1036,37 @@ class WorkspaceStudioTests(TestCase):
         self.client.force_login(self.external)
         self.assertEqual(self.post('templates/', {'action':'import_markdown','document':document}).status_code, 403)
 
+    def test_report_refreshes_root_without_crawling_project_files(self):
+        from .canonical_models import CanonicalProject
+
+        CanonicalProject.objects.create(project=self.project, enabled=True)
+        path = STUDIO + f'projects/{self.project.pk}/report-data/'
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('DAV crawl')), \
+             patch('core.canonical_middleware.refresh_task_scope') as scope:
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.content)
+            scope.assert_called_once_with(self.project, self.admin)
+            self.client.force_login(self.member)
+            self.assertEqual(self.client.get(path).status_code, 403)
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_import_before_team_folder_provisioning(self):
+        from .studio_storage import team_folder_pending
+        from .operating_models import OperatingProcess
+        area = OperatingProcess.objects.create(workspace=self.workspace,key='v9',name='Area',owner=self.member)
+        self.client.force_login(self.member)
+        doc = {'schema':'graviquest.workflow/v2','name':'New flow','workflow':{'tasks':[
+            {'id':'a','title':'Design'}, {'id':'b','title':'Publish','after':['a']}],
+            'arrowNames':[{'from':'a','to':'b','name':'Approved'}]}}
+        payload = dict(action='import_workflow', document=doc, process_id=area.pk)
+        result = self.post('templates/', payload)
+        self.assertEqual(result.status_code, 201, result.content)
+        self.assertTrue(team_folder_pending(result.json()['id']))
+        exported = self.post('templates/', dict(action='export_markdown', project_id=result.json()['id']))
+        self.assertEqual(exported.json()['document']['workflow']['arrowNames'][0]['name'], 'Approved')
+        doc['workflow']['tasks'][0]['after']=['b']
+        self.assertEqual(self.post('templates/', payload).status_code, 400)
+
     def test_template_revision_preserves_private_history_and_pinned_instantiation(self):
         source = self.task('Original step', project=self.project)
         draft = {'project_id':self.project.pk, 'name':'QA checklist', 'description':'First draft'}
