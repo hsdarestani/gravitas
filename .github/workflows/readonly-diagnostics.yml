@@ -1041,11 +1041,12 @@ jobs:
               studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
               assert EXCLUDED_WORKSPACES.issubset(set(s.get('workspace',{})))
               real_project_workspaces={int(s['researchproject'][pid]['workspace_id']) for pid in studio_project_ids-EXCLUDED_PROJECTS}
+              conflicting_project_workspaces=sorted((pid, int(s['researchproject'][pid]['workspace_id'])) for pid in studio_project_ids-EXCLUDED_PROJECTS
+                                                     if int(s['researchproject'][pid]['workspace_id']) in EXCLUDED_WORKSPACES)
               assert not (real_project_workspaces & EXCLUDED_WORKSPACES), (
-        'synthetic-only workspace unexpectedly owns a real Studio project; conflicting (project_id, workspace_id): '
-        + repr(sorted((pid, int(s['researchproject'][pid]['workspace_id'])) for pid in studio_project_ids-EXCLUDED_PROJECTS
-                      if int(s['researchproject'][pid]['workspace_id']) in EXCLUDED_WORKSPACES))
-    )
+                  'synthetic-only workspace unexpectedly owns a real Studio project; conflicting (project_id, workspace_id): '
+                  + repr(conflicting_project_workspaces)
+              )
               excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
               excluded_roots.update(('workspace',wid) for wid in EXCLUDED_WORKSPACES if ('workspace',wid) in rows)
               real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
