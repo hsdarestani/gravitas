@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-okr-trial]')) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-preferences-trial]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -297,11 +297,11 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio corrected OKR and shared calendar trial
+    name: Studio native migration and existing preference preservation
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-okr-trial]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-preferences-trial]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == '14384b09d2025b57a1370d67ba51c17c1d3f768b'
+      github.event.before == 'abf3ad53224ac6ab97da83c06cfe944ae5674800'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -311,7 +311,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Compare recent changes read-only and trial migration 0143 in isolation
+      - name: Preserve mapped notification preferences in the offline Core trial
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -514,6 +514,16 @@ jobs:
                               target=p[t][system[0]]
                               print('System process binding',i,system[0],'same mapped owner',users.get(row['owner_id'])==target['owner_id'],'same workflow',row.get('flow')==target.get('flow'),'production unchanged')
                               continue
+                      if t=='tasknotificationpreference' and row['user_id'] in users:
+                          mapped_user=users[row['user_id']]
+                          matches=[y for y in p.get(t,{}).values() if y['user_id']==mapped_user]
+                          assert len(matches)<=1
+                          if matches:
+                              existing=matches[0]
+                              ids[t][i]=existing['id']
+                              changes=[field for field in row if field not in ('user_id','id','updated_at','created_at') and row[field]!=existing.get(field)]
+                              print('Retain production notification preference',existing['id'],'different settings count',len(changes))
+                              continue
                       ids[t][i]=start+offset
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
@@ -523,7 +533,7 @@ jobs:
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
                       if t=='workspacestudiogooglecalendar':
                           rows[key].update(next_sync_at=None,sync_error='',last_sync_at=None,sync_token='',full_sync_at=None,requested_revision=0,lease_until=None,watch_channel=None,watch_token_digest='',watch_resource='',watch_expires_at=None,watch_retry_at=None,watch_message_number=0)
-                      if t=='tasknotificationpreference' and any(x['user_id']==row['user_id'] for x in p.get(t,{}).values()):hold(key,'existing production preference')
+
                       if t=='operatingprocess' and any(x['workspace_id']==75 and x['key']==row['key'] for x in p[t].values()):hold(key,'existing process key')
                       if t=='strategicobjective' and row.get('code') and any(x['workspace_id']==75 and x.get('code')==row['code'] for x in p[t].values()):hold(key,'existing objective code')
               for project in (20,22,26,29,32):
@@ -552,7 +562,7 @@ jobs:
                   if (target,n) in rows:links[key].add((target,n))
                   return str(ids[target][n]) if isinstance(v,str) else ids[target][n]
               json_fields=dict(kinds)
-              json_fields.update(user='auth_user',actor='auth_user',assignee='auth_user',participant='auth_user',owner='auth_user',author='auth_user',reviewer='auth_user',member='auth_user',contributor='auth_user',process='operatingprocess',workspace='workspace',keyresult='keyresult',predecessor='operatingtask',parenttask='operatingtask')
+              json_fields.update(targetproject='researchproject',user='auth_user',actor='auth_user',assignee='auth_user',participant='auth_user',owner='auth_user',author='auth_user',reviewer='auth_user',member='auth_user',contributor='auth_user',process='operatingprocess',workspace='workspace',keyresult='keyresult',predecessor='operatingtask',parenttask='operatingtask')
               stats=Counter()
               def rewrite(key,x,field=''):
                   label=re.sub('[^a-z]','',field.lower())
@@ -626,6 +636,17 @@ jobs:
                   if not bad:break
                   for k in bad:hold(k,'related held row')
               eligible={k:x for k,x in rows.items() if k not in blocks}
+              def explain(k,seen):
+                  if k in seen:return set()
+                  seen.add(k)
+                  why={(k[0],k[1],v) for v in blocks.get(k,()) if v!='related held row'}
+                  for ref in links.get(k,set())&blocks.keys():why.update(explain(ref,seen))
+                  return why
+              for root in [('researchproject',14),('operatingtask',40),('operatingtask',134)]:
+                  if root in blocks:print('Held root',root,'sources',sorted(explain(root,set()))[:12])
+              assert not any(x['user_id'] in {v['user_id'] for v in p.get(t,{}).values()} for (t,i),x in eligible.items() if t=='tasknotificationpreference')
+              print('Historical identity project ownership',[(i,x['owner_id']==users[4]) for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4])
+              print('Project target keys',[(i,x['id']) for (t,i),x in eligible.items() if t=='researchproject'])
               print('Held non-reserved project candidates',[i for t,i in blocks if t=='researchproject' and s[t][i]['owner_id'] not in qa])
               for t in ['researchproject','operatingtask','workspacestudiomeetingdetails','operatingmeeting','workspacestudiocanvas']:
                   print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
@@ -644,7 +665,7 @@ jobs:
               print('Calendar projection coverage',len(grouped.get('workspacestudiogoogleevent',[])),'of',len(s['workspacestudiogoogleevent']))
               print('Native table candidates',{k:len(v) for k,v in grouped.items()})
               assert rows['auth_user',4]['is_active']==False
-              cli=['BEGIN;','SET CONSTRAINTS ALL DEFERRED;']
+              cli=['BEGIN;','SET CONSTRAINTS ALL DEFERRED;','CREATE TEMP TABLE saved_preferences ON COMMIT DROP AS SELECT * FROM core_tasknotificationpreference;']
               for t in sorted(grouped):
                   name=table_name(t)
                   cli.append(f'CREATE TEMP TABLE before_{t} ON COMMIT DROP AS SELECT * FROM {name};')
@@ -663,7 +684,8 @@ jobs:
                       THEN RAISE EXCEPTION 'integrity'; END IF;
                   END $guard$;""")
               cli.append("""DO $guard$ BEGIN
-                  IF NOT EXISTS (SELECT 1 FROM core_workspace WHERE id=75)
+                  IF EXISTS (SELECT to_jsonb(b) FROM saved_preferences b EXCEPT SELECT to_jsonb(n) FROM core_tasknotificationpreference n)
+                  OR NOT EXISTS (SELECT 1 FROM core_workspace WHERE id=75)
                   OR EXISTS (SELECT 1 FROM auth_user WHERE username='historic-studio-2-4' AND (is_staff OR is_active OR is_superuser OR password NOT LIKE '!%'))
                   THEN RAISE EXCEPTION 'identity'; END IF;
               END $guard$;""")
@@ -695,19 +717,6 @@ jobs:
                   print('Schema fields involved',sorted(set(re.findall(r'(?:column|constraint|relation) "([a-z0-9_]{1,63})"',error))))
                   print('Insert blocked', [k for k in ('duplicate key','foreign key','not-null','does not exist','check constraint','syntax error','invalid input','dependency cycle','integrity','too long','cannot insert') if k in error],sorted(t for t in grouped if table_name(t) in error))
                   raise
-          def delta_snapshot(names):
-              # Compare keyed fingerprints only. No live statements are accepted from the archive or client.
-              dbs['source_live']=(['docker','exec','-i','-u','postgres',stage+'-postgres'],'gravitas_workspace_staging')
-              dbs['target_live']=(['sudo','-u','postgres'],'gravitas')
-              report={}
-              for db,live in [('stage','source_live'),('prod','target_live')]:
-                  ts=sorted((tables(db)&names)-{'workspacestudiotrash','workspacestudiogoogleevent','workspacestudiogooglecalendar'})
-                  sql='\n'.join(f"""SELECT json_build_array('{t}',id,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')) FROM {table_name(t)} r;""" for t in ts)
-                  before,now=[{(t,i):v for t,i,v in query(env,sql)} for env in (db,live)]
-                  changes=[list(now.keys()-before.keys()),list(before.keys()-now.keys()),[k for k in before.keys()&now.keys() if now[k]!=before[k]]]
-                  report[db]=changes
-                  print('Changes since snapshot',db,'new removed edited',[dict(Counter(t for t,i in v)) for v in changes])
-              save('delta.json',report)
           def safe(section,action):
               try:action()
               except Exception as e:
@@ -725,7 +734,6 @@ jobs:
               s=dataset('stage',names|extras)
               p=dataset('prod',names|extras)
               original_owner=p['workspace'][75]['owner_id']
-              safe('recent-changes',lambda:delta_snapshot(names))
               fk=references()
               rows,ids,links,held=construct(s,p,fk,names)
               safe('native',lambda:(prepare_schema(names,tables('prod')),execute(rows,ids,links,s)))
