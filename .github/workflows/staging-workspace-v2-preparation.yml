@@ -35,8 +35,16 @@ jobs:
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
+          # The production checkpoint stops gravitas-* services on the shared host.
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=20" > production-runs.json
+          jq -e 'all(.workflow_runs[]; .status == "completed")' production-runs.json >/dev/null || {
+            echo "::error::Production release still active on the shared host."
+            exit 1
+          }
+          echo 'Checking live staging essay API'
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
             jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
+          echo 'Checking isolated Discourse site'
           curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
           bash -n ops/staging/services/activate-annotation-forum.sh
           awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-annotation-forum.sh | ruby -c
