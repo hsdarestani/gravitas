@@ -67,10 +67,17 @@ for ps,p in projects.items():
  if p.get("same_organization_as_core") and iok(oid) and not unresolved:
   pp[pid]={"action":"migrate","reason":"same organization; owner and memberships resolvable; preserve original team ownership and ACLs","unresolved_members":[]}
  else: pp[pid]={"action":"owner_decision","reason":"organization, project owner or member identity is not fully verified","unresolved_members":unresolved}
-# Build project lineage from each project's own dependency inventory.
+# Build project lineage and workspace ownership from the existing diagnostic.
 pl=defaultdict(set)
+workspace_projects=defaultdict(set)
 for ps,p in projects.items():
  pid=int(ps)
+ workspace=p.get("workspace") or {}
+ wid=workspace.get("id") if isinstance(workspace,dict) else None
+ if wid is not None:
+  workspace_projects[int(wid)].add(pid)
+  if int(wid) in EXCLUDED_WORKSPACE_IDS and pid not in EXCLUDED_PROJECT_IDS:
+   raise SystemExit(f"excluded synthetic workspace {wid} unexpectedly contains non-excluded project {pid}")
  for d in p.get("dependencies",[]): pl[(d.get("entity_type"),d.get("id"))].add(pid)
 def pids(r):
  out=set(pl.get((r.get("entity_type"),r.get("id")),set()))
@@ -84,6 +91,14 @@ def users(r):
  out={int(x["id"]) for x in r.get("owner_references",[]) if x.get("id") is not None}
  for k,v in (r.get("source_record") or {}).items():
   if k.endswith("_id") and any(z in k for z in ("user","owner","author","actor","creator","assignee","reviewer","member","participant")) and isinstance(v,int):out.add(v)
+ return out
+def row_workspace_ids(r):
+ out=set()
+ for source in (r,r.get("source_record") or {}):
+  value=source.get("workspace_id")
+  if value is not None:
+   try:out.add(int(value))
+   except (TypeError,ValueError):pass
  return out
 # Compute exclusive dependency closure for all owner-approved excluded projects.
 excluded_dependency_links=defaultdict(set)
