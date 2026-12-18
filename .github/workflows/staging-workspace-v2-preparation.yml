@@ -220,24 +220,47 @@ jobs:
                   wire[name]=client.cookies[name].value
                   SafeSessionMiddleware.update_with_safe_session_cookie(wire,user.pk)
                   learner.cookies.set(name,wire[name].value,domain=host,path='/',secure=True)
+                  def accept_refresh(response):
+                      # The first HTTPS response can replace the host-only QA seed
+                      # with a domain cookie. Keep the server's original scope.
+                      issued=[c for c in response.cookies if c.name==name]
+                      assert len(issued)<=1
+                      if not issued:
+                          return
+                      fresh=issued[0]
+                      assert fresh.secure and fresh.path=='/'
+                      assert fresh.domain.lstrip('.') in (host,'graviquest.com')
+                      verify_learner(fresh.value)
+                      for old in list(learner.cookies):
+                          if old.name!=name or (old.domain,old.path)==(fresh.domain,fresh.path):
+                              continue
+                          assert old.domain==host and old.path=='/' and old.value==wire[name].value
+                          learner.cookies.clear(old.domain,old.path,name)
+                      assert learner.cookies.get(name,domain=fresh.domain,path=fresh.path)==fresh.value
                   def read(c,path):
+                      check_identity(path)
                       r=c.get('https://'+host+path,allow_redirects=False,timeout=8)
+                      if c is learner:
+                          accept_refresh(r)
+                          check_identity(path)
                       print('QA '+path.split('/')[1].split(':')[0]+' '+str(r.status_code))
                       return r
                   # Authenticate the exact cookie through the configured LMS session store.
                   from importlib import import_module
                   from django.contrib.auth import SESSION_KEY, BACKEND_SESSION_KEY
                   store=import_module(settings.SESSION_ENGINE).SessionStore
-                  def check_identity():
+                  def check_identity(path="/"):
                       from http.cookies import SimpleCookie
                       def outgoing(session):
-                          request=requests.Request('GET','https://'+host+'/')
+                          request=requests.Request('GET','https://'+host+path)
                           header=session.prepare_request(request).headers.get('Cookie','')
                           assert sum(part.strip().startswith(name+'=') for part in header.split(';'))<=1
                           value=SimpleCookie(header).get(name)
                           return value.value if value else None
                       cookie=outgoing(learner)
                       assert cookie and outgoing(guest)!=cookie
+                      verify_learner(cookie)
+                  def verify_learner(cookie):
                       bound=SafeCookieData.parse(cookie)
                       assert bound.verify(user.pk)
                       req.session=store(session_key=bound.session_id)
