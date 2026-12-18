@@ -365,7 +365,7 @@ jobs:
           test -s studio-owner-decision-report.md
           chmod 600 studio-owner-decision-report.md
           echo "Owner report generated from existing resolution files; no migration or diagnostic rerun."
-          sed -n '1,120p' studio-owner-decision-report.md
+          echo "Private report byte count: $(wc -c < studio-owner-decision-report.md)"
       - name: Upload private owner decision report
         uses: actions/upload-artifact@v4
         with:
