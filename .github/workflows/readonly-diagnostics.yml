@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-binding-trial]')) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -297,11 +297,11 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio isolated project and native binding trial
+    name: Studio offline canvas task relationships
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-binding-trial]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == 'b8488acf28042dc95f2c96194f54980e365a87ea'
+      github.event.before == 'd4624cb0b9d0fff2cf08398f394c685f1119b6aa'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -611,6 +611,26 @@ jobs:
                       if re.fullmatch('[a-z]{1,28}ids?',label):print('Review numeric JSON field',key[0],label)
                       hold(key,'unknown embedded id');stats['unclassified']+=1
                   return x
+              def map_layout(layout,task):
+                  out=copy.deepcopy(layout)
+                  def endpoint(v):
+                      return task(v) if str(v).isdigit() else v
+                  if 'positions' in out:
+                      out['positions']={endpoint(k):v for k,v in layout['positions'].items()}
+                      assert len(out['positions'])==len(layout['positions'])
+                  for group in out.get('groups',[]):
+                      group['members']=[endpoint(v) for v in group['members']]
+                  for edge in out.get('arrows',[])+out.get('loops',[]):
+                      for field in ('from','to'):edge[field]=endpoint(edge[field])
+                  if 'handoffs' in out:out['handoffs']=[[endpoint(v) for v in pair] for pair in layout['handoffs']]
+                  if 'arrow_labels' in out:
+                      labels={}
+                      for k,v in layout['arrow_labels'].items():
+                          if k.startswith('dependency:'):k='dependency:'+'/'.join(endpoint(item) for item in k[11:].split('/'))
+                          assert k not in labels
+                          labels[k]=v
+                      out['arrow_labels']=labels
+                  return out
               bindings={}
               for key,x in rows.items():
                   t,i=key
@@ -626,6 +646,12 @@ jobs:
                           x[c]={}
                           continue
                       if (t,c) in fk:x[c]=remap(key,fk[t,c],v)
+                      elif t=='workspacestudiocanvas' and c=='canvas':
+                          def task_endpoint(n):
+                              task=s['operatingtask'].get(int(n))
+                              if task and task['project_id']!=s[t][i]['project_id']:hold(key,'foreign project canvas endpoint')
+                              return remap(key,'operatingtask',n)
+                          x[c]=map_layout(rewrite(key,v,c),task_endpoint)
                       elif isinstance(v,(dict,list)):x[c]=rewrite(key,v,c)
                   if t=='workspacestudiotrash':
                       obj=kinds.get(x['kind'],'unknown')
@@ -693,12 +719,28 @@ jobs:
                       expected=[ids['researchproject'][n] for n in canvas_targets(s[t][i])]
                       assert list(canvas_targets(x))==expected
                       checked['canvas targets']+=len(expected)
+                      project=s[t][i]['project_id']
+                      def verify_endpoint(n):
+                          task=int(n)
+                          assert ('operatingtask',task) in eligible and s['operatingtask'][task]['project_id']==project
+                          checked['canvas task references']+=1
+                          return str(ids['operatingtask'][task])
+                      original=s[t][i]['canvas']
+                      layout=map_layout(original,verify_endpoint)
+                      for field in ('positions','groups','arrows','loops','handoffs','arrow_labels'):
+                          assert layout.get(field)==x['canvas'].get(field)
+                      for old,new in zip(original.get('nodes',[]),x['canvas'].get('nodes',[])):
+                          if old.get('milestoneId'):assert str(ids['operatingmilestone'][int(old['milestoneId'])])==new['milestoneId']
                   for c,v in s[t][i].items():
                       if (t,c) in fk and v is not None and v!='':
                           target=fk[t,c]
                           assert str(x[c])==str(ids[target][int(v)]),(t,c)
                           checked[target]+=1
                           if target=='auth_user' and v==4:checked['historical attribution']+=1
+              for project in (20,22,26,29):
+                  q=s['researchproject'][project]
+                  workspace=q['workspace_id']
+                  print('Deferred project scope',project,'same organization',s['workspace'][workspace]['organization_id']==s['workspace'][2]['organization_id'],'workspace purpose',[z['purpose'] for z in s['workspaceprofile'].values() if z['workspace_id']==workspace],'team-owned dependencies',dict(Counter(t for (t,i) in blocks if s[t][i].get('project_id')==project and s[t][i].get('owner_id') in users)))
               print('Verified mapped foreign keys',dict(checked))
               assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==len(s['workspacestudiogoogleevent'])==419
               def explain(k,seen):
