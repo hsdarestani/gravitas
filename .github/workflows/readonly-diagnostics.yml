@@ -1043,6 +1043,8 @@ jobs:
               real_project_workspaces={int(s['researchproject'][pid]['workspace_id']) for pid in studio_project_ids-EXCLUDED_PROJECTS}
               conflicting_project_workspaces=sorted((pid, int(s['researchproject'][pid]['workspace_id'])) for pid in studio_project_ids-EXCLUDED_PROJECTS
                                                      if int(s['researchproject'][pid]['workspace_id']) in EXCLUDED_WORKSPACES)
+              if conflicting_project_workspaces:
+                  print('Workspace conflict evidence (project_id, workspace_id):', repr(conflicting_project_workspaces), flush=True)
               assert not (real_project_workspaces & EXCLUDED_WORKSPACES), (
                   'synthetic-only workspace unexpectedly owns a real Studio project; conflicting (project_id, workspace_id): '
                   + repr(conflicting_project_workspaces)
