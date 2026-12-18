@@ -132,7 +132,17 @@ for f in folders:
  elif f.get("production_destination_count",0)==0:act,why,dest="create_dedicated_destination","Studio project is new to production; create a dedicated folder",f.get("proposed_production_mount_point")
  else:act,why,dest="owner_decision","multiple production destinations; do not choose automatically",None
  fp.append({"snapshot_id":f.get("trash_snapshot_id"),"project_id":pid,"project_name":f.get("source_project_name"),"source_folder_id":f.get("source_folder_id"),"source_mount_point":f.get("source_mount_point"),"snapshot":scrub(f.get("snapshot")),"source_folder_metadata":scrub(f.get("source_folder_metadata")),"source_users":scrub(f.get("source_users")),"source_file_paths_and_metadata":scrub(f.get("source_file_paths_and_metadata")),"source_group_names":scrub(f.get("source_group_names")),"source_group_assignments":scrub(f.get("source_group_assignments")),"source_group_memberships":scrub(f.get("source_group_memberships")),"source_acl":scrub(f.get("source_acl")),"source_manage_permissions":scrub(f.get("source_manage_permissions")),"file_path_count":f.get("file_path_count"),"action":act,"destination_mount_point":dest,"permission_policy":"preserve source group assignments, memberships, ACL and manage permissions; resolve exact production group/user mapping before provisioning","reason":why})
-calplan={"verified_event_count":419,"event_action":"migrate","external_account_action":"keep_disconnected","sync_enabled":False,"oauth_tokens_copied":False,"reason":"events are independent of OAuth synchronization; no exact verified external account identity; owner may reconnect later","account_evidence":scrub(calendar)}
+calendar_event_ids={str(k) for k in (decision_graph.get("ids") or {}).get("workspacestudiogoogleevent",{})}
+if len(calendar_event_ids)!=EXPECTED_CALENDAR_EVENT_COUNT:
+ raise SystemExit(f"expected {EXPECTED_CALENDAR_EVENT_COUNT} verified calendar events; found {len(calendar_event_ids)}")
+excluded_calendar_event_ids={str(rid) for typ,rid in excluded_dependency_keys if typ=="workspacestudiogoogleevent"}
+eligible_calendar_event_ids=calendar_event_ids-excluded_calendar_event_ids
+calplan={"verified_event_count":len(calendar_event_ids),"event_count_to_migrate":len(eligible_calendar_event_ids),
+ "excluded_event_count":len(excluded_calendar_event_ids),"excluded_event_ids":sorted(excluded_calendar_event_ids),
+ "event_action":"migrate eligible events only; exclude events exclusively owned by projects #20, #22, #26 and #29",
+ "external_account_action":"keep_disconnected","sync_enabled":False,"oauth_tokens_copied":False,
+ "reason":"event records migrate independently of external OAuth synchronization; project-owned events are filtered by dependency ownership; reconnect external account only after owner verification",
+ "account_evidence":scrub(calendar)}
 rows=[]
 owner=[]
 for (t,rid),x in sorted(disp.items(),key=lambda z:(z[0][0],str(z[0][1]))):
