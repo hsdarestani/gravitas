@@ -5,7 +5,8 @@ from collections import Counter,defaultdict
 from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480")
 OUT=BASE/"resolution"
-EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})
+EXCLUDED_PROJECT_IDS=frozenset({1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30})
+EXCLUDED_WORKSPACE_IDS=frozenset({3,12})
 EXPECTED_CALENDAR_EVENT_COUNT=419
 OUT.mkdir(mode=0o700,exist_ok=True)
 if OUT.stat().st_uid!=0 or OUT.stat().st_mode&0o077: raise SystemExit("unsafe protected output permissions")
@@ -15,6 +16,20 @@ def load(k):
  if p.is_symlink() or not p.is_file(): raise SystemExit("missing protected report "+k)
  return json.loads(p.read_text(encoding="utf-8"))
 held,projects,identities,folders,calendar,source_summary,decision_graph=[load(k) for k in ("held","projects","identities","folders","calendar","summary","decisions")]
+# Preserve the prior 265-record owner-decision snapshot before replacing resolution outputs.
+baseline_path=OUT/"pre-owner-decision-held-record-dispositions-private.json"
+current_held_path=OUT/"held-record-dispositions-private.json"
+if not baseline_path.exists():
+ if current_held_path.is_symlink() or not current_held_path.is_file(): raise SystemExit("missing prior held-record evidence; refusing to overwrite resolution state")
+ previous_held=json.loads(current_held_path.read_text(encoding="utf-8"))
+ previous_count=sum(1 for x in previous_held if x.get("action")=="owner_decision")
+ if previous_count!=265: raise SystemExit(f"expected prior 265-record owner-decision baseline; found {previous_count}")
+ baseline_path.write_text(json.dumps(previous_held,ensure_ascii=False,sort_keys=True,indent=2),encoding="utf-8")
+ baseline_path.chmod(0o600)
+else:
+ if baseline_path.is_symlink() or not baseline_path.is_file(): raise SystemExit("unsafe prior held-record baseline")
+ previous_held=json.loads(baseline_path.read_text(encoding="utf-8"))
+ if sum(1 for x in previous_held if x.get("action")=="owner_decision")!=265: raise SystemExit("preserved prior held-record baseline is not the expected 265-record snapshot")
 def scrub(x):
  if isinstance(x,dict): return {k:("[REDACTED]" if re.search(r"(token|secret|credential|password|authorization|cookie|private.?key)",str(k),re.I) else scrub(v)) for k,v in x.items()}
  if isinstance(x,list): return [scrub(v) for v in x]
