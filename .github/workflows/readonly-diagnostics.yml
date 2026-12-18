@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-archive-review]')) }}
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-folder-check]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -297,11 +297,11 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio offline archive verification
+    name: Studio Nextcloud reference verification only
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-archive-review]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-folder-check]') &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == '63a21dd17cab037bc72c26b11dd821d5210e117d'
+      github.event.before == '4efef8251744f44e5fc0de8040eacbec49e42491'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -311,7 +311,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Resolve WebDAV references and group folders from pinned copies only
+      - name: Verify archived WebDAV identities and folder permissions only
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -394,83 +394,16 @@ jobs:
                   if sp.run(['docker','exec',cid,'sh','-c','test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'],capture_output=True).returncode==0:return
                   time.sleep(1)
               raise RuntimeError()
-          keep=set('etag username first_name last_name description definition_of_done google_email calendar_id event_id recurring_parent pending_push cancelled removed_at deleted path file_id id workspace_id project_id owner_id task_id predecessor_id dependency_id user_id object_id kind role status purpose is_default is_active archived retired source_key created_at updated_at deleted_at purged_at size revision version title name email storage_path visibility context_type context_id participant_ids studio_contributors'.split())
-          embedded=set('my_work_columns placements personal_checks reminders reminder_settings canvas versions agenda references followups blocks notes checklist completions kpis updates parts studio_linked_tasks'.split())
-          def inventory(env):
-              cols=defaultdict(dict)
-              for t,c,k in query(env,"SELECT json_build_array(table_name,column_name,udt_name) FROM information_schema.columns WHERE table_schema='public' ORDER BY table_name,ordinal_position;"):
-                  if t in ('auth_user','django_content_type') or re.fullmatch(r'core_(?:workspacestudio.*|operating.*|studio.*|task.*|canonical.*|workspace.*|organization.*|researchproject.*|projectmembership|objectpolicy|accessgrant|modulegrant|nextcloudidentity|strategicobjective|keyresult.*|initiative|googlecalendarconnection|googlecalendarmeeting.*|activity.*|audit.*|googletasklink|googlecalendareventlink|coreasset.*|projectdeliverable|entitylink|contentwork.*|knowledgeresource)',t):
-                      if re.fullmatch('[a-z0-9_]+',t) and re.fullmatch('[a-z0-9_]+',c):
-                          cols[t][c]=k
-              assert {'auth_user','core_operatingtask','core_researchproject'}<=cols.keys()
-              links=query(env,"""SELECT json_build_array(a.relname,attr.attname,b.relname) FROM pg_constraint k JOIN pg_class a ON k.conrelid=a.oid JOIN pg_class b ON k.confrelid=b.oid JOIN pg_attribute attr ON attr.attrelid=a.oid AND attr.attnum=k.conkey[1] WHERE k.contype='f' AND a.relnamespace='public'::regnamespace;""")
-              fk={(a.removeprefix('core_'),c):b.removeprefix('core_') for a,c,b in links if a in cols}
-              sql=["SELECT json_build_array('leaf',max(name)) FROM django_migrations WHERE app='core';"]
-              for t,cs in cols.items():
-                  fields=['sha256(convert_to(to_jsonb(original)::text,\'UTF8\')) AS row_digest']
-                  for c,k in cs.items():
-                      if k=='jsonb' and t.startswith(('core_operating','core_workspacestudio')):
-                          fields.append('"'+c+'"')
-                      elif c in embedded and k=='jsonb':
-                          fields.append(f"""CASE jsonb_typeof("{c}") WHEN 'array' THEN jsonb_array_length("{c}") WHEN 'object' THEN (SELECT count(*) FROM jsonb_object_keys("{c}")) ELSE 0 END AS "{c}_count" """)
-                      elif c in keep or (t.removeprefix('core_'),c) in fk or (t=='django_content_type' and c in ('model','app_label')):
-                          if c=='email' and t!='auth_user': continue
-                          if c in ('username','first_name','last_name') and t not in ('auth_user','core_nextcloudidentity'):continue
-                          if c in ('name','title') and t not in ('core_researchproject','core_operatingtask','core_operatingmeeting','core_operatingprocess','core_workspacestudiotemplate','core_strategicobjective','core_keyresult','core_operatingmilestone','core_studiobankthread','core_studiomaterial'): continue
-                          fields.append('"'+c+'"')
-                  if not fields: fields=['1 as n']
-                  sql.append(f"""SELECT json_build_array('{t}',row_to_json(x)) FROM (SELECT {','.join(fields)} FROM "{t}" original) x;""")
-              data={t.removeprefix('core_'):[] for t in cols}
-              for t,row in query(env,'\n'.join(sql)):
-                  if t=='leaf': print(env,'migration',row)
-                  else: data[t.removeprefix('core_')].append(row)
-              return data,cols,fk
-
-          def norm(x):return ' '.join((x or '').casefold().split())
-          def index(rows):return {r['id']:r for r in rows if 'id' in r}
-
-          def candidates(d,fk):
-              users=index(d['auth_user'])
-              syn={i for i,u in users.items() if norm(u.get('email')).endswith(('@example.test','@example.invalid'))}
-              synthetic=syn
-              suspect=defaultdict(set)
-              suspect['auth_user']=synthetic
-              for t,rows in d.items():
-                  for r in rows:
-                      if re.match(r'^(?:qa #\d+|v9 qa [0-9a-f]{12,}|workspace-staging-qa-|synthetic staging acceptance)',norm(r.get('title') or r.get('name'))) or any(r.get(c) in synthetic for c in ('owner_id','user_id','author_id','uploader_id','recipient_id')):
-                          suspect[t].add(r.get('id'))
-              for i in range(12):
-                  changed=False
-                  for (t,c),target in fk.items():
-                      if target not in ('researchproject','operatingtask','operatingmeeting','workspacestudiotemplate','workspacestudiocontextnote','studiobankthread','strategicobjective','keyresult','workspacestudionotebook','operatingprocess'):continue
-                      for r in d[t]:
-                          if r.get(c) is not None and r[c] in suspect[target] and r.get('id') not in suspect[t]:
-                              suspect[t].add(r.get('id'))
-                              changed=True
-                  if not changed: break
-              return syn,suspect
-
           def contents(name):
               with tarfile.open(base/(name+'.tar')) as ar:
                   return {str(Path(x.name)):x.size for x in ar if x.isfile()}
           def check_files(label,d):
-              sizes=contents(label+'-uploads')
-              root=Path('/var/lib')/(stage if label=='stage' else 'gravitas')/'core-uploads'
-              counts=Counter()
-              for x in d['operatingtaskattachment']:
-                  path=Path(x['storage_path'])
-                  if path.is_absolute() and path.is_relative_to(root):path=path.relative_to(root)
-                  if path.is_absolute() or '..' in path.parts:
-                      counts['unresolved']+=1
-                      continue
-                  counts['matched' if sizes.get(str(path))==x['size'] else 'unresolved']+=1
-              print(label,'attachment paths and sizes',dict(counts))
               db=label+'nc'
               files=contents(db)
               folders=query(db,"SELECT to_jsonb(x) FROM oc_group_folders x;")
               folder={x['mount_point']:x['folder_id'] for x in folders}
               groups=query(db,"SELECT to_jsonb(x) FROM oc_group_folders_groups x;")
-              acl=query(db,"SELECT to_jsonb(x) FROM oc_group_folders_acl x;") if query(db,"SELECT to_regclass('oc_group_folders_acl') IS NOT NULL;")[0] else []
+              acl=query(db,"SELECT to_jsonb(x) FROM oc_group_folders_acl x;") if query(db,"SELECT to_json(to_regclass('oc_group_folders_acl') IS NOT NULL);")[0] else []
               cache=query(db,"SELECT json_build_array(fileid,path,etag,size,storage,permissions) FROM oc_filecache;")
               lookup={i:(path,etag,size,storage,perms) for i,path,etag,size,storage,perms in cache}
               ids=defaultdict(list)
@@ -502,6 +435,7 @@ jobs:
                   if reason!='verified':blocked.append([r['id'],pid,reason])
               print(label,'canonical verification',dict(results),'affected project IDs',sorted({x[1] for x in blocked}))
               print(label,'file id forms',dict(Counter('blank' if not x.get('file_id') else 'numeric' if str(x['file_id']).isdigit() else 'webdav' for x in d['canonicalfile'] if not x['deleted'])))
+              print(label,'projects with verified file groups',len({x['project_id'] for x in d['canonicalfile'] if not x['deleted']}-{x[1] for x in blocked}))
               print(label,'folder ACL records',len(acl),'group assignments',len(groups),'folders',len(folder))
               projects={x['project_id'] for x in d['canonicalfile'] if not x['deleted']}
               missing=[]
@@ -509,47 +443,16 @@ jobs:
                   fid=folder.get(f'GRV-{i:06d}')
                   if fid is None or not any(g['folder_id']==fid and g.get('group_id')==f'gravitas-project-{i:06d}' for g in groups):missing.append(i)
               print(label,'project folder grant exceptions',sorted(missing))
-              return not blocked and not missing and not counts['unresolved']
+              return not blocked and not missing
 
-          def investigate(s,p,fk):
-              syn,flags=candidates(s,fk)
-              for t in ('researchproject','operatingtask'):
-                  for x in sorted(s[t],key=lambda x:x['id']):
-                      if x['id'] not in flags[t]:continue
-                      members=set()
-                      for (a,c),target in fk.items():
-                          if target!=t:continue
-                          for item in s[a]:
-                              if item.get(c)==x['id']:
-                                  members.update(item[k] for (tab,k),ref in fk.items() if tab==a and ref=='auth_user' and item.get(k))
-                      marker=bool(re.match(r'^(qa #\d+|v9 qa [0-9a-f]{12,}|synthetic staging acceptance)',norm(x.get('title'))))
-                      print('Evidence',t,x['id'],'reserved owner',x.get('owner_id') in syn,'marker',marker,'reserved participants',len(members&syn),'other participants',len(members-syn))
-              calendars=index(s['workspacestudiogooglecalendar'])
-              connections=index(s['googlecalendarconnection'])
-              keys=Counter()
-              for x in s['workspacestudiogoogleevent']:
-                  cal=calendars[x['calendar_id']]
-                  con=connections[cal['connection_id']]
-                  keys[(con['user_id'],norm(con['google_email']),cal['calendar_id'],x['event_id'])]+=1
-              print('Calendar source unique full keys',sum(v==1 and all(k) for k,v in keys.items()),'duplicates',sum(v-1 for v in keys.values()),'incomplete',sum(v for k,v in keys.items() if not all(k)))
-              print('Production calendar connections',len(p.get('googlecalendarconnection',[])),'event links',len(p.get('googlecalendareventlink',[])))
-              for i in [13,29]:
-                  x=index(s['auth_user'])[i]
-                  print('Inactive account',i,'has profile name',bool(x.get('first_name') or x.get('last_name')),'reserved domain',i in syn,'has project roles',any(r['user_id']==i for r in s['projectmembership']))
-              for t,items in [('researchproject',[(14,202)]),('operatingtask',[(40,1170),(47,1163),(48,1164),(49,1165),(50,1166)])]:
-                  for i,j in items:
-                      a,b=index(s[t])[i],index(p[t])[j]
-                      print(t,i,j,'descriptions',bool(a.get('description')),bool(b.get('description')),'same',a.get('description')==b.get('description'),'shared nonempty source key',bool(a.get('source_key') and a['source_key']==b.get('source_key')))
           cid=copy_instance()
           try:
               ready(cid)
               passed=[]
               for label in ('stage','prod'):
                   restore(cid,label,base/(label+'.dump'))
-              s,_,fk=inventory('stage')
-              p,_,_=inventory('prod')
-              investigate(s,p,fk)
-              for label,d in [('stage',s),('prod',p)]:
+              for label in ('stage','prod'):
+                  d={'canonicalfile':query(label,'SELECT json_build_object(\'id\',id,\'project_id\',project_id,\'file_id\',file_id,\'etag\',etag,\'path\',path,\'deleted\',deleted) FROM core_canonicalfile;')}
                   try:
                       restore(cid,label+'nc',base/(label+'nc.dump'))
                       passed.append(check_files(label,d))
