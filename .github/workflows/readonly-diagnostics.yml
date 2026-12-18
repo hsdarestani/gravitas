@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   collect:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-inventory]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -294,3 +295,239 @@ jobs:
           set -euo pipefail
           curl -fsS --max-time 25 https://cloud.graviquest.com/status.php \
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
+
+  studio-inventory:
+    name: Studio database backups and read-only inventory
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-inventory]') &&
+      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
+      github.event.before == 'df4607b2baf533644a4841a115f6bba1777a33d2'
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency:
+      group: gravitas-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - name: Back up both Core databases and compare Studio records without applying changes
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID" <<'STUDIO'
+          set -euo pipefail
+          umask 077
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          python3 -I -u - "$1" <<'PY'
+          import datetime, os, re, sys, json, shutil, subprocess as sp
+          from collections import defaultdict, Counter
+          from pathlib import Path
+          assert os.geteuid()==0 and sys.argv[1].isdigit()
+          os.umask(0o077)
+          stage='gravitas-workspace-staging'
+          rev='2bcd9518f1a97d9c84375387345e7e1ef182697d'
+          def run(command, **kw):
+              return sp.run(command,check=True,timeout=900,**kw)
+          def get(command):
+              return run(command,stdout=sp.PIPE).stdout.decode().strip()
+          assert get(['systemctl','show',stage,'-p','WorkingDirectory','--value'])=='/opt/'+stage+'/releases/'+rev+'/source/backend'
+          assert get(['systemctl','is-active','gravitas-backend'])=='active'
+          assert Path('/etc/'+stage+'/created-by').read_text().strip()==stage
+          assert get(['docker','inspect','--format','{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}',stage+'-postgres'])=='127.0.0.1:15432'
+          base=Path('/var/backups')/('gravitas-studio-inventory-'+sys.argv[1])
+          base.mkdir(mode=0o700)
+          print('Inventory UTC',datetime.datetime.now(datetime.timezone.utc).isoformat(),base)
+          dbs={'stage':(['docker','exec','-i','-u','postgres',stage+'-postgres'],'gravitas_workspace_staging'),
+               'prod':(['sudo','-u','postgres'],'gravitas')}
+          def query(env,sql):
+              pre,db=dbs[env]
+              wrapped="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='45s'; SET LOCAL lock_timeout='3s';\n"+sql+"\nROLLBACK;\n"
+              result=run(pre+['psql','-X','-qAt','-v','ON_ERROR_STOP=1','-d',db],input=wrapped.encode(),stdout=sp.PIPE,stderr=sp.PIPE)
+              return [json.loads(line) for line in result.stdout.splitlines()]
+          sizes={env:query(env,"SELECT pg_database_size(current_database());")[0] for env in dbs}
+          print('DB bytes',sizes)
+          roots={k:Path('/var/lib')/(stage if k=='stage' else 'gravitas')/'core-uploads' for k in dbs}
+          required=sum(sizes.values())+sum(int(get(['du','-sb',str(p)]).split()[0]) for p in roots.values() if p.is_dir())
+          assert shutil.disk_usage(base).free > required*1.3+3*1024**3
+          def digest(dest):
+              checksum=get(['sha256sum',str(dest)]).split()[0]
+              (base/(dest.name+'.sha256')).write_text(checksum+'  '+dest.name+'\n')
+              print('Archive',dest.name,dest.stat().st_size,checksum)
+          for label,(pre,db) in dbs.items():
+              dest=base/(label+'.dump')
+              with dest.open('xb') as f:
+                  run(pre+['pg_dump','--lock-wait-timeout=5000','-Fc',db],stdout=f)
+                  f.flush()
+                  os.fsync(f.fileno())
+              for flags in (['--list'],['--file=/dev/null']):
+                  with dest.open('rb') as f:
+                      run(pre+['pg_restore',*flags],stdin=f,stdout=sp.DEVNULL)
+              digest(dest)
+          for label,root in roots.items():
+              if root.is_dir() and not root.is_symlink():
+                  archive=base/(label+'-uploads.tar')
+                  result=sp.run(['tar','--numeric-owner','--acls','--xattrs','-cf',str(archive),'-C',str(root),'.'],stderr=sp.PIPE,timeout=900)
+                  print(label,'uploads tar status',result.returncode)
+                  if result.returncode==0:
+                      run(['tar','-tf',str(archive)],stdout=sp.DEVNULL)
+                      digest(archive)
+              else: print(label,'no standard upload directory, verify storage')
+
+          keep=set('id workspace_id project_id owner_id task_id predecessor_id dependency_id user_id object_id kind role status purpose is_default is_active archived retired source_key created_at updated_at deleted_at purged_at size revision version title name email storage_path visibility context_type context_id participant_ids studio_contributors'.split())
+          embedded=set('my_work_columns placements personal_checks reminders reminder_settings canvas versions agenda references followups blocks notes checklist completions kpis updates parts studio_linked_tasks'.split())
+          def inventory(env):
+              cols=defaultdict(dict)
+              for t,c,k in query(env,"SELECT json_build_array(table_name,column_name,udt_name) FROM information_schema.columns WHERE table_schema='public' ORDER BY table_name,ordinal_position;"):
+                  if t in ('auth_user','django_content_type') or re.fullmatch(r'core_(?:workspacestudio.*|operating.*|studio.*|task.*|canonical.*|workspace.*|organization.*|researchproject.*|projectmembership|objectpolicy|accessgrant|modulegrant|nextcloudidentity|strategicobjective|keyresult.*|initiative|googlecalendarmeeting.*|googletasklink|googlecalendareventlink|coreasset.*|projectdeliverable|entitylink|contentwork.*|knowledgeresource)',t):
+                      if re.fullmatch('[a-z0-9_]+',t) and re.fullmatch('[a-z0-9_]+',c):
+                          cols[t][c]=k
+              assert {'auth_user','core_operatingtask','core_researchproject'}<=cols.keys()
+              links=query(env,"""SELECT json_build_array(a.relname,attr.attname,b.relname) FROM pg_constraint k JOIN pg_class a ON k.conrelid=a.oid JOIN pg_class b ON k.confrelid=b.oid JOIN pg_attribute attr ON attr.attrelid=a.oid AND attr.attnum=k.conkey[1] WHERE k.contype='f' AND a.relnamespace='public'::regnamespace;""")
+              fk={(a.removeprefix('core_'),c):b.removeprefix('core_') for a,c,b in links if a in cols}
+              sql=["SELECT json_build_array('leaf',max(name)) FROM django_migrations WHERE app='core';"]
+              for t,cs in cols.items():
+                  fields=[]
+                  for c,k in cs.items():
+                      if c in embedded and k=='jsonb':
+                          fields.append(f"""CASE jsonb_typeof("{c}") WHEN 'array' THEN jsonb_array_length("{c}") WHEN 'object' THEN (SELECT count(*) FROM jsonb_object_keys("{c}")) ELSE 0 END AS "{c}_count" """)
+                      elif c in keep or (t.removeprefix('core_'),c) in fk or (t=='django_content_type' and c in ('model','app_label')):
+                          if c=='email' and t!='auth_user': continue
+                          if c in ('name','title') and t not in ('core_researchproject','core_operatingtask','core_operatingmeeting','core_operatingprocess','core_workspacestudiotemplate','core_strategicobjective','core_keyresult','core_operatingmilestone','core_studiobankthread','core_studiomaterial'): continue
+                          fields.append('"'+c+'"')
+                  if not fields: fields=['1 as n']
+                  sql.append(f"""SELECT json_build_array('{t}',row_to_json(x)) FROM (SELECT {','.join(fields)} FROM "{t}") x;""")
+              data={t.removeprefix('core_'):[] for t in cols}
+              for t,row in query(env,'\n'.join(sql)):
+                  if t=='leaf': print(env,'migration',row)
+                  else: data[t.removeprefix('core_')].append(row)
+              return data,cols,fk
+
+          def norm(x):return ' '.join((x or '').casefold().split())
+          def index(rows):return {r['id']:r for r in rows if 'id' in r}
+          def analyze(env,d,fk):
+              users=index(d['auth_user'])
+              synthetic={uid for uid,u in users.items() if norm(u.get('email')).endswith(('@example.invalid','@example.test'))}
+              profiles={r['workspace_id']:r['purpose'] for r in d.get('workspaceprofile',[])}
+              core={w for w,p in profiles.items() if p=='core'}
+              print(env,'workspace purposes',dict(Counter(profiles.values())),'Core IDs',sorted(core))
+              linked={r.get('project_id') for t in ('workspacestudioproject','workspacestudiocanvas','workspacestudioworkflowreview') for r in d.get(t,[])}
+              for t in ('operatingtask','operatingmilestone','operatingworkpackage','workspacestudioidea'):
+                  linked.update(r.get('project_id') for r in d.get(t,[]) if r.get('workspace_id') in core)
+              linked.discard(None)
+              suspect=defaultdict(set)
+              suspect['auth_user']=synthetic
+              for t,rows in d.items():
+                  for r in rows:
+                      if re.match(r'^(?:qa #\d+|v9 qa [0-9a-f]{12,}|workspace-staging-qa-|synthetic staging acceptance)',norm(r.get('title') or r.get('name'))) or any(r.get(c) in synthetic for c in ('owner_id','user_id','author_id','uploader_id','recipient_id')):
+                          suspect[t].add(r.get('id'))
+              for i in range(12):
+                  changed=False
+                  for (t,c),target in fk.items():
+                      if target not in ('researchproject','operatingtask','operatingmeeting','workspacestudiotemplate','workspacestudiocontextnote','studiobankthread','strategicobjective','keyresult','workspacestudionotebook','operatingprocess'):continue
+                      for r in d[t]:
+                          if r.get(c) is not None and r[c] in suspect[target] and r.get('id') not in suspect[t]:
+                              suspect[t].add(r.get('id'))
+                              changed=True
+                  if not changed: break
+              trash={(r['kind'],str(r['object_id'])) for r in d.get('workspacestudiotrash',[])}
+              task=index(d['operatingtask'])
+              print(env,'linked project IDs',sorted(linked),'QA/review projects',sorted(suspect['researchproject']))
+              print(env,'task status totals',dict(Counter(r['status'] for r in task.values())))
+              print(env,'trash by type',dict(Counter(k for k,v in trash)))
+              print(env,'project, tasks, suspect, trashed, primary links, extra live links')
+              for pid in sorted(linked)+[None]:
+                  rows=[r for r in task.values() if r.get('project_id')==pid]
+                  ids={r['id'] for r in rows}
+                  print(env,pid,len(rows),len(ids & suspect['operatingtask']),sum(('task',str(i)) in trash for i in ids),
+                        sum(bool(r.get('dependency_id')) for r in rows),sum(r['task_id'] in ids and ('dependency',str(r['id'])) not in trash for r in d.get('operatingtaskpredecessor',[])))
+              for t,rows in d.items():
+                  fields=Counter()
+                  for row in rows:
+                      for c,v in row.items():
+                          if c.endswith('_count') and isinstance(v,int): fields[c]+=v
+                  if fields:print(env,t,'embedded lengths',dict(fields))
+              refs=set()
+              for (t,c),target in fk.items():
+                  if target!='auth_user' or t in ('workspace','organization','organizationmembership','nextcloudidentity','auth_user'): continue
+                  for r in d[t]:
+                      if r.get(c) is None:continue
+                      if 'workspace_id' in r and r['workspace_id'] not in core and t!='researchproject':continue
+                      if t=='researchproject' and r.get('id') not in linked:continue
+                      refs.add(r[c])
+              for t in ('workspacestudiomeetingdetails','operatingtask'):
+                  for r in d.get(t,[]):
+                      for field in ('participant_ids','studio_contributors'):
+                          values=r.get(field)
+                          if isinstance(values,list):refs.update(int(v) for v in values if str(v).isdigit())
+              print(env,'referenced identities',len(refs),'reserved QA',len(refs&synthetic),'unresolved',len(refs-users.keys()))
+              counts=Counter()
+              root=roots[env]
+              for r in d.get('operatingtaskattachment',[]):
+                  path=(root/(r.get('storage_path') or '')).resolve()
+                  if not path.is_relative_to(root) or not path.is_file():counts['unresolved']+=1
+                  elif path.stat().st_size!=r.get('size'):counts['size_difference']+=1
+                  else:counts['size_match']+=1
+              print(env,'task attachment checks',dict(counts))
+              return users,refs-synthetic,suspect,linked
+
+          st,sc,sf=inventory('stage')
+          pr,pc,pf=inventory('prod')
+          su,refs,sq,links=analyze('stage',st,sf)
+          pu,_,pq,plinks=analyze('prod',pr,pf)
+          print('Rows: entity stage_total stage_QA_or_review prod_total missing_prod_columns')
+          for t in sorted(st.keys()|pr.keys()):
+              name=t if t in ('auth_user','django_content_type') else 'core_'+t
+              if st.get(t) or pr.get(t) or name not in pc:
+                  print('COUNT',t,len(st.get(t,[])),len(sq[t]),len(pr.get(t,[])),','.join(sorted(sc.get(name,{}).keys()-pc.get(name,{}).keys())) if name in pc else 'TABLE_ABSENT')
+          def emails(users):
+              e=defaultdict(list)
+              for i,u in users.items():
+                  if norm(u.get('email')):e[norm(u['email'])].append(i)
+              return e
+          src,dst=emails(su),emails(pu)
+          mapped={}
+          for i in sorted(refs):
+              email=norm(su.get(i,{}).get('email'))
+              matches=dst[email]
+              if email and len(src[email])==len(matches)==1 and su[i]['is_active'] and pu[matches[0]]['is_active']:
+                  mapped[i]=matches[0]
+              else:print('REVIEW user ID',i,'production matches',len(matches),'source matches',len(src[email]))
+          print('Unique active identity candidates',len(mapped),'same numeric ID',sum(k==v for k,v in mapped.items()))
+          for t in ('researchproject','operatingtask','operatingmeeting','operatingprocess','workspacestudiotemplate','strategicobjective','keyresult','operatingmilestone','studiobankthread','studiomaterial'):
+              existing=index(pr.get(t,[]))
+              labels=defaultdict(list)
+              for rid,row in existing.items():labels[norm(row.get('title') or row.get('name'))].append(rid)
+              counts=Counter()
+              for row in st.get(t,[]):
+                  i=row['id']
+                  if i in sq[t] or (t=='researchproject' and i not in links):continue
+                  label=norm(row.get('title') or row.get('name'))
+                  possible=labels.get(label,[]) if label else []
+                  counts['review' if possible else 'no_label_match']+=1
+                  if i in existing:counts['id_overlap']+=1
+                  if t=='researchproject':print('PROJECT',i,'possible production IDs',possible)
+              print('MATCH',t,dict(counts))
+          print('Inventory finished, no database writes or application release')
+          PY
+          STUDIO
