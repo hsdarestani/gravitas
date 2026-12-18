@@ -7,6 +7,7 @@ on:
     paths:
       - 'ops/studio_targeted_diagnostic.py'
       - 'ops/studio_resolution.py'
+      - 'ops/studio_owner_decision_report.py'
       - '.github/workflows/readonly-diagnostics.yml'
   push:
     branches: [main]
@@ -211,7 +212,14 @@ jobs:
           assert 'create_dedicated_destination' in s
           assert 'create_inactive_historical_identity' in s
           assert 'production_mutations":0' in s
-          print('Report-only resolver guard passed; source diagnostic is pinned and will not be rerun')
+          assert 'EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})' in s
+          assert 'event_count_to_migrate' in s and 'exclude_project_dependencies' in s
+          w=Path('.github/workflows/readonly-diagnostics.yml').read_text()
+          assert 'studio-final-rehearsal' in w
+          assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
+          assert 'source_calendar_events-excluded_calendar_events' in w
+          assert 'if False:hold' not in w
+          print('Resolver and isolated rehearsal exclusion guards passed; no production migration enabled')
           PY
 
   studio-resolution:
