@@ -809,7 +809,7 @@
       edit.target = '_blank';
       edit.rel = 'noopener noreferrer';
       edit.textContent = 'Edit';
-      edit.title = 'Open this level in Nextcloud';
+      edit.title = 'Open this Markdown file in Workspace';
       const history = document.createElement('button');
       history.type = 'button';
       history.textContent = 'Snapshots';
