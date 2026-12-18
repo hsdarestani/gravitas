@@ -1,4 +1,4 @@
-name: GraviQuest staging V9 and private learner acceptance
+name: GraviQuest staging V9 import and report fixes
 on:
   push:
     branches: [ops/staging-release-control]
@@ -26,10 +26,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=inspect
-          revision=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
+          action=deploy
+          revision=91bbf6c9a54f849885292a2ef1776146de90a0ce
           current=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
-          ci=50272550674
+          ci=50280095804
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval covers read-only inspection of task edges 196 and 197, and temporary private learner access for staging import 5 only. No release or publication.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the staging QA slot for #652, aligns workers, runs a rollback-only workflow import and verifies the original private synthetic learner with temporary audit access. No course creation, publication, graph edits or production changes.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,12 +82,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Inspect task edge provenance and test only the original learner
+      - name: Verify unchanged schema and staging services
         if: >-
           github.run_attempt == 1 &&
-          needs.validate.outputs.operation == 'inspect' &&
+          needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == 'ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c' &&
-          needs.validate.outputs.revision == 'ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c'
+          needs.validate.outputs.revision == '91bbf6c9a54f849885292a2ef1776146de90a0ce'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -129,18 +129,125 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c
-          target_ref=refs/heads/fix/staging-olx-receipt-access
+          candidate=91bbf6c9a54f849885292a2ef1776146de90a0ce
+          target_ref=refs/heads/fix/v9-initialize-before-provision
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           test -f "$config/deployments/$expected.json"
+          test ! -e "$config/deployments/$candidate.json"
           grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
           grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
           guard=/usr/local/lib/gravitas-staging/check_target.py
           printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
-          test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
+          release=/opt/$service/releases/$candidate
+          install -d -m 0755 "$release"
+          test ! -L "$release"
+          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
+          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
+          git -C "$release/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
+          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
+          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
+          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
+          # The pinned installer inspects legacy imports before moving the registry.
+          chmod -R a+rX "$release"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          stage_python() {
+            local work=$1; shift
+            systemd-run --quiet --wait --pipe --collect \
+              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
+              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
+          }
+          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
+          stage_python "$release/source" -m django migrate --check
+          stage_python "$source" -m django migrate --check
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          STAGING
+          "${admin_ssh[@]}" "$remote_command prepare ad58860d94aacc5cf4ef54d3562dbebc10cc6a2c 91bbf6c9a54f849885292a2ef1776146de90a0ce $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
+      - name: Execute the verified stage-only server command
+        env:
+          OPERATION: ${{ needs.validate.outputs.operation }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${SSH_PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
+          unset PRIVATE_KEY
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
+          if [ "$OPERATION" = deploy ]; then
+            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
+              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
+              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
+              exit 1
+            fi
+          fi
+          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
+            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
+            echo "::error::The installed staging command exited without confirming the requested revision."
+            exit 1
+          fi
+      - name: Verify HTTPS, stage data services, and the owner session
+        id: workspace_smoke
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
+        run: python3 ops/staging/smoke.py --owner --platform
+      - name: Align staging workers and verify import and private learner
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-annotation-forum.sh
+          "${admin_ssh[@]}" "$remote_command $REVISION" <<'STAGING'
+          set -euo pipefail
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          source=/opt/$service/releases/$1/source
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          test "$(git -C "$source" rev-parse HEAD)" = "$1"
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
           stage_python() {
@@ -153,28 +260,33 @@ jobs:
           systemctl is-active --quiet "$service-team-folders.timer"
           failed=0
           stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'V9' || failed=1
+          import uuid
           from django.conf import settings
-          from core.models import Workspace
-          from core.operating_models import OperatingTask, OperatingTaskPredecessor
-          from core.task_dependencies import validate_dependency_graph
-          from django.core.exceptions import ValidationError
-
-          assert settings.GRAVIQUEST_STAGING
-          core = Workspace.objects.get(platform_profile__purpose='core', platform_profile__is_default=True)
-          rows = OperatingTask.objects.filter(workspace=core, pk__in=[196,197]).select_related('owner')
-          for task in rows:
-              other = 197 if task.pk == 196 else 196
-              extra = OperatingTaskPredecessor.objects.filter(task=task, predecessor_id=other).exists()
-              print('02 task',task.pk,'project',task.project_id,'primary edge',task.dependency_id==other,
-                    'additional edge',extra,'created',task.created_at.isoformat(),
-                    'synthetic address',task.owner.email.endswith(('@example.invalid','@example.test')),
-                    'external source',bool(task.source_key),'workflow step',task.workflow_position is not None)
-          try:
-              validate_dependency_graph(core.pk,{})
-          except ValidationError:
-              print('02 graph still invalid. Inspection only, no edges changed.')
-          else:
-              print('02 graph now valid. Board acceptance still required.')
+          from django.contrib.auth import get_user_model
+          from django.db import transaction
+          from django.test import Client
+          from core.models import Workspace, WorkspaceMembership
+          from core.test_studio_v9 import StudioVersionNine
+          assert settings.GRAVIQUEST_STAGING and settings.WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS
+          class Session(Client):
+              def request(self, **kw):
+                  kw.update(HTTP_HOST=settings.STAGING_HOST, HTTP_X_FORWARDED_PROTO='https')
+                  kw['wsgi.url_scheme']='https'
+                  response=super().request(**kw)
+                  print('06 import/export HTTP',response.status_code)
+                  return response
+          with transaction.atomic():
+              t=StudioVersionNine('test_workflow_import')
+              t.workspace=Workspace.objects.get(platform_profile__purpose='core',platform_profile__is_default=True)
+              t.member=get_user_model().objects.create_user('v9-'+uuid.uuid4().hex+'@example.invalid')
+              WorkspaceMembership.objects.create(user=t.member,workspace=t.workspace,role='member')
+              t.client=Session()
+              try:
+                  t.test_workflow_import()
+              except AssertionError:
+                  raise RuntimeError('06 import/export assertion failed') from None
+              transaction.set_rollback(True)
+          print('06 import, provisioning, named arrow export and cycle rejection PASS')
           V9
           /usr/bin/python3 -I - /usr/local/lib/gravitas-staging/openedx-import-provisioner.py <<'LMS' || failed=1
           import runpy, subprocess, sys
@@ -223,6 +335,9 @@ jobs:
                   author=CourseInstructorRole(ck).has_user(row.user) or CourseStaffRole(ck).has_user(row.user)
                   print('QA preexisting active course enrollment is author/staff',bool(author))
                   assert author
+              from common.djangoapps.student.models import UserProfile
+              profile_record,created=UserProfile.objects.get_or_create(user=user,defaults={'name':'Private QA learner'})
+              print('QA synthetic learner profile created',created)
               host='learn.graviquest.com'
               client=Client(HTTP_HOST=host,SERVER_NAME=host)
               backend=next(b for b in settings.AUTHENTICATION_BACKENDS
@@ -242,6 +357,8 @@ jobs:
                       return r
                   # Private profile fields must belong to this session on the real LMS.
                   profile=read(learner,'/api/user/v1/accounts/'+username)
+                  if profile.status_code>=500:
+                      print('QA private account endpoint server failure')
                   assert profile.status_code==200 and profile.json().get('email')==email
                   print('QA learner identity verified')
                   asset='/'+str(ck.make_asset_key('asset','evidence.svg'))
