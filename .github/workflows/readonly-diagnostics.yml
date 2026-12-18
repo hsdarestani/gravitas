@@ -219,10 +219,11 @@ jobs:
           assert 'studio-final-rehearsal' in w
           assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
           assert 'source_calendar_events-excluded_calendar_events' in w
-          pattern=r"""python3 -I -u - "\$1" <<'PY'\n(.*?)\n          PY\n          STUDIO"""
-          m=re.search(pattern,w,re.S)
-          assert m, 'Could not extract final rehearsal Python block'
-          compile(textwrap.dedent(m.group(1)), 'studio-final-rehearsal-inline', 'exec')
+          lines=w.splitlines()
+          start_line="python3 -I -u - \"$1\" <<'PY'"
+          start=next(i for i,line in enumerate(lines) if line.strip()==start_line)
+          stop=next(i for i in range(start+1,len(lines)-1) if lines[i].strip()=="PY" and lines[i+1].strip()=="STUDIO")
+          compile(textwrap.dedent("\n".join(lines[start+1:stop])), 'studio-final-rehearsal-inline', 'exec')
           print('Resolver and isolated rehearsal code compile; QA exclusions and safety guards passed')
           PY
 
