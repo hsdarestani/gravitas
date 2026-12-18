@@ -10,7 +10,7 @@ from django.conf import settings
 
 KEY = re.compile(r'course-v1:GraviQuestStaging\+([A-Za-z0-9_-]{1,60})\+Import([a-f0-9]{32})')
 SOCKET = Path('/run/gravitas-staging-openedx-import.sock')
-REGISTRY = Path('/etc/gravitas-workspace-staging/openedx-import-runs')
+REGISTRY = Path('/var/lib/gravitas-staging-openedx-import-runs')
 
 
 def available():

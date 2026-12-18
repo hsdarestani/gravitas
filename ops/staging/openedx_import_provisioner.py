@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 CONFIG = Path('/etc/gravitas-workspace-staging')
-REGISTRY = CONFIG / 'openedx-import-runs'
+REGISTRY = Path('/var/lib/gravitas-staging-openedx-import-runs')
 TUTOR = ['/opt/gravitas-tutor/bin/tutor', '--root=/var/lib/openedx/tutor']
 KEY = re.compile(r'course-v1:GraviQuestStaging\+([A-Za-z0-9_-]{1,60})\+Import([a-f0-9]{32})')
 LEGACY_KEY = re.compile(r'course-v1:GraviQuestStaging\+OLXAcceptance\+QA[A-Za-z0-9_-]{1,50}')

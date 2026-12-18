@@ -9,7 +9,17 @@ id gq-workspace-stage >/dev/null
 # Read-only investigation is mandatory before enabling any new submissions.
 /usr/bin/python3 -I openedx_import_provisioner.py --inspect-legacy
 test -d /usr/local/lib/gravitas-staging
-install -d -o root -g gq-workspace-stage -m 0750 /etc/gravitas-workspace-staging/openedx-import-runs
+# Move only the scoped receipts. Keep /etc and its secrets private.
+old=/etc/gravitas-workspace-staging/openedx-import-runs
+registry=/var/lib/gravitas-staging-openedx-import-runs
+test ! -L "$old" && test ! -L "$registry" || exit 1
+if test -e "$old"; then
+    test ! -e "$registry"
+    test "$(stat -c '%U:%G:%a' "$old")" = root:gq-workspace-stage:750
+    test "$(stat -c %d "$old")" = "$(stat -c %d /var/lib)"
+    mv -T "$old" "$registry"
+fi
+install -d -o root -g gq-workspace-stage -m 0750 "$registry"
 install -o root -g root -m 0755 openedx_import_provisioner.py /usr/local/lib/gravitas-staging/openedx-import-provisioner.py
 cat >/etc/systemd/system/gravitas-staging-openedx-import.socket <<'UNIT'
 [Unit]
