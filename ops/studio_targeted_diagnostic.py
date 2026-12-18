@@ -93,7 +93,7 @@ def ready(cid):
 import base64,copy
 from decimal import Decimal
 review=json.loads((base/'private-review.json').read_text())
-dest=base/('plan-'+sys.argv[1])
+dest=base/('diagnostic-'+sys.argv[1])
 dest.mkdir(mode=0o700)
 def save(name,x):
     data=json.dumps(x,default=str,sort_keys=False,ensure_ascii=False).encode()
