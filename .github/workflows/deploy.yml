@@ -12,6 +12,8 @@ on:
       - '.github/workflows/operational-acceptance.yml'
       - '.github/workflows/readly-infrastructure.yml'
       - 'ops/readly/**'
+      - 'ops/studio_targeted_diagnostic.py'
+      - 'ops/studio_resolution.py'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:
@@ -56,6 +58,12 @@ jobs:
           bootstrap=.github/workflows/staging-operator-bootstrap.yml
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
+          studio_resolution_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" .github/workflows/readonly-diagnostics.yml ops/studio_resolution.py)
+          if [[ "$changes" == "$studio_resolution_registration" ]] &&
+            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_resolution.py")" == 7058121aee3c3ac4b789bf6c35823d0f0214455c ]]; then
+            echo '::notice::Production deployment and downstream production checks blocked for report-only Studio resolution tooling.'
+            exit 1
+          fi
           essay_registration=$(printf 'M\t%s\nA\t%s\nA\t%s\nA\t%s' "$deploy" .github/workflows/topic-essay-recovery.yml ops/maintenance/topic-essay-recovery.py ops/maintenance/topic-essay-recovery.sh)
           if [[ "$changes" == "$essay_registration" ]] &&
             [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
