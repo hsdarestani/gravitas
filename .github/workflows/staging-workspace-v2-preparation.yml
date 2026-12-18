@@ -1,4 +1,4 @@
-name: GraviQuest staging annotation acceptance and original OLX inspection
+name: GraviQuest staging Studio submission diagnostics
 on:
   push:
     branches: [ops/staging-release-control]
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval authorizes inspection of the original private OLX run, synthetic Discourse moderation, round trip and staging backfill. No upload, deployment or migration.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval authorizes read-only inspection of the original staging submission, HTTP status counts and scoped Studio access. No upload, activation or release.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Confirm active revision and inspect original private Studio task
+      - name: Inspect only HTTP status counts for the original course
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'inspect' &&
@@ -141,53 +141,37 @@ jobs:
           test -z "$(git -C "$source" status --porcelain --untracked-files=no)"
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
-          /usr/bin/python3 -I "$source/ops/staging/openedx_import_provisioner.py" --inspect-legacy
-          /usr/bin/python3 -I - "$source/ops/staging/openedx_import_provisioner.py" <<'PROBE'
-          import json, os, runpy, stat, subprocess, sys
-          p = runpy.run_path(sys.argv[1])
-          p['check_host']()
+          /usr/bin/python3 -I - <<'PROBE'
+          import re
+          from pathlib import Path
+          from urllib.parse import unquote
+          from collections import Counter
+          import subprocess
           key = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
-          match = p['KEY'].fullmatch(key)
-          assert match
-          receipt = p['REGISTRY'] / (match.group(2) + '.json')
-          if receipt.exists():
-              info = receipt.lstat()
-              assert stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
-              record = json.loads(receipt.read_text())
-              assert record['key'] == key and record['state'] in ('reserved', 'provisioned')
-              print('Original receipt:', record['state'], 'mode:', oct(stat.S_IMODE(info.st_mode)), flush=True)
-          else:
-              print('No original receipt', flush=True)
-          probe = """
-          from opaque_keys.edx.keys import CourseKey
-          from common.djangoapps.student.models import CourseEnrollment
-          from common.djangoapps.student.roles import CourseInstructorRole, CourseStaffRole
-          from common.djangoapps.student.auth import has_course_author_access
-          from xmodule.modulestore.django import modulestore
-          course_key = CourseKey.from_string(key)
-          author = get_user_model().objects.get(username='graviquest_qa_author', is_active=True)
-          assert not (author.is_staff or author.is_superuser)
-          course = modulestore().get_course(course_key)
-          print('qa_course=' + json.dumps(dict(exists=bool(course), empty=not course.children if course else None,
-              private=all(getattr(course, f, None) == v for f, v in privacy.items()) if course else None,
-              instructor=CourseInstructorRole(course_key).has_user(author),
-              enrolled=CourseEnrollment.is_enrolled(author, course_key),
-              staff=CourseStaffRole(course_key).has_user(bridge),
-              authorized=has_course_author_access(bridge, course_key),
-              password_disabled=not bridge.has_usable_password(), no_groups=not bridge.groups.exists(),
-              no_permissions=not bridge.user_permissions.exists())))
-          """
-          result = subprocess.run(p['TUTOR'] + ['local','dc','exec','-T','cms','./manage.py','cms','shell',
-              '-c','import sys; exec(sys.stdin.read())'], input=f"key={key!r}\nprivacy={p['PRIVATE']!r}\n" +
-              p['LEGACY_DIAGNOSTIC'].replace('legacy_staging_imports=', 'original_import_tasks=') + probe,
-              text=True, capture_output=True, timeout=85)
-          lines = [line for line in result.stdout.splitlines() if line.startswith(('original_import_tasks=', 'qa_course='))]
-          for line in lines:
-              print(line)
-          assert result.returncode == 0 and len(lines) == 2, 'Original course inspection incomplete'
+          def report(label, lines):
+              codes = Counter()
+              matched = 0
+              for line in lines:
+                  if key not in unquote(line) or 'import' not in line.lower():
+                      continue
+                  matched += 1
+                  status = re.search(r'HTTP/[0-9.]+[" ]+([1-5][0-9]{2})\b|(?:status(?:_code)?[" :=]+|generated [0-9]+ bytes in [0-9]+ msecs \(HTTP/[0-9.]+ )([1-5][0-9]{2})\b', line)
+                  if status:
+                      codes[status.group(1) or status.group(2)] += 1
+              print(label, 'matching entries:', matched, 'HTTP statuses:', dict(codes))
+          for path in Path('/var/log/nginx').glob('*access*.log'):
+              if path.is_file() and not path.is_symlink():
+                  with path.open('rb') as stream:
+                      stream.seek(max(0, path.stat().st_size - 16000000))
+                      report('Proxy', (s.decode('utf-8','replace') for s in stream))
+          logs = subprocess.run(['/opt/gravitas-tutor/bin/tutor','--root=/var/lib/openedx/tutor','local','dc','logs',
+              '--no-color','--since','2026-12-18T09:20:30Z','--until','2026-12-18T09:21:05Z','cms'],
+              capture_output=True, text=True, timeout=60)
+          print('CMS log query complete:', logs.returncode == 0)
+          report('CMS', logs.stdout.splitlines())
           PROBE
           STAGING
-      - name: Verify signed annotation round trip and historical backfill
+      - name: Check staging journal and authenticated read access without an upload
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -220,7 +204,26 @@ jobs:
           trap 'rm -rf -- "$fixture_dir"' EXIT
           cat > "$fixture_dir/test.py" <<'PY_STAGE_SMOKE'
           STAGE_SMOKE_PREFIX
-            cat ops/staging/services/check-annotation-forum.py
+            cat <<'STUDIO_READ'
+          import re
+          from django.conf import settings
+          from core import openedx_bridge as bridge, openedx_staging_provision as provision
+          from core.lms_models import StagingOlxImport
+          assert settings.GRAVIQUEST_STAGING and settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
+          assert str(settings.DATABASES['default']['PORT']) == '15432'
+          key = 'course-v1:GraviQuestStaging+Science101+Import487fdb1c740848a49681f8aa1376c10c'
+          job = StagingOlxImport.objects.defer('archive_payload').get(course_key=key)
+          print('Journal:', job.state, 'task recorded:', bool(job.task_id), 'updated:', job.updated_at.isoformat())
+          print('Worker receipt readable:', provision.approved(key), 'socket available:', provision.available())
+          assert job.state == 'reconcile' and not job.task_id and job.mode == 'new'
+          for label, probe in [('identity', bridge._token_value), ('studio_read', lambda: bridge.staging_course_details(key))]:
+              try:
+                  probe()
+                  print(label, 'ok')
+              except bridge.OpenEdXError as exc:
+                  code = str(exc)
+                  print(label, code if re.fullmatch('openedx_[a-z0-9_]{1,64}', code) else 'provider_error')
+          STUDIO_READ
             cat <<'STAGE_SMOKE_MIDDLE'
           PY_STAGE_SMOKE
           bash -s -- verify "$1" "$2" "$3" "$fixture_dir/test.py" <<'SH_STAGE_SMOKE'
