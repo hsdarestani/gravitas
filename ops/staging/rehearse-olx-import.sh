@@ -57,14 +57,37 @@ proof=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 
       (('gravitas_workspace_staging',true,false),('workspace_staging_nextcloud',true,false));")
 test "$proof" = 2
 echo staging_mounts_and_db_roles_verified
+# Measure the real Nextcloud archive input and the two databases before writing anything.
+# The backup filesystem must hold the Nextcloud archive, both database dumps, an
+# isolated restore of both databases, and a 25% growth reserve plus 2 GiB slack.
 nextcloud_archive_input=$(du -scx -B1 \
   --exclude="$state/nextcloud/data/nextcloud.log*" \
   --exclude="$state/nextcloud/data/audit.log*" \
   --exclude="$state/nextcloud/data/updater.log*" \
   "$state/nextcloud/data" "$state/nextcloud/config" | awk 'END {print $1}')
 [[ "$nextcloud_archive_input" =~ ^[0-9]+$ ]]
-if [ "$nextcloud_archive_input" -gt 536870912 ]; then
-  echo 'The staging Nextcloud archive input exceeds the 512 MiB rehearsal limit. No checkpoint or migration was attempted.' >&2
+database_bytes=$(docker exec "$db" psql -XqtA -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "SELECT COALESCE(sum(pg_database_size(datname)),0) FROM pg_database WHERE datname IN ('gravitas_workspace_staging','workspace_staging_nextcloud');")
+[[ "$database_bytes" =~ ^[0-9]+$ ]]
+install -d -m 0700 -o root -g root "$backup"
+backup_available=$(df -PB1 "$backup" | awk 'NR==2 {print $4}')
+[[ "$backup_available" =~ ^[0-9]+$ ]]
+reserve_bytes=$((2 * 1024 * 1024 * 1024))
+growth_numerator=125
+growth_denominator=100
+required_backup_bytes=$(( (nextcloud_archive_input + 2 * database_bytes) * growth_numerator / growth_denominator + reserve_bytes ))
+max_archive_input=$(( (backup_available - 2 * database_bytes - reserve_bytes) * growth_denominator / growth_numerator ))
+printf 'nextcloud_archive_input_bytes=%s\\n' "$nextcloud_archive_input"
+printf 'staging_databases_bytes=%s\\n' "$database_bytes"
+printf 'backup_available_bytes=%s\\n' "$backup_available"
+printf 'backup_required_with_25pct_growth_and_2GiB_reserve_bytes=%s\\n' "$required_backup_bytes"
+printf 'nextcloud_archive_safe_limit_bytes=%s\\n' "$max_archive_input"
+if (( max_archive_input <= 0 || nextcloud_archive_input > max_archive_input )); then
+  echo 'Insufficient backup filesystem headroom for the measured Nextcloud archive, database dumps, isolated restore and growth reserve. No checkpoint or migration was attempted.' >&2
+  exit 1
+fi
+if (( backup_available < required_backup_bytes )); then
+  echo 'Insufficient free backup capacity for the measured archive and isolated database restore with required headroom. No checkpoint or migration was attempted.' >&2
   exit 1
 fi
 
