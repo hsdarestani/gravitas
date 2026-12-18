@@ -128,7 +128,28 @@ identity_rows=[{"source_user_id":uid,"name":iname(e),"role":role(e),"email":(e.g
 project_rows=[{"project_id":pid,"name":projects[str(pid)].get("display_name"),"action":pp[pid]["action"],"owner":scrub(projects[str(pid)].get("owner")),"workspace":scrub(projects[str(pid)].get("workspace")),"same_organization_as_core":projects[str(pid)].get("same_organization_as_core"),"member_count":len(projects[str(pid)].get("memberships") or []),"members":[{"membership":scrub(m.get("membership")),"identity":scrub(m.get("identity"))} for m in (projects[str(pid)].get("memberships") or [])],"unresolved_members":pp[pid]["unresolved_members"],"reason":pp[pid]["reason"]} for pid in sorted(pp)]
 counts=Counter(x["action"] for x in rows); fcounts=Counter(x["action"] for x in fp); icounts=Counter(x["mapping"]["action"] for x in identity_rows)
 summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"identity_count":len(identity_rows),"identity_actions":dict(icounts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_to_migrate":419,"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
-outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":{"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}}
+held_actions={(x["entity_type"],x["id"]):x["action"] for x in rows}
+idmap={}
+for typ, mapping in (decision_graph.get("ids") or {}).items():
+ for old_id,new_id in mapping.items():
+  try: old_num=int(old_id)
+  except (TypeError,ValueError): continue
+  action=held_actions.get((typ,old_num))
+  if action is None or action in ("migrate","remap","reuse"):
+   idmap.setdefault(typ,{})[old_id]=new_id
+workspace_map={}
+for pid,plan in pp.items():
+ if plan["action"]=="migrate":
+  ws=(projects.get(str(pid),{}).get("workspace") or {}).get("id")
+  if ws is not None: workspace_map[str(ws)]=75
+personal_dependencies=[]
+for dep in projects.get("29",{}).get("dependencies",[]):
+ linked=set(dep.get("linked_project_ids") or [])
+ if dep.get("relationship")=="project": linked.add(29)
+ if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
+  personal_dependencies.append({"entity_type":dep.get("entity_type"),"id":dep.get("id"),"name":dep.get("display_name"),"reason":"exclusive dependency of personal project #29"})
+overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"entity_id_map":idmap,"workspace_id_map":workspace_map,"exclude_project_ids":[29],"exclude_project_29_dependencies":personal_dependencies,"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}
+outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":overrides}
 for name,data in outputs.items():
  path=OUT/name; raw=json.dumps(data,ensure_ascii=False,sort_keys=True,indent=2).encode(); tmp=path.with_suffix(path.suffix+".tmp")
  with tmp.open("wb") as f:f.write(raw)
