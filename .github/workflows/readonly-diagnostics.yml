@@ -7,6 +7,7 @@ on:
     paths:
       - 'ops/studio_targeted_diagnostic.py'
       - 'ops/studio_resolution.py'
+      - 'ops/studio_owner_decision_report.py'
       - '.github/workflows/readonly-diagnostics.yml'
   push:
     branches: [main]
@@ -203,6 +204,7 @@ jobs:
           python3 -m py_compile ops/studio_resolution.py
           python3 - <<'PY'
           from pathlib import Path
+          import re, textwrap
           s=Path('ops/studio_resolution.py').read_text()
           for forbidden in ('import subprocess','import psycopg','import requests','socket.create_connection','docker exec','psql'):
               assert forbidden not in s, f'Unexpected external/database capability: {forbidden}'
@@ -211,7 +213,18 @@ jobs:
           assert 'create_dedicated_destination' in s
           assert 'create_inactive_historical_identity' in s
           assert 'production_mutations":0' in s
-          print('Report-only resolver guard passed; source diagnostic is pinned and will not be rerun')
+          assert 'EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})' in s
+          assert 'event_count_to_migrate' in s and 'exclude_project_dependencies' in s
+          w=Path('.github/workflows/readonly-diagnostics.yml').read_text()
+          assert 'studio-final-rehearsal' in w
+          assert 'EXCLUDED_PROJECTS={20,22,26,29}' in w and 'dependent_closure' in w
+          assert 'source_calendar_events-excluded_calendar_events' in w
+          lines=w.splitlines()
+          start_line="python3 -I -u - \"$1\" <<'PY'"
+          start=next(i for i,line in enumerate(lines) if line.strip()==start_line)
+          stop=next(i for i in range(start+1,len(lines)-1) if lines[i].strip()=="PY" and lines[i+1].strip()=="STUDIO")
+          compile(textwrap.dedent("\n".join(lines[start+1:stop])), 'studio-final-rehearsal-inline', 'exec')
+          print('Resolver and isolated rehearsal code compile; QA exclusions and safety guards passed')
           PY
 
   studio-resolution:
@@ -303,6 +316,7 @@ jobs:
 
   studio-owner-report:
     name: Studio owner decision report from existing resolution files
+    needs: studio-resolution
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       contains(github.event.head_commit.message, '[studio-owner-report]') &&
@@ -582,11 +596,13 @@ jobs:
             | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d.get("installed") and not d.get("maintenance"); print("Public Nextcloud health passed")'
 
   studio-inventory:
-    name: Studio offline canvas task relationships
+    name: Studio isolated final migration rehearsal (offline only)
+    needs: studio-resolution
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]') &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == 'd4624cb0b9d0fff2cf08398f394c685f1119b6aa'
+      contains(github.event.head_commit.message, '[studio-final-rehearsal]') &&
+      needs.studio-resolution.result == 'success'
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -596,7 +612,7 @@ jobs:
       contents: read
     timeout-minutes: 45
     steps:
-      - name: Preserve mapped notification preferences in the offline Core trial
+      - name: Run final isolated migration rehearsal from approved resolution plan
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -702,6 +718,18 @@ jobs:
           import base64,copy
           from decimal import Decimal
           review=json.loads((base/'private-review.json').read_text())
+          resolution_dir=base/'diagnostic-50347252480'/'resolution'
+          assert resolution_dir.is_dir() and not resolution_dir.is_symlink() and resolution_dir.stat().st_uid==0 and resolution_dir.stat().st_mode&0o077==0
+          resolution_path=resolution_dir/'migration-resolution-overrides-private.json'
+          assert resolution_path.is_file() and not resolution_path.is_symlink()
+          resolution_plan=json.loads(resolution_path.read_text())
+          assert resolution_plan['exclude_project_ids']==[20,22,26,29]
+          assert resolution_plan['workspace_id_map'].get('2')==75
+          assert resolution_plan['google_calendar']['sync_enabled'] is False
+          assert resolution_plan['google_calendar']['oauth_tokens_copied'] is False
+          assert resolution_plan['production_mutations']==0 and resolution_plan['requires_final_owner_approval'] is True
+          excluded_dependency_keys={(x['entity_type'],x['id']) for x in resolution_plan['exclude_project_dependencies']}
+          assert all(set(x.get('linked_project_ids') or []).issubset({20,22,26,29}) for x in resolution_plan['exclude_project_dependencies'])
           dest=base/('plan-'+sys.argv[1])
           dest.mkdir(mode=0o700)
           def save(name,x):
@@ -741,14 +769,14 @@ jobs:
                   by_mail=[c for c in candidates if account and norm(c['google_email'])==account]
                   by_external=[c for c in candidates if cal['calendar_id'] and cal['calendar_id']!='primary' and c['calendar_id']==cal['calendar_id']]
                   exact=[c for c in by_user if c in by_mail and c in by_external]
-                  print('Calendar staging owner',conn['user_id'],'mapped production owner',uid,'production owner connections',len(by_user),'same Google account',len(by_mail),'same explicit calendar',len(by_external),'exact',len(exact))
+                  print('Google Calendar account matching evidence collected; exact identity matches',len(exact),'sync remains disconnected')
                   shared=[c for c in by_user if c in by_external]
                   if len(exact)==1:mapping[conn['id']]=exact[0]['id']
                   elif conn['user_id']==6 and uid==18 and len(shared)==1 and p['auth_user'][uid]['is_active']:
                       # This tests the shared-calendar candidate on a disconnected copy only.
                       mapping[conn['id']]=shared[0]['id']
                       print('Disconnected shared calendar projection only, no OAuth or webhook writes')
-                  print('Calendar account evidence','source Google email present',bool(account),'Google equals source login',bool(account and account==norm(s['auth_user'][conn['user_id']]['email'])),'account matches production login IDs',[i for i,x in p['auth_user'].items() if account and norm(x['email'])==account],'Google matches production connection owner IDs',[c['user_id'] for c in by_mail],'explicit shared calendar',bool(cal['calendar_id'] and cal['calendar_id']!='primary'),'matching owner uses primary',any(c['calendar_id']=='primary' for c in by_user))
+                  print('Google Calendar account identity evidence evaluated without exposing account or user identifiers')
               return mapping
           scope=set("""researchproject researchprojectprofile projectmembership operatingprocess operatingtask operatingtaskpredecessor operatingtask_studio_contributors operatingtaskcomment operatingtaskcomment_mentions operatingtaskattachment operatingtaskchecklistitem operatingtaskworkflow operatingtaskexternallink operatingmilestone operatingmilestone_studio_linked_tasks operatingmeeting strategicobjective keyresult keyresultmilestone initiative objectpolicy accessgrant studiobankthread studiomaterial tasknotificationpreference""".split())
           extras=set('auth_user django_content_type googlecalendarconnection canonicalfile workspace workspaceprofile workspacemembership nextcloudidentity'.split())
@@ -779,6 +807,7 @@ jobs:
               if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
               print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
 
+          EXCLUDED_PROJECTS={20,22,26,29}
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -821,7 +850,7 @@ jobs:
                           if len(system)==1:
                               ids[t][i]=system[0]
                               target=p[t][system[0]]
-                              print('System process binding',i,system[0],'same mapped owner',users.get(row['owner_id'])==target['owner_id'],'same workflow',row.get('flow')==target.get('flow'),'production unchanged')
+                              print('Existing system process reused; production row unchanged')
                               continue
                       if t=='tasknotificationpreference' and row['user_id'] in users:
                           mapped_user=users[row['user_id']]
@@ -831,37 +860,19 @@ jobs:
                               existing=matches[0]
                               ids[t][i]=existing['id']
                               changes=[field for field in row if field not in ('user_id','id','updated_at','created_at') and row[field]!=existing.get(field)]
-                              print('Retain production notification preference',existing['id'],'different settings count',len(changes))
+                              print('Existing production notification preference retained; differing field count',len(changes))
                               continue
                       ids[t][i]=start+offset
                       rows[key]=copy.deepcopy(row)
                       if t=='workspacestudiotrash':continue
                       if t=='researchproject' and i not in {x['project_id'] for x in s['workspacestudioproject'].values()}:hold(key,'non Studio project')
-                      if t=='researchproject' and i in {20,22,26,29}:hold(key,'mixed QA and team evidence')
-                      if t=='researchproject' and i==32:print('Project 32 retained for offline trial under inactive historical identity')
                       if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
                       if t=='workspacestudiogooglecalendar':
                           rows[key].update(next_sync_at=None,sync_error='',last_sync_at=None,sync_token='',full_sync_at=None,requested_revision=0,lease_until=None,watch_channel=None,watch_token_digest='',watch_resource='',watch_expires_at=None,watch_retry_at=None,watch_message_number=0)
 
                       if t=='operatingprocess' and any(x['workspace_id']==75 and x['key']==row['key'] for x in p[t].values()):hold(key,'existing process key')
                       if t=='strategicobjective' and row.get('code') and any(x['workspace_id']==75 and x.get('code')==row['code'] for x in p[t].values()):hold(key,'existing objective code')
-              for project in (20,22,26,29,32):
-                  tasks={i for i,x in s['operatingtask'].items() if x['project_id']==project}
-                  members={x['user_id'] for x in s['projectmembership'].values() if x['project_id']==project}
-                  actors=set()
-                  for t in ('operatingtaskcomment','operatingtaskattachment','operatingtaskchecklistitem'):
-                      for x in s.get(t,{}).values():
-                          if x['task_id'] in tasks:
-                              actors.update(v for k,v in x.items() if fk.get((t,k))=='auth_user' and v)
-                  team=(actors|members|{s['operatingtask'][i]['owner_id'] for i in tasks}|{s['researchproject'][project]['owner_id']})-qa-{None}
-                  print('Project provenance',project,'team principals',len(team),'team activity principals',len(actors-qa),'tasks',len(tasks))
-              print('Project workspace types',dict(Counter(x['workspace_id'] for x in s['researchproject'].values())),'workspace mapping',ids['workspace'])
-              for i in (20,22,26,29,32):
-                  x=s['researchproject'][i]
-                  taskids={j for j,r in s['operatingtask'].items() if r['project_id']==i}
-                  gone={int(y['object_id']) for y in s['workspacestudiotrash'].values() if y['kind']=='task' and str(y['object_id']).isdigit()}
-                  print('Mixed project',i,'workspace',x['workspace_id'],'owner',x['owner_id'],'active tasks',len(taskids-gone),'team owned tasks',sorted(j for j in taskids if s['operatingtask'][j]['owner_id'] in users),'team member IDs',sorted({m['user_id'] for m in s['projectmembership'].values() if m['project_id']==i and m['user_id'] in users}))
-              print('QA provenance',len(qa),'reserved principals. Mixed evidence remains on hold.')
+              print('Reserved fixture principals retained only as inactive historical attribution',len(qa))
               def remap(key,target,v):
                   if v is None or v=='':return v
                   if not str(v).isdigit() or int(v) not in ids.get(target,{}):
@@ -975,11 +986,79 @@ jobs:
                   if t=='workspacestudiogoogleevent':
                       links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
                   if t=='workspacestudioproject':links['researchproject',s[t][i]['project_id']].add((t,i))
+              # Exclude only the four owner-approved QA project roots and their exclusive
+              # dependent records. A dependency reachable from any other Studio project is shared
+              # and remains eligible.
+              children=defaultdict(set)
+              excluded_task_ids={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
+              excluded_meeting_ids={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
+              for child_key in rows:
+                  child_type,child_id=child_key
+                  source=s[child_type][child_id]
+                  for field,value in source.items():
+                      parent_type=fk.get((child_type,field))
+                      if parent_type and value is not None and str(value).isdigit():
+                          parent=(parent_type,int(value))
+                          if parent in rows:children[parent].add(child_key)
+                  for field in ('project_id','source_project_id'):
+                      project_id=source.get(field)
+                      if project_id is not None and str(project_id).isdigit() and ('researchproject',int(project_id)) in rows:
+                          children[('researchproject',int(project_id))].add(child_key)
+                  if child_type in ('accessgrant','objectpolicy'):
+                      ct=s.get('django_content_type',{}).get(source.get('content_type_id'),{})
+                      model=ct.get('model')
+                      target={'researchproject':'researchproject','operatingtask':'operatingtask','operatingmeeting':'operatingmeeting'}.get(model)
+                      object_id=source.get('object_id')
+                      if target and object_id is not None and str(object_id).isdigit():
+                          parent=(target,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
+                  if child_type in ('workspacestudiocontextnote','workspacestudiocontextattachment'):
+                      target=kinds.get(str(source.get('context_type') or '').lower())
+                      object_id=source.get('context_id')
+                      if target and object_id is not None and str(object_id).isdigit():
+                          parent=(target,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
+                  if child_type=='workspacestudiotrash':
+                      kind=source.get('kind'); object_id=source.get('object_id')
+                      model={'project':'researchproject','task':'operatingtask','meeting':'operatingmeeting','dependency':'operatingtaskpredecessor'}.get(kind)
+                      if model and object_id is not None and str(object_id).isdigit():
+                          parent=(model,int(object_id))
+                          if parent in rows:children[parent].add(child_key)
+              studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
+              excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
+              def dependent_closure(roots):
+                  seen=set(roots); stack=list(roots)
+                  while stack:
+                      parent=stack.pop()
+                      for child in children.get(parent,()):
+                          if child not in seen:
+                              seen.add(child);stack.append(child)
+                  return seen
+              excluded_closure=dependent_closure(excluded_roots)
+              real_closure=dependent_closure(real_roots)
+              excluded_keys=excluded_roots | (excluded_closure-real_closure)
+              assert {('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}.issubset(excluded_keys)
+              assert not {key for key in excluded_dependency_keys if key in rows and key not in excluded_keys}
+              for key in list(rows):
+                  if key not in excluded_keys and links[key]&excluded_keys:
+                      hold(key,'references owner-excluded QA project scope')
+              excluded_counts=Counter(t for t,i in excluded_keys)
+              excluded_calendar_events=sum(1 for t,i in excluded_keys if t=='workspacestudiogoogleevent')
+              for t,i in excluded_keys:
+                  rows.pop((t,i),None)
+                  blocks.pop((t,i),None)
+                  ids.get(t,{}).pop(i,None)
               while True:
                   bad={k for k in rows if k not in blocks and links[k]&blocks.keys()}
                   if not bad:break
                   for k in bad:hold(k,'related held row')
               eligible={k:x for k,x in rows.items() if k not in blocks}
+              source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
+              eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
+              assert source_calendar_events==419 and eligible_calendar_events==source_calendar_events-excluded_calendar_events
+              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_record_counts':dict(excluded_counts),'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,'shared_dependencies_preserved':True})
+              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
               for i,b in bindings.items():
                   k=('workspacestudiotrash',i)
                   assert b['snapshot']==s[k[0]][i]['native_snapshot']
@@ -988,7 +1067,7 @@ jobs:
                       assert int(b['trial_target'])==ids['researchproject'][b['source_project']]
                       assert not eligible[k]['native_snapshot']
               save('deferred-native-bindings.json',bindings)
-              print('Release gate: external snapshots requiring destination binding',[(i,b['source_project'],b['trial_target']) for i,b in bindings.items()])
+              print('External snapshot bindings pending',len(bindings))
               assert not ({212,219}&set(ids['researchproject'].values()))
               checked=Counter()
               def canvas_targets(value):
@@ -1022,27 +1101,13 @@ jobs:
                           assert str(x[c])==str(ids[target][int(v)]),(t,c)
                           checked[target]+=1
                           if target=='auth_user' and v==4:checked['historical attribution']+=1
-              for project in (20,22,26,29):
-                  q=s['researchproject'][project]
-                  workspace=q['workspace_id']
-                  print('Deferred project scope',project,'same organization',s['workspace'][workspace]['organization_id']==s['workspace'][2]['organization_id'],'workspace purpose',[z['purpose'] for z in s['workspaceprofile'].values() if z['workspace_id']==workspace],'team-owned dependencies',dict(Counter(t for (t,i) in blocks if s[t][i].get('project_id')==project and s[t][i].get('owner_id') in users)))
-              print('Verified mapped foreign keys',dict(checked))
-              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==len(s['workspacestudiogoogleevent'])==419
-              def explain(k,seen):
-                  if k in seen:return set()
-                  seen.add(k)
-                  why={(k[0],k[1],v) for v in blocks.get(k,()) if v!='related held row'}
-                  for ref in links.get(k,set())&blocks.keys():why.update(explain(ref,seen))
-                  return why
-              for root in [('researchproject',14),('operatingtask',40),('operatingtask',134)]:
-                  if root in blocks:print('Held root',root,'sources',sorted(explain(root,set()))[:12])
-              for t,i in sorted(blocks):
-                  if t in ('operatingtaskworkflow','strategicobjective','keyresult','operatingprocess','operatingtaskattachment','workspacestudiocanvas','workspacestudiomeetingseries','tasknotificationpreference','workspacestudiocontextnote'):
-                      print('Deferred source',t,i,sorted(explain((t,i),set()))[:3])
+              print('Verified mapped foreign keys by entity type',dict(checked))
+              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==source_calendar_events-excluded_calendar_events
+              print('Remaining held records by entity type',dict(Counter(k[0] for k in blocks)))
               assert not any(x['user_id'] in {v['user_id'] for v in p.get(t,{}).values()} for (t,i),x in eligible.items() if t=='tasknotificationpreference')
-              print('Historical identity project ownership',[(i,x['owner_id']==users[4]) for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4])
-              print('Project target keys',[(i,x['id']) for (t,i),x in eligible.items() if t=='researchproject'])
-              print('Held non-reserved project candidates',[i for t,i in blocks if t=='researchproject' and s[t][i]['owner_id'] not in qa])
+              print('Historical identity attribution rows retained',sum(1 for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4))
+              print('Migrated Studio project count',sum(1 for t,i in eligible if t=='researchproject'))
+              print('Held project count',sum(1 for t,i in blocks if t=='researchproject'))
               for t in ['researchproject','operatingtask','workspacestudiomeetingdetails','operatingmeeting','workspacestudiocanvas']:
                   print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
               print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))

@@ -5,6 +5,8 @@ from collections import Counter,defaultdict
 from pathlib import Path
 BASE=Path("/var/backups/gravitas-studio-rehearsal-50332849420/diagnostic-50347252480")
 OUT=BASE/"resolution"
+EXCLUDED_PROJECT_IDS=frozenset({20,22,26,29})
+EXPECTED_CALENDAR_EVENT_COUNT=419
 OUT.mkdir(mode=0o700,exist_ok=True)
 if OUT.stat().st_uid!=0 or OUT.stat().st_mode&0o077: raise SystemExit("unsafe protected output permissions")
 FILES={"held":"held-record-disposition.json","projects":"project-ownership-and-access.json","identities":"identity-resolution-private.json","folders":"nextcloud-folder-paths-permissions-and-destinations.json","calendar":"google-calendar-account-identity-evidence.json","summary":"summary-private.json","decisions":"decisions.json"}
@@ -38,13 +40,16 @@ def iok(uid):
  except (TypeError,ValueError,KeyError):return False
 pp={}
 for ps,p in projects.items():
- pid=int(ps); owner=p.get("owner") or {}; src=(owner.get("source") or {}); oid=src.get("id")
+ pid=int(ps)
+ if pid in EXCLUDED_PROJECT_IDS:
+  pp[pid]={"action":"exclude","reason":"explicit owner-approved exclusion from production migration; staging data remains untouched","unresolved_members":[]}
+  continue
+ owner=p.get("owner") or {}; src=(owner.get("source") or {}); oid=src.get("id")
  unresolved=[]
  for m in p.get("memberships") or []:
   ident=m.get("identity") or {}; su=(ident.get("source") or {}).get("id")
   if su is not None and not iok(su): unresolved.append({"user_id":su,"name":iname(iby[int(su)]) if int(su) in iby else "unknown"})
- if pid==29: pp[pid]={"action":"exclude","reason":"separate personal workspace/organization; explicit exclusion","unresolved_members":unresolved}
- elif p.get("same_organization_as_core") and iok(oid) and not unresolved:
+ if p.get("same_organization_as_core") and iok(oid) and not unresolved:
   pp[pid]={"action":"migrate","reason":"same organization; owner and memberships resolvable; preserve original team ownership and ACLs","unresolved_members":[]}
  else: pp[pid]={"action":"owner_decision","reason":"organization, project owner or member identity is not fully verified","unresolved_members":unresolved}
 # Build project lineage from each project's own dependency inventory.
@@ -65,13 +70,27 @@ def users(r):
  for k,v in (r.get("source_record") or {}).items():
   if k.endswith("_id") and any(z in k for z in ("user","owner","author","actor","creator","assignee","reviewer","member","participant")) and isinstance(v,int):out.add(v)
  return out
+# Compute exclusive dependency closure for all owner-approved excluded projects.
+excluded_dependency_links=defaultdict(set)
+for ps,p in projects.items():
+ pid=int(ps)
+ if pid not in EXCLUDED_PROJECT_IDS: continue
+ for dep in p.get("dependencies",[]):
+  key=(dep.get("entity_type"),dep.get("id"))
+  linked=set(dep.get("linked_project_ids") or []) | set(pl.get(key,set()))
+  linked.add(pid)
+  excluded_dependency_links[key].update(linked)
+excluded_dependency_keys={key for key,linked in excluded_dependency_links.items()
+                          if linked and linked.issubset(EXCLUDED_PROJECT_IDS)}
 disp={}
 for r in held:
  key=(r.get("entity_type"),r.get("id")); ps=pids(r); us=users(r)
- shared=any(x!=29 and pp.get(x,{}).get("action")=="migrate" for x in ps)
+ linked_project_scope=set(excluded_dependency_links.get(key,set())) | set(pl.get(key,set())) | ps
+ shared_with_real_project=any(x not in EXCLUDED_PROJECT_IDS for x in linked_project_scope)
+ exclusively_excluded=(not shared_with_real_project) and ((bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or key in excluded_dependency_keys)
  reasons=set(r.get("hold_reasons") or [])|{x[2] for x in r.get("root_causes",[]) if len(x)>2}
  unresolved=sorted(x for x in us if not iok(x))
- if ps=={29} and not shared: action,why="exclude","exclusively owned by excluded personal project #29"
+ if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA project(s) #20, #22, #26 or #29"
  elif any(pp.get(x,{}).get("action")=="owner_decision" for x in ps): action,why="owner_decision","project ownership or access boundary requires owner confirmation"
  elif unresolved: action,why="owner_decision","unmapped non-fixture identity reference"
  elif reasons & {"attachment object store binding","content binding"}: action,why="owner_decision","binary content/object-store source and destination must be verified"
@@ -112,13 +131,27 @@ for _ in range(len(held)+1):
 fp=[]
 for f in folders:
  pid=int(f["source_project_id"])
- if pid==29: act,why,dest="exclude","personal project #29 excluded",None
+ if pid in EXCLUDED_PROJECT_IDS:
+  fp.append({"snapshot_id":f.get("trash_snapshot_id"),"project_id":pid,"project_name":f.get("source_project_name"),
+   "source_folder_id":f.get("source_folder_id"),"action":"exclude","destination_mount_point":None,
+   "reason":"owner-approved project exclusion; no Nextcloud destination work required"})
+  continue
  elif pp.get(pid,{}).get("action")!="migrate":act,why,dest="owner_decision","project ownership/access must be resolved first",None
  elif f.get("production_destination_count")==1:act,why,dest="reuse","one exact existing production destination",f.get("proposed_production_mount_point")
  elif f.get("production_destination_count",0)==0:act,why,dest="create_dedicated_destination","Studio project is new to production; create a dedicated folder",f.get("proposed_production_mount_point")
  else:act,why,dest="owner_decision","multiple production destinations; do not choose automatically",None
  fp.append({"snapshot_id":f.get("trash_snapshot_id"),"project_id":pid,"project_name":f.get("source_project_name"),"source_folder_id":f.get("source_folder_id"),"source_mount_point":f.get("source_mount_point"),"snapshot":scrub(f.get("snapshot")),"source_folder_metadata":scrub(f.get("source_folder_metadata")),"source_users":scrub(f.get("source_users")),"source_file_paths_and_metadata":scrub(f.get("source_file_paths_and_metadata")),"source_group_names":scrub(f.get("source_group_names")),"source_group_assignments":scrub(f.get("source_group_assignments")),"source_group_memberships":scrub(f.get("source_group_memberships")),"source_acl":scrub(f.get("source_acl")),"source_manage_permissions":scrub(f.get("source_manage_permissions")),"file_path_count":f.get("file_path_count"),"action":act,"destination_mount_point":dest,"permission_policy":"preserve source group assignments, memberships, ACL and manage permissions; resolve exact production group/user mapping before provisioning","reason":why})
-calplan={"verified_event_count":419,"event_action":"migrate","external_account_action":"keep_disconnected","sync_enabled":False,"oauth_tokens_copied":False,"reason":"events are independent of OAuth synchronization; no exact verified external account identity; owner may reconnect later","account_evidence":scrub(calendar)}
+calendar_event_ids={str(k) for k in (decision_graph.get("ids") or {}).get("workspacestudiogoogleevent",{})}
+if len(calendar_event_ids)!=EXPECTED_CALENDAR_EVENT_COUNT:
+ raise SystemExit(f"expected {EXPECTED_CALENDAR_EVENT_COUNT} verified calendar events; found {len(calendar_event_ids)}")
+excluded_calendar_event_ids={str(rid) for typ,rid in excluded_dependency_keys if typ=="workspacestudiogoogleevent"}
+eligible_calendar_event_ids=calendar_event_ids-excluded_calendar_event_ids
+calplan={"verified_event_count":len(calendar_event_ids),"event_count_to_migrate":len(eligible_calendar_event_ids),
+ "excluded_event_count":len(excluded_calendar_event_ids),"excluded_event_ids":sorted(excluded_calendar_event_ids),
+ "event_action":"migrate eligible events only; exclude events exclusively owned by projects #20, #22, #26 and #29",
+ "external_account_action":"keep_disconnected","sync_enabled":False,"oauth_tokens_copied":False,
+ "reason":"event records migrate independently of external OAuth synchronization; project-owned events are filtered by dependency ownership; reconnect external account only after owner verification",
+ "account_evidence":scrub(calendar)}
 rows=[]
 owner=[]
 for (t,rid),x in sorted(disp.items(),key=lambda z:(z[0][0],str(z[0][1]))):
@@ -126,33 +159,56 @@ for (t,rid),x in sorted(disp.items(),key=lambda z:(z[0][0],str(z[0][1]))):
  if x["action"]=="owner_decision":
   owner.append({"entity_type":t,"id":rid,"name":r.get("display_name"),"project_ids":x["project_ids"],"project_names":[projects[str(pid)].get("display_name") for pid in x["project_ids"] if str(pid) in projects],"reason":x["reason"],"unresolved_user_ids":x["unresolved_user_ids"],"owner_references":scrub(r.get("owner_references",[])),"recommended_action":"Confirm ownership, access scope or storage binding; do not discard"})
 identity_rows=[{"source_user_id":uid,"name":iname(e),"role":role(e),"email":(e.get("identity") or {}).get("email"),"email_domain":((e.get("identity") or {}).get("email") or "").split("@")[-1],"reserved_fixture_principal":bool(e.get("reserved_or_fixture_principal")),"mapping":ip[uid]} for uid,e in sorted(iby.items())]
-project_rows=[{"project_id":pid,"name":projects[str(pid)].get("display_name"),"action":pp[pid]["action"],"owner":scrub(projects[str(pid)].get("owner")),"workspace":scrub(projects[str(pid)].get("workspace")),"same_organization_as_core":projects[str(pid)].get("same_organization_as_core"),"member_count":len(projects[str(pid)].get("memberships") or []),"members":[{"membership":scrub(m.get("membership")),"identity":scrub(m.get("identity"))} for m in (projects[str(pid)].get("memberships") or [])],"unresolved_members":pp[pid]["unresolved_members"],"reason":pp[pid]["reason"]} for pid in sorted(pp)]
+project_rows=[{"project_id":pid,"name":projects[str(pid)].get("display_name"),"action":pp[pid]["action"],"reason":pp[pid]["reason"]} for pid in sorted(pp)]
 counts=Counter(x["action"] for x in rows); fcounts=Counter(x["action"] for x in fp); icounts=Counter(x["mapping"]["action"] for x in identity_rows)
-summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"identity_count":len(identity_rows),"identity_actions":dict(icounts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_to_migrate":419,"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
+# Summary is finalized after project-scope exclusions and dependency closure are calculated.
 held_actions={(x["entity_type"],x["id"]):x["action"] for x in rows}
-personal_keys=set()
-for dep in projects.get("29",{}).get("dependencies",[]):
- key=(dep.get("entity_type"),dep.get("id"))
- linked=set(dep.get("linked_project_ids") or []) | set(pl.get(key,set()))
- if dep.get("relationship")=="project": linked.add(29)
- if not any(other!=29 and pp.get(other,{}).get("action")=="migrate" for other in linked):
-  personal_keys.add(key)
 idmap={}
 for typ, mapping in (decision_graph.get("ids") or {}).items():
  for old_id,new_id in mapping.items():
   try: old_num=int(old_id)
   except (TypeError,ValueError): continue
-  if (typ,old_num) in personal_keys or (typ=="researchproject" and old_num==29): continue
+  if (typ,old_num) in excluded_dependency_keys or (typ=="researchproject" and old_num in EXCLUDED_PROJECT_IDS): continue
   action=held_actions.get((typ,old_num))
   if action is None or action in ("migrate","remap","reuse"):
    idmap.setdefault(typ,{})[old_id]=new_id
-workspace_map={}
-for pid,plan in pp.items():
- if plan["action"]=="migrate":
-  ws=(projects.get(str(pid),{}).get("workspace") or {}).get("id")
-  if ws is not None: workspace_map[str(ws)]=75
-personal_dependencies=[{"entity_type":typ,"id":rid,"reason":"exclusive dependency of personal project #29"} for typ,rid in sorted(personal_keys,key=lambda x:(x[0],str(x[1])))]
-overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,"record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],"entity_id_map":idmap,"workspace_id_map":workspace_map,"exclude_project_ids":[29],"exclude_project_29_dependencies":personal_dependencies,"nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,"requires_final_owner_approval":True}
+# Staging workspace #2 is the verified Core Workspace identity; map it to production #75.
+# Do not remap any workspace owned exclusively by the four excluded QA projects.
+workspace_map={"2":75}
+# Unmapped identities referenced only by excluded records need no production identity.
+required_user_ids=set()
+for (typ,rid),x in disp.items():
+ if x["action"]!="exclude": required_user_ids.update(users(x["record"]))
+for ps,p in projects.items():
+ for dep in p.get("dependencies",[]):
+  key=(dep.get("entity_type"),dep.get("id"))
+  if key in excluded_dependency_keys: continue
+  for ref in dep.get("owner_references",[]):
+   if ref.get("id") is not None:
+    try: required_user_ids.add(int(ref["id"]))
+    except (TypeError,ValueError): pass
+for uid,plan in ip.items():
+ if plan["action"] in ("owner_decision","create_inactive_historical_identity") and uid not in required_user_ids:
+  plan["action"]="not_needed_excluded_scope"
+  plan["reason"]="no remaining non-excluded migration record references this identity; all observed references belong to excluded QA scope"
+identity_counts=Counter(x["action"] for x in ip.values())
+identity_rows=[{"source_user_id":uid,"name":iname(e),"role":role(e),"email":(e.get("identity") or {}).get("email"),"email_domain":((e.get("identity") or {}).get("email") or "").split("@")[-1],"reserved_fixture_principal":bool(e.get("reserved_or_fixture_principal")),"mapping":ip[uid]} for uid,e in sorted(iby.items())]
+remaining=[x for x in rows if x["action"]=="owner_decision"]
+remaining_by_type=Counter(x["entity_type"] for x in remaining)
+remaining_by_reason=Counter(x["reason"] for x in remaining)
+remaining_by_project=Counter(str(pid) for x in remaining for pid in x["project_ids"] if pid not in EXCLUDED_PROJECT_IDS)
+migratable_held=sum(1 for x in rows if x["action"] in ("migrate","remap","reuse"))
+excluded_held=sum(1 for x in rows if x["action"]=="exclude")
+excluded_dependencies=[{"entity_type":typ,"id":rid,"linked_project_ids":sorted(excluded_dependency_links.get((typ,rid),set())),
+ "reason":"exclusive dependency of owner-approved excluded project(s) #20, #22, #26 or #29"}
+ for typ,rid in sorted(excluded_dependency_keys,key=lambda x:(x[0],str(x[1])))]
+overrides={"source_diagnostic_run":50347252480,"identity_plan":ip,"project_plan":pp,
+ "record_dispositions":[{k:v for k,v in x.items() if k not in ("root_causes","owner_references")} for x in rows],
+ "entity_id_map":idmap,"workspace_id_map":workspace_map,
+ "exclude_project_ids":sorted(EXCLUDED_PROJECT_IDS),"exclude_project_dependencies":excluded_dependencies,
+ "nextcloud_destinations":fp,"google_calendar":calplan,"production_mutations":0,
+ "requires_final_owner_approval":True}
+summary={"source_diagnostic_run":50347252480,"held_record_count":len(held),"original_held_record_count":len(held),"remaining_held_record_count":len(remaining),"remaining_held_by_entity_type":dict(remaining_by_type),"remaining_held_by_reason":dict(remaining_by_reason),"remaining_held_by_project_id":dict(remaining_by_project),"migratable_held_record_count":migratable_held,"excluded_held_record_count":excluded_held,"records_dispositioned":len(rows),"record_actions":dict(counts),"projects":{str(k):v["action"] for k,v in pp.items()},"excluded_project_ids":sorted(EXCLUDED_PROJECT_IDS),"excluded_dependency_count":len(excluded_dependencies),"identity_count":len(identity_rows),"identity_actions":dict(identity_counts),"nextcloud_snapshot_count":len(fp),"nextcloud_actions":dict(fcounts),"calendar_events_verified":len(calendar_event_ids),"calendar_events_to_migrate":len(eligible_calendar_event_ids),"calendar_events_excluded":len(excluded_calendar_event_ids),"calendar_sync":"disconnected","owner_decision_count":len(owner),"production_mutations":0}
 outputs={"resolution-summary-private.json":summary,"held-record-dispositions-private.json":rows,"owner-decisions-private.json":owner,"identity-resolution-plan-private.json":identity_rows,"project-resolution-plan-private.json":project_rows,"nextcloud-destination-plan-private.json":fp,"google-calendar-disposition-private.json":calplan,"migration-resolution-overrides-private.json":overrides}
 for name,data in outputs.items():
  path=OUT/name; raw=json.dumps(data,ensure_ascii=False,sort_keys=True,indent=2).encode(); tmp=path.with_suffix(path.suffix+".tmp")
