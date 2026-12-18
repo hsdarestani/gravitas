@@ -85,7 +85,9 @@ excluded_dependency_keys={key for key,linked in excluded_dependency_links.items(
 disp={}
 for r in held:
  key=(r.get("entity_type"),r.get("id")); ps=pids(r); us=users(r)
- exclusively_excluded=(bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or (key in excluded_dependency_keys and not any(x not in EXCLUDED_PROJECT_IDS for x in ps))
+ linked_project_scope=set(excluded_dependency_links.get(key,set())) | set(pl.get(key,set())) | ps
+ shared_with_real_project=any(x not in EXCLUDED_PROJECT_IDS for x in linked_project_scope)
+ exclusively_excluded=(not shared_with_real_project) and ((bool(ps) and ps.issubset(EXCLUDED_PROJECT_IDS)) or key in excluded_dependency_keys)
  reasons=set(r.get("hold_reasons") or [])|{x[2] for x in r.get("root_causes",[]) if len(x)>2}
  unresolved=sorted(x for x in us if not iok(x))
  if exclusively_excluded: action,why="exclude","exclusively owned by owner-approved excluded QA project(s) #20, #22, #26 or #29"
