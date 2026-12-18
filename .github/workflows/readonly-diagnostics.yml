@@ -1103,18 +1103,110 @@ jobs:
               missing=real_closure-eligible.keys()
               assert missing <= blocks.keys()
               assert len(set(users.values()))==len(users), 'distinct source principals would merge'
-              # A workspace audience can expand even when the policy row is unchanged.
-              def audience(data,wid):
-                  return {m['user_id'] for m in data['workspacemembership'].values() if m['workspace_id']==wid} | {data['workspace'][wid]['owner_id']}
-              new_audience=audience(p,75)-{users[i] for i in audience(s,3) if i in users}
+              # Workspace visibility cannot be copied onto Core #75 unchanged:
+              # it would grant every Core member access. For non-project objects,
+              # preserve the exact source workspace audience as explicit per-object
+              # grants and change only that policy to SPECIFIC. ResearchProject's
+              # WORKSPACE policy already resolves through ProjectMembership.
               scoped=set()
               for t,i in real_closure:
                   src=s[t][i]
                   if any(str(v).lower() in ('workspace','workspace_members','workspace_all') for c,v in src.items()
                          if c in ('visibility','scope','audience','access_mode','access_level','principal_type','grantee_type')):
                       scoped.add((t,i))
-              print('Workspace scoped records',len(scoped),'additional Core principals',len(new_audience),flush=True)
-              assert not (scoped and new_audience), 'workspace audience would expand'
+              workspace_policy_keys={k for k in scoped if k[0]=='objectpolicy' and s[k[0]][k[1]].get('visibility')=='workspace'}
+              unhandled_scope=scoped-workspace_policy_keys
+              assert not unhandled_scope, ('unclassified workspace-scoped records',sorted(unhandled_scope))
+              projected_policy_keys=set()
+              adjusted_grant_keys=set()
+              synthetic_acl_keys=set()
+              acl_projection=[]
+              role_rank={'view':10,'comment':20,'edit':30,'manage':40}
+              membership_role={'member':'edit','admin':'manage','owner':'manage'}
+              next_grant_id=max([0,*p.get('accessgrant',{}).keys(),*ids.get('accessgrant',{}).values()])+1
+              for key in sorted(workspace_policy_keys):
+                  t,i=key
+                  if key not in eligible:continue
+                  policy_src=s[t][i]
+                  ct=s['django_content_type'][policy_src['content_type_id']]
+                  target=ct['model']
+                  if target=='researchproject':
+                      # The runtime intentionally treats this policy as project-scoped.
+                      continue
+                  assert target in s and int(policy_src['object_id']) in s[target], ('workspace policy target missing',target,i)
+                  obj=s[target][int(policy_src['object_id'])]
+                  source_workspace_id=obj.get('workspace_id')
+                  if source_workspace_id is None and obj.get('project_id') is not None:
+                      source_workspace_id=s['researchproject'][int(obj['project_id'])]['workspace_id']
+                  assert source_workspace_id is not None and int(source_workspace_id) in (2,3), ('workspace policy outside approved mappings',target,i,source_workspace_id)
+                  policy_dst=eligible[key]
+                  policy_dst['visibility']='specific'
+                  projected_policy_keys.add(key)
+                  source_members=sorted((m for m in s['workspacemembership'].values()
+                                          if int(m['workspace_id'])==int(source_workspace_id)),
+                                         key=lambda m:int(m['user_id']))
+                  for member in source_members:
+                      source_uid=int(member['user_id'])
+                      if source_uid in qa:continue
+                      assert source_uid in users, ('unmapped real workspace member blocks exact ACL projection',source_workspace_id,source_uid)
+                      dest_uid=users[source_uid]
+                      member_role=membership_role.get(member['role'])
+                      assert member_role is not None, ('unknown source workspace membership role',member['role'])
+                      matches=[g for g in s.get('accessgrant',{}).values()
+                               if g['content_type_id']==policy_src['content_type_id']
+                               and int(g['object_id'])==int(policy_src['object_id'])
+                               and int(g['user_id'])==source_uid]
+                      assert len(matches)<=1
+                      if matches:
+                          source_grant=matches[0]
+                          grant_key=('accessgrant',int(source_grant['id']))
+                          assert grant_key in eligible, ('source direct grant is held; exact ACL projection blocked',grant_key)
+                          target_grant=eligible[grant_key]
+                          effective_role=member_role
+                          expires=source_grant.get('expires_at')
+                          active=True
+                          if expires:
+                              expiry=datetime.datetime.fromisoformat(str(expires).replace('Z','+00:00'))
+                              if expiry.tzinfo is None:expiry=expiry.replace(tzinfo=datetime.timezone.utc)
+                              active=expiry>datetime.datetime.now(datetime.timezone.utc)
+                          if active:
+                              assert target_grant['role'] in role_rank
+                              if role_rank[target_grant['role']]>role_rank[effective_role]:
+                                  effective_role=target_grant['role']
+                          target_grant['role']=effective_role
+                          target_grant['expires_at']=None
+                          adjusted_grant_keys.add(grant_key)
+                      else:
+                          timestamps=[v for v in (member.get('created_at'),policy_src.get('created_at')) if v]
+                          created_at=max(timestamps) if timestamps else None
+                          updated_at=max([*timestamps,*[v for v in (policy_src.get('updated_at'),) if v]]) if timestamps else policy_src.get('updated_at')
+                          grant={'id':next_grant_id,'content_type_id':policy_dst['content_type_id'],
+                                 'object_id':policy_dst['object_id'],'user_id':dest_uid,'role':member_role,
+                                 'granted_by':policy_dst.get('created_by'),'expires_at':None,
+                                 'created_at':created_at,'updated_at':updated_at}
+                          eligible['accessgrant',next_grant_id]=grant
+                          synthetic_acl_keys.add(('accessgrant',next_grant_id))
+                          next_grant_id+=1
+                  expected_users={users[int(m['user_id'])] for m in source_members
+                                  if int(m['user_id']) in users}
+                  expected_users.update(users[int(g['user_id'])] for g in s.get('accessgrant',{}).values()
+                                        if g['content_type_id']==policy_src['content_type_id']
+                                        and int(g['object_id'])==int(policy_src['object_id'])
+                                        and int(g['user_id']) in users
+                                        and ('accessgrant',int(g['id'])) in eligible)
+                  actual_users={g['user_id'] for (gt,gi),g in eligible.items()
+                                if gt=='accessgrant' and g['content_type_id']==policy_dst['content_type_id']
+                                and g['object_id']==policy_dst['object_id']}
+                  assert actual_users==expected_users, ('workspace ACL audience mismatch',target,i)
+                  acl_projection.append({'policy_id':i,'target_model':target,
+                      'source_workspace_id':int(source_workspace_id),'source_member_count':len(source_members),
+                      'explicit_grant_count':len(expected_users)})
+              save('workspace-scope-acl-projection.json',acl_projection)
+              print('Workspace-scoped records',len(scoped),'converted to exact per-object ACLs',
+                    len(projected_policy_keys),'synthetic grants',len(synthetic_acl_keys),
+                    'adjusted grants',len(adjusted_grant_keys),'project-membership policies retained',
+                    sum(1 for t,i in workspace_policy_keys if s[t][i]['content_type_id'] in ids['django_content_type']
+                        and s['django_content_type'][s[t][i]['content_type_id']]['model']=='researchproject'),flush=True)
               print('Protected Studio scope',len(real_roots),'projects; files inventoried',len(files),
                     'held by type',dict(Counter(t for t,i in missing)),flush=True)
               for t,i in real_closure & eligible.keys():
@@ -1122,8 +1214,15 @@ jobs:
                   if src.get('workspace_id') in (2,3):assert dst['workspace_id']==75
                   if t in ('projectmembership','accessgrant','objectpolicy'):
                       for c,v in src.items():
+                          if c=='visibility' and (t,i) in projected_policy_keys:
+                              assert dst[c]=='specific'
+                              continue
+                          if c in ('role','expires_at') and (t,i) in adjusted_grant_keys:
+                              continue
                           if c not in ('id','object_id') and (t,c) not in fk:
                               assert dst[c]==v,(t,c)
+                      if (t,i) in adjusted_grant_keys:
+                          assert dst['expires_at'] is None and dst['role'] in role_rank
               source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
               eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
               assert source_calendar_events==419 and eligible_calendar_events==source_calendar_events-excluded_calendar_events
