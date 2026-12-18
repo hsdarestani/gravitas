@@ -230,10 +230,22 @@ try:
     assert Comment.objects.filter(pk=imported.comment_id).count() <= 1
 
     pace_fixture()
-    send(browser, 'DELETE', path + f'{pk}/', 200)
-    wait_for('website_deletion_to_forum', lambda: forum.request(
-        'GET', f'/t/{root.discourse_topic_id}.json', public=True, missing=True,
-    ) is None)
+    deletion_started = timezone.now()
+    assert send(browser, 'DELETE', path + f'{pk}/', 200)['deleted']
+    def confirmed_deletion():
+        if not AnnotationForumPost.objects.filter(pk=root.pk, withdrawn=True).exists():
+            return False
+        if not AnnotationForumEvent.objects.filter(kind='webhook', payload__event='topic_destroyed',
+                payload__topic=root.discourse_topic_id, updated_at__gte=deletion_started,
+                finished_at__isnull=False, error='').exists():
+            return False
+        # Probe only after withdrawal and signed acknowledgment. Use a fresh
+        # anonymous request, so a pre-delete response cannot be reused.
+        response = requests.get(f'{settings.GRAVITAS_FORUM_URL}/t/{root.discourse_topic_id}.json',
+            params={'qa': secrets.token_hex(8)}, headers={'Cache-Control': 'no-cache'},
+            allow_redirects=False, timeout=3)
+        return response.status_code in (404, 410)
+    wait_for('website_deletion_to_forum', confirmed_deletion)
     print('Stage smoke verified pending privacy, identity, source anchor, both write directions, edits, reactions and deletion.', flush=True)
 finally:
     if topic:
