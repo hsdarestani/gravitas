@@ -36,7 +36,7 @@ export async function mountCopyStudio(host, call) {
   const top = tag('div', null, 'top'), shell = tag('div', null, 'shell');
   const status = tag('span', 'Opening Copy Studio…');
   status.setAttribute('role','status');
-  root.append(top, shell);
+  root.append(top, shell);root.inert = true;
   host.replaceChildren(root);
   let catalog, changes, mentions, change, page, active, width = 1280, compare = false;
   let edits = {}, dirty = false, busy = false, frame, inspector, before, version, search = '';
@@ -137,6 +137,11 @@ export async function mountCopyStudio(host, call) {
         }
         for (const {p,f,pages} of entries.values()) {
           const label = pages.join(' · ')+'  /  '+f.content_id+'\n'+f.value;
+          const drafts = changes.filter(c=> (c.page===p.id || f.id.startsWith('shared_')) && f.id in c.after && !['released','rolled_back'].includes(c.state));
+          for (const draft of drafts) {
+            const row = draft.state+' · #'+draft.id+' · '+f.content_id+'\n'+draft.after[f.id];
+            if(matches(row+' '+pages.join(' ')))list.append(button(row,()=>load(draft.id,f.id)));
+          }
           if (matches(label+' '+f.label)) list.append(button(label,()=>open(p.id,f.id)));
         }
       }
@@ -187,10 +192,13 @@ export async function mountCopyStudio(host, call) {
           e.preventDefault();
           if (readonly || !writable()) return;
           const target=e.target.closest('[data-visual-field]');
-          if (target?.dataset.visualField!==active || target.dataset.visualAttribute || target.children.length) {
+          if (target?.dataset.visualField!==active || target.dataset.visualAttribute) {
             inspector.querySelector('textarea')?.focus();return;
           }
           const initial=value(active), key=active;
+          const rich=target.children.length>0;
+          const nodes=[...target.childNodes].map(n=>n.cloneNode(true));
+          if(rich)target.textContent=initial;
           target.contentEditable='plaintext-only';
           target.focus();
           target.onkeydown=ev=>{
@@ -200,6 +208,8 @@ export async function mountCopyStudio(host, call) {
           target.onblur=()=>{
             target.removeAttribute('contenteditable');
             if (target.textContent!==initial) update(key,target.textContent);
+            else if(rich)target.replaceChildren(...nodes);
+            target.onkeydown=null;target.onblur=null;
             inspect(false);
           };
         });
@@ -213,8 +223,9 @@ export async function mountCopyStudio(host, call) {
         if (!readonly) {checks();doc.fonts.ready.then(checks);}
       };
       el.src='/api/release-center/visual/'+page.id+'/preview/?target=rehearsal';
+      if(compare)wrap.append(tag('small',readonly?(version?'Version '+version.number:'Before'):'After','caption'));
       wrap.append(el);frames.append(wrap);
-      const fit=()=>{const scale=Math.min(1,wrap.clientWidth/width);if(scale){el.style.zoom=scale;el.style.height=wrap.clientHeight/scale+'px';}};
+      const fit=()=>{const scale=Math.min(1,wrap.clientWidth/width);if(scale){el.style.transform='scale('+scale+')';wrap.style.overflow='hidden';el.style.height=(wrap.clientHeight-(wrap.querySelector('.caption')?.offsetHeight||0))/scale+'px';}};
       const observer=new ResizeObserver(()=>{if(!wrap.isConnected)observer.disconnect();else fit();});
       observer.observe(wrap);fit();
       return el;
@@ -262,7 +273,7 @@ export async function mountCopyStudio(host, call) {
     if(el && el.getClientRects().length){
       const box=el.getBoundingClientRect();
       if(box.right>width+1 || box.left< -1 || (el.clientWidth && el.scrollWidth>el.clientWidth+1) ||
-        (el.clientHeight && el.scrollHeight>el.clientHeight+1))warnings.push('Overflow at '+width+' px.');
+        (el.clientHeight && el.scrollHeight>el.clientHeight+1 && el.ownerDocument.defaultView.getComputedStyle(el).overflowY!=="visible"))warnings.push('Overflow at '+width+' px.');
     } else warnings.push('Hidden or metadata field. Layout could not be measured.');
     out.textContent=s.length+' / '+f.limit+' characters · '+(s.trim()?s.trim().split(/\s+/).length:0)+' words\n'+
       (warnings.join('\n')||'No warnings at '+width+' px.');
@@ -274,6 +285,7 @@ export async function mountCopyStudio(host, call) {
     selectTarget(frame,reveal);selectTarget(before,reveal);
     inspector.replaceChildren(tag('h2','Inspector'),select('Field',fields(page).map(x=>[x.id,x.label]),active,id=>{active=id;inspect(true);}),
       tag('small',f.content_id+(active.startsWith('shared_')?' · Shared across pages':'')));
+    if(writable())inspector.append(tag('small','Double-click text in the preview to edit it. Press Enter to apply or Escape to cancel.'));
     const input=tag('textarea');input.value=value(active);input.readOnly=!writable();
     input.setAttribute('aria-label','Website copy');input.oninput=()=>update(active,input.value);
     inspector.append(input,tag('p',null,'quality'));
@@ -305,5 +317,5 @@ export async function mountCopyStudio(host, call) {
     checks();
   }
   await refresh();
-  open('home','heading');
+  open('home','heading');root.inert = false;
 }

@@ -31,3 +31,4 @@
 .gq-copy .bank{grid-column:1/-1;width:min(980px,100%);margin:auto;height:100%}
 .gq-copy .bank button{white-space:pre-wrap}
 @media(max-width:820px){.gq-copy .shell{display:flex;flex-direction:column;overflow:auto}.gq-copy .side{max-height:200px;flex:none}.gq-copy .middle{height:65vh;flex:none}.gq-copy .inspector{flex:none}.gq-copy .bank{margin:0}}
+.gq-copy .caption{display:block;padding:6px 12px;color:var(--ink);font-weight:600;background:#f4f7f9}

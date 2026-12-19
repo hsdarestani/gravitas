@@ -16,7 +16,7 @@ assert.match(html, /<main id="main">/, 'main landmark missing');
 assert.match(html, /<title\b[^>]*>Lab · GraviQuest<\/title>/, 'generic page title missing');
 assert.doesNotMatch(html, /<h1[^>]*>AI in Research<\/h1>/, 'Topic should not become Lab title');
 assert.match(html, /<h1[^>]*id="lab-title"[^>]*>Change <em>one thing<\/em>\. Watch what follows\.<\/h1>/, 'generic Lab title missing');
-assert.match(html, /<p class="g-eyebrow">Lab &middot; Open to Every Topic<\/p>/, 'Lab must name itself, not a Topic');
+assert.match(html, /<p data-visual-field="copy_lab_open_to_every_topic" class="g-eyebrow">Lab &middot; Open to Every Topic<\/p>/, 'Lab must name itself, not a Topic');
 assert.match(html, /class="g-hero lp-hero lab-hero/, 'must use the brand hero shared with the home and community pages');
 assert.match(html, /assets\/hero\.css/, 'brand hero styles missing');
 assert.match(html, /assets\/landing\.css/, 'landing chapters missing');
