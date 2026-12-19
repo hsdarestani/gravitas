@@ -15,6 +15,7 @@ on:
       - 'ops/studio_targeted_diagnostic.py'
       - 'ops/studio_resolution.py'
       - 'ops/studio_owner_decision_report.py'
+      - 'ops/studio_blocker_reconciliation.py'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:

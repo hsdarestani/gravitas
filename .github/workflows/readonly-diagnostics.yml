@@ -15,6 +15,7 @@ on:
     paths:
       - 'ops/readonly_runtime_diagnostics.py'
       - 'ops/studio_owner_decision_report.py'
+      - 'ops/studio_blocker_reconciliation.py'
       - '.github/workflows/readonly-diagnostics.yml'
   workflow_dispatch:
 
