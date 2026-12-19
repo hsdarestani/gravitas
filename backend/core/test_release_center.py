@@ -203,3 +203,57 @@ class ReleaseCenterTest(TestCase):
             accepted = self.post(self.reviewer, url, data)['change']
         self.assertEqual(accepted['state'], 'ready_for_qa')
         self.assertEqual(accepted['history'][-1]['evidence']['run_id'], 15)
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_copy_shared_projection_conflicts_and_restoration(self):
+        key = 'shared_footer_statement'
+        initial = values_for('lab')[key]
+        public = '/api/release-center/copy/lab/'
+        first = self.create({key: 'A new footer.'})
+        other = self.post(self.author, BASE, {
+            'kind': 'visual', 'page': 'topics', 'title': 'Competing edit',
+            'edits': {key: 'Different footer.'},
+        }, 201)['change']
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(first, self.manager, 'publish_staging', 409)
+        released = self.step(self.approve(first), self.manager, 'rehearse')
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(self.approve(other), self.manager, 'rehearse', 409)
+        with self.settings(GRAVIQUEST_STAGING=False):
+            self.step(released, self.manager, 'publish_staging', 403)
+            self.assertEqual(Client().get(public).status_code, 404)
+        published = self.step(released, self.manager, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'], {key: 'A new footer.'})
+        self.step(published, self.manager, 'publish_staging', 409)
+        restore = self.step(published, self.author, 'restore', 201)
+        reverted = self.step(self.approve(restore), self.manager, 'rehearse')
+        self.step(reverted, self.manager, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'][key], initial)
+
+    def test_copy_mentions_are_field_scoped_and_do_not_grant_access(self):
+        draft = self.create()
+        url = f"{BASE}{draft['id']}/"
+        body = dict(action='comment', field='heading', sequence=1, note='@ordinary@example.test')
+        self.post(self.author, url, body, 400)
+        body['note'] = 'Review @reviewer@example.test'
+        self.post(self.author, url, dict(body, field='missing'), 400)
+        item = self.post(self.author, url, body)['change']
+        self.assertEqual(item['history'][-1]['evidence']['mentions'], [self.reviewer.pk])
+        self.assertEqual(item['revision'], 1)
+        self.assertEqual(item['sequence'], 2)
+        self.post(self.author, url, body, 409)
+        self.assertEqual(self.members.get(url).status_code, 403)
+        self.assertEqual(self.clients[self.reviewer.pk].get(BASE).json()['mentions'][0]['change_id'], draft['id'])
+
+    def test_copy_ids_and_field_bindings(self):
+        catalog = self.clients[self.author.pk].get('/api/release-center/visual/').json()
+        shared = {}
+        for page in catalog['pages']:
+            for field in page['fields']:
+                if field['id'].startswith('shared_'):
+                    self.assertEqual(field['content_id'], field['id'])
+                    self.assertEqual(shared.setdefault(field['id'], field['value']), field['value'])
+                else:
+                    self.assertEqual(field['content_id'], page['id'] + '.' + field['id'])
+        self.assertIn('shared_nav_topics', shared)
+        self.assertIn('shared_footer_statement', shared)

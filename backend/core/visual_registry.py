@@ -1,6 +1,7 @@
 """The contract between versioned presentation fields and source markup."""
 from pathlib import Path
 import re
+from functools import lru_cache
 
 from django.conf import settings
 from lxml import etree, html
@@ -11,6 +12,8 @@ PAGES = {
     'topics': ('Topics', 'topics.html'),
     'lab': ('Lab', 'lab.html'),
     'education': ('Education', 'education.html'),
+    'community': ('Community', 'community.html'),
+    'learn': ('Learn', 'learn.html'),
     'about': ('About', 'about.html'),
     'support': ('Support GraviQuest', 'support.html'),
 }
@@ -117,8 +120,26 @@ LINKS = ('/topics', '/lab', '/learn', '/education', '/community', '/about',
          '/topic-answer-that-looked-right')
 
 
+@lru_cache(maxsize=12)
+def copy_specs(page):
+    # Only explicit IDs in the shipped template qualify. Never derive keys
+    # from translated text, DOM position or a user-submitted selector.
+    specs = {}
+    for node in document(page).xpath('//*[@data-visual-field]'):
+        key = node.get('data-visual-field')
+        if not re.fullmatch(r'(shared|copy)_[a-z0-9_]+', key):
+            continue
+        if key in specs or len(node):
+            raise ValueError('invalid_copy_binding')
+        label = key.removeprefix('copy_').replace('_', ' ').capitalize()
+        short = node.tag in ('a', 'button') or key.startswith('shared_nav_')
+        specs[key] = (label, 'text', 100 if short else 650)
+    return specs
+
+
 def fields_for(page):
     defaults = ('title', 'description', 'heading')
+    defaults += tuple(copy_specs(page))
     if page == 'home':
         return (*defaults, *HOME_FIELDS)
     if page == 'support':
@@ -129,6 +150,8 @@ def fields_for(page):
 def spec_for(page, field):
     if page == 'support' and field in SUPPORT_FIELDS:
         return SUPPORT_FIELDS[field]
+    if field in copy_specs(page):
+        return copy_specs(page)[field]
     return FIELDS[field]
 
 

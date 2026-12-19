@@ -250,7 +250,17 @@ export async function renderReleaseCenter(host) {
 }
 
 export async function renderVisualEditor(host) {
+  if (new URLSearchParams(location.search).get('copy') === '1') {
+    try {
+      const module = await import('./copy-studio.js');
+      await module.mountCopyStudio(host, call);
+    } catch (error) {
+      host.replaceChildren(status(error?.data?.error || error.message));
+    }
+    return;
+  }
   const main = shell(host, 'Visual Editor', 'Select an element and prepare a versioned staging draft.', CENTER);
+  main.querySelector('header').append(link('Copy Studio', EDITOR + '?copy=1'));
   const message = status('Loading editable pages…');
   main.append(message);
   try {
