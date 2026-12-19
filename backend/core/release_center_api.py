@@ -2,7 +2,10 @@
 import json
 import re
 
+from types import SimpleNamespace
+
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.cache import never_cache
@@ -40,7 +43,7 @@ def grants(request):
     if not getattr(settings, 'RELEASE_CENTER_ENABLED', False):
         return {}, reply('release_center_disabled', 404)
     user = request.user
-    if not user.is_authenticated:
+    if not user.is_authenticated or not user.is_active:
         return {}, reply('authentication_required', 401)
     if not core_access(user):
         return {}, reply('release_center_forbidden', 403)
@@ -96,6 +99,50 @@ def serialize(change, *, history=False):
     return data
 
 
+def copy_values(page, *, live=False, lock=False):
+    prefix = 'site:' if live else ''
+    keys = [prefix + page, prefix + 'shared']
+    pages = VisualRehearsalPage.objects
+    if lock:
+        for key in sorted(keys):
+            pages.get_or_create(page=key)
+        pages = pages.select_for_update()
+    rows = dict(pages.filter(page__in=keys).order_by('page').values_list('page', 'values'))
+    allowed = set(fields_for(page))
+    return {k: v for key in keys for k, v in rows.get(key, {}).items() if k in allowed}
+
+
+def write_copy(page, edits, *, live=False):
+    prefix = 'site:' if live else ''
+    for shared, name in [(True, 'shared'), (False, page)]:
+        patch = {k: v for k, v in edits.items() if k.startswith('shared_') == shared}
+        if patch:
+            row = VisualRehearsalPage.objects.select_for_update().get(page=prefix + name)
+            row.values = {**row.values, **patch}
+            row.save(update_fields=['values', 'updated_at'])
+
+
+def copy_comment(request, change, data):
+    if change.kind != Kind.VISUAL:
+        raise ValueError('visual_change_required')
+    field = text_value(data, 'field', 100, True)
+    if field not in fields_for(change.page):
+        raise ValueError('unknown_field')
+    note = text_value(data, 'note', 2000, True)
+    names = set(re.findall(r'(?<!\S)@([\w.+@-]+)', note))
+    names = {name.rstrip('.') for name in names}
+    if len(names) > 8:
+        raise ValueError('too_many_mentions')
+    ids = []
+    for user in get_user_model().objects.filter(is_active=True, username__in=names):
+        rights, denied = grants(SimpleNamespace(user=user))
+        if denied is None and visible(user, change, rights):
+            ids.append(user.pk)
+    if len(ids) != len(names):
+        raise ValueError('mention_unavailable')
+    audited(change, request.user, 'comment', {'field': field, 'note': note, 'mentions': sorted(ids)})
+
+
 def proposed_payload(data, kind, page, base=None):
     result = {
         'title': text_value(data, 'title', 220, required=True),
@@ -109,8 +156,7 @@ def proposed_payload(data, kind, page, base=None):
     if kind == Kind.VISUAL:
         edits = validate_edits(page, data.get('edits'))
         current = values_for(page)
-        page_row = VisualRehearsalPage.objects.filter(page=page).first()
-        current.update(page_row.values if page_row else {})
+        current.update(copy_values(page))
         current.update(base or {})
         result.update(before={field: current[field] for field in edits}, after=edits)
     else:
@@ -139,8 +185,15 @@ def release_changes(request):
         changes = ReleaseChange.objects.select_related('author', 'task', 'reviewer').order_by('-updated_at', '-id')
         if not (allowed['review'] or allowed['rehearse']):
             changes = changes.filter(author=request.user)
+        mentions = []
+        events = ReleaseEvent.objects.filter(action='comment', change__in=changes).select_related('change__task')
+        for event in events.order_by('-id').iterator(chunk_size=100):
+            if request.user.pk in event.evidence.get('mentions', []) and visible(request.user, event.change, allowed):
+                mentions.append(dict(change_id=event.change_id, field=event.evidence['field'], note=event.evidence['note']))
+                if len(mentions) == 50:
+                    break
         return reply(changes=[serialize(change) for change in changes[:100] if visible(request.user, change, allowed)],
-                     capabilities=allowed, user_id=request.user.pk, production_enabled=False)
+                     mentions=mentions, capabilities=allowed, user_id=request.user.pk, production_enabled=False)
     if not allowed['author']:
         return reply('release_author_required', 403)
     try:
@@ -170,15 +223,12 @@ def rehearse(change, actor):
         return reply('approved_visual_revision_required', 409)
     revision = change.revisions.get(number=change.revision)
     before, after = revision.payload['before'], revision.payload['after']
-    page, _ = VisualRehearsalPage.objects.get_or_create(page=change.page)
-    page = VisualRehearsalPage.objects.select_for_update().get(pk=page.pk)
-    live = {**values_for(change.page), **page.values}
+    live = {**values_for(change.page), **copy_values(change.page, lock=True)}
     if any(live.get(field) != value for field, value in before.items()):
         return reply('visual_base_conflict', 409)
-    page.values = {**page.values, **after}
-    page.save(update_fields=['values', 'updated_at'])
-    page.refresh_from_db(fields=['values'])
-    if any(page.values[field] != value for field, value in after.items()):
+    write_copy(change.page, after)
+    saved = copy_values(change.page)
+    if any(saved[field] != value for field, value in after.items()):
         raise ValueError('rehearsal_readback_failed')
     change.state = State.RELEASED
     audited(change, actor, 'rehearsal_published', {'before': before, 'after': after, 'target': 'isolated-preview'})
@@ -225,6 +275,22 @@ def release_change(request, change_id):
                 change.state = State.DRAFT
                 ReleaseRevision.objects.create(change=change, number=change.revision, author=request.user, payload=payload)
                 audited(change, request.user, 'revised')
+            elif action == 'comment':
+                copy_comment(request, change, data)
+            elif action == 'publish_staging':
+                if not getattr(settings, 'GRAVIQUEST_STAGING', False) or not allowed['rehearse'] or core_role(request.user) not in ('owner', 'admin'):
+                    return reply('staging_admin_required', 403)
+                if (change.kind != Kind.VISUAL or change.page == 'support' or change.state != State.RELEASED
+                        or change.approved_revision != change.revision or not change.reviewer_id
+                        or change.reviewer_id == change.author_id or change.events.filter(action='published_staging').exists()):
+                    return reply('rehearsed_revision_required', 409)
+                rev = change.revisions.get(number=change.revision).payload
+                preview_values = copy_values(change.page, lock=True)
+                current = {**values_for(change.page), **copy_values(change.page, live=True, lock=True)}
+                if any(preview_values.get(k) != v or current[k] != rev['before'][k] for k,v in rev['after'].items()):
+                    return reply('visual_base_conflict', 409)
+                write_copy(change.page, rev['after'], live=True)
+                audited(change, request.user, 'published_staging', {'target': 'staging', 'fields': sorted(rev['after'])})
             elif action == 'rehearse':
                 if not allowed['rehearse']:
                     return reply('release_manager_required', 403)
@@ -284,10 +350,28 @@ def visual_catalog(request):
     allowed, denied = grants(request)
     if denied:
         return denied
-    return reply(pages=[{'id': key, 'label': page[0], 'fields': [
-        {'id': field, 'label': label, 'type': kind, 'limit': limit}
-        for field in fields_for(key) for label, kind, limit in [spec_for(key, field)]
-    ]} for key, page in PAGES.items()], links=LINKS, capabilities=allowed)
+    pages = []
+    for key, page in PAGES.items():
+        values = {**values_for(key), **copy_values(key)}
+        fields = []
+        for field in fields_for(key):
+            label, kind, limit = spec_for(key, field)
+            content_id = field if field.startswith('shared_') else f'{key}.{field}'
+            fields.append(dict(id=field, content_id=content_id, label=label, type=kind, limit=limit, value=values[field]))
+        pages.append(dict(id=key, label=page[0], fields=fields))
+    return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
+                 staging_admin=bool(getattr(settings, 'GRAVIQUEST_STAGING', False) and
+                                    allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')))
+
+
+@never_cache
+@require_http_methods(['GET'])
+def published_copy(request, page):
+    if not (getattr(settings, 'GRAVIQUEST_STAGING', False) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
+            and page in PAGES and page != 'support'):
+        return reply('unknown_page', 404)
+    return reply(values=copy_values(page, live=True))
+
 
 
 @never_cache
@@ -300,8 +384,7 @@ def visual_preview(request, page):
         return reply('unknown_page', 404)
     overrides = {}
     if request.GET.get('target') == 'rehearsal' or page == 'support':
-        target = VisualRehearsalPage.objects.filter(page=page).first()
-        overrides = target.values if target else {}
+        overrides = copy_values(page)
     if identifier := request.GET.get('change'):
         if not identifier.isdecimal() or len(identifier) > 10:
             return reply('release_change_not_found', 404)
