@@ -192,6 +192,26 @@ def main():
         real_project_ids = studio_project_ids - EXCLUDED_PROJECTS
         real_workspace_ids = {int(project_by_id[x]["workspace_id"]) for x in real_project_ids if x in project_by_id}
         objectpolicy_by_id = {int(x["id"]):x for x in data["core_objectpolicy"]}
+        prod_task_by_id = {int(x["id"]):x for x in rows_for(dbs,"prod","core_operatingtask",prod_tables)}
+        stage_kr_by_id = {int(x["id"]):x for x in rows_for(dbs,"stage","core_knowledgeresource",stage_tables)}
+        prod_kr_by_id = {int(x["id"]):x for x in rows_for(dbs,"prod","core_knowledgeresource",prod_tables)}
+        prod_policy_rows = rows_for(dbs,"prod","core_objectpolicy",prod_tables)
+        prod_policy_matches = Counter(
+            (int(x["content_type_id"]), str(x.get("object_id")), x.get("created_by_id"))
+            for x in prod_policy_rows)
+        reserved_user_ids = {int(x["source_user_id"]) for x in source_identities
+                             if x.get("reserved_or_fixture_principal")}
+        trash_by_object = defaultdict(list)
+        for tr in data["core_workspacestudiotrash"].values():
+            if str(tr.get("object_id")).isdigit():
+                trash_by_object[int(tr["object_id"])].append(
+                    {"id": int(tr["id"]), "kind": tr.get("kind")})
+        def project_classification(pid):
+            if pid is None: return None
+            pid = int(pid)
+            if pid in EXCLUDED_PROJECTS: return "excluded_qa"
+            if pid in real_project_ids: return "real_studio"
+            return "other"
         all_scope = STUDIO_SCOPE | {t.removeprefix("core_") for t in stage_tables if t.startswith("core_workspacestudio")}
         outside = [x for x in current if x.get("entity_type")=="objectpolicy" and
                    x.get("reason")=="grant targets a model outside Studio scope; verify target and intended access"]
@@ -285,6 +305,7 @@ def main():
                     "target_model":model,"reason":"no verified task reference"})
             for tid in sorted(ids):
                 task = task_by_id.get(tid)
+                prod_task = prod_task_by_id.get(tid)
                 pid = int(task["project_id"]) if task and task.get("project_id") is not None else None
                 if task and pid in real_project_ids:
                     status = "preserve and remap"
@@ -304,6 +325,8 @@ def main():
                 task_rows.append({
                     "record_type":item.get("entity_type"),"record_id":item.get("id"),
                     "task_id":tid,"task_exists":bool(task),"project_id":pid,
+                    "production_task_exists":bool(prod_task),
+                    "stage_trash_refs":trash_by_object.get(tid,[])[:5],
                     "classification":status,"reason":reason,
                 })
 
@@ -349,6 +372,7 @@ def main():
         # Project only numeric relationships for held and historical rows.
         # Do not export task content, account names, tokens or file paths.
         metadata = {}
+        raw_rows = {}
         wanted_keys = holds | set(owner_only) | set(rehearsal_only)
         for entity in sorted({t for t,i in wanted_keys}):
             table = table_name("core",entity)
@@ -363,9 +387,79 @@ def main():
                     if str(record.get("object_id")).isdigit():
                         fields["object_id"] = int(record["object_id"])
                 metadata[key] = fields
+                raw_rows[key] = record
         for row in reconciliation_rows:
             row["source_refs"] = metadata.get((row["entity_type"],int(row["id"])),{})
             row["latest_state"] = state((row["entity_type"],int(row["id"])))
+        identity_fields = re.compile(
+            r"(user|owner|author|actor|created_by|granted_by|assignee|reviewer|participant|member|contributor|requested_by|updated_by)_id$")
+        mapped_tasks = {int(x) for x in mapped.get("operatingtask", {})}
+        def task_reference_evidence(value):
+            tid = int(value)
+            stage_task = task_by_id.get(tid)
+            prod_task = prod_task_by_id.get(tid)
+            evidence = {"task_id": tid, "stage_exists": bool(stage_task),
+                        "production_exists": bool(prod_task),
+                        "mapped_in_rehearsal": tid in mapped_tasks}
+            if stage_task:
+                evidence["stage_project_id"] = stage_task.get("project_id")
+                evidence["stage_project_class"] = project_classification(stage_task.get("project_id"))
+            if tid in trash_by_object:
+                evidence["stage_trash_refs"] = trash_by_object[tid][:5]
+            return evidence
+        def unmapped_task_candidates(record, entity):
+            if entity == "objectpolicy":
+                return []
+            found = set()
+            def walk(value):
+                if isinstance(value, dict):
+                    kind = value.get("type")
+                    if isinstance(kind, str) and kind.lower() in ("task", "operatingtask"):
+                        oid = value.get("id")
+                        if str(oid).isdigit() and int(oid) not in mapped_tasks:
+                            found.add(int(oid))
+                    for k, v in value.items():
+                        label = re.sub(r"[^a-z]", "", str(k).lower())
+                        entity_match = re.sub(r"ids?$", "", label)
+                        if entity_match in ("task", "predecessor", "parenttask") and isinstance(v, (int, str)) and str(v).isdigit():
+                            if int(v) not in mapped_tasks:
+                                found.add(int(v))
+                        if isinstance(v, str):
+                            match = re.fullmatch(r"task:(\d+)", v.strip())
+                            if match and int(match.group(1)) not in mapped_tasks:
+                                found.add(int(match.group(1)))
+                        walk(v)
+                elif isinstance(value, list):
+                    for item in value:
+                        walk(item)
+            walk(record)
+            return [task_reference_evidence(i) for i in sorted(found)]
+        def target_evidence(model, target_id):
+            if model not in ("knowledgeresource", "operatingtask") or target_id is None:
+                return {}
+            tid = int(target_id)
+            evidence = {"model": model, "target_id": tid}
+            if model == "knowledgeresource":
+                for label, mapping in (("stage", stage_kr_by_id), ("production", prod_kr_by_id)):
+                    target = mapping.get(tid)
+                    evidence[label + "_exists"] = bool(target)
+                    if target:
+                        for field in ("project_id", "workspace_id", "owner_id", "kind"):
+                            if field in target: evidence[label + "_" + field] = target[field]
+                        if label == "stage":
+                            evidence["stage_project_class"] = project_classification(target.get("project_id"))
+            elif model == "operatingtask":
+                for label, mapping in (("stage", task_by_id), ("production", prod_task_by_id)):
+                    target = mapping.get(tid)
+                    evidence[label + "_exists"] = bool(target)
+                    if target:
+                        for field in ("project_id", "workspace_id"):
+                            if field in target: evidence[label + "_" + field] = target[field]
+                        if label == "stage":
+                            evidence["stage_project_class"] = project_classification(target.get("project_id"))
+                if tid in trash_by_object:
+                    evidence["stage_trash_refs"] = trash_by_object[tid][:5]
+            return evidence
         dependent_rows, ledger = [], []
         for key in sorted(holds):
             t,i = key
@@ -374,8 +468,16 @@ def main():
             if t == "workspacestudiotrash" and fields.get("kind") == "task":
                 model, target_id = "operatingtask", fields.get("object_id")
             refs = sorted((edges.get(key,set()) & holds) - {key})
+            excluded_refs = sorted((edges.get(key,set()) & excluded) - {key})
+            raw_causes = (current_by_key.get(key) or source_by_key.get(key) or {}).get("root_causes") or []
+            root_causes = [[z[0], z[1], z[2] if len(z) > 2 else None]
+                           for z in raw_causes if isinstance(z, list) and len(z) > 1]
+            reserved_refs = sorted({k for k,v in fields.items()
+                if k != "id" and v in reserved_user_ids and identity_fields.search(k)})
             row = {"entity_type":t,"id":i,"reasons":reasons[key],
-                   "source_refs":fields,"held_dependencies":refs,"target_model":model,
+                   "source_refs":fields,"held_dependencies":refs,
+                   "excluded_dependencies":excluded_refs,"root_causes":root_causes,
+                   "reserved_user_refs":reserved_refs,"target_model":model,
                    "target_id":int(target_id) if str(target_id).isdigit() else None}
             if model == "operatingtask" and row["target_id"] is not None:
                 row["task_project_id"] = task_by_id.get(row["target_id"],{}).get("project_id")
@@ -383,6 +485,14 @@ def main():
             if t == "objectpolicy":
                 row["principal_refs"] = {k:v for k,v in objectpolicy_by_id.get(i,{}).items()
                     if k in ("owner_id","user_id","created_by_id","updated_by_id","workspace_id","team_id") and type(v) is int}
+                policy = objectpolicy_by_id.get(i, {})
+                if policy:
+                    row["production_policy_match_count"] = prod_policy_matches[
+                        (int(policy["content_type_id"]), str(policy.get("object_id")), policy.get("created_by_id"))]
+            evidence = target_evidence(model, row["target_id"])
+            if evidence: row["target_evidence"] = evidence
+            candidates = unmapped_task_candidates(raw_rows.get(key,{}), t)
+            if candidates: row["unmapped_task_candidates"] = candidates
             if refs:
                 dependent_rows.append(row)
             ledger.append(row)
