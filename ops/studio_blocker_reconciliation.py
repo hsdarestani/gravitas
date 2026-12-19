@@ -202,7 +202,7 @@ def main():
         reserved_user_ids = {int(x["source_user_id"]) for x in source_identities
                              if x.get("reserved_or_fixture_principal")}
         trash_by_object = defaultdict(list)
-        for tr in data["core_workspacestudiotrash"].values():
+        for tr in data["core_workspacestudiotrash"]:
             if str(tr.get("object_id")).isdigit():
                 trash_by_object[int(tr["object_id"])].append(
                     {"id": int(tr["id"]), "kind": tr.get("kind")})
