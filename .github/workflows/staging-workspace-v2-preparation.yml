@@ -166,6 +166,7 @@ jobs:
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
+          echo "Schema and service checks passed. Verifying the pinned Copy Studio branch before the staging checkpoint."
           "${admin_ssh[@]}" "$remote_command prepare 2bcd9518f1a97d9c84375387345e7e1ef182697d 6f07410f6288110aa70275f18c1f350c3acb7d6d $GITHUB_RUN_ID" \
             < ops/staging/services/activate-annotation-forum.sh
       - name: Execute the verified stage-only server command
