@@ -23,7 +23,8 @@ class MemoryDAV:
         if row and row['etag'] != etag or not row and etag:
             return None
         self.counter += 1
-        self.files[path] = {'content': content, 'etag': f'"r{self.counter}"', 'file_id': str(self.counter)}
+        self.files[path] = {'content': content, 'etag': f'"r{self.counter}"',
+                            'file_id': row['file_id'] if row else str(self.counter)}
         return dict(self.files[path])
     def external(self, path, content):
         row = self.files[path]
@@ -152,6 +153,39 @@ class CanonicalProjectTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         refresh.assert_not_called()
 
+    def test_native_folder_404_keeps_the_caller_boundary(self):
+        url = f'/api/platform/projects/{self.project.pk}/structure/'
+        with (
+            patch('core.canonical_api.nextcloud_bridge.ensure_user', return_value=Mock(username='caller')),
+            patch('core.canonical_api.cloud._auth', return_value=('caller', 'test-only')),
+            patch('core.canonical_api.cloud._request', return_value=Mock(status_code=404)) as dav,
+        ):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.json(), {'ok': False, 'error': 'native_folder_unavailable'})
+            dav.assert_called_once()
+            self.assertEqual(dav.call_args.args[0], 'PROPFIND')
+            self.assertEqual(dav.call_args.kwargs['auth'], ('caller', 'test-only'))
+
+    def test_native_upload_can_confirm_without_a_second_dav_operation_to_list_the_folder(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        url = f'/api/platform/projects/{self.project.pk}/structure/?receipt=1'
+        payload = {'action': 'upload', 'path': '02_Working/sample.txt',
+                   'file': SimpleUploadedFile('sample.txt', b'fixture')}
+        with (
+            patch('core.canonical_api.nextcloud_bridge.ensure_user', return_value=Mock(username='caller')),
+            patch('core.canonical_api.cloud._auth', return_value=('caller', 'test-only')),
+            patch('core.canonical_api.cloud.make_folder'),
+            patch('core.canonical_api.cloud._request', return_value=Mock(status_code=201)) as dav,
+            patch('core.canonical_api.listing', side_effect=AssertionError('unexpected folder listing')),
+        ):
+            response = self.client.post(url, payload)
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json(), {'ok': True, 'path': payload['path']})
+            dav.assert_called_once()
+            self.assertEqual(dav.call_args.args[0], 'PUT')
+            self.assertEqual(dav.call_args.kwargs['headers']['If-None-Match'], '*')
+
     def test_adopted_project_tool_selection_does_not_sync_nextcloud(self):
         """Only profile metadata changes; adopted native documents are untouched."""
         from .platform_models import ResearchProjectProfile
@@ -205,6 +239,37 @@ class CanonicalProjectTests(TestCase):
         self.assertEqual(result['synced'], 1)
         self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(task_id=task.pk).exists())
         self.assertIn('Edited task', self.dav.files[native_path]['content'])
+
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_studio_trash_archives_native_task_and_restore_republishes_without_dav_in_request(self):
+        from .canonical_task_outbox import process_task_sync_outbox
+        from .operating_models import OperatingTask
+
+        task = OperatingTask.objects.create(
+            workspace=ensure_platform_workspaces(self.owner)['core'], project=self.project,
+            owner=self.owner, title='Retired native task', definition_of_done='Confirmed',
+        )
+        self.adopt()
+        path = self.full(relative_path(task))
+        untouched = self.full(relative_path(self.note))
+        url = '/api/workspace-v2/data-management/'
+        result = self.client.post(url, {
+            'action': 'trash', 'items': [{'kind': 'task', 'id': task.pk}],
+        }, content_type='application/json')
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()['changed'], 1, result.content)
+        self.assertIn(path, self.dav.files)
+        self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertNotIn(path, self.dav.files)
+        self.assertIn(untouched, self.dav.files)
+        entry = self.client.get(url + '?trash=1&kind=task').json()['items'][0]['trash_id']
+        restored = self.client.post(url, {
+            'action': 'restore', 'items': [{'trash_id': entry}],
+        }, content_type='application/json')
+        self.assertEqual(restored.json()['changed'], 1, restored.content)
+        self.assertNotIn(path, self.dav.files)
+        self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertIn('Retired native task', self.dav.files[path]['content'])
 
     def test_first_project_attachment_commits_without_native_io_then_exports(self):
         from .operating_models import OperatingTask
@@ -305,6 +370,56 @@ class CanonicalProjectTests(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.title, 'Durably committed')
         self.assertEqual(CanonicalTaskSyncOutbox.objects.get(task_id=task.pk).state, 'pending')
+
+    def test_worker_recovers_native_receipt_timeout_without_replaying_ordinary_save(self):
+        from django.utils import timezone
+        from .canonical_journal import recover_journal
+        from .canonical_projects import NativeWriteReceiptPending
+        from .canonical_task_outbox import process_task_sync_outbox
+        from .operating_models import OperatingTask
+
+        task = OperatingTask.objects.create(workspace=ensure_platform_workspaces(self.owner)['core'],
+            project=self.project, owner=self.owner, title='Before outage', definition_of_done='Recovered')
+        self.adopt()
+        path = self.full(relative_path(task))
+        previous = self.dav.files[path]['content']
+        response = self.client.patch(f'/api/operating/task-board/{task.pk}/',
+            data=json.dumps({'title': 'Saved during outage'}), content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.dav.files[path]['content'], previous)
+
+        def drop_readback(name, content, etag=None):
+            result = self.dav.write(name, content, etag)
+            if name == path:
+                raise NativeWriteReceiptPending(result['etag'])
+            return result
+
+        with patch('core.canonical_projects.dav_write', side_effect=drop_readback):
+            self.assertEqual(process_task_sync_outbox()['deferred'], 1)
+        self.assertIn('Saved during outage', self.dav.files[path]['content'])
+        task.refresh_from_db()
+        self.assertEqual(task.title, 'Saved during outage')
+        job = CanonicalTaskSyncOutbox.objects.get(task_id=task.pk)
+        self.assertEqual(job.state, 'pending')
+        self.assertGreater(job.next_attempt_at, timezone.now())
+        self.assertEqual(process_task_sync_outbox()['synced'], 0)
+
+        def recover_pending(project):
+            self.assertEqual(project.pk, self.project.pk)
+            journal = next(name for name, row in self.dav.files.items()
+                if '/CanonicalTransactions/' in name and json.loads(row['content'])['state'] == 'pending'
+                and any(op['path'] == path and op['content'] != previous
+                        for op in json.loads(row['content'])['operations']))
+            self.assertEqual(recover_journal(journal), 'rolled_back')
+            self.assertEqual(self.dav.files[path]['content'], previous)
+
+        CanonicalTaskSyncOutbox.objects.filter(pk=job.pk).update(next_attempt_at=timezone.now())
+        with patch('core.canonical_journal.recover_project', side_effect=recover_pending):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        indexed = CanonicalFile.objects.get(project=self.project, path=relative_path(task))
+        self.assertEqual(indexed.etag, self.dav.files[path]['etag'])
+        self.assertIn('Saved during outage', self.dav.files[path]['content'])
+        self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(pk=job.pk).exists())
 
     def test_native_refresh_cannot_overwrite_a_confirmed_queued_task_edit(self):
         from .operating_models import OperatingTask
@@ -728,6 +843,44 @@ class CanonicalProjectTests(TestCase):
         self.assertEqual(native['fields']['title'],'Independent project work')
         self.assertEqual(task.project_id,self.project.pk)
 
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_studio_creation_exports_only_new_native_task_with_initial_acl(self):
+        import uuid
+        from .operating_models import OperatingTask
+        from .platform_access import policy_for
+        from .platform_models import ObjectPolicy
+        from .canonical_task_outbox import process_task_sync_outbox
+        self.adopt()
+        previous = dict(self.dav.files)
+        payload = {'title': 'QA private task', 'description': 'Synthetic content',
+                   'project_id': self.project.pk, 'owner_id': self.owner.pk,
+                   'definition_of_done': 'First criterion\nSecond criterion',
+                   'checklist': ['One', 'Two'], 'duration_days': 4, 'visibility': 'private',
+                   'status': 'ready', 'client_create_id': str(uuid.uuid4())}
+        with patch('core.canonical_middleware.refresh_project', side_effect=AssertionError('No DAV refresh')), \
+             patch('core.canonical_projects.file_acl', side_effect=AssertionError('No inline ACL')):
+            response = self.client.post('/api/workspace-v2/tasks/', payload, content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(self.dav.files, previous)
+        task = OperatingTask.objects.get(pk=response.json()['id'])
+        self.assertEqual(policy_for(task).visibility, ObjectPolicy.Visibility.PRIVATE)
+        path = self.full(relative_path(task))
+        self.assertNotIn(path, self.dav.files)
+        acl_calls = []
+
+        def verify_acl(obj, folder):
+            if isinstance(obj, OperatingTask):
+                self.assertEqual(policy_for(obj).visibility, ObjectPolicy.Visibility.PRIVATE)
+                self.assertNotIn(path, self.dav.files)
+                acl_calls.append(obj.pk)
+
+        with patch('core.canonical_projects.file_acl', side_effect=verify_acl):
+            self.assertEqual(process_task_sync_outbox()['synced'], 1)
+        self.assertEqual(acl_calls, [task.pk])
+        self.assertEqual(json.loads(self.dav.files[path]['content'])['fields']['definition_of_done'], payload['definition_of_done'])
+        for key, value in previous.items():
+            self.assertEqual(self.dav.files[key], value)
+
 
 @override_settings(NEXTCLOUD_ADMIN_USER='service', NEXTCLOUD_ADMIN_PASSWORD='fixture')
 class NativeCanonicalRepresentationTests(TestCase):
@@ -762,7 +915,7 @@ class NativeCanonicalRepresentationTests(TestCase):
         from types import SimpleNamespace
         from .canonical_projects import dav_write
         from .canonical_journal import dav_delete
-        with patch('core.canonical_projects.cloud.admin_make_folder') as folder, patch('core.canonical_projects.dav_read', return_value={'content': 'new', 'etag': '"next"'}), patch('core.canonical_projects.cloud._request', return_value=SimpleNamespace(status_code=204)) as request:
+        with patch('core.canonical_projects.cloud.admin_make_folder') as folder, patch('core.canonical_projects.dav_read', return_value={'content': 'new', 'etag': '"next"'}), patch('core.canonical_projects.cloud._request', return_value=SimpleNamespace(status_code=204, headers={})) as request:
             dav_write('GRV-000208/project.md', 'new', '"native"')
             folder.assert_not_called()
             self.assertEqual(request.call_args.kwargs['headers'], {'Accept-Encoding': 'identity', 'If-Match': '"native"'})

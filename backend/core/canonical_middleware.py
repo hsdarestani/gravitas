@@ -16,7 +16,6 @@ from .canonical_projects import CanonicalConflict, refresh_project, refresh_task
 from .canonical_models import CanonicalProject
 from .platform_access import can_view
 from .canonical_journal import write_batch, commit_witness
-from .studio_storage import StudioStoragePending, pending_task_write, team_folder_pending
 
 
 
@@ -140,7 +139,7 @@ def _research_project_panel_snapshot_read(request):
 
 
 @transaction.atomic
-def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=False):
+def deferred_task_patch(request, view_func, view_args, view_kwargs):
     """Commit a task edit or first project attachment with a durable sync witness.
 
     Lock before choosing the boundary: concurrent project moves must not turn a
@@ -148,8 +147,9 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
     project still require the strict move/archive boundary.
     """
     from .operating_models import OperatingTask
-    from .canonical_models import CanonicalFile
-    from .canonical_task_outbox import queue_task_sync
+    from .canonical_models import CanonicalTaskSyncOutbox, CanonicalFile
+    from django.db.models import F
+    from django.utils import timezone
     import json
     import time
 
@@ -166,7 +166,7 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
         workspace_id = OperatingTask.objects.filter(pk=task_id).values_list('workspace_id', flat=True).first()
         if workspace_id:
             Workspace.objects.select_for_update().get(pk=workspace_id)
-    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id', 'owner_id', 'workflow_position').first()
+    task = OperatingTask.objects.select_for_update().filter(pk=task_id).only('id', 'project_id').first()
     if task is None:
         return None
     try:
@@ -175,17 +175,6 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
         return None
     if not isinstance(incoming, dict):
         return None
-    if studio:
-        if 'visibility' in incoming or 'allowed_members' in incoming:
-            return None
-        if task.project_id and task.workflow_position is None and incoming.get('owner_id', task.owner_id) != task.owner_id:
-            from .nextcloud_bridge import _visibility, native_acl_uses_object_owner
-
-            # Inherited task folders do not derive native permissions from
-            # the task owner. Restricted folders may revoke the old owner's
-            # access, so they retain the verified synchronous ACL boundary.
-            if native_acl_uses_object_owner(_visibility(task)):
-                return None
     destination = incoming.get('project_id', task.project_id)
     if isinstance(destination, bool):
         return None
@@ -203,18 +192,13 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
     if not first_attachment and destination != task.project_id:
         return None
     sync_project_id = destination
-    if not sync_project_id:
-        return None
-    # Read the queue first. Adoption enables canonical storage and clears the
-    # queue in one transaction, so either observation covers that transition.
-    provisioning = studio and not first_attachment and team_folder_pending(sync_project_id)
-    if not provisioning and not CanonicalProject.objects.filter(project_id=sync_project_id, enabled=True).exists():
+    if not sync_project_id or not CanonicalProject.objects.filter(
+            project_id=sync_project_id, enabled=True).exists():
         return None
     started = time.monotonic()
     with transaction.atomic():
         pending = []
         token = _pending.set(pending)
-        task_token = pending_task_write.set((sync_project_id, task_id) if provisioning else None)
         try:
             response = view_func(request, *view_args, **view_kwargs)
             if response.status_code >= 400:
@@ -244,8 +228,19 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
                 if unexpected:
                     transaction.set_rollback(True)
                     return JsonResponse({'ok': False, 'error': 'unsupported_canonical_task_edit'}, status=409)
-                task.project_id = sync_project_id
-                queue_task_sync(task)
+                CanonicalTaskSyncOutbox.objects.get_or_create(
+                    project_id=sync_project_id, task_id=task_id,
+                    defaults={'next_attempt_at': timezone.now()},
+                )
+                CanonicalTaskSyncOutbox.objects.filter(
+                    project_id=sync_project_id, task_id=task_id,
+                ).update(
+                    generation=F('generation') + 1,
+                    next_attempt_at=timezone.now(),
+                    state='pending',
+                    last_error='',
+                    attempts=0,
+                )
                 response['X-Canonical-Sync'] = 'pending'
                 # Distinguish confirmed database persistence from
                 # an asynchronously pending native file revision.
@@ -258,7 +253,6 @@ def deferred_task_patch(request, view_func, view_args, view_kwargs, *, studio=Fa
                 )
             return response
         finally:
-            pending_task_write.reset(task_token)
             _pending.reset(token)
 
 
@@ -270,54 +264,20 @@ class CanonicalProjectMiddleware:
     def __call__(self, request):
         return self.get_response(request)
 
-    def process_exception(self, request, exception):
-        if isinstance(exception, StudioStoragePending):
-            return JsonResponse({'ok': False, 'error': exception.code}, status=409)
-        return None
-
     def process_view(self, request, view_func, view_args, view_kwargs):
         if not request.path.startswith('/api/') or not request.user.is_authenticated:
             return None
+        # Pulsar's public budget must commit before inference, even when the
+        # provider fails. These endpoints do not write canonical files.
+        if request.path in ('/api/pulsar/ask/', '/api/pulsar/feedback/') or request.path.startswith('/api/platform/admin/pulsar/'):
+            return None
         # Do not query every project for unrelated auth/LMS/notification reads.
         relevant = any(token in request.path for token in ('projects/', 'resources/', 'mindmaps/', 'work-reports', 'notes/', 'pages/', 'tasks/', 'task-board/', 'assistant/', 'pulsar/', 'platform/share/', 'platform/folders/'))
-        if request.path.startswith('/api/workspace-v2/ideas/') and request.method == 'PATCH':
-            from .models import WorkspaceStudioIdea
-            try:
-                payload = json.loads(request.body or '{}')
-            except (ValueError, UnicodeDecodeError):
-                payload = None
-            if isinstance(payload, dict) and payload.get('action') == 'note':
-                return None
-            idea_id = view_kwargs.get('idea_id')
-            project_id = WorkspaceStudioIdea.objects.filter(pk=idea_id).values_list('project_id', flat=True).first()
-            # Scope native journaling without passing an extra argument to the view.
-            project_scope = {project_id} if project_id else set()
-            relevant = True
-        else:
-            project_scope = set()
         if not relevant:
-            return None
-        # Studio details, task notes and checklists use Django records. The
-        # Studio view still enforces the project and task permissions.
-        if re.fullmatch(r'/api/workspace-v2/tasks/\d+/(?:details|comments|checklist(?:/\d+)?)/', request.path):
-            return None
-        # A new Studio task has no existing native revision to refresh. Its
-        # view commits the complete task and a durable export job together,
-        # including its initial ACL. Never crawl the whole project or flush
-        # every existing file's ACL before acknowledging a create.
-        if request.method == 'POST' and request.path == '/api/workspace-v2/tasks/':
-            return None
-        # Studio canvas is a DB-only projection. Review passes queue changes
-        # to task projections and never write native files in the request.
-        if re.fullmatch(r'/api/workspace-v2/projects/\d+/(?:canvas|review)/', request.path):
-            return None
-        # New notes and their audit records are committed with durable
-        # export jobs. Milestones themselves have no canonical file.
-        if re.fullmatch(r'/api/workspace-v2/projects/\d+/(?:notes|milestones(?:/\d+)?)/', request.path):
             return None
         # Workflow history lives in Django. The workflow transactions queue
         # canonical task snapshots for each created or completed subtask.
-        if re.fullmatch(r'/api/(?:workspace-v2/tasks|operating/tasks|platform/projects/\d+/tasks)/\d+/workflow/', request.path):
+        if re.fullmatch(r'/api/(?:operating/tasks|platform/projects/\d+/tasks)/\d+/workflow/', request.path):
             return None
         if request.method == 'POST' and re.fullmatch(
             r'/api/(?:operating/(?:tasks|task-board)|platform/projects/\d+/tasks)/', request.path,
@@ -341,10 +301,6 @@ class CanonicalProjectMiddleware:
         # publisher reads its selected file over DAV with the editor's own
         # credentials and If-Match. History and restore need no DAV at all.
         if re.fullmatch(r'/api/platform/projects/\d+/topic-essays/(?:[A-Za-z0-9_-]+/versions/)?', request.path):
-            return None
-        # Studio project access inventory is an ACL-checked committed DB
-        # projection, not a native document read or permission mutation.
-        if request.method in ('GET', 'HEAD') and re.fullmatch(r'/api/workspace-v2/projects/\d+/', request.path):
             return None
         # Core task reads use persisted confirmed state. Never hold a SQL
         # lock while a read-only task popup waits for remote Nextcloud I/O.
@@ -384,37 +340,12 @@ class CanonicalProjectMiddleware:
         # Both Core and project-scoped editors use the same isolated task
         # field-edit operation and retain their own view-level ACL checks; changing a task's
         # between existing projects still uses the strict canonical boundary.
-        studio_patch = bool(re.fullmatch(r'/api/workspace-v2/tasks/\d+/', request.path))
-        if request.method == 'PATCH' and (studio_patch or re.fullmatch(
-                r'/api/(?:operating/task-board/\d+|platform/projects/\d+/tasks/\d+)/', request.path)):
-            try:
-                response = deferred_task_patch(request, view_func, view_args, view_kwargs, studio=studio_patch)
-            except StudioStoragePending as exc:
-                return self.process_exception(request, exc)
+        if (request.method == 'PATCH' and
+                re.fullmatch(r'/api/(?:operating/task-board/\d+|platform/projects/\d+/tasks/\d+)/', request.path)):
+            response = deferred_task_patch(request, view_func, view_args, view_kwargs)
             if response is not None:
                 return response
-        # Report totals use the same committed task projection as the Board.
-        # Recover the journal and refresh the root, without a DAV crawl per preview.
-        report_read = request.method == 'GET' and re.fullmatch(
-            r'/api/workspace-v2/projects/\d+/report-data/', request.path,
-        )
-        studio_root_write = False
-        if request.method == 'PATCH' and re.fullmatch(r'/api/workspace-v2/projects/\d+/', request.path):
-            try:
-                payload = json.loads(request.body or '{}')
-            except (ValueError, UnicodeDecodeError):
-                payload = None
-            action = payload.get('action') if isinstance(payload, dict) else None
-            if action in ('kpis', 'report', 'post_update', 'resolve_decision', 'move_area'):
-                return None
-            studio_root_write = action in (
-                'access', 'access_bulk', 'access_policy', 'edit', 'done', 'failed', 'reopen',
-            )
-        project_ids = project_scope | project_scope_for(request, view_kwargs)
-        if project_ids:
-            from .workspace_studio_trash_models import WorkspaceStudioTrash
-            if WorkspaceStudioTrash.objects.filter(kind='project', object_id__in=map(str, project_ids)).exists():
-                return JsonResponse({'ok': False, 'error': 'project_not_found'}, status=404)
+        project_ids = project_scope_for(request, view_kwargs)
         if not project_ids and request.method in ('GET', 'HEAD', 'OPTIONS'):
             # A global list is a database snapshot, not an implicit full
             # Nextcloud crawl.
@@ -431,17 +362,7 @@ class CanonicalProjectMiddleware:
                 )
                 for state in states:
                     if can_view(request.user, state.project):
-                        if studio_root_write or report_read:
-                            # Recover any unfinished journal and refresh the root;
-                            # do not crawl unrelated files for root metadata changes.
-                            # Native writes and ACL reconciliation still precede confirmation.
-                            refresh_task_scope(state.project, request.user)
-                        elif studio_patch:
-                            # A restricted task update still verifies native ACLs
-                            # synchronously, but reads only its own projection.
-                            refresh_task_scope(state.project, request.user, view_kwargs['task_id'],
-                                               require_task_file=False)
-                        elif ('/operating/task-board/' in request.path or
+                        if ('/operating/task-board/' in request.path or
                                 re.fullmatch(r'/api/platform/projects/\d+/tasks/\d+/', request.path) or
                                 re.fullmatch(
                                     r'/api/operating/tasks/\d+/(?:comments|checklist|attachments|history)/'
@@ -466,8 +387,6 @@ class CanonicalProjectMiddleware:
                     return response
                 finally:
                     _pending.reset(token)
-        except StudioStoragePending as exc:
-            return self.process_exception(request, exc)
         except CanonicalConflict as exc:
             return JsonResponse({'ok': False, 'error': 'canonical_file_conflict', 'conflict': exc.detail}, status=409)
         except (cloud.CloudError, ImproperlyConfigured) as exc:

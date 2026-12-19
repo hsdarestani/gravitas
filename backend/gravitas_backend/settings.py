@@ -48,7 +48,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'core.public_session.PublicSessionMiddleware',
     'core.execution_history.ExecutionActorMiddleware',
-    'core.canonical_middleware.CanonicalProjectMiddleware',
+    'core.studio_project_middleware.StudioProjectMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
