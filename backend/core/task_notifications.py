@@ -285,6 +285,25 @@ def enqueue_task_event(task, action, actor=None, detail=None):
     )
 
 
+def enqueue_studio_task_notice(task, actor, event_type, event_id, recipients, label):
+    """Use the canonical inbox and delivery preferences for Studio task events."""
+    from .platform_access import can_view
+    from .platform_runtime_v3 import core_access
+
+    link = _task_url(task.pk)
+    title = f'{label}: {task.title}'
+    users = User.objects.filter(pk__in=set(recipients) - {actor.pk}, is_active=True)
+    return sum(
+        _enqueue_for_user(
+            user, task, f'studio:{task.pk}:{event_type}:{event_id}', event_type,
+            title, f'{title}\n\nOpen task: {link}', {'url': link}, actor=actor,
+        )
+        for user in users
+        if core_access(user, task.workspace) and can_view(user, task)
+        and (not task.project_id or can_view(user, task.project))
+    )
+
+
 def enqueue_task_mentions(task, actor, mentioned_users, *, comment_id, comment_preview=''):
     users = [user for user in mentioned_users if user and user.is_active and (not actor or user.pk != actor.pk)]
     if not users:
@@ -525,6 +544,8 @@ def _in_app_json(row):
 
 @require_http_methods(['GET', 'PATCH'])
 def task_in_app_notifications(request):
+    from .workspace_studio_mentions import studio_notification_access, studio_scoped_filter
+
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
 
@@ -548,11 +569,28 @@ def task_in_app_notifications(request):
             return JsonResponse({'ok': False, 'error': 'ids_or_all_required'}, status=400)
         target.update(read_at=timezone.now())
 
-    rows = list(qs[:50])
+    scope_access = studio_notification_access(request.user)
+    notifications = []
+    for row in qs.iterator(chunk_size=50):
+        scope = scope_access(row)
+        if scope is None:
+            continue
+        item = _in_app_json(row)
+        if scope:
+            item['body'] = scope['body']
+            item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
+            item['payload'].update({k: row.payload[k] for k in ('reminder_target', 'reminder_type') if k in row.payload})
+        notifications.append(item)
+        if len(notifications) == 50:
+            break
+    unread = qs.filter(read_at__isnull=True)
+    scoped = studio_scoped_filter()
     return JsonResponse({
         'ok': True,
-        'unread_count': qs.filter(read_at__isnull=True).count(),
-        'notifications': [_in_app_json(row) for row in rows],
+        'unread_count': unread.exclude(scoped).count() + sum(
+            scope_access(row) is not None for row in unread.filter(scoped).iterator(chunk_size=50)
+        ),
+        'notifications': notifications,
     })
 
 
