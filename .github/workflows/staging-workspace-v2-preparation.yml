@@ -1,8 +1,8 @@
-name: GraviQuest consolidated staging verification
+name: GraviQuest protected staging inspection
 on:
   push:
     branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/rehearse-olx-import.sh, ops/staging/audit-workflows.py]
+    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/inspect-shared.sh, ops/staging/audit-workflows.py]
 permissions:
   contents: read
   actions: read
@@ -26,9 +26,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          action=deploy
+          action=inspect
           revision=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          current=ef39820c155dcba5e48301a61fa911f10cb1ef81
+          current=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
           ci=50620021222
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
@@ -50,14 +50,6 @@ jobs:
             echo "::error::Production release still active on the shared host."
             exit 1
           }
-          echo 'Checking live staging essay API'
-          curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
-            jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
-          echo 'Checking isolated Discourse site'
-          curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
-          bash -n ops/staging/services/activate-stage-about-support.sh
-          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-stage-about-support.sh | ruby -c
-          python3 -m py_compile ops/staging/services/check-annotation-forum.py
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/28256776" > staging-ruleset.json
@@ -77,13 +69,13 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval checkpoints staging and updates Workspace, Lab, Copy Studio, staging About and Support, forum integration and workers. Production, Readly and payment configuration are untouched.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+          bash -n ops/staging/inspect-shared.sh
+          echo 'Read-only inspection of the deployed staging revision, annotation 11, shared service readiness and resource inventory. No deployment, publication, restart, migration or deletion.' >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
-    if: needs.validate.outputs.operation != ''
+    if: needs.validate.outputs.operation == 'inspect'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 12
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/
@@ -91,11 +83,42 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify unchanged schema and staging services
+      - name: Confirm current staging revision via restricted SSH
+        env:
+          OPERATION: ${{ needs.validate.outputs.operation }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for var in HOST PRIVATE_KEY KNOWN_HOSTS; do
+            if [[ -z "${!var}" ]]; then echo "::error::Missing GQ_STAGING_SSH_HOST, GQ_STAGING_SSH_KEY or GQ_STAGING_KNOWN_HOSTS at $var"; exit 1; fi
+          done
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${SSH_PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
+          case "$OPERATION" in inspect) ;; *) exit 2 ;; esac
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
+          unset PRIVATE_KEY
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
+            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
+          test "$EXPECTED" = "$REVISION"
+          "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" |
+            grep -Fx "staging_live_revision=$EXPECTED"
+      - name: Inspect annotation 11 and inventory the existing host
         if: >-
           github.run_attempt == 1 &&
-          needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == 'ef39820c155dcba5e48301a61fa911f10cb1ef81' &&
+          needs.validate.outputs.operation == 'inspect' &&
+          needs.validate.outputs.expected == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e' &&
           needs.validate.outputs.revision == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -105,6 +128,9 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          for var in ADMIN_HOST ADMIN_USER ADMIN_KEY; do
+            if [[ -z "${!var}" ]]; then echo "::error::Missing DEPLOY_HOST, DEPLOY_USER or DEPLOY_SSH_KEY at $var"; exit 1; fi
+          done
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
@@ -121,260 +147,5 @@ jobs:
           admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          "${admin_ssh[@]}" \
-            "$remote_command $GITHUB_RUN_ID $check_target_sha" <<'STAGING'
-          set -euo pipefail
-          umask 077
-          run_id=$1
-          check_target_sha=$2
-          service=gravitas-workspace-staging
-          config=/etc/$service
-          expected=ef39820c155dcba5e48301a61fa911f10cb1ef81
-          source=/opt/$service/releases/$expected/source
-          test "$(id -u)" -eq 0
-          test "$(cat "$config/created-by")" = "$service"
-          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$run_id" ops/staging-release-control
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          target_ref=refs/heads/release/consolidated-staging
-          advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
-          test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
-          test -f "$config/deployments/$expected.json"
-          test ! -e "$config/deployments/$candidate.json"
-          grep -Fxq "GQ_STAGING_OPENEDX_ENABLED=1" "$config/application.env"
-          grep -Fxq "GQ_STAGING_OPENEDX_COURSE_KEYS=course-v1:GraviQuestStaging+OLXAcceptance+QA20261216" "$config/application.env"
-          guard=/usr/local/lib/gravitas-staging/check_target.py
-          printf '%s  %s\n' "$check_target_sha" "$guard" | sha256sum --check --status
-          release=/opt/$service/releases/$candidate
-          install -d -m 0755 "$release"
-          test ! -L "$release"
-          if ! test -d "$release/source/.git"; then git init -q "$release/source"; fi
-          git -C "$release/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$candidate"
-          git -C "$release/source" checkout --detach -q FETCH_HEAD
-          test "$(git -C "$release/source" rev-parse HEAD)" = "$candidate"
-          test -z "$(git -C "$release/source" status --porcelain --untracked-files=all)"
-          if git -C "$release/source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
-          cmp "$source/backend/requirements.txt" "$release/source/backend/requirements.txt"
-          # The pinned installer inspects legacy imports before moving the registry.
-          chmod -R a+rX "$release"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          stage_python() {
-            local work=$1; shift
-            systemd-run --quiet --wait --pipe --collect \
-              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
-          }
-          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
-          stage_python "$release/source" -m django migrate --check
-          stage_python "$source" -m django migrate --check
-          systemctl is-active --quiet gravitas-staging-openedx-import.socket
-          systemctl is-active --quiet gravitas-staging-openedx-queue.timer
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          STAGING
-          echo "Schema and service checks passed. Verifying the consolidated application branch before the staging checkpoint."
-          "${admin_ssh[@]}" "$remote_command prepare ef39820c155dcba5e48301a61fa911f10cb1ef81 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-stage-about-support.sh
-      - name: Execute the verified stage-only server command
-        env:
-          OPERATION: ${{ needs.validate.outputs.operation }}
-          REVISION: ${{ needs.validate.outputs.revision }}
-          EXPECTED: ${{ needs.validate.outputs.expected }}
-          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
-          SSH_PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
-          PRIVATE_KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
-        run: |
-          set -euo pipefail
-          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$PRIVATE_KEY" && -n "$KNOWN_HOSTS" ]]
-          port=${SSH_PORT:-22}
-          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
-          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
-          umask 077
-          keydir=$(mktemp -d)
-          trap 'rm -rf -- "$keydir"' EXIT
-          printf '%s\n' "$PRIVATE_KEY" > "$keydir/key"
-          printf '%s\n' "$KNOWN_HOSTS" > "$keydir/known_hosts"
-          unset PRIVATE_KEY
-          stage_ssh=(ssh -F /dev/null -p "$port" -i "$keydir/key" -o IdentityAgent=none -o StrictHostKeyChecking=yes
-            -o UserKnownHostsFile="$keydir/known_hosts" -o BatchMode=yes -o IdentitiesOnly=yes
-            -o ConnectTimeout=10 "gq-stage-deploy@$HOST")
-          if [ "$OPERATION" = deploy ]; then
-            if ! "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging-preflight.log ||
-              ! grep -Fxq "staging_live_revision=$EXPECTED" staging-preflight.log; then
-              echo "::error::Protected staging preflight could not confirm the expected active revision and service health."
-              exit 1
-            fi
-          fi
-          if ! "${stage_ssh[@]}" "$OPERATION $REVISION $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" | tee staging.log ||
-            ! grep -Fxq "staging_live_revision=$REVISION" staging.log; then
-            echo "::error::The installed staging command exited without confirming the requested revision."
-            exit 1
-          fi
-      - name: Verify HTTPS, stage data services, and the owner session
-        id: workspace_smoke
-        env:
-          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
-          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
-          STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
-        run: python3 ops/staging/smoke.py --owner --platform
-      - name: Align staging workers and activate canonical public routes
-        env:
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          REVISION: ${{ needs.validate.outputs.revision }}
-          EXPECTED: ${{ needs.validate.outputs.expected }}
-        run: |
-          set -euo pipefail
-          umask 077
-          port=${ADMIN_PORT:-22}
-          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
-          [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          credentials=$(mktemp -d)
-          trap 'rm -rf -- "$credentials"' EXIT
-          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
-          unset ADMIN_KEY
-          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
-          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
-          remote_command='bash -s --'
-          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
-            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-stage-about-support.sh
-          "${admin_ssh[@]}" "$remote_command $REVISION" <<'STAGING'
-          set -euo pipefail
-          revision=$1
-          service=gravitas-workspace-staging
-          config=/etc/$service
-          source=/opt/$service/releases/$revision/source
-          exec 9>"/run/lock/$service.lock"
-          flock -n 9
-          site=/etc/nginx/sites-available/$service
-          test "$(id -u)" -eq 0
-          test "$(cat "$config/created-by")" = "$service"
-          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
-          grep -Fq "location = /about { alias $source/assets/staging-previews/about.html;" "$site"
-          grep -Fq "location = /support { alias $source/assets/staging-previews/support.html;" "$site"
-          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
-          stage_python() {
-            local work=$1; shift
-            systemd-run --quiet --wait --pipe --collect \
-              -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
-              -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
-          }
-          stage_python "$source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
-          systemctl is-active --quiet "$service-team-folders.timer"
-          stage_python "$source" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'COPY'
-          import uuid
-          from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from django.contrib.auth.models import Permission
-          from django.db import transaction
-          from django.test import Client
-          from core.models import Workspace, WorkspaceMembership
-          from core.release_models import ReleaseChange
-          assert settings.GRAVIQUEST_STAGING and settings.RELEASE_CENTER_ENABLED
-          from core.readly_access import registration
-          assert registration() is None and not settings.READLY_OIDC_CLIENT_SECRET
-          assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
-          assert str(settings.DATABASES['default']['PORT']) == '15432'
-          class Session(Client):
-              def request(self, **kw):
-                  kw.update(HTTP_HOST=settings.STAGING_HOST, HTTP_X_FORWARDED_PROTO='https')
-                  kw['wsgi.url_scheme']='https'
-                  return super().request(**kw)
-          def fixture(role, grant=None):
-              account=get_user_model().objects.create_user('copy-'+uuid.uuid4().hex+'@example.invalid')
-              WorkspaceMembership.objects.create(user=account,workspace=core,role=role)
-              if grant:
-                  account.user_permissions.add(Permission.objects.get(content_type__app_label='core',codename=grant+'_release_change'))
-              session=Session()
-              session.force_login(account)
-              return session,account.username
-          def request(client,method,url,payload=None,code=200):
-              response=getattr(client,method)(url,payload,content_type='application/json') if payload is not None else client.get(url)
-              assert response.status_code==code,(method,url,code,response.status_code)
-              return response.json() if code<400 else None
-          base='/api/release-center/'
-          with transaction.atomic():
-              core=Workspace.objects.get(platform_profile__purpose='core',platform_profile__is_default=True)
-              writer,_=fixture('member','author')
-              reviewer,name=fixture('member','review')
-              admin,_=fixture('admin')
-              member,_=fixture('member')
-              request(member,'get',base+'visual/',code=403)
-              catalog=request(writer,'get',base+'visual/')
-              pages={p['id']:p['fields'] for p in catalog['pages']}
-              assert len(pages)==8 and len(pages['support'])==88
-              assert catalog['capabilities']=={'author':True,'review':False,'rehearse':False}
-              key='shared_footer_statement'
-              text='Copy Studio staging acceptance '+uuid.uuid4().hex
-              payload={'kind':'visual','page':'topics','title':'Copy Studio transaction test','edits':{key:text}}
-              change=request(writer,'post',base+'changes/',payload,201)['change']
-              pk=change['id']
-              url=base+'changes/'+str(pk)+'/'
-              def step(actor,action,code=200,**extra):
-                  body=dict(sequence=change['sequence'],action=action,note='Copy review',**extra)
-                  response=request(actor,'post',url,body,code)
-                  if response:change.update(response['change'])
-              request(writer,'post',url,{'action':'comment','sequence':1,'field':key,'note':'@'+name},200)
-              change=request(writer,'get',url)['change']
-              assert request(reviewer,'get',base+'changes/')['mentions'][0]['change_id']==pk
-              step(writer,'submit')
-              step(writer,'validate',403)
-              for action in ['validate','ready','review','corrections']:step(reviewer,action)
-              payload.update(sequence=change['sequence'])
-              change=request(writer,'patch',url,payload)['change']
-              assert change['revision']==2 and len(change['versions'])==2
-              step(writer,'submit')
-              for action in ['validate','ready','review','approve']:step(reviewer,action)
-              step(writer,'rehearse',403)
-              step(admin,'rehearse')
-              preview=writer.get(base+'visual/lab/preview/?target=rehearsal')
-              assert preview.status_code==200 and text.encode() in preview.content
-              assert b'<script' not in preview.content
-              step(reviewer,'publish_staging',403)
-              step(admin,'publish_staging')
-              assert request(Session(),'get',base+'copy/lab/')['values'][key]==text
-              transaction.set_rollback(True)
-          assert not ReleaseChange.objects.filter(pk=pk).exists()
-          print('Copy Studio PASS: eight pages, separate writer/reviewer/admin, access denial, mentions, revision, review, shared preview, publication and rollback')
-          COPY
-          STAGING
-          for page in about support; do
-            curl -fsS --max-time 20 -o "$page.html" "https://staging.graviquest.com/$page"
-            grep -Fq '<header class="g-header">' "$page.html"
-            grep -Fq '<footer class="g-footer">' "$page.html"
-          done
-          grep -Fq 'What GraviQuest Publishes' about.html
-          grep -Fq 'Continue to test Checkout' support.html
-          printf 'Verified About and Support with the native shell. Payment activation is outside this release.\n' >> "$GITHUB_STEP_SUMMARY"
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/ws/copy-studio.js -o copy.js
-          grep -q 'mountCopyStudio' copy.js
-          curl -fsS --max-time 20 https://staging.graviquest.com/api/release-center/copy/lab/ | jq -e '.ok == true' >/dev/null
-
-          curl -fsS --max-time 15 https://staging.graviquest.com/api/oidc/.well-known/openid-configuration |
-            jq -e '.issuer == "https://staging.graviquest.com/api/oidc" and
-              .authorization_endpoint == (.issuer + "/authorize/") and .jwks_uri == (.issuer + "/jwks/")' >/dev/null
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/experiment.js -o staged-asset
-          echo 'f2543511b723a82d27d60467a1edc235a4aeafb9f37fa5461bf3229f093da74d  staged-asset' | sha256sum -c -
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/incline.js -o staged-asset
-          echo 'dcc4b5b170ac297eb855ba9619764409f8ab8e2557ec82167b0f7a08dba5b480  staged-asset' | sha256sum -c -
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/experiment.css -o staged-asset
-          echo '355f257465628cb6aa551297d4a8d1a99147043486413923bb5fe3954b627abd  staged-asset' | sha256sum -c -
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/chat.js -o staged-asset
-          echo '803a99ae653f52b674ec4b9d17837853f2d743ddefdbdf9b2cbf0bcf3d7ad6b5  staged-asset' | sha256sum -c -
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/ws/copy-studio.js -o staged-asset
-          echo '11a8396212b1690e17052ff9321840bd09b86828897c261ad66025b8c3d47dd4  staged-asset' | sha256sum -c -
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/workspace-v2/workspace.js -o staged-asset
-          echo '4d52d51699c7cb807c9ecb1caeaee559cdeb95c91014a59591ceec9c68e718a8  staged-asset' | sha256sum -c -
+          echo "571e4175073602918d1f97dce9e72376dfab86003b98c638050d07d2a3069e3a  ops/staging/inspect-shared.sh" | sha256sum -c -
+          "${admin_ssh[@]}" "$remote_command" < ops/staging/inspect-shared.sh
