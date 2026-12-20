@@ -27,20 +27,20 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          current=ef39820c155dcba5e48301a61fa911f10cb1ef81
-          ci=50620021222
+          revision=d93ec96f62bac5d2e81bdebfa992a24eb0f93e25
+          current=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
+          ci=50626433343
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" |
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/fix/shared-services-cutover" |
             jq -e --arg sha "$revision" '.object.type == "commit" and .object.sha == $sha' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
             jq -e --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
               .total_count == (.workflow_runs | length) and
-              ([.workflow_runs[].id] | sort) == [50620021192, 50620021193, 50620021196, 50620021201, 50620021202, 50620021204, 50620021222, 50620021236, 50620021237, 50620021242, 50620021243, 50620021245, 50620021247, 50620021255, 50620021262, 50620021264, 50620021271, 50620021275, 50620021333, 50620021335] and
+              ([.workflow_runs[].id] | sort) == [50626433279, 50626433298, 50626433300, 50626433302, 50626433313, 50626433315, 50626433343, 50626433347, 50626433351, 50626433359, 50626433371, 50626433372, 50626433377, 50626433381, 50626433389, 50626433401, 50626433416] and
               all(.workflow_runs[]; .head_sha == $sha and .head_repository.full_name == $repo
                 and .status == "completed" and .conclusion == "success")
             ' >/dev/null
@@ -53,10 +53,10 @@ jobs:
           echo 'Checking live staging essay API'
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
             jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
-          echo 'Checking isolated Discourse site'
-          curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
+          echo 'Checking shared Discourse site'
+          curl -fsS --max-time 15 https://forum.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
           bash -n ops/staging/services/activate-stage-about-support.sh
-          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-stage-about-support.sh | ruby -c
+          python3 -m unittest discover -s ops/staging -p test_service_configs.py
           python3 -m py_compile ops/staging/services/check-annotation-forum.py
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
@@ -77,7 +77,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval checkpoints staging and updates Workspace, Lab, Copy Studio, staging About and Support, forum integration and workers. Production, Readly and payment configuration are untouched.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval checkpoints the staging application, applies migration 0149 and verifies publication of annotation 11 in the approved private category on the shared Forum. No host deletion or payment activation.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -91,12 +91,12 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify unchanged schema and staging services
+      - name: Verify staging services and the single additive migration
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == 'ef39820c155dcba5e48301a61fa911f10cb1ef81' &&
-          needs.validate.outputs.revision == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e'
+          needs.validate.outputs.expected == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e' &&
+          needs.validate.outputs.revision == 'd93ec96f62bac5d2e81bdebfa992a24eb0f93e25'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -108,8 +108,8 @@ jobs:
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
-          check_target_sha=$(sha256sum ops/staging/check_target.py | cut -d' ' -f1)
-          test "$check_target_sha" = 'd33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c'
+          check_target_sha=d33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c
+          echo '752609ea1cc502efb9ad8717e6e141514f64bea64efb3ef5723a651cc7623d87  ops/staging/check_target.py' | sha256sum -c -
           credentials=$(mktemp -d)
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
@@ -129,7 +129,7 @@ jobs:
           check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=ef39820c155dcba5e48301a61fa911f10cb1ef81
+          expected=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -138,8 +138,8 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          target_ref=refs/heads/release/consolidated-staging
+          candidate=d93ec96f62bac5d2e81bdebfa992a24eb0f93e25
+          target_ref=refs/heads/fix/shared-services-cutover
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           test -f "$config/deployments/$expected.json"
@@ -168,16 +168,75 @@ jobs:
               -p User=gq-workspace-stage -p "EnvironmentFile=$config/application.env" \
               -p "WorkingDirectory=$work/backend" -p MemoryMax=512M -p CPUQuota=75% "$runtime/bin/python" "$@"
           }
-          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
-          stage_python "$release/source" -m django migrate --check
+          stage_python "$source" -c 'import sys; sys.path.insert(0, "."); exec(open("/usr/local/lib/gravitas-staging/check_target.py").read())'
+          stage_python "$release/source" -c 'import sys; sys.path.insert(0, "."); exec(open("../ops/staging/check_target.py").read())'
+          stage_python "$release/source" -m django inspect_annotation 11 --expected-origin=https://staging.graviquest.com --expected-key=answer-that-looked-right-essay-1-annotations
+          systemctl is-active --quiet gravitas-staging-annotation-forum
+          # Only read the old mapping with the old release and the old credential.
+          # The successor cannot interpret isolated Discourse IDs as shared IDs.
+          systemd-run --quiet --wait --pipe --collect -p User=gq-workspace-stage \
+            -p "EnvironmentFile=$config/application.env" -p "EnvironmentFile=$config/annotation-stage.env" \
+            -p "WorkingDirectory=$source/backend" "$runtime/bin/python" -m django shell -c 'import sys; exec(sys.stdin.read())' <<'LEGACY'
+          import json
+          from django.conf import settings
+          from django.db import connection, transaction
+          from core.annotation_forum import enabled, content_target
+          from core.annotation_forum_worker import Forum, external_id
+          from core.annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent
+          from core.models import Comment
+          assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
+          assert settings.GRAVITAS_FORUM_URL == 'https://forum-staging.graviquest.com' and enabled()
+          assert connection.settings_dict['NAME'] == 'gravitas_workspace_staging'
+          with transaction.atomic():
+              with connection.cursor() as cursor:
+                  cursor.execute('SET TRANSACTION READ ONLY')
+              item = Comment.objects.get(pk=11, content_key='answer-that-looked-right-essay-1-annotations')
+              topic, section = content_target(item.content_key)
+              mapping = AnnotationForumCategory.objects.filter(topic_id=topic.pk, section=section).first()
+              event = AnnotationForumEvent.objects.filter(key='post:11').first()
+              api = Forum()
+              try:
+                  actor = api.request('GET', '/u/by-external/' + external_id(item.author).replace(':','%3A') + '.json', missing=True)
+                  remote = api.request('GET', '/t/external_id/gq-annotation-11.json', missing=True, redirect=True)
+                  print(json.dumps({'old_forum_identity': bool(actor and actor.get('user')),
+                                    'old_forum_category': mapping.discourse_id if mapping else None,
+                                    'old_forum_topic': (remote or {}).get('id'),
+                                    'old_event_id': event.pk if event else None}))
+              finally:
+                  api.close()
+          LEGACY
+          journalctl -u gravitas-staging-annotation-forum -n 500 --no-pager -o cat |
+            awk 'match($0, /Annotation forum event [0-9]+ failed: [a-zA-Z0-9_]+ [(][0-9]+[)]/) {print substr($0,RSTART,RLENGTH)}' | tail -15
+          test -f "$config/shared-test-forum.env"
           stage_python "$source" -m django migrate --check
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
-          echo "Schema and service checks passed. Verifying the consolidated application branch before the staging checkpoint."
-          "${admin_ssh[@]}" "$remote_command prepare ef39820c155dcba5e48301a61fa911f10cb1ef81 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e $GITHUB_RUN_ID" \
+          "${admin_ssh[@]}" "${remote_command%bash -s --}python3 -"  < ops/staging/shared_service_inventory.py
+          echo "Verified current schema. Checkpoint before the single reviewed staging migration."
+          "${admin_ssh[@]}" "$remote_command prepare 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e d93ec96f62bac5d2e81bdebfa992a24eb0f93e25 $GITHUB_RUN_ID" \
             < ops/staging/services/activate-stage-about-support.sh
+          # Transfer only the pinned operator helpers, never application secrets.
+          {
+            echo 'set -euo pipefail'
+            echo 'exec 9>/run/lock/gravitas-workspace-staging.lock; flock -n 9'
+            echo 'test "$(id -u)" -eq 0'
+            echo 'test "$(systemctl show gravitas-workspace-staging -p WorkingDirectory --value)" = "/opt/gravitas-workspace-staging/releases/5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e/source/backend"'
+            echo 'cd /usr/local/lib/gravitas-staging'
+            echo 'test "$(stat -c %u .)" = 0'
+            echo 'tmp=$(mktemp -d)'
+            for name in check_target.py public_pages.py; do
+              printf "cat > \"\$tmp/%s\" <<'END_SCRIPT'\n" "$name"
+              cat "ops/staging/$name"
+              echo END_SCRIPT
+              printf 'echo "%s  $tmp/%s" | sha256sum --check --status\n' "$(sha256sum "ops/staging/$name" | cut -d' ' -f1)" "$name"
+            done
+            echo 'echo "d33e468c38c99d3f31134a2580126716e3e0a0b0365df7fd3d1931745c4cce0c  check_target.py" | sha256sum -c -'
+            echo 'echo "a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f  public_pages.py" | sha256sum -c -'
+            echo 'for name in check_target.py public_pages.py; do install -m 0644 "$tmp/$name" "$name.new"; mv -T "$name.new" "$name"; done'
+            echo 'rm -- "$tmp/check_target.py" "$tmp/public_pages.py"; rmdir "$tmp"'
+          } | "${admin_ssh[@]}" "$remote_command"
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -377,4 +436,27 @@ jobs:
           curl -fsS --max-time 20 https://staging.graviquest.com/assets/ws/copy-studio.js -o staged-asset
           echo '11a8396212b1690e17052ff9321840bd09b86828897c261ad66025b8c3d47dd4  staged-asset' | sha256sum -c -
           curl -fsS --max-time 20 https://staging.graviquest.com/assets/workspace-v2/workspace.js -o staged-asset
-          echo '4d52d51699c7cb807c9ecb1caeaee559cdeb95c91014a59591ceec9c68e718a8  staged-asset' | sha256sum -c -
+          echo '8b88dab24b89456aeafc2a98383764905b3012fd695a2d84c26b6c51287850c8  staged-asset' | sha256sum -c -
+
+          # Read only approved staging configuration. The release identity has no production signing keys.
+          {
+            cat <<'RUN_ACCEPTANCE'
+          set -euo pipefail
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          root=/opt/$service/releases/d93ec96f62bac5d2e81bdebfa992a24eb0f93e25/source/backend
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root"
+          test "$(systemctl show gravitas-staging-annotation-forum -p WorkingDirectory --value)" = "$root"
+          runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          code=$(cat <<'ACCEPT'
+          RUN_ACCEPTANCE
+            cat ops/staging/services/check-annotation-forum.py
+            cat <<'RUN_ACCEPTANCE'
+          ACCEPT
+          )
+          systemd-run --wait --pipe --collect -p User=gq-workspace-stage -p "WorkingDirectory=$root" \
+            -p "EnvironmentFile=$config/application.env" -p "EnvironmentFile=$config/shared-test-forum.env" \
+            "$runtime/bin/python" -m django shell --command "$code"
+          RUN_ACCEPTANCE
+          } | "${admin_ssh[@]}" "$remote_command"

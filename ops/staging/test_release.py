@@ -30,6 +30,8 @@ class StagingPublicRoutes(unittest.TestCase):
             forum = (root / '.staging-public/forum.html').read_text()
             homepage = (root / '.staging-public/index.html').read_text()
             self.assertNotIn(production, forum)
+            self.assertIn('href="/api/forum/resume/"', forum)
+            self.assertIn('designated test category', forum)
             self.assertNotIn(production, homepage)
             self.assertIn('href="/forum.html"', homepage)
             self.assertIn('href="/site">Home', homepage)
