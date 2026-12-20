@@ -207,3 +207,30 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertTrue(status()['active'])
         self.client.logout()
         self.assertFalse(status()['active'])
+
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_readly_projects_require_current_core_and_project_access(self):
+        from .models import ProjectMembership, ResearchProject, WorkspaceMembership
+        from .operating_models import OperatingTask, WorkStatus
+        from .platform_runtime_v3 import ensure_platform_workspaces
+        from .readly_access import studio_scope
+
+        spaces = ensure_platform_workspaces(self.user)
+        peer = User.objects.create_user(username='readly-peer@example.test')
+        core = spaces['core']
+        project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.user, title='Reading')
+        task = OperatingTask.objects.create(workspace=core, project=project, owner=self.user,
+                                            title='Read', status=WorkStatus.READY, definition_of_done='Discuss')
+        ResearchProject.objects.create(workspace=spaces['research'], owner=peer, title='Unrelated')
+        self.assertEqual(studio_scope(peer), [])
+        scope = studio_scope(self.user)
+        self.assertEqual([p['id'] for p in scope], [project.pk])
+        self.assertEqual(scope[0]['tasks'], [{'id': task.pk, 'title': task.title}])
+        self.assertEqual(scope[0]['role'], 'owner')
+        membership = WorkspaceMembership.objects.create(workspace=core, user=peer)
+        grant = ProjectMembership.objects.create(project=project, user=peer, role='viewer')
+        self.assertEqual([p['role'] for p in studio_scope(peer) if p['id']==project.pk], ['viewer'])
+        grant.delete()
+        self.assertNotIn(project.pk, [p['id'] for p in studio_scope(peer)])
+        membership.delete()
+        self.assertEqual(studio_scope(peer), [])

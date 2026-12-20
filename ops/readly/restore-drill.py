@@ -52,6 +52,50 @@ def unpack(path, root):
         t.extractall(root / "restored", filter="data")
 
 
+
+TEAM_TABLES = {"reading_libraries", "reading_members", "reading_invitations", "reading_records"}
+# Query only counts. Do not copy document text or authentication data out of the drill.
+TEAM_CHECKS = """
+SELECT json_build_array(
+  (SELECT count(*) FROM reading_libraries),
+  (SELECT count(*) FROM reading_records),
+  (SELECT count(*) FROM reading_libraries l
+    WHERE l.version < 1 OR (l.project='' AND
+      (SELECT count(*) FROM reading_members m WHERE m.library=l.id AND m.role='owner')<>1)
+       OR (l.project='' AND l.task<>'')),
+  (SELECT count(*) FROM reading_members m LEFT JOIN reading_libraries l ON m.library=l.id
+    WHERE l.id IS NULL OR l.project<>'' OR m.role NOT IN ('owner','editor','commenter','viewer')),
+  (SELECT count(*) FROM reading_invitations i LEFT JOIN reading_libraries l ON i.library=l.id
+    WHERE l.id IS NULL OR l.project<>'' OR i.role NOT IN ('editor','commenter','viewer')
+       OR EXISTS (SELECT 1 FROM reading_members m WHERE m.library=i.library AND m.subject=i.subject)),
+  (SELECT count(*) FROM reading_records r LEFT JOIN reading_libraries l ON l.id=r.library
+    LEFT JOIN reading_records d ON d.library=r.library AND d.id=r.payload->>'document' AND d.kind='share'
+    LEFT JOIN reading_records p ON p.library=r.library AND p.id=r.payload->>'parent'
+    LEFT JOIN reading_records c ON c.library=r.library AND c.id=r.payload->>'collection'
+    WHERE l.id IS NULL OR (r.kind='private' AND (r.audience='' OR r.audience<>r.author))
+       OR (r.kind='notice' AND r.audience='')
+       OR (r.kind NOT IN ('private','notice') AND r.audience<>'')
+       OR (r.kind IN ('assign','progress','note','reply','private') AND d.id IS NULL)
+       OR (r.kind='reply' AND (p.id IS NULL OR p.kind NOT IN ('note','reply')
+          OR p.payload->>'document' IS DISTINCT FROM r.payload->>'document'))
+       OR (r.kind='share' AND coalesce(r.payload->>'collection','')<>'' AND
+           (c.id IS NULL OR c.kind<>'collection')))
+)
+"""
+
+
+def check_teams(query, required):
+    present = set(query("SELECT tablename FROM pg_tables WHERE schemaname='public'")) & TEAM_TABLES
+    if not present and not required:
+        return None
+    if present != TEAM_TABLES:
+        raise ValueError("incomplete collaboration schema")
+    totals = json.loads(query(TEAM_CHECKS)[0])
+    if len(totals) != 6 or any(type(n) is not int or n < 0 for n in totals) or any(totals[2:]):
+        raise ValueError("collaboration integrity failed")
+    return totals[:2]
+
+
 def drill(args):
     if not re.fullmatch(r"[0-9a-f]{64}", args.sha256) or sha(args.archive) != args.sha256:
         raise ValueError("delivered archive checksum mismatch")
@@ -96,6 +140,14 @@ def drill(args):
             records = run("docker", "exec", name, "psql", "-XqAt", "-U", "postgres",
                           "-d", "readly", "-c", "SELECT row_to_json(x) FROM (" + sql + ") x",
                           stdout=subprocess.PIPE, text=True).stdout.splitlines()
+            def query(sql):
+                return run("docker", "exec", name, "psql", "-XqAt", "-U", "postgres",
+                           "-d", "readly", "-v", "ON_ERROR_STOP=1", "-c", sql,
+                           stdout=subprocess.PIPE, text=True).stdout.splitlines()
+            release = json.loads((root / "release.json").read_text())
+            totals = check_teams(query, release.get("tag") != "readly-web-v0.3.1")
+            if totals is not None:
+                print("restored_team_libraries=%d restored_team_records=%d" % tuple(totals))
             documents = root / "restored" / "documents"
             for record in records:
                 r = json.loads(record)

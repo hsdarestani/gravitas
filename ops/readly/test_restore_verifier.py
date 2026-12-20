@@ -35,6 +35,24 @@ def fixture(path, malicious=False):
 
 
 class RecoveryVerifierTest(unittest.TestCase):
+    def test_require_complete_team_schema_after_pilot(self):
+        self.assertIsNone(restore.check_teams(lambda _: [], False))
+        for tables in ([], ["reading_libraries"]):
+            with self.assertRaises(ValueError):
+                restore.check_teams(lambda _: tables, True)
+
+    def test_no_dangling_replies_or_exposed_private_notes(self):
+        for errors in (0, 1):
+            def query(sql):
+                if sql == restore.TEAM_CHECKS:
+                    return [json.dumps([1, 7, 0, 0, 0, errors])]
+                return restore.TEAM_TABLES
+            if errors:
+                with self.assertRaises(ValueError):
+                    restore.check_teams(query, True)
+            else:
+                self.assertEqual(restore.check_teams(query, True), [1, 7])
+
     def test_restore_file_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

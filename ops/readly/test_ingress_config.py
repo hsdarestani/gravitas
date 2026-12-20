@@ -23,7 +23,7 @@ ASSETS = ["/static/" + filename for filename in (
     "progress.js", "review.js", "places.js", "findbar.js", "compare.js",
     "comparemap.js", "comparing.js", "editing.js", "markupedit.js", "panes.js",
     "peek.js", "richtext.js", "slidenav.js", "sourcemarks.js", "sourcehl.js",
-    "anchor.js", "findtext.js",
+    "anchor.js", "findtext.js", "teams.js", "graviquest-login.js",
 )] + [
     "/vendor/katex/dist/katex.min.css",
     "/vendor/katex/dist/katex.min.js",

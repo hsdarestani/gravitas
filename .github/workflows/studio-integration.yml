@@ -6,6 +6,7 @@ on:
       - 'backend/core/**'
       - 'backend/gravitas_backend/**'
       - 'assets/workspace-v2/**'
+      - 'ops/studio_release/**'
       - '.github/workflows/studio-integration.yml'
 permissions:
   contents: read
@@ -29,3 +30,40 @@ jobs:
           python -m django check
           python -m django makemigrations core --check --dry-run
           python -m django test core.test_studio_v9 core.test_workspace_studio core.test_workspace_studio_upgrade core.test_workspace_studio_my_work core.test_workspace_studio_scheduling core.test_workspace_studio_google_calendar core.test_workspace_studio_calendar_watch core.test_workspace_meeting_import core.test_annotation_forum core.test_google_calendar
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: gq_offline
+          POSTGRES_PASSWORD: local-ci-only
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PYTHONPATH: backend
+      DJANGO_SETTINGS_MODULE: gravitas_backend.postgres_test_settings
+      TEST_POSTGRES_PASSWORD: local-ci-only
+      TEST_POSTGRES_DB: gq_offline
+      PGUSER: postgres
+      PGDATABASE: gq_offline
+      PGPASSWORD: local-ci-only
+      PGHOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify native Studio transaction and rollback on a disposable migrated database
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/verify"
+          source "$RUNNER_TEMP/verify/bin/activate"
+          python -m pip install -q -r backend/requirements.txt
+          python -m django migrate --noinput
+          python -m django migrate --check
+          python -m unittest ops.studio_release.test_projection
