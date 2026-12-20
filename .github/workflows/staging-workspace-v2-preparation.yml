@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=27e79747a716e9311684f57a2abe0657cf6a2f00
+          revision=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
           current=ef39820c155dcba5e48301a61fa911f10cb1ef81
-          ci=50618245454
+          ci=50620021222
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -40,7 +40,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
             jq -e --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
               .total_count == (.workflow_runs | length) and
-              ([.workflow_runs[].id] | sort) == [50618245452, 50618245453, 50618245454, 50618245461, 50618245472, 50618245479, 50618245482, 50618245510, 50618245516, 50618245521, 50618245522, 50618245524, 50618245533, 50618245573, 50618245576, 50618245599, 50618245600, 50618245647] and
+              ([.workflow_runs[].id] | sort) == [50620021192, 50620021193, 50620021196, 50620021201, 50620021202, 50620021204, 50620021222, 50620021236, 50620021237, 50620021242, 50620021243, 50620021245, 50620021247, 50620021255, 50620021262, 50620021264, 50620021271, 50620021275, 50620021333, 50620021335] and
               all(.workflow_runs[]; .head_sha == $sha and .head_repository.full_name == $repo
                 and .status == "completed" and .conclusion == "success")
             ' >/dev/null
@@ -96,7 +96,7 @@ jobs:
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == 'ef39820c155dcba5e48301a61fa911f10cb1ef81' &&
-          needs.validate.outputs.revision == '27e79747a716e9311684f57a2abe0657cf6a2f00'
+          needs.validate.outputs.revision == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -138,7 +138,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=27e79747a716e9311684f57a2abe0657cf6a2f00
+          candidate=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
           target_ref=refs/heads/release/consolidated-staging
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
@@ -176,7 +176,7 @@ jobs:
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
           echo "Schema and service checks passed. Verifying the consolidated application branch before the staging checkpoint."
-          "${admin_ssh[@]}" "$remote_command prepare ef39820c155dcba5e48301a61fa911f10cb1ef81 27e79747a716e9311684f57a2abe0657cf6a2f00 $GITHUB_RUN_ID" \
+          "${admin_ssh[@]}" "$remote_command prepare ef39820c155dcba5e48301a61fa911f10cb1ef81 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e $GITHUB_RUN_ID" \
             < ops/staging/services/activate-stage-about-support.sh
       - name: Execute the verified stage-only server command
         env:
