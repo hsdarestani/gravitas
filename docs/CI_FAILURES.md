@@ -1,6 +1,6 @@
 # GraviQuest CI failure playbook
 
-Additional reviewed failure on 2026-12-20 is tracked below in CI-028. Last full historical inventory: 2026-12-19, through run [50528302128](https://github.com/hsdarestani/gravitas/actions/runs/50528302128). This is a living engineering record. Read it before modifying code, tests, migrations, or workflows. See also [CLAUDE.md](../CLAUDE.md).
+Additional reviewed failures on 2026-12-20 are tracked below in CI-028 and CI-030. Last full historical inventory: 2026-12-19, through run [50528302128](https://github.com/hsdarestani/gravitas/actions/runs/50528302128). This is a living engineering record. Read it before modifying code, tests, migrations, or workflows. See also [CLAUDE.md](../CLAUDE.md).
 
 ## 1. Evidence and coverage
 
@@ -16,7 +16,7 @@ Additional reviewed failure on 2026-12-20 is tracked below in CI-028. Last full 
 | 2026-09 | 1281 | [2026-09.csv](ci-failures/2026-09.csv) |
 | 2026-10 | 1111 | [2026-10.csv](ci-failures/2026-10.csv) |
 | 2026-11 | 722 | [2026-11.csv](ci-failures/2026-11.csv) |
-| 2026-12 | 505 | [2026-12.csv](ci-failures/2026-12.csv) |
+| 2026-12 | 506 | [2026-12.csv](ci-failures/2026-12.csv) |
 
 ### Most frequent failing workflow names
 
@@ -78,6 +78,8 @@ Status key: **verified** = passing corrective run observed; **documented** = exp
 | CI-027 | Pulsar Validation assertion 1 != 2, Copy Studio staging verification exit 1, Unified AI Lab contract exit 1 | Inspect exact failing assertion/step and relevant PR/head; do not guess or weaken tests. These are separate failures on the recent development branches. | [50528301997](https://github.com/hsdarestani/gravitas/actions/runs/50528301997), [50527999702](https://github.com/hsdarestani/gravitas/actions/runs/50527999702), [50527392221](https://github.com/hsdarestani/gravitas/actions/runs/50527392221) **investigate** |
 | CI-028 | Isolated Studio replay fails on unique_gravitas_object_policy | Generic object references can reserve IDs without native target rows. Reserve all mapped policy, grant, link and request IDs before projecting, then check key uniqueness and verify every previous row after rollback. | [50557361654](https://github.com/hsdarestani/gravitas/actions/runs/50557361654) fixed in #696, [50588455996](https://github.com/hsdarestani/gravitas/actions/runs/50588455996) passed with 1,822 inserts and rollback |
 | CI-029 | API coverage interprets an incomplete path prefix as an endpoint | Use the complete template literal for published copy URLs and run the actual coverage scanner on both histories. | Local preflight, verified with node scripts/check-api-coverage.mjs |
+| CI-030 | Staging Checkout provisioning rejects a missing or non-test key | Validate a test-only Stripe credential before remote writes. Never reuse live keys. Keep equivalent service helpers independently pinned when merging staging control branches. Run audit-workflows.py and check embedded shell before dispatch. | [50615173780](https://github.com/hsdarestani/gravitas/actions/runs/50615173780) in #706. Protected credential validation remains required. |
+| CI-031 | Django test settings context raises TypeError | Avoid shadowing TestCase.settings with an override_settings instance. Use the imported override_settings context manager for nested overrides. | Local staging and production OIDC tests passed after correction. |
 
 ## 3. Pre-push checklist (select checks relevant to changed files)
 

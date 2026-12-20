@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self'; form-action 'none'; object-src 'none'; base-uri 'none'">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An introduction to GraviQuest, its history, publications, community, and editorial process.">
+<title>About GraviQuest</title>
+<link rel="icon" href="data:image/svg+xml;base64,PD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiPz4KPHN2ZyBpZD0iTGF5ZXJfMSIgZGF0YS1uYW1lPSJMYXllciAxIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1NDAgNTQwIj4KICA8ZGVmcz4KICAgIDxzdHlsZT4KICAgICAgLmNscy0xIHsKICAgICAgICBmaWxsOiAjZmZmOwogICAgICB9CgogICAgICAuY2xzLTIgewogICAgICAgIGZpbGw6ICMwMDMwNDk7CiAgICAgIH0KICAgIDwvc3R5bGU+CiAgPC9kZWZzPgogIDxjaXJjbGUgY2xhc3M9ImNscy0yIiBjeD0iMjcwIiBjeT0iMjcwIiByPSIyNzAiLz4KICA8Zz4KICAgIDxwYXRoIGNsYXNzPSJjbHMtMSIgZD0iTTI0MS4zNSw0MDVoNTQuNTRjMC02MC4yNiw0OC44NC0xMDkuMTEsMTA5LjExLTEwOS4xMXYtNTQuNTRjLTkwLjM3LDAtMTYzLjY1LDczLjI4LTE2My42NSwxNjMuNjVaIi8+CiAgICA8cGF0aCBjbGFzcz0iY2xzLTEiIGQ9Ik0yOTguNjUsMTM1aC01NC41NGMwLDYwLjI2LTQ4Ljg0LDEwOS4xMS0xMDkuMTEsMTA5LjExdjU0LjU0YzkwLjM3LDAsMTYzLjY1LTczLjI4LDE2My42NS0xNjMuNjVaIi8+CiAgPC9nPgo8L3N2Zz4K">
+<script>(function(){var m=document.cookie.match(/(?:^|;\s*)__Host-gq-session-ui=(guest|[a-f0-9]{24})\.(\d{10})(?:;|$)/);
+document.documentElement.dataset.publicSession=m&&Number(m[2])*1000>Date.now()?(m[1]==='guest'?'guest':'member'):'pending';})();</script>
+<script>
+/* Theme, resolved before first paint. See assets/site.js for the toggle.
+   Dark is the default full stop, not "dark unless your OS says otherwise":
+   this is a night sky, and a visitor who has never touched the control should
+   see the same site every time rather than one that depends on a setting they
+   made for some other app. Only an explicit choice, stored here, overrides it. */
+(function(){try{var s=localStorage.getItem('gravitas:theme');
+document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
+}catch(e){document.documentElement.setAttribute('data-theme','dark');}})();
+</script>
+<style>
+@layer reference {
+
+
+:root {
+  color-scheme: light;
+  --background: #f1efec;
+  --surface: #ebe7e1;
+  --text: #122f40;
+  --muted: #485d68;
+  --border: #c8c7c0;
+  --link: #005f8f;
+  --focus: #005f8f;
+  --ui-font: "DM Sans", system-ui, sans-serif;
+  --reading-font: Literata, Georgia, serif;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --background: #011f30;
+  --surface: #00263a;
+  --text: #f1efec;
+  --muted: #c0ccd2;
+  --border: #375464;
+  --link: #8fc8ef;
+  --focus: #8fc8ef;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 1rem/1.55 var(--ui-font);
+}
+a { color: var(--link); text-underline-offset: .18em; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+[hidden] { display: none !important; }
+[id] { scroll-margin-top: 1.75rem; }
+
+.container {
+  width: min(100% - 3rem, 76rem);
+  margin-inline: auto;
+}
+.skip-link {
+  position: absolute;
+  z-index: 3;
+  top: .75rem;
+  left: .75rem;
+  padding: .6rem .9rem;
+  background: var(--surface);
+  transform: translateY(-160%);
+}
+.skip-link:focus { transform: none; }
+.site-header {
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.site-header__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 4.5rem;
+  gap: .75rem 1.5rem;
+}
+.wordmark {
+  display: inline-block;
+  width: 9.75rem;
+  aspect-ratio: 5.8072;
+  flex: none;
+  background: var(--text);
+  -webkit-mask: var(--logotype) center / contain no-repeat;
+  mask: var(--logotype) center / contain no-repeat;
+}
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem 1.5rem;
+  font-size: .93rem;
+}
+.site-nav a {
+  color: var(--text);
+  text-decoration: none;
+}
+.site-nav a:hover { text-decoration: underline; }
+.theme-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  min-height: 2.75rem;
+  padding: .4rem .8rem;
+  border: 1px solid var(--border);
+  border-radius: .35rem;
+  background: var(--background);
+  color: var(--text);
+  font: 600 .875rem var(--ui-font);
+  cursor: pointer;
+}
+.theme-button svg {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+}
+.theme-button:hover { border-color: var(--link); }
+
+.reference-layout {
+  display: grid;
+  grid-template-columns: minmax(10rem, 12.5rem) minmax(0, 49rem);
+  gap: clamp(2rem, 5vw, 5rem);
+  padding-block: clamp(2.75rem, 6vw, 5.25rem);
+}
+.contents {
+  position: sticky;
+  top: 2rem;
+  align-self: start;
+  color: var(--muted);
+  font-size: .93rem;
+}
+.contents-title {
+  margin: 0 0 .65rem;
+  padding-bottom: .55rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-weight: 700;
+}
+.index-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.index-list a {
+  display: block;
+  padding: .24rem 0;
+  text-decoration: none;
+}
+.index-list a:hover,
+.index-list a[aria-current="location"] { text-decoration: underline; }
+.contents nav + nav { margin-top: 1.5rem; }
+.mobile-contents { display: none; }
+.article {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.article h1,
+.article h2 {
+  font-family: var(--reading-font);
+  font-weight: 500;
+  line-height: 1.24;
+  letter-spacing: -.025em;
+}
+.article h1 {
+  margin: 0;
+  font-size: clamp(2.2rem, 4.5vw, 3.6rem);
+}
+.article h2 {
+  margin: 0 0 .95rem;
+  padding-bottom: .45rem;
+  border-bottom: 1px solid var(--border);
+  font-size: clamp(1.45rem, 2.4vw, 1.95rem);
+}
+.article-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .65rem 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 1.3rem;
+}
+.article-heading a,
+.back-link { font-size: .9rem; }
+.back-link { display: inline-block; margin-bottom: 1rem; }
+.article p,
+.article dd {
+  font: 1rem/1.85 var(--reading-font);
+}
+.article p { margin: 0 0 .9rem; }
+.article .introduction { font-size: clamp(1.04rem, 1.6vw, 1.16rem); line-height: 1.75; }
+.article p:last-child { margin-bottom: 0; }
+.article section { margin-top: 2.5rem; }
+.project-index { margin: 0; }
+.project-index > div {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  gap: .35rem 1rem;
+  padding-block: .8rem;
+}
+.project-index > div + div { border-top: 1px solid var(--border); }
+.project-index dt { font-weight: 650; }
+.project-index dd { margin: 0; }
+.related-list { padding-left: 1.2rem; margin: 0; }
+.related-list li + li { margin-top: .45rem; }
+.site-footer { border-top: 1px solid var(--border); }
+.site-footer__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .6rem 1.5rem;
+  padding-block: 1.6rem;
+  color: var(--muted);
+  font-size: .88rem;
+}
+.site-footer nav { display: flex; flex-wrap: wrap; gap: .45rem 1rem; }
+.site-footer [aria-current="page"] { color: var(--text); }
+
+@media (max-width: 780px) {
+  .reference-layout {
+    display: block;
+    max-width: 49rem;
+  }
+  .contents { display: none; }
+  .mobile-contents {
+    display: block;
+    margin-block: 1.3rem 1.6rem;
+    padding: .7rem .85rem;
+    border: 1px solid var(--border);
+  }
+  .mobile-contents summary { font-weight: 650; cursor: pointer; }
+  .mobile-contents .index-list { margin-top: .45rem; }
+}
+@media (max-width: 610px) {
+  .container { width: calc(100% - 2rem); }
+  .site-header__inner { flex-wrap: wrap; padding-block: .65rem; }
+  .site-nav { width: 100%; order: 3; }
+  .project-index > div { grid-template-columns: 1fr; }
+}
+.contributors-article .introduction {
+  max-width: 62ch;
+}
+.contributors-article strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.contribution-choices,
+.contributor-team,
+.contributor-resources {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.contribution-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .85rem;
+}
+.contribution-choices li {
+  display: flex;
+  flex-direction: column;
+  padding: 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--link);
+  border-radius: .3rem;
+}
+.contribution-choices h3,
+.contributor-team h3 {
+  margin: 0 0 .5rem;
+  font: 700 1.05rem/1.3 var(--ui-font);
+}
+.article .contribution-choices p,
+.article .contributor-team p {
+  font: .94rem/1.6 var(--ui-font);
+  color: var(--muted);
+}
+.article .contributor-team .contributor-role {
+  margin: 0 0 .45rem;
+  color: var(--text);
+  font-weight: 650;
+}
+.contribution-choices li > a {
+  align-self: flex-start;
+  margin-top: auto;
+  padding-block: .2rem;
+  font-size: .91rem;
+  font-weight: 650;
+}
+.contribution-choices a span {
+  margin-left: .15rem;
+}
+.contributor-resources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem 1.4rem;
+  border-left: 2px solid var(--link);
+  padding-left: .9rem;
+  font-size: .94rem;
+  font-weight: 650;
+}
+.contributor-team {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 1.5rem;
+  margin-top: 1.2rem;
+}
+.contributor-team li {
+  border-top: 1px solid var(--border);
+  padding-block: 1rem;
+}
+.contributor-team li > a {
+  font-size: .91rem;
+}
+@media (max-width: 620px) {
+  .contribution-choices,
+  .contributor-team {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.support-layout {
+  max-width: 69rem;
+  padding-block: clamp(2.5rem, 6vw, 5.25rem);
+}
+.support-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(2rem, 5vw, 4.5rem);
+}
+.support-intro h1 {
+  margin-block: 0 1.3rem;
+}
+.support-text-link {
+  display: inline-block;
+  margin-top: .35rem;
+  font-weight: 700;
+}
+.support-article .support-options {
+  padding: clamp(1.1rem, 2.5vw, 1.8rem);
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  background: var(--surface);
+}
+.support-options h2 {
+  border: 0;
+  padding: 0;
+  margin-bottom: .85rem;
+  font-size: clamp(1.45rem, 2vw, 1.8rem);
+}
+.support-article .support-options p {
+  font: .95rem/1.6 var(--ui-font);
+  color: var(--muted);
+}
+.support-option {
+  border-top: 1px solid var(--border);
+  margin-top: 1rem;
+  padding-top: 1rem;
+}
+.support-option h3 {
+  margin: 0 0 .4rem;
+  font-size: 1.02rem;
+  line-height: 1.35;
+}
+.support-action {
+  display: inline-flex;
+  min-height: 2.75rem;
+  max-width: 100%;
+  align-items: center;
+  padding: .5rem .9rem;
+  border: 1px solid var(--link);
+  border-radius: .3rem;
+  font-size: .94rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+.support-action:hover {
+  text-decoration: underline;
+}
+.support-action--primary {
+  background: var(--link);
+  color: var(--background);
+}
+.support-article .support-funding {
+  margin-top: clamp(2.5rem, 6vw, 4rem);
+}
+.support-measure {
+  max-width: 68ch;
+}
+.support-uses {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 2rem;
+  margin: 1.35rem 0 0;
+}
+.support-uses > div {
+  padding-block: 1rem;
+  border-top: 1px solid var(--border);
+}
+.support-uses dt {
+  font-size: 1.03rem;
+  font-weight: 700;
+  margin-bottom: .35rem;
+}
+.support-uses dd {
+  margin: 0;
+}
+.support-article .support-editorial {
+  border-top: 1px solid var(--border);
+  margin-top: .8rem;
+  padding-top: 1rem;
+  color: var(--muted);
+  font: .94rem/1.65 var(--ui-font);
+}
+@media (max-width: 720px) {
+  .support-overview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 560px) {
+  .support-uses {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+#online-giving[hidden],#email-giving summary[hidden]{display:none}
+#online-giving{display:grid;gap:12px;margin:16px 0}
+#online-giving p{font-size:.94rem;margin:0}
+#online-giving a{justify-content:center;text-align:center}
+#email-giving summary{cursor:pointer;font-weight:600;padding:12px 0;border-top:1px solid var(--g-border)}
+}
+</style>
+<link rel="stylesheet" href="/assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
+<link rel="stylesheet" href="/assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
+<link rel="stylesheet" href="/assets/site.css?v=20261215-stage-header">
+<link rel="stylesheet" href="/assets/chat.css?v=20261119-public-guide2">
+<link rel="stylesheet" href="/assets/production-overrides.css?v=20261216-session">
+</head>
+<body class="is-overview">
+<aside role="note" style="padding:8px;text-align:center;background:#003049;color:#f1efec;font:14px sans-serif">Staging</aside>
+<a class="g-skip-link" href="#main">Skip to content</a>
+<header class="g-header">
+  <div class="g-container g-header__inner">
+    <a class="g-logo" href="/site" aria-label="GraviQuest home"><span class="g-mark g-mark--logotype" aria-hidden="true"></span></a>
+    <nav class="g-nav" aria-label="Primary"><a class="g-nav__link" href="/topics"><svg class="g-ic g-nav__ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.282 2.283) scale(1.0407)" stroke-width="1.634"><rect x=".75" y=".75" width="17.2" height="17.2" rx="3.4" ry="3.4"/><path d="M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3"/><path d="M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5"/></g></svg><span data-visual-field="shared_nav_topics">Topics</span></a><a class="g-nav__link" href="/lab"><svg class="g-ic g-nav__ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(4.844 0.9) scale(0.972826)" stroke-width="1.747"><path d="M4.7.75h5.2"/><path d="M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95"/><circle cx="7.3" cy="14.8" r="1.593" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_nav_lab">Lab</span></a><a class="g-nav__link" href="/learn"><svg class="g-ic g-nav__ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.353 2.45) scale(0.962366)" stroke-width="1.766"><path d="M4.45,17.15c3-.8,3.2-5.8,5.6-7.2"/><path d="M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2"/><circle cx="2.35" cy="17.55" r="1.6"/><circle cx="17.75" cy="2.35" r="1.6"/><circle cx="10.05" cy="9.95" r="1.611" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_nav_learn">Learn</span></a><a class="g-nav__link" href="/community"><svg class="g-ic g-nav__ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.252 1.167) scale(1.09681)" stroke-width="1.55"><circle cx="8.91" cy="2.5" r="1.75"/><circle cx="15.32" cy="13.6" r="1.75"/><circle cx="2.5" cy="13.6" r="1.75"/><circle cx="8.91" cy="9.9" r="1.413" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_nav_community">Community</span></a><span class="g-nav__sep" aria-hidden="true"></span><a class="g-btn g-btn--primary g-btn--sm g-btn--lead gh-nav-join" href="/signup" aria-label="Create your account" data-account-link><svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.645 0.673) scale(0.945894)" stroke-width="1.797"><path d="M2.6 20.4v-1.7a4.6 4.6 0 0 1 4.6-4.6h3.4a4.6 4.6 0 0 1 4.6 4.6v1.7"/><path d="M18.8 5.6v4.8"/><path d="M16.4 8h4.8"/><circle cx="8.9" cy="7.4" r="3.5" fill="currentColor" stroke="none"/></g></svg><span>Join Us</span></a></nav>
+    <div class="gh-actions">
+      <!-- One account control, and it names where you are going rather than
+           what you are signing up for. Signed out it opens the create-account
+           tab, which carries Sign in beside it for a member whose session has
+           ended; production-bridge points it at the Forum once Django
+           confirms a session. The label is the same in both states, so nothing
+           jumps when that answer lands a fetch after first paint. -->
+      <a class="g-btn g-btn--primary g-btn--sm g-btn--lead lp-header__cta" href="/signup" aria-label="Create your account" data-account-link>
+        <svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(0.645 0.673) scale(0.945894)" stroke-width="1.797"><path d="M2.6 20.4v-1.7a4.6 4.6 0 0 1 4.6-4.6h3.4a4.6 4.6 0 0 1 4.6 4.6v1.7"/><path d="M18.8 5.6v4.8"/><path d="M16.4 8h4.8"/><circle cx="8.9" cy="7.4" r="3.5" fill="currentColor" stroke="none"/></g></svg>
+        <span>Join Us</span>
+      </a>
+      <button class="theme-toggle" type="button" aria-pressed="false" aria-label="Switch colour theme" title="Switch colour theme">
+        <svg class="ic-moon" viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><!-- The crescent sits centred by bounding box but not by mass: its area centroid measures (9.97, 14.03) against a 12,12 viewBox centre, which is why it read as low and left inside a circular button. Shifted part of the way back: correcting the full 2.03 would push the upper tip out of the box, so this splits the difference between the two centres, which is what optical centring is. --><g transform="translate(1.476 -1.425)"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.4 8.4 0 1 0 10.2 10.2z"/></g></svg>
+        <svg class="ic-sun" viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.1"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg>
+      </button>
+      <button class="lp-menu-btn" aria-label="Menu" aria-expanded="false">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div id="about" data-view class="container reference-layout">
+    <aside class="contents">
+      <nav aria-label="About page contents">
+        <p class="contents-title">Contents</p>
+        <ul class="index-list"><li><a href="#publications">What GraviQuest Publishes</a></li><li><a href="#pulsar">Pulsar</a></li><li><a href="#community">How the Community Takes Part</a></li><li><a href="#editorial-responsibility">Editorial Responsibility</a></li><li><a href="#partnerships">Partnerships &amp; Collaboration</a></li><li><a href="#ai-transparency">AI Transparency</a></li><li><a href="#related">Related Pages</a></li></ul>
+      </nav>
+      <nav aria-label="More about GraviQuest">
+        <p class="contents-title">Related pages</p>
+        <ul class="index-list">
+          <li><a href="/community">Community</a></li>
+          <li><a href="#editorial">Editorial &amp; Corrections</a></li>
+          <li><a href="#contributors">Contributors</a></li>
+          <li><a href="/support">Support Us</a></li>
+        </ul>
+      </nav>
+    </aside>
+    <article class="article" aria-labelledby="about-heading">
+      <header class="article-heading">
+        <h1 id="about-heading" tabindex="-1">About GraviQuest</h1>
+        <a href="https://forum-staging.graviquest.com/">Discuss this page</a>
+      </header>
+      <p class="introduction"><strong>GraviQuest</strong> is a nonprofit project for science education and research and a <strong>community</strong> that brings together people from different fields. It develops videos, essays, interactive labs, and courses. Members propose and vote on questions to pursue, <strong>contribute in research for topics of their interest</strong>, discuss the work in public, and annotate essays to challenge claims or suggest revisions.</p>
+      <p>A Topic begins with a scientific question or concern. Two studies might reach different conclusions, a measurement might be hard to explain, or a model might depend on an assumption worth testing. The <a href="/community">GraviQuest community</a> helps develop the question by bringing in sources, proposing explanations, and asking what evidence could distinguish between them. Each Topic brings that work together so readers can follow the reasoning, examine the evidence, compare interpretations, and bring new questions back to the discussion.</p>
+
+      <details class="mobile-contents">
+        <summary>Contents</summary>
+        <nav aria-label="About page contents"><ul class="index-list"><li><a href="#publications">What GraviQuest Publishes</a></li><li><a href="#pulsar">Pulsar</a></li><li><a href="#community">How the Community Takes Part</a></li><li><a href="#editorial-responsibility">Editorial Responsibility</a></li><li><a href="#partnerships">Partnerships &amp; Collaboration</a></li><li><a href="#ai-transparency">AI Transparency</a></li><li><a href="#related">Related Pages</a></li></ul></nav>
+      </details>
+
+      <section aria-labelledby="publications">
+        <h2 id="publications">What GraviQuest Publishes</h2>
+        <dl class="project-index">
+          <div>
+            <dt><a href="/topics">Topics</a></dt>
+            <dd>A Topic brings together videos, essays, sources, and discussions around a single subject or scientific question. It stays open after publication. Members help decide what to add or revisit as new evidence emerges, competing explanations are proposed, or discussion reveals a gap.</dd>
+          </div>
+          <div>
+            <dt><a href="/lab">Interactive Lab</a></dt>
+            <dd>The Lab is being developed to let readers change an assumption in a model and examine what follows.</dd>
+          </div>
+          <div>
+            <dt><a href="/learn">Learning Paths</a></dt>
+            <dd>Learning Paths organise readings, videos, and exercises in a sequence that moves from foundational concepts to their application. They are being developed for online or offline study. GraviQuest’s learning management system (LMS) supports learners in accessing course materials, finding the next activity, and tracking their progress.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section aria-labelledby="pulsar">
+        <h2 id="pulsar">Pulsar</h2>
+        <p>Pulsar is GraviQuest’s AI assistant. It helps readers find published material and explore scientific questions that arise as they read. A reader might ask what evidence an essay relies on or which assumptions a model uses. Pulsar is designed to draw on relevant GraviQuest material and point readers back to sources they can examine for themselves.</p>
+        <p>GraviQuest is developing Pulsar’s role in supported Interactive Labs. Readers will be able to ask it in ordinary language to change a parameter or run a simulation. Pulsar is designed to carry out supported actions, report the results it observes from the simulator, and help readers interpret what those results say about the model.</p>
+        <p>Open <a href="/site">GraviQuest</a> and select <strong>Ask Pulsar</strong>.</p>
+      </section>
+
+      <section aria-labelledby="community">
+        <h2 id="community">How the Community Takes Part</h2>
+        <p>The <a href="https://forum-staging.graviquest.com/">Forum</a> is where members discuss Topics, comment on videos, and propose subjects for future work. Members use <a href="https://forum-staging.graviquest.com/">proposals and votes</a> to decide which questions GraviQuest takes up. Anyone can read public Forum threads. An account is needed to contribute.</p>
+        <p>Readers can also annotate specific passages in essays. An annotation can question a claim, supply evidence, or propose a revision. GraviQuest is working toward giving members a more direct role in writing, editing, and review. The <a href="/community#take-part">Take Part</a> section explains the ways members can contribute today.</p>
+      </section>
+
+      <section aria-labelledby="editorial-responsibility">
+        <h2 id="editorial-responsibility">Editorial Responsibility</h2>
+        <p>GraviQuest links claims to their sources and publishes competing viewpoints where they help explain a disagreement. Readers can challenge a claim in an annotation or in the Forum. The Chief Editor currently makes the final decision on changes to published essays. When a correction is made, readers can see what changed.</p>
+        <p>The <a href="#editorial">Editorial &amp; Corrections</a> page explains how an annotation becomes a revision. The <a href="#contributors">Contributors</a> page explains how members contribute, how roles can develop, and who coordinates the work today.</p>
+      </section>
+
+      <section aria-labelledby="partnerships">
+        <h2 id="partnerships">Partnerships &amp; Collaboration</h2>
+        <p>GraviQuest welcomes proposals from organisations interested in science education and research. A partner might sponsor educational work, develop an Interactive Lab or course with us, share research expertise, or bring two communities together around a question they want to explore. We welcome other ideas that would help people investigate, understand, or discuss science.</p>
+        <p>To start, <a href="/impressum#direct-contact">contact GraviQuest</a> with a short note about your organisation, what you’d like to do, who it would serve, and what you could contribute. From there, we can discuss the scope of the work, each partner’s responsibilities, and how to acknowledge support. GraviQuest’s editorial team remains responsible for the claims, sources, and conclusions in what it publishes.</p>
+        <p>See <a href="/support">Support Us</a> for individual donations and organisational funding.</p>
+      </section>
+
+      <section aria-labelledby="ai-transparency">
+        <h2 id="ai-transparency">AI Transparency</h2>
+        <p>We use AI through <a href="#pulsar">Pulsar</a> to help readers find GraviQuest material, ask follow-up questions, and explore the reasoning behind scientific claims. Its answers can miss a relevant assumption, misread a source, or overstate what a study shows. Readers can follow the sources and raise questions in the <a href="https://forum-staging.graviquest.com/">Forum</a>.</p>
+        <p>When AI plays a substantial role in published material, our approach is to explain what it helped produce and how the result was checked. GraviQuest’s editorial team is responsible for checking sources, assessing whether the evidence supports the claims, and deciding what is published. See <a href="#editorial">Editorial &amp; Corrections</a> for how to flag a concern.</p>
+      </section>
+
+      <section aria-labelledby="related">
+        <h2 id="related">Related Pages</h2>
+        <ul class="related-list">
+          <li><a href="/community">Community</a> · Participation, accounts, and current discussions</li>
+          <li><a href="#editorial">Editorial &amp; Corrections</a> · Sources, annotations, and changes to published work</li>
+          <li><a href="#contributors">Contributors</a> · Ways to contribute, roles, and current team credits</li>
+          <li><a href="/support">Support Us</a> · Donation enquiries and what support funds</li>
+          <li><a href="/impressum#direct-contact">Contact and Legal Notice</a> · How to reach the project</li>
+        </ul>
+      </section>
+    </article>
+  </div>
+
+  <div id="editorial" data-view class="container reference-layout">
+    <aside class="contents">
+      <nav aria-label="Editorial page contents">
+        <p class="contents-title">Contents</p>
+        <ul class="index-list"><li><a href="#checking-sources">Sources and Viewpoints</a></li><li><a href="#suggesting-changes">Suggesting a Change</a></li><li><a href="#publishing-corrections">Publishing a Correction</a></li></ul>
+      </nav>
+    </aside>
+    <article class="article" aria-labelledby="editorial-heading">
+      <a class="back-link" href="#about">About GraviQuest</a>
+      <header class="article-heading">
+        <h1 id="editorial-heading" tabindex="-1">Editorial &amp; Corrections</h1>
+      </header>
+      <p class="introduction">GraviQuest invites readers to examine the evidence behind published work and to propose changes where the reasoning or wording can be improved.</p>
+      <details class="mobile-contents">
+        <summary>Contents</summary>
+        <nav aria-label="Editorial page contents"><ul class="index-list"><li><a href="#checking-sources">Sources and Viewpoints</a></li><li><a href="#suggesting-changes">Suggesting a Change</a></li><li><a href="#publishing-corrections">Publishing a Correction</a></li></ul></nav>
+      </details>
+      <section aria-labelledby="checking-sources">
+        <h2 id="checking-sources">Sources and Viewpoints</h2>
+        <p>Topics link to the sources they discuss. A source list lets readers check what an essay is relying on. Viewpoints let them compare GraviQuest’s interpretation with a serious counterargument.</p>
+        <p>See the <a href="/topic-is-ai-reliable-in-research#sources">bibliography</a> and <a href="/topic-is-ai-reliable-in-research#views">viewpoints</a> on the first Topic.</p>
+      </section>
+      <section aria-labelledby="suggesting-changes">
+        <h2 id="suggesting-changes">Suggesting a Change</h2>
+        <p>Select an essay passage and choose <strong>Annotate</strong>, or use the control next to a section heading. Explain which statement you are questioning and why. If you have a source or a proposed replacement, include it. The <a href="https://forum-staging.graviquest.com/">essay discussion</a> is also open for broader questions about the argument or its sources.</p>
+        <p><a href="/topic-is-ai-reliable-in-research#essay">Read and annotate an essay</a>.</p>
+      </section>
+      <section aria-labelledby="publishing-corrections">
+        <h2 id="publishing-corrections">Publishing a Correction</h2>
+        <p>Members can discuss a proposed change and bring evidence to the decision. The Chief Editor currently has final responsibility for the text. When a correction is made, readers can see the editorial decision and what changed on the work it belongs to.</p>
+      </section>
+    </article>
+  </div>
+
+  <div id="contributors" data-view class="container reference-layout">
+  <aside class="contents">
+    <nav aria-label="Contributors page contents">
+      <p class="contents-title">Contents</p>
+      <ul class="index-list"><li><a href="#contributing">Ways to Contribute</a></li><li><a href="#contributor-roles">How Roles Grow</a></li><li><a href="#founding-group">Current Team</a></li></ul>
+    </nav>
+  </aside>
+
+  <article class="article contributors-article" aria-labelledby="contributors-heading">
+    <a class="back-link" href="#about">About GraviQuest</a>
+    <header class="article-heading">
+      <h1 id="contributors-heading" tabindex="-1">Contributors</h1>
+    </header>
+    <p class="introduction">If you’ve shared a source, questioned a claim, or voted on what to investigate next, <strong>you’re already contributing to GraviQuest.</strong> A single annotation can improve what the next reader finds. A discussion can shape a Topic as it develops.</p>
+
+    <details class="mobile-contents">
+      <summary>Contents</summary>
+      <nav aria-label="Contributors page contents"><ul class="index-list"><li><a href="#contributing">Ways to Contribute</a></li><li><a href="#contributor-roles">How Roles Grow</a></li><li><a href="#founding-group">Current Team</a></li></ul></nav>
+    </details>
+
+    <section aria-labelledby="contributing">
+      <h2 id="contributing">Ways to Contribute</h2>
+      <ul class="contribution-choices">
+        <li>
+          <h3>Improve an Essay</h3>
+          <p>Pick a passage and tell us where the reasoning is unclear, which source could strengthen it, or what you’d change.</p>
+          <a href="/topic-is-ai-reliable-in-research#essay">Find an Essay <span aria-hidden="true">↗</span></a>
+        </li>
+        <li>
+          <h3>Join a Discussion</h3>
+          <p>Ask about a result, offer another interpretation, or help someone work through a scientific question.</p>
+          <a href="https://forum-staging.graviquest.com/">Browse the Forum <span aria-hidden="true">↗</span></a>
+        </li>
+        <li>
+          <h3>Shape Future Topics</h3>
+          <p>Bring a question you think deserves a closer look, or vote on a proposal someone else has brought to the community.</p>
+          <a href="https://forum-staging.graviquest.com/">See Topic Proposals <span aria-hidden="true">↗</span></a>
+        </li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="contributor-roles">
+      <h2 id="contributor-roles">How Roles Grow</h2>
+      <p>Some members return to a Topic over time. Someone who regularly checks whether a source supports a claim might take on essay review. Someone who helps readers understand a model might test a Lab or improve its instructions.</p>
+      <p>As the project develops, there will be more ways to take responsibility for writing, editing, reviewing evidence, translating material, and building Labs. If you’d like to help with a particular piece of work, tell us what you’re interested in on the Forum.</p>
+      <nav aria-label="Contributor resources">
+        <ul class="contributor-resources">
+          <li><a href="https://forum-staging.graviquest.com/">Discuss Getting Involved</a></li>
+          <li><a href="#editorial">How Editorial Review Works</a></li>
+        </ul>
+      </nav>
+    </section>
+
+    <section aria-labelledby="founding-group">
+      <h2 id="founding-group">Current Team</h2>
+      <p>Four people currently coordinate the project and make its material. As community members take on more of this work, this page will grow to credit them too.</p>
+      <ul class="contributor-team" aria-label="Current team credits">
+        <li id="sajad" tabindex="-1">
+          <h3>Dr. Sajad Aghapour</h3>
+          <p class="contributor-role">Founder &amp; Scientific Editorial Lead</p>
+          <p>Scientific research, content development, scientific writing, and editorial direction.</p>
+          <a href="https://scholar.google.com/citations?user=iJHYyfMAAAAJ&amp;hl=en">Research Profile</a>
+        </li>
+        <li id="ahmad" tabindex="-1">
+          <h3>Ahmad Mohammad Alizadeh</h3>
+          <p class="contributor-role">Art Director &amp; UX Designer</p>
+          <p>Art direction, user experience, project coordination, and AI-related content development.</p>
+        </li>
+        <li id="hossein" tabindex="-1">
+          <h3>Hossein Darestani</h3>
+          <p class="contributor-role">Lead Developer</p>
+          <p>Software architecture, platform development, backend systems, technical integrations, <a href="/lab">Interactive Labs</a>, infrastructure, deployment, and technical operations.</p>
+        </li>
+        <li id="kiarash" tabindex="-1">
+          <h3>Kiarash Farahmandrad</h3>
+          <p class="contributor-role">Web &amp; Visual Designer</p>
+          <p>Website design, <a href="/brand">visual identity</a>, and brand development.</p>
+        </li>
+      </ul>
+    </section>
+  </article>
+</div>
+  <div id="support" data-view class="container support-layout">
+    <article class="article support-article" aria-labelledby="support-heading">
+      <a class="back-link" href="#about">About GraviQuest</a>
+      <div class="support-overview">
+        <header class="support-intro">
+          <h1 id="support-heading" tabindex="-1">Support GraviQuest</h1>
+          <p class="introduction">Your donation helps GraviQuest investigate questions our community raises and turn the evidence into essays, videos, and Interactive Labs.</p>
+          <p>We invite university faculty, research groups, and companies working in science, education, or technology to help make these resources available to the wider community.</p>
+          <a class="support-text-link" href="#support-funding">See where donations go</a>
+        </header>
+
+        <aside class="support-options" aria-labelledby="support-giving">
+          <h2 id="support-giving">Ways to Give</h2>
+          <p class="support-invitation">If someone from GraviQuest invited you personally, you can reply directly to them.</p>
+          <div class="support-option">
+            <h3>Individual Donations</h3>
+            <div id="online-giving" hidden></div>
+            <p>Email us with an amount and whether you prefer a one-time or monthly gift. You can ask about payment options before committing.</p>
+            <a class="support-action support-action--primary" href="mailto:webmaster@gravitasplus.com?subject=Individual%20donation%20to%20GraviQuest">Ask About Donating</a>
+          </div>
+          <div class="support-option">
+            <h3>Support From an Organisation</h3>
+            <p>For a company, university, or research group, get in touch to discuss financial support, sponsorship, or a specific project.</p>
+            <a class="support-action" href="mailto:webmaster@gravitasplus.com?subject=Organisational%20support%20for%20GraviQuest">Discuss Organisational Support</a>
+          </div>
+        </aside>
+      </div>
+
+      <section class="support-funding" aria-labelledby="support-funding">
+        <h2 id="support-funding">Where Your Donation Goes</h2>
+        <p class="support-measure">Members propose questions, vote on priorities, and contribute research. The chief editor makes the final decision on which Topics to pursue.</p>
+        <dl class="support-uses">
+<div><dt>Research and review</dt><dd>Researchers trace claims to primary studies, compare methods and results, and check whether the evidence supports each conclusion.</dd></div>
+<div><dt>Essays and videos</dt><dd>Writers and editors explain the findings and their limits. Production work includes drawing figures, editing video, and preparing captions and references.</dd></div>
+<div><dt>Interactive Labs and Learning Paths</dt><dd>Developers test simulations against known results. Educators design exercises, and hosting keeps the Labs and course platform available.</dd></div>
+<div><dt>Community and corrections</dt><dd>Moderators look after the Forum. Editors investigate annotations, check new evidence, and revise published material when a correction is warranted.</dd></div>
+</dl>
+        <p class="support-editorial">GraviQuest’s editorial team remains responsible for its published claims and conclusions. Learn more about <a href="#editorial">editorial review</a> or <a href="#partnerships">collaborating with GraviQuest</a>.</p>
+      </section>
+    </article>
+  </div>
+
+</main>
+
+<footer class="g-footer">
+  <div class="g-container">
+    <div class="g-footer__grid">
+      <div>
+        <div style="width:9rem"><span class="g-mark g-mark--logotype" aria-hidden="true"></span></div>
+        <p data-visual-field="shared_footer_statement" class="g-mt-sm g-subtle" style="font-size:var(--g-fs-caption);max-width:30ch">
+          A community drawn together by the weighty questions in science and AI, with a forum to talk them through.</p>
+      </div>
+      <div><h5 data-visual-field="shared_footer_explore" class="g-footer__heading">Explore</h5>
+        <div class="g-stack g-stack--xs g-stack--ic"><a href="/topics"><svg class="g-ic g-ic--sm" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.282 2.283) scale(1.0407)" stroke-width="1.634"><rect x=".75" y=".75" width="17.2" height="17.2" rx="3.4" ry="3.4"/><path d="M.85,7.95c3.5,1.5,6,2.3,8.5,2.3s5-.8,8.5-2.3"/><path d="M7.95.85c1.5,3.5,2.3,6,2.3,8.5s-.8,5-2.3,8.5"/></g></svg><span data-visual-field="shared_footer_topics">Topics</span></a><a href="/lab"><svg class="g-ic g-ic--sm" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(4.844 0.9) scale(0.972826)" stroke-width="1.747"><path d="M4.7.75h5.2"/><path d="M5.9.75c0,8.29.39,6.94-4.03,13.95l-.79,1.25c-.89,1.41.12,3.2,1.8,3.2h9.04c1.68,0,2.69-1.79,1.8-3.2l-.79-1.25c-4.42-7.01-4.03-5.66-4.03-13.95"/><circle cx="7.3" cy="14.8" r="1.593" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_footer_lab">Interactive Lab</span></a><a href="/learn"><svg class="g-ic g-ic--sm" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.353 2.45) scale(0.962366)" stroke-width="1.766"><path d="M4.45,17.15c3-.8,3.2-5.8,5.6-7.2"/><path d="M10.05,9.95c2.4-1.4,2.6-6.4,5.6-7.2"/><circle cx="2.35" cy="17.55" r="1.6"/><circle cx="17.75" cy="2.35" r="1.6"/><circle cx="10.05" cy="9.95" r="1.611" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_footer_learn">Learning Paths</span></a></div></div>
+      <div><h5 data-visual-field="shared_footer_join" class="g-footer__heading">Join in</h5>
+        <div class="g-stack g-stack--xs g-stack--ic"><a href="/community"><svg class="g-ic g-ic--sm" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.252 1.167) scale(1.09681)" stroke-width="1.55"><circle cx="8.91" cy="2.5" r="1.75"/><circle cx="15.32" cy="13.6" r="1.75"/><circle cx="2.5" cy="13.6" r="1.75"/><circle cx="8.91" cy="9.9" r="1.413" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_footer_community">Community</span></a><a href="/community#newsletter"><svg class="g-ic g-ic--sm" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision"><g transform="translate(2.332 4.76) scale(0.994444)" stroke-width="1.709"><path d="M1.98,2.26c2.88,5.22,5.41,7.83,7.77,7.83s4.89-2.61,7.77-7.83"/><path d="M18.39,3.84c.47,2.28.48,4.67,0,7.03-.29,1.44-1.47,2.53-2.92,2.73-3.8.51-7.66.51-11.46,0-1.45-.19-2.62-1.27-2.91-2.7-.47-2.28-.48-4.67,0-7.03.29-1.44,1.47-2.53,2.92-2.73,3.8-.51,7.66-.51,11.46,0,1.45.19,2.62,1.27,2.91,2.7Z"/><circle cx="9.75" cy="7.11" r="1.559" fill="currentColor" stroke="none"/></g></svg><span data-visual-field="shared_footer_community_newsletter">Newsletter</span></a></div></div>
+      <div><h5 data-visual-field="shared_footer_follow" class="g-footer__heading">Follow</h5><ul class="lp-social"><li><a class="lp-social__link" href="https://www.youtube.com/@GraviQuest" target="_blank" rel="noopener" aria-label="YouTube"><svg viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.7"><g transform="translate(1.083 1.066) scale(0.9133)" stroke-width="1.861"><rect x="2.2" y="5.2" width="19.6" height="13.6" rx="4.2"/><path d="M10.3 9.4v5.2l4.5-2.6z" fill="currentColor" stroke="none"/></g></svg></a></li><li><a class="lp-social__link" href="https://www.linkedin.com/company/graviquest/" target="_blank" rel="noopener" aria-label="LinkedIn"><svg viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><g transform="translate(0.207 -0.239) scale(0.9944)" stroke-width="1.709"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7.6 10.6V17"/><circle cx="7.6" cy="7.5" r="1.05" fill="currentColor" stroke="none"/><path d="M11.4 17v-3.6a2.6 2.6 0 0 1 5.2 0V17"/><path d="M11.4 17v-6.4"/></g></svg></a></li><li><a class="lp-social__link" href="https://www.instagram.com/graviquest" target="_blank" rel="noopener" aria-label="Instagram"><svg viewBox="0 0 24 24" shape-rendering="geometricPrecision" fill="none" stroke="currentColor" stroke-width="1.7"><g transform="translate(-0.043 0.227) scale(0.9944)" stroke-width="1.709"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4.1"/><circle cx="17.1" cy="6.9" r="1.15" fill="currentColor" stroke="none"/></g></svg></a></li></ul></div>
+    </div>
+    <div class="g-footer__legal">
+      <span class="g-footer__fine">&copy; 2026 GraviQuest<a href="/about" aria-current="page"><span data-visual-field="shared_footer_about">About</span></a><a href="/impressum"><span data-visual-field="shared_footer_impressum">Legal Notice</span></a><a href="/privacy"><span data-visual-field="shared_footer_privacy">Privacy</span></a></span>
+      <span>Curiosity draws people in. Capability keeps them in orbit.</span>
+    </div>
+  </div>
+</footer>
+
+<script>
+const views = [...document.querySelectorAll("[data-view]")];
+const viewLinks = document.querySelectorAll("[data-view-link]");
+
+function showView(focus = false) {
+  const id = location.hash.slice(1);
+  if (id === "main" && focus) return;
+  const target = document.getElementById(id);
+  const activeView = target?.closest("[data-view]") || views[0];
+  const heading = activeView.querySelector("h1");
+  for (const view of views) view.hidden = view !== activeView;
+  for (const link of viewLinks) {
+    if (link.hash === "#" + activeView.id) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  for (const link of document.querySelectorAll(".index-list a[href^='#']")) {
+    if (link.hash === "#" + id) link.setAttribute("aria-current", "location");
+    else link.removeAttribute("aria-current");
+  }
+  document.title = activeView.id === "about" ? heading.textContent : heading.textContent + " · GraviQuest";
+  if (target && target !== activeView && activeView.contains(target)) {
+    target.scrollIntoView({ block: "start" });
+    if (focus) {
+      target.setAttribute("tabindex", "-1");
+      target.focus({ preventScroll: true });
+    }
+  } else {
+    window.scrollTo(0, 0);
+    if (focus) heading.focus({ preventScroll: true });
+  }
+}
+
+window.addEventListener("hashchange", () => showView(true));
+showView();
+</script>
+
+<script src="/assets/site.js?v=20261215-stage-header"></script>
+<script src="/assets/chat.js?v=20261210-pulsar11" defer></script>
+<script src="/assets/public-session.js?v=20261216-session" defer></script>
+<script src="/assets/production-bridge.js?v=20261216-session" defer></script>
+</body>
+</html>

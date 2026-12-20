@@ -267,7 +267,12 @@ from .course_interest import course_interest, course_interest_confirm
 from .lab_learning import lab_access, lab_conversation, lab_scenario_comparison
 from .lab_usage import lab_usage, admin_lab_usage, admin_usage_visits, admin_usage_visit, admin_usage_saved
 
+from core.donation_checkout import donation_csrf, donation_checkout, donation_status
+
 urlpatterns = [
+    path('support/donation/csrf/', donation_csrf),
+    path('support/donation/checkout/', donation_checkout),
+    path('support/donation/status/', donation_status),
     path('nextcloud/essay-events/', nextcloud_essay_event),
     path('labs/<slug:slug>/access/', lab_access),
     path('labs/<slug:slug>/usage/', lab_usage),

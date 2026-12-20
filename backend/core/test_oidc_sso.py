@@ -176,6 +176,14 @@ class NextcloudOIDCSSOTests(TestCase):
         params = parse_qs(urlparse(response['Location']).query)
         self.assertEqual(params['redirectUrl'], ['/index.php/apps/files/files'])
 
+    @override_settings(GRAVIQUEST_STAGING=True, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_readly_never_registers_on_staging(self):
+        from .readly_access import registration
+        self.assertIsNone(registration())
+        with override_settings(PUBLIC_BASE_URL='https://staging.graviquest.com',
+                           GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc'):
+            self.assertIsNone(registration())
+
     @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
                        READLY_OIDC_CLIENT_SECRET='r'*48)
     def test_readly_scoped_session_and_logout(self):

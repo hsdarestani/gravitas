@@ -78,8 +78,7 @@ class WorkspaceStagingSettingsTests(SimpleTestCase):
 
     def test_readly_never_inherits_a_production_or_nextcloud_secret(self):
         self.assertEqual(self.settings_for(READLY_OIDC_CLIENT_SECRET='p'*48)['READLY_OIDC_CLIENT_SECRET'], '')
-        self.assertEqual(self.settings_for(GQ_STAGING_READLY_OIDC_CLIENT_SECRET='r'*48)['READLY_OIDC_CLIENT_SECRET'], 'r'*48)
-        for secret in ['short', 'p'*48, 's'*48]:
-            with self.assertRaises(ImproperlyConfigured):
-                self.settings_for(GQ_STAGING_READLY_OIDC_CLIENT_SECRET=secret,
-                                  GQ_STAGING_OIDC_CLIENT_SECRET='s'*48, READLY_OIDC_CLIENT_SECRET='p'*48)
+        for secret in ['short', 'p'*48, 's'*48, 'r'*48]:
+            config = self.settings_for(GQ_STAGING_READLY_OIDC_CLIENT_SECRET=secret,
+                                       GQ_STAGING_OIDC_CLIENT_SECRET='s'*48, READLY_OIDC_CLIENT_SECRET='p'*48)
+            self.assertEqual(config['READLY_OIDC_CLIENT_SECRET'], '')
