@@ -96,9 +96,8 @@ GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 # Readly has only a production instance. Do not register it on this issuer.
 READLY_OIDC_CLIENT_SECRET = ''
 # The shared course API is not a staging identity provider.
-OPENEDX_OIDC_CLIENT_SECRET = os.getenv('GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET', '')
-if OPENEDX_OIDC_CLIENT_SECRET == os.getenv('OPENEDX_OIDC_CLIENT_SECRET'):
-    OPENEDX_OIDC_CLIENT_SECRET = ''
+OPENEDX_OIDC_CLIENT_SECRET = ''
+SHARED_LMS_OIDC_READY = os.getenv('GQ_SHARED_LMS_OIDC_READY') == '1'
 
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
@@ -111,23 +110,31 @@ GRAVITAS_TELEGRAM_BOT_TOKEN = ''
 GRAVITAS_TELEGRAM_WEBHOOK_SECRET = ''
 GRAVITAS_PROJECT_GITHUB_TOKENS = {}
 
-# Staging never inherits a production Discourse destination or credential.
-GRAVITAS_FORUM_URL = os.environ.get('GQ_STAGING_FORUM_URL', '').strip().rstrip('/')
-if GRAVITAS_FORUM_URL and GRAVITAS_FORUM_URL != 'https://forum-staging.graviquest.com':
-    raise ImproperlyConfigured('The staged forum must use the isolated forum hostname.')
-GRAVITAS_DISCOURSE_CONNECT_SECRET = os.environ.get('GQ_STAGING_DISCOURSE_CONNECT_SECRET', '').strip()
-GRAVITAS_DISCOURSE_API_KEY = os.environ.get('GQ_STAGING_DISCOURSE_LOGOUT_API_KEY', '').strip()
-GRAVITAS_DISCOURSE_API_USERNAME = 'system'
-GRAVITAS_FORUM_MODERATION_TOKEN = os.environ.get('GQ_STAGING_FORUM_MODERATION_TOKEN', '').strip()
-GRAVITAS_ANNOTATION_FORUM_ENABLED = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_ENABLED') == '1'
-GRAVITAS_ANNOTATION_FORUM_API_KEY = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_API_KEY', '').strip()
-GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_WEBHOOK_SECRET', '').strip()
+# Only production may sign DiscourseConnect identities or revoke Forum sessions.
+GRAVITAS_FORUM_URL = 'https://forum.graviquest.com'
+GRAVITAS_DISCOURSE_CONNECT_SECRET = ''
+GRAVITAS_DISCOURSE_API_KEY = ''
+GRAVITAS_FORUM_MODERATION_TOKEN = ''
+GRAVITAS_DISCOURSE_API_USERNAME = 'gq_staging_bridge'
+# A dedicated, single-user, category-scoped key. Never reuse isolated host keys.
+GRAVITAS_ANNOTATION_FORUM_API_KEY = os.getenv('GQ_SHARED_TEST_FORUM_KEY', '').strip()
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.getenv('GQ_SHARED_TEST_FORUM_WEBHOOK', '').strip()
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.getenv('GQ_SHARED_TEST_FORUM_ENABLED') == '1'
+GRAVITAS_TEST_CATEGORIES = {}
+for binding in os.getenv('GQ_SHARED_TEST_CATEGORIES', '').split():
+    match = re.fullmatch(r'([1-9][0-9]{0,17})/([a-z]+)=([1-9][0-9]{0,8})', binding)
+    if not match:
+        raise ImproperlyConfigured('Invalid staging Forum category binding.')
+    pair = (int(match[1]), match[2])
+    if pair in GRAVITAS_TEST_CATEGORIES or int(match[3]) in GRAVITAS_TEST_CATEGORIES.values():
+        raise ImproperlyConfigured('Ambiguous staging Forum category binding.')
+    GRAVITAS_TEST_CATEGORIES[pair] = int(match[3])
 if GRAVITAS_ANNOTATION_FORUM_ENABLED and (
-    not GRAVITAS_FORUM_URL or not GRAVITAS_ANNOTATION_FORUM_API_KEY
-    or len(GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) < 32 or len(GRAVITAS_DISCOURSE_CONNECT_SECRET) < 32
-    or GRAVITAS_DISCOURSE_CONNECT_SECRET == GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET
+    not GRAVITAS_TEST_CATEGORIES or not GRAVITAS_ANNOTATION_FORUM_API_KEY
+    or len(GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) < 32
+    or GRAVITAS_ANNOTATION_FORUM_API_KEY == GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET
 ):
-    raise ImproperlyConfigured('Staging annotation sync requires independent Connect, webhook and API credentials.')
+    raise ImproperlyConfigured('Missing scoped staging Forum configuration.')
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
                       'LOCATION': 'gravitas-workspace-staging'}}
 MIDDLEWARE = [

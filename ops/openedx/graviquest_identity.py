@@ -11,10 +11,6 @@ from social_core.backends.open_id_connect import OpenIdConnectAuth
 
 SITES = {
     "learn.graviquest.com": ("https://graviquest.com/api/oidc", "graviquest-openedx"),
-    "learn-staging.graviquest.com": (
-        "https://staging.graviquest.com/api/oidc",
-        "graviquest-openedx-staging",
-    ),
 }
 SESSION = "graviquest_oidc_session"
 

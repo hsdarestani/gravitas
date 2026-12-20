@@ -121,6 +121,14 @@ class StagingImportTests(TestCase):
         course = Course.objects.get(pk=first['course_id'])
         self.assertEqual((course.status, course.access_type), ('draft', 'locked'))
         self.assertEqual(self.client.get(PATH).json()['jobs'][0]['state'], 'succeeded')
+        detail = self.client.get(f'/api/lms/courses/{course.pk}/').json()['course']
+        chapter, = detail['imported_outline']
+        section, = chapter['children']
+        unit, = section['children']
+        self.assertEqual([x['type'] for x in (chapter, section, unit)], ['chapter', 'sequential', 'vertical'])
+        self.assertEqual([(x['type'], x['title']) for x in unit['children']],
+                         [('html', 'Introduction'), ('problem', 'Check')])
+        self.assertNotIn('multiplechoiceresponse', json.dumps(chapter))
         enrolled = CourseEnrollment.objects.create(course=course, user=self.learner, access_source='admin')
         self.client.force_login(self.learner)
         self.assertEqual(self.client.get(f'/api/lms/courses/{course.pk}/').status_code, 404)
@@ -132,6 +140,7 @@ class StagingImportTests(TestCase):
         self.assertEqual(result.status_code, 200, result.content)
         self.assertIn(first['key'], result.json()['course']['openedx_launch_url'])
         self.assertFalse(result.json()['course']['openedx_studio_url'])
+        self.assertNotIn('imported_outline', result.json()['course'])
         catalog = self.client.get('/api/lms/courses/').json()['courses']
         self.assertNotIn(course.pk, [item['id'] for item in catalog])
         enrolled.status = 'revoked'

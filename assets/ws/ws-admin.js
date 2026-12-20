@@ -1701,6 +1701,23 @@ export async function renderAdminCourseEditor(host, id, { go, authorMode = false
       ], openedxStatus));
     }
 
+    if (course?.provider === 'openedx' && course.openedx_course_key === liveCourse.openedx_course_key &&
+        Array.isArray(liveCourse.imported_outline)) {
+      const labels = { chapter: 'Section', sequential: 'Module', vertical: 'Lesson', problem: 'Assessment' };
+      const outline = (rows) => {
+        const list = el('ol');
+        for (const row of rows) {
+          const item = el('li', null, [labels[row.type] || row.type, row.title, row.staff_only ? 'Staff only' : ''].filter(Boolean).join(' · '));
+          if (row.children.length) item.append(outline(row.children));
+          list.append(item);
+        }
+        return list;
+      };
+      openedx.body.append(el('h3', null, 'Imported outline'),
+        el('p', 'v-note', 'Snapshot of the last successful import. Check current unit publication in Studio.'),
+        liveCourse.imported_outline.length ? outline(liveCourse.imported_outline) : K.empty('No sections in this import.'));
+    }
+
     /* People & forms ------------------------------------------------------ */
     const instructorsBox = section('Instructors', 'Several instructors per course, without changing their Research or Core access.', 6);
     const instructorState = (course?.instructors || []).map((item) => ({

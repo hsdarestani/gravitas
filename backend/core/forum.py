@@ -416,6 +416,8 @@ def forum_avatar(request, token):
 
 
 def queue_logout(user):
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        return
     if user and user.pk and user.is_authenticated and settings.GRAVITAS_FORUM_URL:
         pending, _ = ForumLogout.objects.update_or_create(external_id=external_id(user), defaults={'user': user, 'attempts': 0})
         return pending
@@ -452,6 +454,8 @@ def _on_logout(sender, request, user, **kwargs):
     if not user or not user.pk or not settings.GRAVITAS_FORUM_URL:
         return
     pending = queue_logout(user)
+    if pending is None:
+        return
     try:
         revoke_forum_sessions(user)
     except ForumUnavailable:
@@ -461,7 +465,7 @@ def _on_logout(sender, request, user, **kwargs):
 
 @receiver(pre_delete, sender=get_user_model(), dispatch_uid='graviquest_forum_deleted_identity')
 def _deleted_identity(sender, instance, **kwargs):
-    if not settings.GRAVITAS_FORUM_URL:
+    if getattr(settings, 'GRAVIQUEST_STAGING', False) or not settings.GRAVITAS_FORUM_URL:
         return
     identity = external_id(instance)
     # Keep the external ID after the Django account disappears, including when
