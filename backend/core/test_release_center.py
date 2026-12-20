@@ -257,3 +257,25 @@ class ReleaseCenterTest(TestCase):
                     self.assertEqual(field['content_id'], page['id'] + '.' + field['id'])
         self.assertIn('shared_nav_topics', shared)
         self.assertIn('shared_footer_statement', shared)
+
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    def test_production_publication_requires_exact_independently_reviewed_revision(self):
+        public = '/api/release-center/copy/home/'
+        first = self.create()
+        self.step(first, self.manager, 'publish_production', 409)
+        released = self.step(self.approve(first), self.manager, 'rehearse')
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(released, self.author, 'publish_production', 403)
+        self.step(released, self.manager, 'publish_staging', 403)
+        with self.settings(GRAVIQUEST_STAGING=True):
+            self.step(released, self.manager, 'publish_production', 403)
+        with self.settings(GQ_PUBLISH_REVIEWED_COPY=False):
+            self.step(released, self.manager, 'publish_production', 403)
+        published = self.step(released, self.manager, 'publish_production')
+        self.assertEqual(Client().get(public).json()['values'], {'heading': 'A changed hero'})
+        self.step(published, self.manager, 'publish_production', 409)
+        restoration = self.step(published, self.author, 'restore', 201)
+        reverted = self.step(self.approve(restoration), self.manager, 'rehearse')
+        self.step(reverted, self.manager, 'publish_production')
+        self.assertEqual(Client().get(public).json()['values']['heading'], values_for('home')['heading'])

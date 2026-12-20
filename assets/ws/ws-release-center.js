@@ -252,7 +252,7 @@ export async function renderReleaseCenter(host) {
 export async function renderVisualEditor(host) {
   if (new URLSearchParams(location.search).get('copy') === '1') {
     try {
-      const module = await import('./copy-studio.js');
+      const module = await import('./copy-studio.js?v=20261220a');
       await module.mountCopyStudio(host, call);
     } catch (error) {
       host.replaceChildren(status(error?.data?.error || error.message));

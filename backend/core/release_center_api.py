@@ -1,4 +1,4 @@
-"""Staging-facing release proposals and a database-isolated publication rehearsal."""
+"""Revisioned proposals, isolated rehearsal and independently approved site copy."""
 import json
 import re
 
@@ -37,6 +37,13 @@ TRANSITIONS = {
 
 def reply(error='', status=200, **data):
     return JsonResponse(dict(ok=not error, **({'error': error} if error else {}), **data), status=status)
+
+
+def production_copy():
+    return (getattr(settings, 'RELEASE_CENTER_ENABLED', False)
+            and getattr(settings, 'GQ_PUBLISH_REVIEWED_COPY', False)
+            and not getattr(settings, 'GRAVIQUEST_STAGING', False)
+            and settings.PUBLIC_BASE_URL.rstrip('/') == 'https://graviquest.com')
 
 
 def grants(request):
@@ -277,12 +284,18 @@ def release_change(request, change_id):
                 audited(change, request.user, 'revised')
             elif action == 'comment':
                 copy_comment(request, change, data)
-            elif action == 'publish_staging':
-                if not getattr(settings, 'GRAVIQUEST_STAGING', False) or not allowed['rehearse'] or core_role(request.user) not in ('owner', 'admin'):
-                    return reply('staging_admin_required', 403)
+            elif action in ('publish_staging', 'publish_production'):
+                production = action == 'publish_production'
+                event = 'published_production' if production else 'published_staging'
+                if production and not production_copy():
+                    return reply('production_copy_disabled', 403)
+                if production and request.user.pk == change.author_id:
+                    return reply('independent_publisher_required', 403)
+                if (not production and not getattr(settings, 'GRAVIQUEST_STAGING', False)) or not allowed['rehearse'] or core_role(request.user) not in ('owner', 'admin'):
+                    return reply('production_admin_required' if production else 'staging_admin_required', 403)
                 if (change.kind != Kind.VISUAL or change.page == 'support' or change.state != State.RELEASED
                         or change.approved_revision != change.revision or not change.reviewer_id
-                        or change.reviewer_id == change.author_id or change.events.filter(action='published_staging').exists()):
+                        or change.reviewer_id == change.author_id or change.events.filter(action__in=('published_staging', 'published_production')).exists()):
                     return reply('rehearsed_revision_required', 409)
                 rev = change.revisions.get(number=change.revision).payload
                 preview_values = copy_values(change.page, lock=True)
@@ -290,7 +303,7 @@ def release_change(request, change_id):
                 if any(preview_values.get(k) != v or current[k] != rev['before'][k] for k,v in rev['after'].items()):
                     return reply('visual_base_conflict', 409)
                 write_copy(change.page, rev['after'], live=True)
-                audited(change, request.user, 'published_staging', {'target': 'staging', 'fields': sorted(rev['after'])})
+                audited(change, request.user, event, {'target': 'production' if production else 'staging', 'fields': sorted(rev['after'])})
             elif action == 'rehearse':
                 if not allowed['rehearse']:
                     return reply('release_manager_required', 403)
@@ -360,6 +373,7 @@ def visual_catalog(request):
             fields.append(dict(id=field, content_id=content_id, label=label, type=kind, limit=limit, value=values[field]))
         pages.append(dict(id=key, label=page[0], fields=fields))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
+                 production_admin=bool(production_copy() and allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')),
                  staging_admin=bool(getattr(settings, 'GRAVIQUEST_STAGING', False) and
                                     allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')))
 
@@ -367,7 +381,7 @@ def visual_catalog(request):
 @never_cache
 @require_http_methods(['GET'])
 def published_copy(request, page):
-    if not (getattr(settings, 'GRAVIQUEST_STAGING', False) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
+    if not ((production_copy() or getattr(settings, 'GRAVIQUEST_STAGING', False)) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
             and page in PAGES and page != 'support'):
         return reply('unknown_page', 404)
     return reply(values=copy_values(page, live=True))

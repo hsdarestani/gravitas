@@ -249,3 +249,5 @@ Two leftovers of that arrangement are harmless and deliberately left alone:
   checks.
 - Long-form design and operations notes live in `docs/` (operating workspace,
   reader library, Lab Studio contract, Discourse community, launch checklist).
+
+Before code, test, migration or workflow changes, read [docs/CI_FAILURES.md](docs/CI_FAILURES.md) for the living CI failure playbook and update it with the verified cause, correction and prevention when a relevant red workflow is found. See [AGENTS.md](AGENTS.md) for cross-agent guidance.

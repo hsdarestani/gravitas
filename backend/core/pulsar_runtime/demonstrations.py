@@ -1,7 +1,7 @@
 """Public Pulsar tools. Pure, bounded operations with no account or write access."""
 from math import isfinite
 from uuid import uuid4
-from .lab_commands import command_request
+from .lab_commands import command_request, check_receipt, valid_id
 from .incline import Incline
 
 PHENOMENA = {'inclined-plane': Incline()}
@@ -21,6 +21,25 @@ class LessonCommands:
         })
 
 
+    def validate_state(self, observed):
+        if not isinstance(observed, dict) or type(observed.get('revision')) is not int:
+            raise ValueError('invalid receipt')
+        return observed
+
+    def observe_effect(self, envelope, observed):
+        command = envelope['command']
+        args = envelope['arguments']
+        if command == 'reset':
+            return all(observed.get(k) == 0 for k in ('x', 'v', 't')) and observed.get('running') is False
+        if command == 'set':
+            return observed.get('settings') == args
+        if command == 'focus':
+            return observed.get('focus') == args['target']
+        if command == 'compare':
+            return observed.get('compare') is True
+        return command in ('run', 'pause') and observed.get('running') is (command == 'run')
+
+
 def number(value, lower, upper):
     if type(value) not in (int, float) or not isfinite(value) or not lower <= value <= upper:
         raise ValueError('outside simulation range')
@@ -35,7 +54,7 @@ def parameters(model, raw):
     return values
 
 
-def execute(tool, slug, data):
+def execute(tool, slug, data, *, session=None):
     if not isinstance(slug, str) or slug not in PHENOMENA or not isinstance(data, dict):
         raise ValueError('unknown simulation')
     model = PHENOMENA[slug]
@@ -43,7 +62,7 @@ def execute(tool, slug, data):
     if tool == 'lab.plan':
         steps = []
         adapter = LessonCommands(model)
-        scope = dict(lab_id=slug, session_id=uuid4().hex)
+        scope = dict(lab_id=slug, session_id=session or uuid4().hex)
         revision = 0
         for target, focus, run, caption, compare in model.plan(values):
             commands = [('reset', None), ('set', parameters(model, target)), ('focus', focus)]
@@ -64,14 +83,31 @@ def execute(tool, slug, data):
                     session=scope['session_id'], capabilities=list(adapter.manifest['commands']))
     if tool != 'lab.observe':
         raise ValueError('unsupported request')
-    plan = execute('lab.plan', slug, {'settings': data['origin']})['steps']
+    session = data.get('session')
+    if not valid_id(session):
+        raise ValueError('invalid session')
+    plan = execute('lab.plan', slug, {'settings': data['origin']}, session=session)['steps']
     index = data['index']
     if type(index) is not int or not 0 <= index < len(plan) or data['focus'] not in model.targets:
         raise ValueError('invalid checkpoint')
     revision = sum(len(step['commands']) for step in plan[:index+1])
     if data.get('revision') != revision:
         raise ValueError('stale checkpoint')
+    commands = plan[index]['commands']
+    receipts = data.get('receipts')
+    if not isinstance(receipts, list) or len(receipts) != len(commands):
+        raise ValueError('missing receipts')
+    adapter = LessonCommands(model)
+    for command, receipt in zip(commands, receipts):
+        status, _ = check_receipt(adapter, command, receipt)
+        if status != 'succeeded':
+            raise ValueError('unconfirmed command')
+    if data.get('exploring') is not True and (
+            values != commands[1]['arguments'] or data['focus'] != commands[2]['arguments']['target']):
+        raise ValueError('unexpected lesson state')
     return dict(phenomenon=slug, settings=values, focus=data['focus'],
+                confirmed_step_commands=[c['command'] for c in commands],
+                prediction=data.get('prediction') if data.get('prediction') in ('held', 'finish') else None,
                 revision=revision, running=data.get('running') is True,
                 lesson_complete=data.get('completed') is True,
                 exploring=data.get('exploring') is True, measurements=model.observe(values, data),

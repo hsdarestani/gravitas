@@ -330,6 +330,7 @@ function sidebar() {
           ${navButton('page','calendar','Calendar','timeline',ui.page==='calendar')}
         </div><div class="nav-group">
           <div class="eyebrow">Workspace</div>
+          <a class="nav-button" href="${location.hostname==='staging.graviquest.com'?'https://readly-staging.graviquest.com':'https://readly.graviquest.com'}/" target="_blank" rel="noopener">${symbol('journal')}<span>Readly</span></a>
           ${navButton('page','meetings','Meetings','people',ui.page==='meetings')}
           ${navButton('page','workload','Team workload','people',ui.page==='workload')}
           ${navButton('page','okrs','OKRs','target',ui.page==='okrs')}

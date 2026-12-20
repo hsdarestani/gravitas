@@ -301,6 +301,11 @@ export async function mountCopyStudio(host, call) {
         inspector.append(button(labels[next],()=>write(next,{note:note.value}),'primary'));
       if(review && next==='approve')inspector.append(button('Request changes',()=>write('corrections',{note:note.value})));
       if(change.state==='released'){
+        if(catalog.production_admin && catalog.user_id!==change.author_id && page.id!=='support' &&
+            !change.history.some(h=>h.action==='published_production'))
+          inspector.append(button('Publish on graviquest.com',()=>{
+            if(confirm('Publish this reviewed revision on graviquest.com?')) return write('publish_production');
+          },'primary'));
         if(catalog.staging_admin && page.id!=='support' && !change.history.some(h=>h.action==='published_staging'))
           inspector.append(button('Publish on staging',()=>write('publish_staging'),'primary'));
         if(caps.author)inspector.append(button('Draft restoration',()=>write('restore')));
