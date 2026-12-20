@@ -1,4 +1,4 @@
-name: GraviQuest About and Support staging publication
+name: GraviQuest canonical About and Support staging routes
 on:
   push:
     branches: [ops/staging-release-control]
@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=03f30aafe0e44dd1b86b04813aa78e876d17792a
-          current=6f07410f6288110aa70275f18c1f350c3acb7d6d
-          ci=50607613948
+          revision=ef39820c155dcba5e48301a61fa911f10cb1ef81
+          current=03f30aafe0e44dd1b86b04813aa78e876d17792a
+          ci=50610077879
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -68,7 +68,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval releases the current staging slot for two static preview assets, checkpoints staging and aligns workers. No production changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval releases the current staging slot and installs the reviewed canonical /about and /support routing only on the staging vhost. No production changes.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -86,8 +86,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '6f07410f6288110aa70275f18c1f350c3acb7d6d' &&
-          needs.validate.outputs.revision == '03f30aafe0e44dd1b86b04813aa78e876d17792a'
+          needs.validate.outputs.expected == '03f30aafe0e44dd1b86b04813aa78e876d17792a' &&
+          needs.validate.outputs.revision == 'ef39820c155dcba5e48301a61fa911f10cb1ef81'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -120,7 +120,7 @@ jobs:
           check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=6f07410f6288110aa70275f18c1f350c3acb7d6d
+          expected=03f30aafe0e44dd1b86b04813aa78e876d17792a
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -129,8 +129,8 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=03f30aafe0e44dd1b86b04813aa78e876d17792a
-          target_ref=refs/heads/feat/staging-about-support-dec20
+          candidate=ef39820c155dcba5e48301a61fa911f10cb1ef81
+          target_ref=refs/heads/feat/staging-about-support-canonical
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
           test -f "$config/deployments/$expected.json"
@@ -167,7 +167,7 @@ jobs:
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
           echo "Schema and service checks passed. Verifying the pinned About and Support preview branch before the staging checkpoint."
-          "${admin_ssh[@]}" "$remote_command prepare 6f07410f6288110aa70275f18c1f350c3acb7d6d 03f30aafe0e44dd1b86b04813aa78e876d17792a $GITHUB_RUN_ID" \
+          "${admin_ssh[@]}" "$remote_command prepare 03f30aafe0e44dd1b86b04813aa78e876d17792a ef39820c155dcba5e48301a61fa911f10cb1ef81 $GITHUB_RUN_ID" \
             < ops/staging/services/activate-stage-about-support.sh
       - name: Execute the verified stage-only server command
         env:
@@ -213,7 +213,7 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
-      - name: Align existing staging workers and verify published preview assets
+      - name: Align staging workers and activate canonical public routes
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -240,7 +240,63 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
           "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
             < ops/staging/services/activate-stage-about-support.sh
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/staging-previews/about.html -o about.html
-          curl -fsS --max-time 20 https://staging.graviquest.com/assets/staging-previews/support.html -o support.html
-          printf '%s  %s\n' f348fff7c4430ec16fdf5321e7e469028236917ab2dab2a479dc4583fd5bb996 about.html 89830f2f2d56ab17cf2978b50e2d3770d31d6943aafdef33adb043dfb7681b74 support.html | sha256sum --check
-          printf 'Published staging previews: /assets/staging-previews/about.html and /assets/staging-previews/support.html.\n' >> "$GITHUB_STEP_SUMMARY"
+          "${admin_ssh[@]}" "$remote_command $REVISION" <<'STAGING'
+          set -euo pipefail
+          umask 077
+          revision=$1
+          [[ "$revision" == 'ef39820c155dcba5e48301a61fa911f10cb1ef81' ]]
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          domain=staging.graviquest.com
+          source=/opt/$service/releases/$revision/source
+          site=/etc/nginx/sites-available/$service
+          operator=/usr/local/lib/gravitas-staging/site_config.py
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          exec 9>"/run/lock/$service.lock"
+          flock -n 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
+          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+          test "$(readlink "/etc/nginx/sites-enabled/$service")" = "$site"
+          grep -Fxq "    root $source;" "$site"
+          grep -Fq 'server_name staging.graviquest.com;' "$site"
+          test -f "$operator" && test ! -L "$operator"
+          printf '%s  %s\n' 522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541 "$operator" | sha256sum --check
+          printf '%s  %s\n' d23fb79c1134bf0483f37643fb69308f1819c40476bd56ec1b7aa4434b152673 "$source/ops/staging/site_config.py" 01a2a8fdd02d8c8b66cfaed196efa1da0ef6877eb4f97f7c95ba2972df68aa36 "$source/assets/staging-previews/about.html" 89830f2f2d56ab17cf2978b50e2d3770d31d6943aafdef33adb043dfb7681b74 "$source/assets/staging-previews/support.html" | sha256sum --check
+          tmp=$(mktemp -d)
+          cp -p "$site" "$tmp/site.old"
+          cp -p "$operator" "$tmp/operator.old"
+          rollback() {
+            status=$?
+            if [[ "$status" != 0 ]]; then
+              install -m 0644 "$tmp/site.old" "$site"
+              install -m 0644 "$tmp/operator.old" "$operator"
+              nginx -t && systemctl reload nginx
+            fi
+            rm -rf "$tmp"
+            exit "$status"
+          }
+          trap rollback EXIT
+          python3 "$source/ops/staging/site_config.py" "$site" "$tmp/site.new" "$source" "$source"
+          grep -Fxq '    location = /about { try_files /assets/staging-previews/about.html =404; }' "$tmp/site.new"
+          grep -Fxq '    location = /support { try_files /assets/staging-previews/support.html =404; }' "$tmp/site.new"
+          install -m 0644 "$tmp/site.new" "$site"
+          nginx -t
+          systemctl reload nginx
+          for pair in about support; do
+            status=$(curl --noproxy '*' --resolve "$domain:443:127.0.0.1" -fsS --max-time 20 -o "$tmp/$pair.html" -w '%{http_code}' "https://$domain/$pair")
+            test "$status" = 200
+          done
+          grep -Fq 'What GraviQuest Publishes' "$tmp/about.html"
+          grep -Fq 'Choose your donation' "$tmp/support.html"
+          grep -Fq 'href="/support"' "$tmp/about.html"
+          install -m 0644 "$source/ops/staging/site_config.py" "$operator"
+          echo "Canonical staging routes verified: /about and /support"
+          STAGING
+          for page in about support; do
+            status=$(curl -fsS --max-time 20 -o "$page.html" -w '%{http_code}' "https://staging.graviquest.com/$page")
+            test "$status" = 200
+          done
+          grep -Fq 'What GraviQuest Publishes' about.html
+          grep -Fq 'Choose your donation' support.html
+          printf 'Published staging routes: https://staging.graviquest.com/about and https://staging.graviquest.com/support.\n' >> "$GITHUB_STEP_SUMMARY"
