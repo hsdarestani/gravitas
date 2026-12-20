@@ -1,0 +1,71 @@
+#experiment{margin:auto;width:min(1240px,94%);padding:clamp(1rem,3vh,3rem) 0 4rem;color:var(--g-text);font-variant-numeric:tabular-nums}
+#experiment [hidden]{display:none!important}
+#experiment :is(.lab-title,.guide-head,.toolbar,.predict,.manual,.readout){display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+#experiment .lab-title,#experiment .readout{justify-content:space-between}
+#experiment .lab-title{margin-bottom:1.25rem}
+#experiment h1{font-size:clamp(1.7rem,3.8vw,3.2rem);line-height:1.12;letter-spacing:-.045em;margin:.3rem 0 0}
+#experiment .lesson{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(335px,1fr);border:1px solid var(--g-hairline);border-radius:20px;overflow:hidden;background:var(--g-surface)}
+#experiment .scene{display:flex;flex-direction:column;justify-content:center;min-width:0;background:var(--g-surface-sunken)}
+#experiment .readout{font-size:.875rem;padding:.9rem 1.4rem 0;color:var(--g-text-muted)}
+#experiment .readout span:first-child:before{content:'';display:inline-block;width:.55em;height:.55em;border-radius:50%;margin-right:.5em;background:var(--g-accent)}
+#experiment .scene svg{display:block;width:100%;max-height:42vh;min-height:180px}
+#experiment #arrows g{cursor:pointer}
+#experiment .meters,#experiment .vectors,#experiment .controls{display:grid;text-align:center;grid-template-columns:repeat(5,minmax(0,1fr));gap:.25rem}
+#experiment .meters{grid-template-columns:repeat(4,1fr);padding:.9rem 0;border-block:1px solid var(--g-hairline);font-size:.85rem;color:var(--g-text-muted)}
+#experiment .meters b,#experiment .vectors b{display:block;font-weight:500;white-space:nowrap}
+#experiment .meters b{font-size:clamp(1rem,1.7vw,1.45rem);letter-spacing:-.03em;color:var(--g-text)}
+#experiment .vectors{padding:.75rem}
+#experiment :is(.lab-title,.toolbar,.manual,.predict,.vectors) button{font:inherit;font-weight:500;font-size:.9rem;color:inherit;padding:.56rem .9rem;min-height:42px;border:1px solid var(--g-hairline);border-radius:2rem;cursor:pointer;background:transparent}
+#experiment .vectors button{font-size:.83rem;padding:.4rem .1rem;border-radius:12px;border-color:transparent}
+#experiment button:is(:hover,[aria-pressed=true]){border-color:currentColor;background:var(--g-surface-hover)}
+#experiment button:disabled{opacity:.55;cursor:default}
+#experiment :is(button,input,summary):focus-visible{outline:2px solid var(--g-focus);outline-offset:2px}
+#experiment :is(.toolbar #toggle,.manual #run,.predict [aria-pressed=true]){background:var(--g-text);color:var(--g-bg)}
+#experiment aside{padding:clamp(1rem,2.1vw,2rem);min-width:0;display:flex;flex-direction:column}
+#experiment .guide-head strong{font-size:1.2rem}
+#experiment .phase{margin-left:auto;font-size:.85rem;color:var(--g-text-muted)}
+#experiment progress{accent-color:var(--g-accent);margin-top:1rem;width:100%;height:.34rem}
+#experiment .caption{font-size:clamp(1.06rem,1.6vw,1.35rem);line-height:1.45;margin:1.25rem 0}
+#experiment .result{font-size:.93rem;line-height:1.45;color:var(--g-text-muted)}
+#experiment .result:not(:empty),#experiment .predict{margin-bottom:.8rem}
+#experiment .manual{margin-top:.65rem}
+#experiment .questions{margin-top:auto;padding-top:1rem}
+#experiment .gchat,#experiment .gchat__panel{position:static;inset:auto;display:flex;opacity:1;visibility:visible;pointer-events:auto;transform:none;width:100%;max-width:none;min-width:0;height:auto;transition:none;box-shadow:none;background:none;border:0;border-radius:0}
+#experiment .gchat__panel{flex-direction:column}
+#experiment .gchat__btn,#experiment .gchat__brand,#experiment .gchat__chips,#experiment .gchat:not(.is-open) :is(.gchat__head,.gchat__log,.gchat__tabbar,.gchat__foot){display:none}
+#experiment .gchat__head{justify-content:flex-end;padding:0}
+#experiment .gchat__min{width:auto;gap:.5rem}
+#experiment .gchat__min:before{content:'Hide conversation';font-size:.82rem}
+#experiment .gchat__log{height:13rem;flex:auto;padding:.6rem 0}
+#experiment .gchat__form{padding:.5rem;border-radius:20px;border:1px solid var(--g-hairline);background:var(--g-surface-sunken)}
+#experiment .gchat__input{min-width:0;font-size:1rem}
+#experiment .controls{gap:1.5rem;margin:1.65rem 0 1rem;text-align:left}
+#experiment label{font-size:.92rem;min-width:0;font-weight:500}
+#experiment output{display:block;color:var(--g-accent);font-size:1.22rem}
+#experiment input[type=range]{display:block;width:100%;accent-color:var(--g-accent);height:32px;margin:.2rem 0;cursor:pointer}
+#experiment details{padding:1rem 0;border-top:1px solid var(--g-hairline);line-height:1.6}
+#experiment summary{cursor:pointer;font-weight:500}
+#experiment details :is(ol,p){max-width:76ch;color:var(--g-text-muted);margin-top:.7rem}
+#experiment ol{padding-left:1.4rem}
+.loading-lesson main{min-height:75vh}
+.loading-lesson main>*{display:none}
+.loading-lesson main:before{content:'Preparing the experiment…';display:block;text-align:center;padding:5rem}
+@media(max-width:900px){
+#experiment .lesson{grid-template-columns:100%}
+#experiment .controls{grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem}
+#experiment .caption{margin:.65rem 0}
+#experiment .scene svg{max-height:32vh}
+#experiment .readout{padding:.6rem 1rem 0}
+#experiment .vectors{padding:.35rem;gap:0}
+#experiment .meters{padding:.45rem 0}
+}
+@media(max-width:540px){
+#experiment .controls{grid-template-columns:repeat(2,minmax(0,1fr))}
+#experiment .lab-title{margin-bottom:.8rem}
+#experiment .lab-title h1{font-size:1.58rem}
+#experiment .vectors button,#experiment .meters{font-size:clamp(.65rem,2.85vw,.8rem)}
+#experiment .meters b{font-size:clamp(.77rem,3.45vw,1rem)}
+#experiment .toolbar button,#experiment .manual button,#experiment .lab-title button{font-size:.82rem;padding:.4rem .62rem}
+#experiment .toolbar{gap:.35rem}
+#experiment .scene svg{min-height:0}
+}

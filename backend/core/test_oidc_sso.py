@@ -175,3 +175,35 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertEqual(response.status_code, 302)
         params = parse_qs(urlparse(response['Location']).query)
         self.assertEqual(params['redirectUrl'], ['/index.php/apps/files/files'])
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_readly_scoped_session_and_logout(self):
+        import hashlib
+        from urllib.parse import urlparse, parse_qs
+        self.client.force_login(self.user)
+        verifier = 'x'*64
+        query = dict(client_id='readly-web', response_type='code', scope='openid', state='state', nonce='nonce',
+                     code_challenge_method='S256', code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()),
+                     redirect_uri='https://readly.graviquest.com/login/oidc/callback')
+        authorize = '/api/oidc/authorize/'
+        for change in ({'code_challenge':''}, {'nonce':''}, {'redirect_uri':'https://readly-staging.graviquest.com/login/oidc/callback'}):
+            self.assertEqual(self.client.get(authorize, {**query,**change}).status_code,400)
+        url = self.client.get(authorize,query)['Location']
+        code = parse_qs(urlparse(url).query)['code'][0]
+        body = dict(client_id=query['client_id'], client_secret='r'*48, redirect_uri=query['redirect_uri'],
+                    grant_type='authorization_code',code=code,code_verifier=verifier)
+        token = self.client.post('/api/oidc/token/',body)
+        self.assertEqual(token.status_code,200)
+        self.assertEqual(self.client.post('/api/oidc/token/',body).status_code,400)
+        claims = _decode_part(token.json()['id_token'].split('.')[1])
+        self.assertEqual(claims['sub'],f'gravitas:{self.user.pk}')
+        self.assertNotIn('nextcloud_uid',claims)
+        endpoint = '/api/oidc/readly/'
+        data = {'session':claims['sid']}
+        self.assertEqual(self.client.post(endpoint,data).status_code,401)
+        def status():
+            return self.client.post(endpoint,data,HTTP_AUTHORIZATION='Bearer '+'r'*48).json()
+        self.assertTrue(status()['active'])
+        self.client.logout()
+        self.assertFalse(status()['active'])

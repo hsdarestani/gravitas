@@ -1,0 +1,281 @@
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
+from lxml import html
+
+from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision
+from .visual_registry import PAGES, fields_for, values_for
+
+
+BASE = '/api/release-center/changes/'
+
+
+@override_settings(RELEASE_CENTER_ENABLED=True)
+class ReleaseCenterTest(TestCase):
+    def setUp(self):
+        users = get_user_model().objects
+        self.author, self.reviewer, self.manager = (
+            users.create_superuser(f'{role}@example.test', email=f'{role}@example.test')
+            for role in ('author', 'reviewer', 'manager')
+        )
+        self.clients = {}
+        for actor in (self.author, self.reviewer, self.manager):
+            session = Client()
+            session.force_login(actor)
+            self.clients[actor.pk] = session
+        self.member = users.create_user('ordinary@example.test')
+        self.members = Client()
+        self.members.force_login(self.member)
+
+    def post(self, actor, url, data, code=200):
+        response = self.clients[actor.pk].post(url, data, content_type='application/json')
+        self.assertEqual(response.status_code, code, response.content)
+        return response.json()
+
+    def create(self, edits=None):
+        return self.post(self.author, BASE, {
+            'kind':'visual', 'page':'home', 'title':'Staging homepage improvements',
+            'edits': edits or {'heading':'A changed hero'},
+        }, 201)['change']
+
+    def step(self, change, actor, action, code=200):
+        response = self.post(actor, f"{BASE}{change['id']}/", {
+            'action': action, 'sequence': change['sequence'], 'note':'Synthetic QA evidence',
+        }, code)
+        return response.get('change', response)
+
+    def approve(self, change):
+        change = self.step(change, self.author, 'submit')
+        for action in ('validate', 'ready', 'review', 'approve'):
+            change = self.step(change, self.reviewer, action)
+        return change
+
+    def test_core_admin_gets_visual_editor_without_separate_django_permissions(self):
+        from .models import WorkspaceMembership
+        from .platform_runtime_v3 import ensure_platform_workspaces
+        spaces = ensure_platform_workspaces(self.author)
+        user = self.member
+        membership = WorkspaceMembership.objects.create(workspace=spaces['core'],user=user,role='member')
+        self.assertEqual(self.members.get(BASE).status_code,403)
+        membership.role = 'admin'
+        membership.save(update_fields=['role'])
+        result = self.members.get(BASE)
+        self.assertEqual(result.status_code,200,result.content)
+        self.assertEqual(result.json()['capabilities'],{'author':True,'review':True,'rehearse':True})
+        self.assertFalse(result.json()['production_enabled'])
+        self.assertEqual(self.members.get('/api/release-center/visual/home/preview/').status_code,200)
+        membership.role = 'member'
+        membership.save(update_fields=['role'])
+        self.assertEqual(self.members.get(BASE).status_code,403)
+
+    def test_every_registry_entry_matches_exactly_one_source_element(self):
+        for page in PAGES:
+            self.assertEqual(set(values_for(page)), set(fields_for(page)))
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_support_copy_is_reviewed_and_publication_restores_the_original(self):
+        baseline = values_for('support')
+        edits = {
+            'heading_accent': 'space to explore.',
+            'supporter_name': 'Science Supporter',
+            'custom_placeholder': 'Amount',
+            'faq_once_answer': 'Choose a preset or enter an amount for a simulated contribution.',
+        }
+        public = Client()
+        self.assertEqual(public.post('/support').status_code, 405)
+        draft = self.post(self.author, BASE, {
+            'kind': 'visual', 'page': 'support', 'title': 'Support copy QA', 'edits': edits,
+        }, 201)['change']
+        self.assertNotContains(public.get('/support'), edits['heading_accent'])
+        draft_url = f"/api/release-center/visual/support/preview/?change={draft['id']}"
+        self.assertEqual(public.get(draft_url).status_code, 401)
+        self.assertContains(self.clients[self.author.pk].get(draft_url), 'placeholder="Amount"')
+        self.assertNotContains(self.clients[self.author.pk].get(draft_url), '<script')
+
+        published = self.step(self.approve(draft), self.manager, 'rehearse')
+        response = public.get('/support')
+        self.assertEqual(response['X-Robots-Tag'], 'noindex, nofollow')
+        self.assertIn("form-action 'none'", response['Content-Security-Policy'])
+        self.assertContains(response, edits['faq_once_answer'])
+        self.assertContains(response, edits['supporter_name'], count=2)
+        self.assertContains(response, 'placeholder="Amount"')
+        document = html.fromstring(response.content.decode())
+        self.assertEqual(document.xpath('//*[@data-amount]/@data-amount'), ['5', '10', '25', '50'])
+        with self.settings(GRAVIQUEST_STAGING=False):
+            self.assertEqual(public.get('/support').status_code, 404)
+
+        restoration = self.step(published, self.author, 'restore', 201)
+        self.step(self.approve(restoration), self.manager, 'rehearse')
+        self.assertContains(public.get('/support'), baseline['faq_once_answer'])
+        self.assertNotContains(public.get('/support'), edits['faq_once_answer'])
+
+    def test_support_financial_settings_are_outside_the_visual_schema(self):
+        for field in ('currency', 'amount', 'stripe_key', 'checkout_url'):
+            self.post(self.author, BASE, {
+                'kind': 'visual', 'page': 'support', 'title': 'Unsupported setting', 'edits': {field: '10'},
+            }, 400)
+
+    def test_roles_preview_draft_approval_publication_and_versioned_restore(self):
+        self.assertEqual(Client().get(BASE).status_code, 401)
+        self.assertEqual(self.members.get(BASE).status_code, 403)
+        strict = Client(enforce_csrf_checks=True)
+        strict.force_login(self.author)
+        self.assertEqual(strict.post(BASE, {'kind':'development'}, content_type='application/json').status_code, 403)
+        edits = {'heading':'New heading', 'cta_label':'Browse the Topics', 'hero_spacing':'compact'}
+        draft = self.create(edits)
+        self.assertNotIn('New heading', values_for('home').values())
+        preview = f"/api/release-center/visual/home/preview/?change={draft['id']}"
+        self.assertEqual(self.members.get(preview).status_code, 403)
+        rendered = self.clients[self.author.pk].get(preview)
+        self.assertContains(rendered, 'New heading')
+        self.assertContains(rendered, 'Browse the Topics')
+        self.assertNotContains(rendered, '<script')
+        self.assertIn("default-src 'none'", rendered['Content-Security-Policy'])
+        with self.settings(RELEASE_CENTER_ENABLED=False):
+            self.assertEqual(self.clients[self.author.pk].get(BASE).status_code, 404)
+
+        change = self.step(draft, self.author, 'submit')
+        self.step(change, self.author, 'validate', 403)
+        for action in ('validate','ready','review','approve'):
+            change = self.step(change, self.reviewer, action)
+        self.assertEqual(change['approved_revision'], 1)
+        published = self.step(change, self.manager, 'rehearse')
+        self.assertEqual(published['state'], 'released')
+        self.step(change, self.manager, 'rehearse', 409)
+        rendered = self.clients[self.author.pk].get('/api/release-center/visual/home/preview/?target=rehearsal')
+        self.assertContains(rendered, 'New heading')
+
+        restoration = self.step(published, self.author, 'restore', 201)
+        self.step(published, self.author, 'restore', 409)
+        self.assertEqual(restoration['restore_of'], published['id'])
+        restored = self.step(self.approve(restoration), self.manager, 'rehearse')
+        self.assertEqual(restored['state'], 'released')
+        self.assertEqual(ReleaseChange.objects.get(pk=draft['id']).state, 'rolled_back')
+        self.assertTrue(ReleaseEvent.objects.filter(change_id=draft['id'], action='rehearsal_restored').exists())
+        rendered = self.clients[self.author.pk].get('/api/release-center/visual/home/preview/?target=rehearsal')
+        self.assertNotContains(rendered, 'New heading')
+
+    def test_reject_and_revise_gets_new_independent_review(self):
+        draft = self.step(self.create(), self.author, 'submit')
+        for action in ('validate','ready','review'):
+            draft = self.step(draft, self.reviewer, action)
+        rejected = self.step(draft, self.reviewer, 'reject')
+        self.step(rejected, self.manager, 'rehearse', 409)
+        response = self.clients[self.author.pk].patch(f"{BASE}{draft['id']}/", {
+            'sequence': rejected['sequence'], 'title':'Corrected draft', 'edits':{'heading':'Another heading'},
+        }, content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        revised = response.json()['change']
+        self.assertEqual((revised['sequence'], revised['revision'], revised['state']),
+                         (rejected['sequence'] + 1, 2, 'draft'))
+        self.assertIsNone(revised['approved_revision'])
+        self.assertEqual(ReleaseRevision.objects.filter(change_id=draft['id']).count(), 2)
+
+    def test_conflicting_drafts_stale_updates_and_untrusted_values(self):
+        first = self.create()
+        second = self.create({'heading':'A conflicting draft'})
+        compatible = self.create({'cta_label':'Independent label'})
+        self.step(self.approve(first), self.manager, 'rehearse')
+        self.step(self.approve(second), self.manager, 'rehearse', 409)
+        self.step(self.approve(compatible), self.manager, 'rehearse')
+        for edits in ({'heading':'<script>alert(1)</script>'}, {'cta_link':'javascript:alert(1)'},
+                      {'hero_spacing':'url(https://example.test)'}, {'css':'display:none'}):
+            self.post(self.author, BASE, {
+                'kind':'visual', 'page':'home', 'title':'Rejected input', 'edits':edits,
+            }, 400)
+
+    def test_development_validation_requires_verified_exact_ci(self):
+        sha = 'a' * 40
+        draft = self.post(self.author, BASE, {
+            'kind': 'development', 'title': 'Linked development change', 'pr': 409, 'sha': sha,
+        }, 201)['change']
+        draft = self.step(draft, self.author, 'submit')
+        draft = self.step(draft, self.reviewer, 'validate')
+        url = f"{BASE}{draft['id']}/"
+        data = {'action': 'ready', 'sequence': draft['sequence'], 'note': 'QA evidence', 'ci_run': 15}
+        repository = {'full_name': 'hsdarestani/gravitas'}
+        run = {'repository':repository, 'head_repository':repository, 'head_sha':'b' * 40,
+               'path':'.github/workflows/platform-ci.yml', 'status':'completed', 'conclusion':'success'}
+        with patch('core.release_evidence.public_json', return_value=run):
+            self.post(self.reviewer, url, data, 400)
+            run['head_sha'] = sha
+            accepted = self.post(self.reviewer, url, data)['change']
+        self.assertEqual(accepted['state'], 'ready_for_qa')
+        self.assertEqual(accepted['history'][-1]['evidence']['run_id'], 15)
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_copy_shared_projection_conflicts_and_restoration(self):
+        key = 'shared_footer_statement'
+        initial = values_for('lab')[key]
+        public = '/api/release-center/copy/lab/'
+        first = self.create({key: 'A new footer.'})
+        other = self.post(self.author, BASE, {
+            'kind': 'visual', 'page': 'topics', 'title': 'Competing edit',
+            'edits': {key: 'Different footer.'},
+        }, 201)['change']
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(first, self.manager, 'publish_staging', 409)
+        released = self.step(self.approve(first), self.manager, 'rehearse')
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(self.approve(other), self.manager, 'rehearse', 409)
+        with self.settings(GRAVIQUEST_STAGING=False):
+            self.step(released, self.manager, 'publish_staging', 403)
+            self.assertEqual(Client().get(public).status_code, 404)
+        published = self.step(released, self.manager, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'], {key: 'A new footer.'})
+        self.step(published, self.manager, 'publish_staging', 409)
+        restore = self.step(published, self.author, 'restore', 201)
+        reverted = self.step(self.approve(restore), self.manager, 'rehearse')
+        self.step(reverted, self.manager, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'][key], initial)
+
+    def test_copy_mentions_are_field_scoped_and_do_not_grant_access(self):
+        draft = self.create()
+        url = f"{BASE}{draft['id']}/"
+        body = dict(action='comment', field='heading', sequence=1, note='@ordinary@example.test')
+        self.post(self.author, url, body, 400)
+        body['note'] = 'Review @reviewer@example.test'
+        self.post(self.author, url, dict(body, field='missing'), 400)
+        item = self.post(self.author, url, body)['change']
+        self.assertEqual(item['history'][-1]['evidence']['mentions'], [self.reviewer.pk])
+        self.assertEqual(item['revision'], 1)
+        self.assertEqual(item['sequence'], 2)
+        self.post(self.author, url, body, 409)
+        self.assertEqual(self.members.get(url).status_code, 403)
+        self.assertEqual(self.clients[self.reviewer.pk].get(BASE).json()['mentions'][0]['change_id'], draft['id'])
+
+    def test_copy_ids_and_field_bindings(self):
+        catalog = self.clients[self.author.pk].get('/api/release-center/visual/').json()
+        shared = {}
+        for page in catalog['pages']:
+            for field in page['fields']:
+                if field['id'].startswith('shared_'):
+                    self.assertEqual(field['content_id'], field['id'])
+                    self.assertEqual(shared.setdefault(field['id'], field['value']), field['value'])
+                else:
+                    self.assertEqual(field['content_id'], page['id'] + '.' + field['id'])
+        self.assertIn('shared_nav_topics', shared)
+        self.assertIn('shared_footer_statement', shared)
+
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    def test_production_publication_requires_exact_independently_reviewed_revision(self):
+        public = '/api/release-center/copy/home/'
+        first = self.create()
+        self.step(first, self.manager, 'publish_production', 409)
+        released = self.step(self.approve(first), self.manager, 'rehearse')
+        self.assertEqual(Client().get(public).json()['values'], {})
+        self.step(released, self.author, 'publish_production', 403)
+        self.step(released, self.manager, 'publish_staging', 403)
+        with self.settings(GRAVIQUEST_STAGING=True):
+            self.step(released, self.manager, 'publish_production', 403)
+        with self.settings(GQ_PUBLISH_REVIEWED_COPY=False):
+            self.step(released, self.manager, 'publish_production', 403)
+        published = self.step(released, self.manager, 'publish_production')
+        self.assertEqual(Client().get(public).json()['values'], {'heading': 'A changed hero'})
+        self.step(published, self.manager, 'publish_production', 409)
+        restoration = self.step(published, self.author, 'restore', 201)
+        reverted = self.step(self.approve(restoration), self.manager, 'rehearse')
+        self.step(reverted, self.manager, 'publish_production')
+        self.assertEqual(Client().get(public).json()['values']['heading'], values_for('home')['heading'])

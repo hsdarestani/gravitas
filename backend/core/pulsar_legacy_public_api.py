@@ -185,13 +185,15 @@ def public_pulsar_ask(request):
             pages[key] = {'sections': dynamic['sections'], 'observation': {'heading': dynamic['title'], 'actions': []}}
         else:
             pages.pop(key, None)
+    from .pulsar_runtime.demonstrations import public_observation
+    simulation = public_observation(data, key)
     snapshot = pages.get(key, {})
     observation = snapshot.get('observation') or page_observation(data.get('page_context') if key else {})
     catalog = public_topic_catalog(pages.get('/topics', {}).get('topic_catalog', data.get('topic_catalog')))
     observation = canonical_links(observation)
     catalog = canonical_links(catalog)
     history = canonical_links(recent_history(data.get('history')))
-    if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
+    if not simulation and not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
         return JsonResponse({'ok': True,
             'reply': 'I do not have verified content for this page, so I cannot summarize it. You can ask about a specific concept or choose a published Topic.',
             'links': [], 'provider': 'public_context_missing', 'version': 'public-guide-v2'})
@@ -202,13 +204,13 @@ def public_pulsar_ask(request):
     anchor = clean_text(data.get('section'), 90)
     suggested = canonical_links(data.get('suggested')) if isinstance(data.get('suggested'), list) else []
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
-    if progression:
+    if progression and not simulation:
         reply, links = progression
         return JsonResponse({'ok': True, 'reply': reply, 'links': canonical_links(links),
             'provider': 'public_progression', 'version': 'public-guide-v2'})
     answer = short_public_answer(message, page=key, observation=observation,
                                  catalog=catalog, db_topics=db_topics, history=history)
-    if answer is not None:
+    if not simulation and answer is not None:
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
             'links': canonical_links([link for link in links if link['href'] in allowed]),
@@ -235,6 +237,7 @@ def public_pulsar_ask(request):
     offered = dict(list({**relevant, **{href: label for href, label in allowed.items() if '#' not in href}}.items())[:40])
     visible_context = '\n'.join(f'- {row["status"]}: {row["title"]}' for row in catalog)
     prompt = json.dumps({
+        **({'Live simulation': simulation} if simulation else {}),
         'Current page': {'route': key or '(unknown)', 'heading': observation.get('heading', ''),
                          'section': anchor, 'reading': {k: clean_text(str(reading.get(k, '')), 30)
                          for k in ('essay', 'level', 'mode')},

@@ -1,0 +1,31 @@
+name: Workspace V9 integration
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'backend/core/**'
+      - 'backend/gravitas_backend/**'
+      - 'assets/workspace-v2/**'
+      - '.github/workflows/studio-integration.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate migration history and Studio, calendar and forum behavior
+        env:
+          PYTHONPATH: backend
+          DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/verify"
+          source "$RUNNER_TEMP/verify/bin/activate"
+          python -m pip install -q -r backend/requirements.txt
+          python -m django check
+          python -m django makemigrations core --check --dry-run
+          python -m django test core.test_studio_v9 core.test_workspace_studio core.test_workspace_studio_upgrade core.test_workspace_studio_my_work core.test_workspace_studio_scheduling core.test_workspace_studio_google_calendar core.test_workspace_studio_calendar_watch core.test_workspace_meeting_import core.test_annotation_forum core.test_google_calendar

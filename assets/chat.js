@@ -544,6 +544,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          simulation: window.GraviLabSession?.snapshot(),
           message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
@@ -606,6 +607,7 @@
     var t = current();
     // One question at a time per conversation; another tab is free to ask.
     if (!q || t.pending) return;
+    if (window.GraviLabSession) setOpen(true);
 
     var history = t.msgs.slice(-8).map(function (m) {
       return { role: m.who === 'me' ? 'user' : 'assistant', content: m.text.slice(0, 600), page: m.page || '', links: (m.links || []).slice(0, 2) };
@@ -638,6 +640,7 @@
   function isOpen() { return root.classList.contains('is-open'); }
 
   function setOpen(open) {
+    if (open) window.GraviLabSession?.interrupt();
     if (open) {
       if (!isOpen()) {
         root.classList.add('is-open');
@@ -656,7 +659,7 @@
     launcher.setAttribute('aria-expanded', 'false');
     // The launcher fades back in over ~200ms; focusing it before it is
     // visible puts the focus ring on something the reader cannot see.
-    if (hadFocus) setTimeout(function () { launcher.focus(); }, 210);
+    if (hadFocus && !window.GraviLabSession) setTimeout(function () { launcher.focus(); }, 210);
   }
 
   launcher.addEventListener('click', function () { setOpen(true); });

@@ -333,11 +333,12 @@ def admin_site_comments(request):
 
 
 @require_http_methods(['PATCH'])
+@transaction.atomic
 def admin_site_comment_detail(request, comment_id):
     if not _is_admin(request):
         return _denied(request)
     try:
-        comment = Comment.objects.select_related('author').get(pk=comment_id)
+        comment = Comment.objects.select_for_update(of=('self',)).select_related('author').get(pk=comment_id)
     except Comment.DoesNotExist:
         return JsonResponse({'ok': False, 'error': 'comment_not_found'}, status=404)
     data = _payload(request)

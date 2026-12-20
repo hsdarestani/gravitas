@@ -55,7 +55,9 @@ def _sync_note(resource_id):
     if not resource:
         return
     from .canonical_projects import active
-    if resource.project_id and active(resource.project):
+    from .studio_storage import team_folder_pending
+    if resource.project_id and (active(resource.project) or (
+            resource.metadata.get('studio_note') and team_folder_pending(resource.project_id))):
         return
 
     # Keep the filesystem mirror because project folders, attachments, desktop

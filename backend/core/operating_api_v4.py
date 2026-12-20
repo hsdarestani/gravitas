@@ -6,6 +6,8 @@ from django.utils import timezone
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
+from .workspace_studio_trash_models import exclude_workspace_retirements
+
 from . import operating_api as base
 from . import operating_api_v2 as v2
 from . import operating_api_v3 as v3
@@ -125,14 +127,14 @@ def operating_dashboard(request):
     # The Core planning UI consumes complete initiative and cycle collections,
     # not only the dashboard's abbreviated recent/upcoming slices.
     initiatives = (
-        Initiative.objects.filter(workspace=core)
+        exclude_workspace_retirements(Initiative.objects.filter(workspace=core), 'initiative')
         .exclude(status__in=[WorkStatus.DONE, WorkStatus.ARCHIVED])
         .select_related('owner', 'process', 'key_result__objective')
         .annotate(task_count=Count('tasks'))
         .order_by('priority', 'due_date', 'id')
     )
     cycles = (
-        OperatingCycle.objects.filter(workspace=core)
+        exclude_workspace_retirements(OperatingCycle.objects.filter(workspace=core), 'cycle')
         .exclude(status__in=[WorkStatus.DONE, WorkStatus.ARCHIVED])
         .select_related('owner', 'process')
         .order_by('end_date', 'id')
