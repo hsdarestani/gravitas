@@ -49,7 +49,7 @@ def render(current, previous, release, *, keep_workspace_routes=False):
                            for page in ('about', 'support'))
     if new_public_pages:
         routes.extend([
-            '    location = /support { try_files /assets/staging-previews/support.html =404; }',
+            f'    location = /support {{ alias {preview_root / "support.html"}; default_type text/html; }}',
             '    location = /support/ { return 308 /support; }',
             '    location = /assets/staging-previews/about.html { return 308 /about; }',
             '    location = /assets/staging-previews/support.html { return 308 /support; }',
@@ -68,7 +68,7 @@ def render(current, previous, release, *, keep_workspace_routes=False):
             continue
         if name == 'about' and new_public_pages:
             routes.extend([
-                '    location = /about { try_files /assets/staging-previews/about.html =404; }',
+                f'    location = /about {{ alias {preview_root / "about.html"}; default_type text/html; }}',
                 '    location = /about/ { return 308 /about; }',
                 '    location = /about.html { return 308 /about; }',
             ])
