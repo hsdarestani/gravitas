@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=dbfdf57d9fb87bb653ccef2761542de4bfc6ff0a
-          current=6f07410f6288110aa70275f18c1f350c3acb7d6d
-          ci=50589977910
+          revision=27e79747a716e9311684f57a2abe0657cf6a2f00
+          current=ef39820c155dcba5e48301a61fa911f10cb1ef81
+          ci=50618245454
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -40,7 +40,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
             jq -e --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
               .total_count == (.workflow_runs | length) and
-              ([.workflow_runs[].id] | sort) == [50589977894,50589977904,50589977905,50589977907,50589977908,50589977910,50589977915,50589977937,50589977940,50589977961,50589977968,50589977969,50589978019,50589978050,50589978076,50589978077,50589978115] and
+              ([.workflow_runs[].id] | sort) == [50618245452, 50618245453, 50618245454, 50618245461, 50618245472, 50618245479, 50618245482, 50618245510, 50618245516, 50618245521, 50618245522, 50618245524, 50618245533, 50618245573, 50618245576, 50618245599, 50618245600, 50618245647] and
               all(.workflow_runs[]; .head_sha == $sha and .head_repository.full_name == $repo
                 and .status == "completed" and .conclusion == "success")
             ' >/dev/null
@@ -50,17 +50,13 @@ jobs:
             echo "::error::Production release still active on the shared host."
             exit 1
           }
-          echo 'Checking staging identity hosts and private learner login availability'
-          for site in readly-staging learn-staging studio-staging; do
-            curl -fsS --proto '=https' --max-time 15 -o /dev/null "https://$site.graviquest.com/"
-          done
           echo 'Checking live staging essay API'
           curl -fsS --max-time 20 https://staging.graviquest.com/api/topics/answer-that-looked-right/essays/ |
             jq -e 'all((.essays.overview.html, .essays.deep.html); type == "string" and length > 0)' >/dev/null
           echo 'Checking isolated Discourse site'
           curl -fsS --max-time 15 https://forum-staging.graviquest.com/site.json | jq -e 'has("categories")' >/dev/null
-          bash -n ops/staging/services/activate-annotation-forum.sh
-          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-annotation-forum.sh | ruby -c
+          bash -n ops/staging/services/activate-stage-about-support.sh
+          awk '/^setup=/{copy=1; next} /^RUBY$/{copy=0} copy' ops/staging/services/activate-stage-about-support.sh | ruby -c
           python3 -m py_compile ops/staging/services/check-annotation-forum.py
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/ops%2Fstaging-release-control" > rules.json
           jq -e 'any(.[]; .type == "non_fast_forward") and any(.[]; .type == "deletion") and any(.[]; .type == "pull_request")' rules.json >/dev/null
@@ -81,7 +77,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval checkpoints staging, updates the application and workers and verifies the Workspace, Lab, identity and copy publication. No production changes.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval checkpoints staging and updates Workspace, Lab, Copy Studio, staging About and Support, forum integration and workers. Production, Readly and payment configuration are untouched.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -99,8 +95,8 @@ jobs:
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
-          needs.validate.outputs.expected == '6f07410f6288110aa70275f18c1f350c3acb7d6d' &&
-          needs.validate.outputs.revision == 'dbfdf57d9fb87bb653ccef2761542de4bfc6ff0a'
+          needs.validate.outputs.expected == 'ef39820c155dcba5e48301a61fa911f10cb1ef81' &&
+          needs.validate.outputs.revision == '27e79747a716e9311684f57a2abe0657cf6a2f00'
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -133,7 +129,7 @@ jobs:
           check_target_sha=$2
           service=gravitas-workspace-staging
           config=/etc/$service
-          expected=6f07410f6288110aa70275f18c1f350c3acb7d6d
+          expected=ef39820c155dcba5e48301a61fa911f10cb1ef81
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat "$config/created-by")" = "$service"
@@ -142,7 +138,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=dbfdf57d9fb87bb653ccef2761542de4bfc6ff0a
+          candidate=27e79747a716e9311684f57a2abe0657cf6a2f00
           target_ref=refs/heads/release/consolidated-staging
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
@@ -179,9 +175,9 @@ jobs:
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
-          echo "Schema and service checks passed. Verifying the pinned application branch before the staging checkpoint."
-          "${admin_ssh[@]}" "$remote_command prepare 6f07410f6288110aa70275f18c1f350c3acb7d6d dbfdf57d9fb87bb653ccef2761542de4bfc6ff0a $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
+          echo "Schema and service checks passed. Verifying the consolidated application branch before the staging checkpoint."
+          "${admin_ssh[@]}" "$remote_command prepare ef39820c155dcba5e48301a61fa911f10cb1ef81 27e79747a716e9311684f57a2abe0657cf6a2f00 $GITHUB_RUN_ID" \
+            < ops/staging/services/activate-stage-about-support.sh
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
@@ -226,7 +222,7 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
-      - name: Align staging workers and verify Copy Studio with rollback
+      - name: Align staging workers and activate canonical public routes
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -252,16 +248,22 @@ jobs:
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
           "${admin_ssh[@]}" "$remote_command activate $EXPECTED $REVISION $GITHUB_RUN_ID" \
-            < ops/staging/services/activate-annotation-forum.sh
+            < ops/staging/services/activate-stage-about-support.sh
           "${admin_ssh[@]}" "$remote_command $REVISION" <<'STAGING'
           set -euo pipefail
+          revision=$1
           service=gravitas-workspace-staging
           config=/etc/$service
-          source=/opt/$service/releases/$1/source
+          source=/opt/$service/releases/$revision/source
           exec 9>"/run/lock/$service.lock"
           flock -n 9
+          site=/etc/nginx/sites-available/$service
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$1"
+          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+          grep -Fq "location = /about { alias $source/assets/staging-previews/about.html;" "$site"
+          grep -Fq "location = /support { alias $source/assets/staging-previews/support.html;" "$site"
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
           stage_python() {
@@ -282,6 +284,8 @@ jobs:
           from core.models import Workspace, WorkspaceMembership
           from core.release_models import ReleaseChange
           assert settings.GRAVIQUEST_STAGING and settings.RELEASE_CENTER_ENABLED
+          from core.readly_access import registration
+          assert registration() is None and not settings.READLY_OIDC_CLIENT_SECRET
           assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com'
           assert str(settings.DATABASES['default']['PORT']) == '15432'
           class Session(Client):
@@ -347,15 +351,18 @@ jobs:
           print('Copy Studio PASS: eight pages, separate writer/reviewer/admin, access denial, mentions, revision, review, shared preview, publication and rollback')
           COPY
           STAGING
+          for page in about support; do
+            curl -fsS --max-time 20 -o "$page.html" "https://staging.graviquest.com/$page"
+            grep -Fq '<header class="g-header">' "$page.html"
+            grep -Fq '<footer class="g-footer">' "$page.html"
+          done
+          grep -Fq 'What GraviQuest Publishes' about.html
+          grep -Fq 'Continue to test Checkout' support.html
+          printf 'Verified About and Support with the native shell. Payment activation is outside this release.\n' >> "$GITHUB_STEP_SUMMARY"
           curl -fsS --max-time 20 https://staging.graviquest.com/assets/ws/copy-studio.js -o copy.js
           grep -q 'mountCopyStudio' copy.js
           curl -fsS --max-time 20 https://staging.graviquest.com/api/release-center/copy/lab/ | jq -e '.ok == true' >/dev/null
 
-          curl -fsS --max-time 15 https://readly-staging.graviquest.com/healthz |
-            jq -e '.status == "ok" and .version == "0.4.0"' >/dev/null
-          curl -fsS --max-time 15 https://readly-staging.graviquest.com/login > stage-login.html
-          grep -Fq 'action="/login/oidc/start"' stage-login.html
-          if grep -Eq 'action="/login/github/start"|type="password"' stage-login.html; then exit 1; fi
           curl -fsS --max-time 15 https://staging.graviquest.com/api/oidc/.well-known/openid-configuration |
             jq -e '.issuer == "https://staging.graviquest.com/api/oidc" and
               .authorization_endpoint == (.issuer + "/authorize/") and .jwks_uri == (.issuer + "/jwks/")' >/dev/null
@@ -370,4 +377,4 @@ jobs:
           curl -fsS --max-time 20 https://staging.graviquest.com/assets/ws/copy-studio.js -o staged-asset
           echo '11a8396212b1690e17052ff9321840bd09b86828897c261ad66025b8c3d47dd4  staged-asset' | sha256sum -c -
           curl -fsS --max-time 20 https://staging.graviquest.com/assets/workspace-v2/workspace.js -o staged-asset
-          echo '11c825c9869a24468b055dd9dd8395dd216e011eefdbe5e8ee7d5a5d65ee3c05  staged-asset' | sha256sum -c -
+          echo '4d52d51699c7cb807c9ecb1caeaee559cdeb95c91014a59591ceec9c68e718a8  staged-asset' | sha256sum -c -
