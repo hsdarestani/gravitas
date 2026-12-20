@@ -13,10 +13,10 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
     'ops/staging/site_config.py': '793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072',
-    'ops/staging/services/activate-stage-about-support.sh': '28fdbd2b4cfb4c69538cf4f25376ac385f21a434e40d73ae25864e59d65f0e6a',
+    'ops/staging/services/activate-stage-about-support.sh': 'e9171c5025d3959b5248ce522878feb296b40f16b84035bbe14ed370b308cf31',
     'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
     'ops/staging/services/activate-annotation-forum.sh': '3d56060e8a8cf468d8d47bdf133f573fc27675a6b55a495023a94a1619b56078',
-    PREPARATION: '1dbb0610daeb89915a72c38dd22a2f4c18aca8da8bb86ff7723e821d1ee9339a',
+    PREPARATION: 'cc3e8fbc096963e9087891b63b690fc258a5a10e5454ef7f92cec7575392b40e',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
