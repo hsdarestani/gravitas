@@ -865,6 +865,52 @@ jobs:
               assert org is not None and s['workspace'][3]['organization_id']==org
               return {int(i):j for i,j in resolution_plan['workspace_id_map'].items()}
 
+          def include_project_resources(s,names):
+              # Reconciliation 50526663560. Only these two policies have live,
+              # non-QA project targets. Keep the 50 other grants outside scope.
+              resources=s['knowledgeresource']
+              for policy,rid in ((59,1),(60,2)):
+                  row=s['objectpolicy'][policy]
+                  ct=s['django_content_type'][row['content_type_id']]
+                  assert (ct['app_label'],ct['model'],row['object_id'])==('core','knowledgeresource',rid)
+                  resource=resources[rid]
+                  assert resource['project_id']==28 and resource['workspace_id']==3
+                  assert resource['collection_id'] is None, 'additional collection binding required'
+                  assert not resource.get('storage_path'), 'binary resource requires scoped file binding'
+                  assert resource.get('ingestion_status') not in ('pending','processing')
+              s['knowledgeresource']={k:resources[k] for k in (1,2)}
+              names.add('knowledgeresource')
+
+          def resolve_holds(blocks,eligible,real_closure,ids,links,s):
+              preserved={('objectpolicy',59),('objectpolicy',60)}
+              assert preserved <= eligible.keys() and preserved <= real_closure
+              assert not (blocks.keys() & real_closure)
+              assert not any(links[k] & blocks.keys() for k in eligible)
+              original=set(blocks)|preserved
+              assert len(original)==113 and len(blocks)==111
+              assert hashlib.sha256(json.dumps(sorted(original),separators=(',',':')).encode()).hexdigest()=='dac920e25480f6766a48b5da17253c3d7c507e13ba7eb12c9dbb61a01da5443f'
+              manifest=[]
+              for t,i in sorted(original):
+                  if (t,i) in preserved:
+                      assert eligible[t,i]['object_id']==ids['knowledgeresource'][s[t][i]['object_id']]
+                      why='verified project 28 resource'
+                  elif t=='objectpolicy':
+                      row=s[t][i]
+                      model=s['django_content_type'][row['content_type_id']]['model']
+                      if model=='operatingtask':
+                          assert int(row['object_id']) not in s['operatingtask']
+                          why='missing source task'
+                      else:
+                          assert model=='knowledgeresource'
+                          why='orphan or excluded project resource'
+                  elif t=='workspacestudionotebook' and i==1:
+                      why='no verified source task'
+                  else:
+                      why='fixture, trash or dependent without a real Studio link'
+                  manifest.append(dict(model=t,id=i,action='migrate' if (t,i) in preserved else 'exclude',reason=why))
+              save('final-dispositions.json',dict(run=50526663560,records=manifest))
+              for t,i in blocks:ids.get(t,{}).pop(i,None)
+              return manifest
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -1009,7 +1055,7 @@ jobs:
                   if t in ('objectpolicy','accessgrant'):
                       ct=s['django_content_type'][s[t][i]['content_type_id']]
                       target=ct['model'] if ct['app_label']=='core' else 'external'
-                      if target not in names:hold(key,'outside Studio grants')
+                      if target not in names or (target=='knowledgeresource' and int(x['object_id']) not in s[target]):hold(key,'outside Studio grants')
                       else:
                           x['object_id']=remap(key,target,x['object_id'])
                           original=s[t][i]['object_id']
@@ -1375,6 +1421,10 @@ jobs:
                   print('Workspace 3 protected',t,len(expected))
               assert real_roots <= eligible.keys(), 'protected Studio project held'
               assert not missing, 'protected dependencies require binding or access review'
+              assert len(real_roots)==15 and len(files)==140 and eligible_calendar_events==419
+              manifest=resolve_holds(blocks,eligible,real_closure,ids,links,s)
+              save('verified-projection-input.json',[[t,i,x] for (t,i),x in sorted(eligible.items())])
+              print('Exact reconciliation complete',dict(Counter(r['action'] for r in manifest)))
               return eligible,ids,links,blocks
 
           def encode(x):
@@ -1430,7 +1480,12 @@ jobs:
               cli.append("SELECT json_build_array('preserved Core owner',owner_id IS NOT DISTINCT FROM "+("NULL" if original_owner is None else str(int(original_owner)))+") FROM core_workspace WHERE id=75;")
               cli.append('ROLLBACK;')
               try:
-                  out=offline_sql(('\n'.join(cli)).encode())
+                  # Replay twice on the isolated target and compare all touched rows after rollback.
+                  snapshot=lambda:query('prod','\n'.join(f"SELECT json_build_array('{t}',count(*),md5(coalesce(string_agg(to_jsonb(r)::text,'' ORDER BY id),''))) FROM {table_name(t)} r;" for t in sorted(grouped)))
+                  initial=snapshot()
+                  for _ in range(2):
+                      out=offline_sql(('\n'.join(cli)).encode())
+                      assert json.loads(out.strip())[1] is True and snapshot()==initial
                   assert json.loads(out.strip())[1] is True
                   print('Native inserts verified and rolled back',len(rows),'all previous rows identical in affected tables, Core owner unchanged')
               except sp.CalledProcessError as e:
@@ -1453,13 +1508,14 @@ jobs:
               ready(cid)
               for db in ('stage','prod'):restore(cid,db,base/(db+'.dump'))
               names=(scope|{t for t in tables('stage') if t.startswith('workspacestudio')})&tables('stage')
-              s=dataset('stage',names|extras)
+              s=dataset('stage',names|extras|{'knowledgeresource'})
+              include_project_resources(s,names)
               p=dataset('prod',names|extras)
               original_owner=p['workspace'][75]['owner_id']
               fk=references()
               rows,ids,links,held=construct(s,p,fk,names)
               safe('native',lambda:(prepare_schema(names,tables('prod')),execute(rows,ids,links,s)))
-              print('Offline trial complete. Remaining sections',problems,'unresolved rows',len(held),'release authorization NONE')
+              print('Offline trial complete. Remaining sections',problems,'excluded after reconciliation',len(held),'release authorization NONE')
               if problems:raise RuntimeError()
           finally:run(['docker','rm','-f','-v',cid],stdout=sp.DEVNULL)
           PY
