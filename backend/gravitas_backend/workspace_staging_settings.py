@@ -95,6 +95,10 @@ GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 
 # Readly has only a production instance. Do not register it on this issuer.
 READLY_OIDC_CLIENT_SECRET = ''
+# The shared course API is not a staging identity provider.
+OPENEDX_OIDC_CLIENT_SECRET = os.getenv('GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET', '')
+if OPENEDX_OIDC_CLIENT_SECRET == os.getenv('OPENEDX_OIDC_CLIENT_SECRET'):
+    OPENEDX_OIDC_CLIENT_SECRET = ''
 
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
