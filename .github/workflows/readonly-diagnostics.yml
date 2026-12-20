@@ -123,6 +123,13 @@ jobs:
           assert '--network' in source and 'listen_addresses=' in source
           assert 'googlecalendarconnection' in source and 'oc_group_folders' in source
           assert 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' in source
+          from textwrap import dedent
+          workflow=Path('.github/workflows/readonly-diagnostics.yml').read_text()
+          section=workflow.split('          def reserved_'+'targets(',1)[1].split('          def existing_'+'targets(',1)[0]
+          exec(dedent('          def reserved_'+'targets('+section))
+          types={5:dict(app_label='core',model='knowledgeresource'),9:dict(app_label='other',model='knowledgeresource')}
+          assert reserved_targets(types,[])=={}
+          assert reserved_targets(types,[(5,10),(5,11),(5,4),(9,20)])=={'knowledgeresource':11}
           print('Protected diagnostic syntax and offline-only guard passed')
           PY
 
@@ -911,6 +918,26 @@ jobs:
               save('final-dispositions.json',dict(run=50526663560,records=manifest))
               for t,i in blocks:ids.get(t,{}).pop(i,None)
               return manifest
+          def reserved_targets(content_types, pairs):
+              # Generic foreign keys survive deletion of their target. A new row
+              # must never inherit a stale policy, grant, capability or entity link.
+              high={}
+              for ct, target in pairs:
+                  info=content_types.get(ct)
+                  if info and info['app_label']=='core' and target is not None:
+                      model=info['model']
+                      high[model]=max(high.get(model,0),int(target))
+              return high
+
+          def existing_targets(p):
+              pairs=[]
+              for name in ('objectpolicy','accessgrant'):
+                  pairs.extend((r['content_type_id'],r['object_id']) for r in p[name].values())
+              present=tables('prod')
+              for table,prefix in [('sharelink',''),('accessrequest',''),('entitylink','source_'),('entitylink','target_')]:
+                  if table in present:
+                      pairs.extend(query('prod',f"SELECT json_build_array({prefix}content_type_id,max({prefix}object_id)) FROM {table_name(table)} GROUP BY {prefix}content_type_id;"))
+              return reserved_targets(p['django_content_type'],pairs)
           def construct(s,p,fk,names):
               ids=defaultdict(dict)
               links=defaultdict(set)
@@ -937,8 +964,9 @@ jobs:
               flags=review['flags']
               qa={i for i,x in s['auth_user'].items() if norm(x['email']).endswith(('@example.test','@example.invalid'))}
               system_keys={'content','research','commercial','technology','operations'}
+              reserved=existing_targets(p)
               for t in sorted(names):
-                  start=max(p.get(t,{}) or [0])
+                  start=max(max(p.get(t,{}) or [0]),reserved.get(t,0))
                   for offset,(i,row) in enumerate(sorted(s[t].items()),1):
                       key=t,i
                       if type(i)!=int:
@@ -1422,6 +1450,16 @@ jobs:
               assert real_roots <= eligible.keys(), 'protected Studio project held'
               assert not missing, 'protected dependencies require binding or access review'
               assert len(real_roots)==15 and len(files)==140 and eligible_calendar_events==419
+              existing={(x['content_type_id'],x['object_id']) for x in p['objectpolicy'].values()}
+              planned=[(x['content_type_id'],x['object_id']) for (t,_),x in eligible.items() if t=='objectpolicy']
+              assert len(planned)==len(set(planned)) and existing.isdisjoint(planned), 'policy destination collision'
+              for name in ('objectpolicy','accessgrant'):
+                  for (t,i),row in eligible.items():
+                      if t!=name:continue
+                      model=p['django_content_type'][row['content_type_id']]['model']
+                      if model=='knowledgeresource':
+                          assert row['object_id']>reserved.get(model,0) and row['object_id'] in ids[model].values()
+              print('Validated distinct policy targets',len(planned),'including reserved generic relationships')
               manifest=resolve_holds(blocks,eligible,real_closure,ids,links,s)
               save('verified-projection-input.json',[[t,i,x] for (t,i),x in sorted(eligible.items())])
               print('Exact reconciliation complete',dict(Counter(r['action'] for r in manifest)))
