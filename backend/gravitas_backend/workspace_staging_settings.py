@@ -93,6 +93,15 @@ GRAVITAS_OIDC_CLIENT_ID = 'gravitas-nextcloud-staging'
 GRAVITAS_OIDC_CLIENT_SECRET = _required('GQ_STAGING_OIDC_CLIENT_SECRET')
 GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 
+# Never inherit the production relying party from base settings.
+READLY_OIDC_CLIENT_SECRET = os.environ.get('GQ_STAGING_READLY_OIDC_CLIENT_SECRET', '').strip()
+if READLY_OIDC_CLIENT_SECRET and (
+    len(READLY_OIDC_CLIENT_SECRET) < 32 or READLY_OIDC_CLIENT_SECRET in {
+        GRAVITAS_OIDC_CLIENT_SECRET, SECRET_KEY, os.environ.get('READLY_OIDC_CLIENT_SECRET'),
+    }
+):
+    raise ImproperlyConfigured('Readly staging requires an independent OIDC client secret.')
+
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
 GOOGLE_CALENDAR_OAUTH_CLIENT_ID = os.environ.get('GQ_STAGING_GOOGLE_CALENDAR_CLIENT_ID', '').strip()
