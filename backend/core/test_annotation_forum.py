@@ -19,12 +19,12 @@ from .models import Comment, ContentItem
 
 
 SECRET = 'staging-webhook-test-only-0123456789'
-FORUM = 'https://forum-staging.graviquest.com'
+FORUM = 'https://forum.graviquest.com'
 
 
 @override_settings(
     GRAVITAS_ANNOTATION_FORUM_ENABLED=True, GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET=SECRET,
-    GRAVITAS_FORUM_URL=FORUM, PUBLIC_BASE_URL='https://staging.graviquest.com',
+    GRAVITAS_FORUM_URL=FORUM, PUBLIC_BASE_URL='https://graviquest.com',
     GRAVITAS_ANNOTATION_FORUM_API_KEY='staging-test-api-key',
 )
 class AnnotationForumTests(TestCase):
@@ -99,7 +99,7 @@ class AnnotationForumTests(TestCase):
                                               content_type='application/json', headers=headers).status_code, 202)
         self.assertEqual(AnnotationForumEvent.objects.get(key='webhook:12').payload,
                          {'event': 'post_edited', 'topic': 9, 'post': 42})
-        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum-staging.graviquest.com'):
             self.assertEqual(self.client.post('/api/forum/annotation-webhook/', payload,
                                               content_type='application/json', headers=headers).status_code, 404)
 

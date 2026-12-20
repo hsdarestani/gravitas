@@ -42,7 +42,7 @@ VOTE_EVENTS = {'topic_upvote', 'topic_unvote'}
 def enabled():
     website = urlsplit(settings.PUBLIC_BASE_URL)
     forum = urlsplit(settings.GRAVITAS_FORUM_URL)
-    expected = {'graviquest.com': 'forum.graviquest.com', 'staging.graviquest.com': 'forum-staging.graviquest.com'}
+    expected = {'graviquest.com': 'forum.graviquest.com'}
     return (
         settings.GRAVITAS_ANNOTATION_FORUM_ENABLED and website.scheme == forum.scheme == 'https'
         and website.netloc in expected and forum.netloc == expected[website.netloc]

@@ -180,11 +180,11 @@ def _category(forum, topic, section, parent=None):
     if record is None and parent is None:
         record = _linked_public_category(topic, rows)
     if record is None:
-        fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
         if parent:
-            fields['parent_category_id'] = parent
-            fields['custom_fields'] = {'enable_topic_voting': True}
-        record = forum.request('POST', '/categories.json', payload=fields).get('category') or {}
+            return parent
+        raise SyncError('forum_category_unbound', permanent=True)
+    if record.get('read_restricted') is not False and not parent:
+        raise SyncError('forum_category_not_public', permanent=True)
     identity = _positive_id(record.get('id'))
     return AnnotationForumCategory.objects.get_or_create(
         topic_id=topic.pk, section=section, defaults={'discourse_id': identity},
@@ -220,6 +220,10 @@ def _source_url(topic, comment, section):
     level = (comment.anchor or {}).get('level', '') if isinstance(comment.anchor, dict) else ''
     query = f'annotation={comment.pk}' + ('&level=' + quote(level, safe='') if level else '')
     return f'{settings.PUBLIC_BASE_URL}{path}{separator}{query}#{anchor}'
+
+
+def external_topic_id(comment_id):
+    return f'gq-annotation-{comment_id}'
 
 
 def _marker(comment_id):
@@ -310,7 +314,7 @@ def _ensure_post(forum, topic, section, comment, raw, event):
             return existing
         body.update(topic_id=parent.discourse_topic_id, reply_to_post_number=parent.post_number)
     else:
-        identity = f'gq-annotation-{comment.pk}'
+        identity = external_topic_id(comment.pk)
         if event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
@@ -323,6 +327,9 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         category = _category(forum, topic, section, parent_category)
         body.update(title=f'{SECTIONS[section]} — GraviQuest annotation {comment.pk}',
                     category=category, external_id=identity)
+    if event.publication_started_at:
+        # A 404 does not distinguish an absent topic from a moderation hold.
+        raise SyncError('forum_creation_requires_reconciliation', permanent=True)
     # Keep this marker across lease failures, admin retries and coalesced
     # updates. Next time, reconcile any authoritative remote identity first.
     AnnotationForumEvent.objects.filter(pk=event.pk, publication_started_at__isnull=True).update(
@@ -570,13 +577,27 @@ def _apply_webhook(forum, payload):
     mapping = mapped_root if 'post' not in payload else AnnotationForumPost.objects.filter(
         discourse_topic_id=topic_id, discourse_post_id=payload['post'],
     ).first()
-    if not mapped_root and not AnnotationForumCategory.objects.exclude(section='').exists():
+    if not mapped_root and not AnnotationForumCategory.objects.exists():
         return
     public_topic = _topic(forum, topic_id, public=True)
     if not _public_topic(public_topic):
         _visibility(mapped_root, False)
         return
     category = AnnotationForumCategory.objects.exclude(section='').filter(discourse_id=public_topic.get('category_id')).first()
+    if not category:
+        # A shared top-level room has no section of its own. Require either
+        # an existing root or a signed origin marker for a moderated post.
+        room = AnnotationForumCategory.objects.filter(section='', discourse_id=public_topic.get('category_id')).first()
+        if room:
+            source_id = mapped_root.comment_id if mapped_root else None
+            if not source_id:
+                first = _first_post(public_topic)
+                if first:
+                    source_id = _website_marker((_post(forum, first['id']) or {}).get('raw') or '')
+            source = Comment.objects.filter(pk=source_id).first() if source_id else None
+            target, section = content_target(source.content_key) if source else (None, None)
+            if target and target.pk == room.topic_id:
+                category = AnnotationForumCategory(topic_id=target.pk, section=section, discourse_id=room.discourse_id)
     if not category or mapped_root and mapped_root.website_topic_id != category.topic_id:
         _visibility(mapped_root, False)
         return

@@ -1,23 +1,25 @@
 import base64
+import binascii
 import hashlib
 import json
-import secrets
 import re
-from .readly_access import registration
+import secrets
 from datetime import timedelta
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from django.conf import settings
-from django.db import transaction
+from django.core.exceptions import ImproperlyConfigured
+from django.db import DatabaseError, transaction
 from django.http import HttpResponseRedirect, JsonResponse
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import nextcloud_bridge
+from . import cloud, nextcloud_bridge, openedx_sso
 from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
+from .readly_access import registration
 
 
 def _b64url(raw):
@@ -138,12 +140,19 @@ def oidc_jwks(request):
     return _no_store(JsonResponse({'keys': [key]}))
 
 
+def _continue_after_login(request):
+    # Both password and Google sign-in finish at the existing resume endpoint.
+    # Remember only a local route validated here, never a browser-provided next URL.
+    target = request.get_full_path()
+    if len(target) > 4096:
+        return _oauth_error('invalid_request', 'Request too large')
+    request.session.pop('forum_pending_sso', None)
+    request.session['pending_oidc'] = [target, int(timezone.now().timestamp())]
+    return _no_store(HttpResponseRedirect('/login?oidc_next=resume'))
+
+
 @require_GET
 def oidc_authorize(request):
-    if not request.user.is_authenticated:
-        next_path = request.get_full_path()
-        return HttpResponseRedirect('/login?' + urlencode({'oidc_next': next_path}))
-
     client_id = str(request.GET.get('client_id') or '')
     redirect_uri = str(request.GET.get('redirect_uri') or '')
     response_type = str(request.GET.get('response_type') or '')
@@ -155,12 +164,18 @@ def oidc_authorize(request):
 
     client = registration()
     readly = bool(client and client_id == client[0])
-    if readly and (scope != 'openid' or not nonce or not state or not request.user.is_active
-                   or not re.fullmatch(r'[A-Za-z0-9_-]{43}', code_challenge)):
-        return _oauth_error('invalid_request', 'Readly requires state, nonce and S256 PKCE')
-    if not readly and client_id != _client_id():
+    lms = openedx_sso.registration()
+    edx = bool(lms and client_id == lms[0])
+    if edx:
+        client = lms
+    if readly or edx:
+        scopes = ['openid'] if readly else ['email', 'openid', 'profile']
+        if (sorted(scope.split()) != scopes or not nonce or not state or code_challenge_method != 'S256'
+                or not re.fullmatch(r'[A-Za-z0-9_-]{43}', code_challenge)):
+            return _oauth_error('invalid_request', 'Expected registered scopes, state, nonce and S256 PKCE')
+    elif client_id != _client_id():
         return _oauth_error('unauthorized_client', 'Unknown OIDC client')
-    if not (redirect_uri == client[1] if readly else _valid_redirect_uri(redirect_uri)):
+    if not (redirect_uri == client[1] if readly or edx else _valid_redirect_uri(redirect_uri)):
         return _oauth_error('invalid_request', 'Invalid redirect URI')
     if response_type != 'code':
         return _oauth_error('unsupported_response_type', 'Only authorization code flow is supported')
@@ -169,10 +184,14 @@ def oidc_authorize(request):
     if code_challenge and code_challenge_method != 'S256':
         return _oauth_error('invalid_request', 'Only PKCE S256 is supported')
 
+    if not request.user.is_authenticated:
+        return _continue_after_login(request)
+    if not request.user.is_active or (edx and not openedx_sso.eligible(request.user)):
+        return _oauth_error('access_denied', 'A verified, active account is required', 403)
     try:
-        if not readly:
+        if not (readly or edx):
             nextcloud_bridge.ensure_user(request.user)
-    except Exception:
+    except (cloud.CloudError, nextcloud_bridge.NextcloudBridgeError, ImproperlyConfigured, DatabaseError, ValueError, OSError):
         return _oauth_error('temporarily_unavailable', 'Could not provision the linked Nextcloud identity', 503)
 
     raw_code = secrets.token_urlsafe(48)
@@ -203,7 +222,7 @@ def _client_credentials(request):
             basic_id, basic_secret = decoded.split(':', 1)
             client_id = basic_id
             client_secret = basic_secret
-        except Exception:
+        except (ValueError, binascii.Error):
             return '', ''
     return client_id, client_secret
 
@@ -214,10 +233,14 @@ def oidc_token(request):
     supplied_id, supplied_secret = _client_credentials(request)
     client = registration()
     readly = bool(client and supplied_id == client[0])
-    configured_secret = client[2] if readly else _client_secret()
+    lms = openedx_sso.registration()
+    edx = bool(lms and supplied_id == lms[0])
+    if edx:
+        client = lms
+    configured_secret = client[2] if readly or edx else _client_secret()
     if not configured_secret:
         return _oauth_error('temporarily_unavailable', 'OIDC client secret is not configured', 503)
-    if (not readly and supplied_id != _client_id()) or not secrets.compare_digest(supplied_secret.encode(), configured_secret.encode()):
+    if (not (readly or edx) and supplied_id != _client_id()) or not secrets.compare_digest(supplied_secret.encode(), configured_secret.encode()):
         response = _oauth_error('invalid_client', 'Client authentication failed', 401)
         response['WWW-Authenticate'] = 'Basic realm="GraviQuest OIDC"'
         return response
@@ -235,9 +258,11 @@ def oidc_token(request):
             return _oauth_error('invalid_grant', 'Authorization code is invalid or expired')
         if code.client_id != supplied_id or code.redirect_uri != redirect_uri:
             return _oauth_error('invalid_grant', 'Authorization code does not match this request')
-        if readly and (redirect_uri != client[1] or not code.code_challenge or
+        if edx and not openedx_sso.eligible(code.user):
+            return _oauth_error('invalid_grant', 'Account no longer eligible')
+        if (readly or edx) and (redirect_uri != client[1] or not code.code_challenge or
                        not re.fullmatch(r'[A-Za-z0-9._~-]{43,128}', verifier)):
-            return _oauth_error('invalid_grant', 'Invalid Readly exchange')
+            return _oauth_error('invalid_grant', 'Invalid client exchange')
         if code.code_challenge:
             if not verifier:
                 return _oauth_error('invalid_grant', 'PKCE verifier is required')
@@ -261,6 +286,12 @@ def oidc_token(request):
         OIDCAccessToken.objects.create(token_hash=_hash_token(session_id), user=code.user,
             client_id=supplied_id, scope='readly_session', expires_at=now + timedelta(hours=12))
         claims = {'sub': f'gravitas:{code.user_id}', 'sid': session_id}
+    elif edx:
+        session_id = secrets.token_hex(32)
+        OIDCAccessToken.objects.create(
+            token_hash=_hash_token(session_id), user=code.user, client_id=supplied_id,
+            scope='openedx_session', expires_at=now + timedelta(hours=12))
+        claims = {**openedx_sso.claims(code.user), 'sid': session_id}
     else:
         claims = _claims(code.user)
     claims.update({
@@ -295,10 +326,16 @@ def oidc_userinfo(request):
         return response
     raw = authorization.split(None, 1)[1].strip()
     token = OIDCAccessToken.objects.select_related('user').filter(token_hash=_hash_token(raw)).first()
-    if not token or token.scope == 'readly_session' or not token.user.is_active or token.expires_at <= timezone.now():
+    if not token or token.scope in {'readly_session', 'openedx_session'} or not token.user.is_active or token.expires_at <= timezone.now():
         response = _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)
         response['WWW-Authenticate'] = 'Bearer error="invalid_token"'
         return response
+    lms = openedx_sso.registration()
+    if lms and token.client_id == lms[0] and openedx_sso.eligible(token.user):
+        return _no_store(JsonResponse(openedx_sso.claims(token.user)))
+    readly = registration()
+    if token.client_id != _client_id() and not (readly and token.client_id == readly[0]):
+        return _oauth_error('invalid_token', 'Unknown or disabled client', 401)
     if token.client_id != _client_id():
         return _no_store(JsonResponse({'sub': f'gravitas:{token.user_id}'}))
     return _no_store(JsonResponse(_claims(token.user)))
@@ -324,13 +361,13 @@ def _safe_nextcloud_target(value):
 @require_GET
 def nextcloud_sso(request):
     if not request.user.is_authenticated:
-        return HttpResponseRedirect('/login?' + urlencode({'oidc_next': request.get_full_path()}))
+        return _continue_after_login(request)
     provider_id = str(getattr(settings, 'NEXTCLOUD_OIDC_PROVIDER_ID', '') or '').strip()
     if not provider_id.isdigit():
         return JsonResponse({'ok': False, 'error': 'nextcloud_sso_not_configured'}, status=503)
     try:
         nextcloud_bridge.ensure_user(request.user)
-    except Exception:
+    except (cloud.CloudError, nextcloud_bridge.NextcloudBridgeError, ImproperlyConfigured, DatabaseError, ValueError, OSError):
         return JsonResponse({'ok': False, 'error': 'nextcloud_identity_unavailable'}, status=503)
     target = _safe_nextcloud_target(request.GET.get('next'))
     base = str(settings.NEXTCLOUD_PUBLIC_URL).rstrip('/')

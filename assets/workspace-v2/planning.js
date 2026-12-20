@@ -12,6 +12,29 @@ export function reachable(flow, start, reverse=false) {
   return seen;
 }
 
+export function dependencyChanges(flow,from,to,lookup,hasBlockers) {
+  if (from.some(id=>to.includes(id))) return {error:'The endpoints share a task.'};
+  const next={...flow,edges:flow.edges.slice()};
+  for (const start of from) for (const end of to) {
+    const fromItem=lookup(start),toItem=lookup(end);
+    if (fromItem?.project!==flow.id||toItem?.project!==flow.id) return {error:'Choose two steps in this workflow.'};
+    if (reachable(next,end).has(start)) return {error:'This dependency would create a cycle. Use a review loop for repeated work.'};
+    if (next.edges.some(([a,b])=>a===start&&b===end)) continue;
+    if (!toItem.targetProjectId&&['doing','done'].includes(toItem.status)&&(fromItem.status!=='done'||hasBlockers(fromItem))) return {error:'A task already started cannot gain an unfinished prerequisite.'};
+    next.edges.push([start,end]);
+  }
+  if (next.edges.length===flow.edges.length) return {error:'These tasks are already connected.'};
+  for (const group of flow.groups) {
+    for (const id of group.members) {
+      const before=reachable(flow,id), after=reachable(next,id);
+      if (group.members.some(other=>after.has(other)&&!before.has(other))) {
+        return {error:'This dependency makes two tasks in '+group.title+' wait on one another.'};
+      }
+    }
+  }
+  return {edges:next.edges,added:next.edges.slice(flow.edges.length)};
+}
+
 export function workflowStages(flow, items) {
   const tasks=items.filter(item=>!item.archived && item.status!=='idea');
   const byId=new Map(tasks.map(item=>[item.id,item]));

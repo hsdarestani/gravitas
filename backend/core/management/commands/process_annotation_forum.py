@@ -16,6 +16,8 @@ class Command(BaseCommand):
         operation.add_argument('--watch', action='store_true')
         operation.add_argument('--backfill', action='store_true')
         operation.add_argument('--retry-event', type=int)
+        operation.add_argument('--enqueue-missing', type=int)
+        parser.add_argument('--expected-key')
         parser.add_argument('--expected-origin', required=True)
         parser.add_argument('--limit', type=int, default=20)
         parser.add_argument('--after', type=int, default=0)
@@ -29,7 +31,23 @@ class Command(BaseCommand):
             raise CommandError('The synchronization worker requires PostgreSQL.')
         if not 1 <= options['limit'] <= 100 or options['after'] < 0:
             raise CommandError('Choose a batch of 1–100 and a nonnegative cursor.')
-        if options['retry_event']:
+        if options['enqueue_missing'] is not None:
+            from django.db import transaction
+            from core.annotation_forum import content_target, public_reply_chain
+            from core.annotation_forum_models import AnnotationForumPost
+            with transaction.atomic():
+                item = Comment.objects.select_for_update().filter(
+                    pk=options['enqueue_missing'], content_key=options['expected_key'],
+                    status=Comment.Status.PUBLISHED).first()
+                if not item or not content_target(item.content_key)[0] or not public_reply_chain(item):
+                    raise CommandError('No matching published comment.')
+                if (AnnotationForumPost.objects.filter(comment_id=item.pk).exists()
+                        or AnnotationForumEvent.objects.filter(key=f'post:{item.pk}').exists()):
+                    raise CommandError('Existing mapping or event requires reconciliation.')
+                schedule_post(item.pk)
+            self.stdout.write('Queued one previously untracked comment.')
+            return
+        if options['retry_event'] is not None:
             updated = AnnotationForumEvent.objects.filter(pk=options['retry_event'], finished_at__isnull=False).exclude(
                 error='',
             ).update(available_at=timezone.now(), attempts=0, finished_at=None, error='')

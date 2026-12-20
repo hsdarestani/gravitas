@@ -25,6 +25,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save, pre_delete
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
+from django.utils import timezone
 from django.utils.html import strip_tags
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -326,6 +327,7 @@ def forum_sso(request):
     if not request.user.is_authenticated:
         # No SSO payload or user data in the login URL. The account frontend
         # resumes this same-origin endpoint only after Django confirms login.
+        request.session.pop('pending_oidc', None)
         request.session['forum_pending_sso'] = {'sso': encoded, 'sig': signature}
         response = HttpResponseRedirect('/login?continue=forum')
         response.set_cookie('gq_forum_continue', '1', max_age=1800, secure=True, samesite='Lax')
@@ -375,6 +377,14 @@ def forum_sso(request):
 @require_GET
 @never_cache
 def forum_resume(request):
+    if request.user.is_authenticated:
+        pending_oidc = request.session.pop('pending_oidc', None)
+        if pending_oidc:
+            target, started = pending_oidc
+            route = target.split('?', 1)[0]
+            if (route in {'/api/oidc/authorize/', '/api/platform/nextcloud/sso/'}
+                    and 0 <= timezone.now().timestamp() - started < 300):
+                return HttpResponseRedirect(target)
     pending = request.session.get('forum_pending_sso')
     if not pending:
         try:
@@ -406,6 +416,8 @@ def forum_avatar(request, token):
 
 
 def queue_logout(user):
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        return
     if user and user.pk and user.is_authenticated and settings.GRAVITAS_FORUM_URL:
         pending, _ = ForumLogout.objects.update_or_create(external_id=external_id(user), defaults={'user': user, 'attempts': 0})
         return pending
@@ -442,6 +454,8 @@ def _on_logout(sender, request, user, **kwargs):
     if not user or not user.pk or not settings.GRAVITAS_FORUM_URL:
         return
     pending = queue_logout(user)
+    if pending is None:
+        return
     try:
         revoke_forum_sessions(user)
     except ForumUnavailable:
@@ -451,7 +465,7 @@ def _on_logout(sender, request, user, **kwargs):
 
 @receiver(pre_delete, sender=get_user_model(), dispatch_uid='graviquest_forum_deleted_identity')
 def _deleted_identity(sender, instance, **kwargs):
-    if not settings.GRAVITAS_FORUM_URL:
+    if getattr(settings, 'GRAVIQUEST_STAGING', False) or not settings.GRAVITAS_FORUM_URL:
         return
     identity = external_id(instance)
     # Keep the external ID after the Django account disappears, including when
