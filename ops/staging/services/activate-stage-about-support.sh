@@ -46,7 +46,7 @@ flock -n 9
 if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
-    target_ref=refs/heads/feat/staging-about-support-canonical
+    target_ref=refs/heads/feat/staging-about-support-stripe-test
     test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
       "$(printf '%s\t%s' "$revision" "$target_ref")"
     install -d -m 0755 "$candidate"
