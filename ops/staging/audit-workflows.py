@@ -12,9 +12,10 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
+    'ops/staging/services/activate-stage-about-support.sh': 'b05fe9c6d8981e6a7170b22da6c044e7e735ae1621b4750aac6fa41f3298a2ad',
     'ops/staging/services/check-annotation-forum.py': '70394aa8fed1b8b04b57c3a68d9b06682f8a292d39332cd32b7402e9e260c043',
     'ops/staging/services/activate-annotation-forum.sh': '3d56060e8a8cf468d8d47bdf133f573fc27675a6b55a495023a94a1619b56078',
-    PREPARATION: '785374e8ed51d3b8cc518a4093f4092a2654a766a861c265eb0440ed204e93c0',
+    PREPARATION: '8f08b7b3a8d89465f709ac8719fe77cd3e6f311d9d3cb84ddd1ec1b540a7712d',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
