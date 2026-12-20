@@ -43,7 +43,18 @@ def render(current, previous, release, *, keep_workspace_routes=False):
     ]
     if not keep_workspace_routes:
         routes.append('    location = /workspace.html { return 302 /workspace; }')
-    if (Path(release) / 'support.html').is_file():
+    preview_root = Path(release) / 'assets' / 'staging-previews'
+    new_public_pages = all((preview_root / (page + '.html')).is_file()
+                           and not (preview_root / (page + '.html')).is_symlink()
+                           for page in ('about', 'support'))
+    if new_public_pages:
+        routes.extend([
+            '    location = /support { try_files /assets/staging-previews/support.html =404; }',
+            '    location = /support/ { return 308 /support; }',
+            '    location = /assets/staging-previews/about.html { return 308 /about; }',
+            '    location = /assets/staging-previews/support.html { return 308 /support; }',
+        ])
+    elif (Path(release) / 'support.html').is_file():
         routes.extend([
             '    location = /support {',
             '        proxy_set_header Host $host;',
@@ -54,6 +65,13 @@ def render(current, previous, release, *, keep_workspace_routes=False):
         ])
     for name in PAGES:
         if name in ('account', 'workspace'):
+            continue
+        if name == 'about' and new_public_pages:
+            routes.extend([
+                '    location = /about { try_files /assets/staging-previews/about.html =404; }',
+                '    location = /about/ { return 308 /about; }',
+                '    location = /about.html { return 308 /about; }',
+            ])
             continue
         routes.extend(f'    location = /{route} {{ try_files /.staging-public/{name}.html =404; }}'
                       for route in (name, name + '.html'))
