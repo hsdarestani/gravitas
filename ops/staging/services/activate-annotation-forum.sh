@@ -47,6 +47,9 @@ if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
     target_ref=refs/heads/feat/copy-studio-v9
+    if [[ "$revision" == dbfdf57d9fb87bb653ccef2761542de4bfc6ff0a ]]; then
+        target_ref=refs/heads/release/consolidated-staging
+    fi
     test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
       "$(printf '%s\t%s' "$revision" "$target_ref")"
     install -d -m 0755 "$candidate"
