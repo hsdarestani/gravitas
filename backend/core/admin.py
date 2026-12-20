@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.contrib import admin
 from .forum_models import ForumDiscussion
 from .models import CourseInterest
@@ -77,11 +78,21 @@ class ContentItemAdmin(admin.ModelAdmin):
 
     @admin.action(description='Publish selected content now')
     def publish_now(self, request, queryset):
-        queryset.update(status=ContentItem.Status.PUBLISHED, published_at=timezone.now())
+        from .annotation_forum import enabled, schedule_topic
+        with transaction.atomic():
+            ids = list(queryset.filter(kind=ContentItem.Kind.TOPIC).values_list('pk', flat=True)) if enabled() else []
+            queryset.update(status=ContentItem.Status.PUBLISHED, published_at=timezone.now())
+            for topic_id in ids:
+                schedule_topic(topic_id)
 
     @admin.action(description='Move selected content to draft')
     def move_to_draft(self, request, queryset):
-        queryset.update(status=ContentItem.Status.DRAFT)
+        from .annotation_forum import enabled, schedule_topic
+        with transaction.atomic():
+            ids = list(queryset.filter(kind=ContentItem.Kind.TOPIC).values_list('pk', flat=True)) if enabled() else []
+            queryset.update(status=ContentItem.Status.DRAFT)
+            for topic_id in ids:
+                schedule_topic(topic_id)
 
     def save_model(self, request, obj, form, change):
         if obj.status == ContentItem.Status.PUBLISHED and obj.published_at is None:
@@ -128,11 +139,21 @@ class CommentAdmin(admin.ModelAdmin):
 
     @admin.action(description='Publish selected comments')
     def publish_comments(self, request, queryset):
-        queryset.update(status=Comment.Status.PUBLISHED)
+        from .annotation_forum import enabled, queue_comment
+        with transaction.atomic():
+            ids = list(queryset.values_list('pk', flat=True)) if enabled() else []
+            queryset.update(status=Comment.Status.PUBLISHED)
+            for item in Comment.objects.filter(pk__in=ids).only('id', 'content_key', 'status').iterator():
+                queue_comment(item)
 
     @admin.action(description='Hide selected comments')
     def hide_comments(self, request, queryset):
-        queryset.update(status=Comment.Status.HIDDEN)
+        from .annotation_forum import enabled, queue_comment
+        with transaction.atomic():
+            ids = list(queryset.values_list('pk', flat=True)) if enabled() else []
+            queryset.update(status=Comment.Status.HIDDEN)
+            for item in Comment.objects.filter(pk__in=ids).only('id', 'content_key', 'status').iterator():
+                queue_comment(item)
 
 
 @admin.register(LabProgress)
