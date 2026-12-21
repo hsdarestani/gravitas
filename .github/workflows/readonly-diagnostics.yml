@@ -1,4 +1,4 @@
-name: GraviQuest Read-only Production Diagnostics
+name: GraviQuest protected Studio transfer and production diagnostics
 # Protected Studio diagnostic execution is gated by workspace-production.
 
 on:
@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[studio75-refresh]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[studio75-transfer]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1559,16 +1559,16 @@ jobs:
           PY
           STUDIO
 
-  studio75-refresh:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-refresh]')
+  studio75-transfer:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-transfer]')
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production
     permissions:
       contents: read
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
-      - name: Back up and rehearse refreshed Core 75 inventory in isolation
+      - name: Back up, rehearse and commit Core 75 data then provision native files
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -2441,6 +2441,22 @@ jobs:
                   THEN RAISE EXCEPTION 'dependency cycle'; END IF;
                   END $guard$;""")
               cli.append("SELECT json_build_array('preserved Core owner',owner_id IS NOT DISTINCT FROM "+("NULL" if original_owner is None else str(int(original_owner)))+") FROM core_workspace WHERE id=75;")
+              names_sql=','.join(table_name(t) for t in sorted(grouped))
+              cli[1:1]=["SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s';",f"LOCK TABLE {names_sql} IN SHARE ROW EXCLUSIVE MODE;",f"""DO $guard$ BEGIN
+                IF (SELECT owner_id FROM core_workspace WHERE id=75) IS DISTINCT FROM {int(original_owner)}
+                OR EXISTS (SELECT 1 FROM core_workspacestudioproject sp JOIN core_researchproject rp ON rp.id=sp.project_id WHERE rp.workspace_id=75 AND rp.id IN ({','.join(str(v) for v in projects.values())}))
+                THEN RAISE EXCEPTION 'Core conflict'; END IF;
+              END $guard$;"""]
+              for t in sorted(grouped):
+                  name=table_name(t)
+                  cli.append(f"""DO $seq$ DECLARE seq regclass:=pg_get_serial_sequence('{name}','id')::regclass; high bigint; current_value bigint;
+                  BEGIN
+                    IF seq IS NOT NULL THEN
+                      SELECT max(id) INTO high FROM {name};
+                      EXECUTE format('SELECT last_value FROM %s',seq) INTO current_value;
+                      IF high>=current_value THEN EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s',seq,high+1); END IF;
+                    END IF;
+                  END $seq$;""")
               cli.append('ROLLBACK;')
               try:
                   # Replay twice on the isolated target and compare all touched rows after rollback.
@@ -2451,6 +2467,7 @@ jobs:
                       assert json.loads(out.strip())[1] is True and snapshot()==initial
                   assert json.loads(out.strip())[1] is True
                   print('Native inserts verified and rolled back',len(rows),'all previous rows identical in affected tables, Core owner unchanged')
+                  return cli
               except sp.CalledProcessError as e:
                   error=e.stderr.decode(errors='replace')
                   save('insert-error.json',error[:2048])
@@ -2506,8 +2523,96 @@ jobs:
               rows,ids,links,held=construct(s,p,fk,names)
               print('Projection added removed remapped',len(rows.keys()-baseline.keys()),len(baseline.keys()-rows.keys()),sum(rows[k]['id']!=baseline[k]['id'] for k in rows.keys()&baseline.keys()))
               assert not any(('workspacestudiotrash',k) in rows for k in (39,58))
-              execute(rows,ids,links,s)
-              print('Isolated refresh verified. No live writes.')
+              prior=base/'plan-50925962224'/'verified-projection-input.json'
+              assert prior.resolve()==prior and prior.stat().st_uid==0
+              raw=prior.read_bytes()
+              assert hashlib.sha256(raw).hexdigest()=='fa0a229204eecf56a711b6230ef088b7d9f989621d82ef58048c18650c18c515'
+              approved={(t,i):x for t,i,x in json.loads(raw)}
+              assert len(approved)==1916 and rows.keys()==approved.keys(), 'source scope changed'
+              moved=Counter(t for (t,i),x in rows.items() if x['id']!=approved[t,i]['id'])
+              print('Destination remaps',dict(moved))
+              assert not moved
+              assert not set(projects)&EXCLUDED_PROJECTS
+              assert all(rows['researchproject',i]['id']==v for i,v in projects.items())
+              assert not any(('workspacestudiotrash',k) in rows for k in (11,33,48,39,58))
+              assert all(x['workspace_id']==75 for (t,i),x in rows.items() if t=='researchproject')
+              assert not set(projects.values())&p['researchproject'].keys()
+              assert not {x['title'].strip().casefold() for x in p['researchproject'].values() if x['workspace_id']==75}&{rows['researchproject',i]['title'].strip().casefold() for i in projects}
+              receipt=base/'core75-50925962224.committed'
+              if receipt.exists():raise RuntimeError('already applied')
+              cli=execute(rows,ids,links,s)
+              assert cli[-1]=='ROLLBACK;'
+              print('Live transfer ready',len(rows))
           finally:run(['docker','rm','-f','-v',cid],stdout=sp.DEVNULL)
+          expected={str(v):[] for v in projects.values()}
+          for ref in inventory:
+              if ref['deleted']:continue
+              model=ref['object_type']
+              obj=rows.get((model.lower(),int(ref['object_id']))) if model and str(ref['object_id']).isdigit() else None
+              expected[str(projects[ref['project_id']])].append([model,obj['id'] if obj else None])
+          native="""
+          import django,json,sys,os
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
+          django.setup()
+          from django.db import connection
+          from core.models import ResearchProject
+          from core.canonical_projects import adopt_project,dav_read,cloud
+          from core.canonical_models import CanonicalFile,CanonicalProject
+          from core.workspace_studio_trash_models import project_is_trashed
+          db,expected,apply=json.load(sys.stdin)
+          with connection.cursor() as c:
+              c.execute('SELECT current_database()')
+              assert c.fetchone()[0]==db
+          if not apply:sys.exit(0)
+          from collections import Counter
+          totals=Counter()
+          for pk,refs in expected.items():
+              try:
+                  project=ResearchProject.objects.get(pk=int(pk),workspace_id=75)
+                  if project_is_trashed(project.pk):
+                      totals['historical']+=1
+                      continue
+                  if not CanonicalProject.objects.filter(project=project,enabled=True).exists():
+                      adopt_project(project,project.owner)
+                  assert CanonicalProject.objects.filter(project=project,enabled=True).exists()
+                  totals['active']+=1
+                  valid=set()
+                  for f in CanonicalFile.objects.filter(project=project,deleted=False):
+                      remote=dav_read(cloud.project_mountpoint(project)+'/'+f.path)
+                      if remote and f.file_id and remote['file_id']==f.file_id and remote['content']==f.base_content:
+                          valid.add((f.object_type,f.object_id))
+                  for model,i in refs:
+                      if i is not None and (model,i) in valid:totals['verified']+=1
+                      else:totals['unresolved_'+model if model in ('OperatingTask','ResearchProject','ResearchProjectProfile','ProjectAuditEvent','KnowledgeResource') else 'other']+=1
+              except Exception as e:
+                  totals['failure_'+type(e).__name__]+=1
+          print(json.dumps(dict(totals)))
+          """
+          def provision(apply):
+              cmd=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','studio',native]
+              result=sp.run(cmd,input=json.dumps([matches[0],expected,apply]).encode(),capture_output=True,timeout=900)
+              assert result.returncode==0,'native setup failed'
+              if apply:return json.loads(result.stdout.splitlines()[-1])
+          provision(False)
+          assert not receipt.exists()
+          cli[-1]='COMMIT;'
+          try:
+              result=run(pg('psql','-XAtq','-v','ON_ERROR_STOP=1','-d',matches[0]),input='\n'.join(cli).encode(),stdout=sp.PIPE)
+          except sp.CalledProcessError as e:
+              print('Transaction failure', [k for k in ('duplicate key','foreign key','not-null','lock timeout','permission denied','integrity','Core conflict') if k in e.stderr.decode(errors='replace')])
+              raise
+          with receipt.open('x') as out:out.write(sys.argv[1])
+          print('Committed Core 75 records',len(rows))
+          checks=[]
+          for t in sorted({t for t,i in rows}):
+              keys=[str(x['id']) for (kind,i),x in rows.items() if kind==t]
+              checks.append(f"SELECT count(*)={len(keys)} FROM {table_name(t)} WHERE id IN ({','.join(keys)});")
+          status=get(pg('psql','-XAtq','-v','ON_ERROR_STOP=1','-d',matches[0],'-c',' '.join(checks)))
+          assert status.splitlines()==['t']*len(checks)
+          print('Verified live destination tables',len(checks))
+          totals=provision(True)
+          save('native-results.json',totals)
+          print('Production native adoption',totals)
+          assert totals.get('active',0)+totals.get('historical',0)==len(projects)
           PY
           STUDIO
