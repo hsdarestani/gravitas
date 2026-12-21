@@ -10,11 +10,13 @@ class CoreConfig(AppConfig):
         # operating system and collaboration platform can evolve independently.
         from . import work_report_models  # noqa: F401
         from . import canonical_models  # noqa: F401
+        from . import pulsar_feedback_models  # noqa: F401
         from . import operating_models  # noqa: F401
         from . import execution_models  # noqa: F401
         from . import platform_models  # noqa: F401
         from . import layer_models  # noqa: F401
         from . import lms_models  # noqa: F401
+        from . import release_models  # noqa: F401
         from . import research_models  # noqa: F401
         from . import project_next_phase_models  # noqa: F401
         from . import roadmap_models  # noqa: F401

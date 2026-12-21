@@ -30,6 +30,7 @@ from .task_notifications import enqueue_task_event, enqueue_task_mentions
 from .workspace_api import _can_manage_workspace
 from .task_dates import apply_date_patch, can_edit_dates, dates_json
 from .platform_access import access_batch, can_view, can_edit
+from .studio_checklists import RELATIONS as CHECKLIST_RELATIONS, checklist_assignee, checklist_notice, edited, reorder_item
 from .operating_models import (
     Initiative,
     OperatingCycle,
@@ -93,10 +94,12 @@ def _readonly_task_workspace(request):
     return core
 
 def _task_for(request, task_id, *, counts=True, lock=False):
+    from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
+
     workspace = _readonly_task_workspace(request) if request.method == 'GET' else base._workspace(request)
     if not workspace:
         return None, None
-    queryset = OperatingTask.objects
+    queryset = exclude_retired_projects(exclude_trashed(OperatingTask.objects.all(), workspace, 'task'))
     if lock:
         queryset = queryset.select_for_update(of=('self',))
     task = (
@@ -265,7 +268,7 @@ def _choices(request, workspace, *, include_legacy=True):
             'title': row.title,
             'objective_id': row.objective_id,
             'objective_title': row.objective.title,
-            'owner': _person(row.owner),
+            'owner': _person(row.owner) if row.owner_id else None,
             'progress': base._kr_progress(row),
             'health': row.health,
             'status': row.status,
@@ -464,6 +467,53 @@ def _create_board_task(request, workspace):
         return do_create()
 
 
+def _board_read_tasks(user, workspace):
+    from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
+
+    active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
+    tasks = list(
+        active.exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
+        .select_related(
+            'owner', 'initiative__process', 'initiative__key_result__objective',
+            'milestone', 'work_package', 'cycle', 'workspace', 'project__workspace', 'meeting', 'dependency',
+        )
+        .order_by('status', 'board_order', 'priority', 'due_date', 'id')
+    )
+    with access_batch(user, tasks):
+        tasks = [task for task in tasks if can_view(user, task)]
+    # Four DISTINCT counts across three joined collections multiply each
+    # task's rows (comments × attachments × checklist items). Aggregate each
+    # collection independently, then attach counts to the already loaded tasks.
+    # This is constant-query work even as projects and task sources grow.
+    if tasks:
+        ids = [task.pk for task in tasks]
+        comments = dict(
+            OperatingTaskComment.objects.filter(task_id__in=ids).values('task_id')
+            .annotate(total=Count('pk')).values_list('task_id', 'total')
+        )
+        attachments = dict(
+            OperatingTaskAttachment.objects.filter(task_id__in=ids).values('task_id')
+            .annotate(total=Count('pk')).values_list('task_id', 'total')
+        )
+        checklists = {
+            row['task_id']: row
+            for row in OperatingTaskChecklistItem.objects.filter(task_id__in=ids)
+            .values('task_id')
+            .annotate(
+                total=Count('pk'),
+                completed=Count('pk', filter=Q(is_completed=True)),
+            )
+        }
+        for task in tasks:
+            task.comment_count = comments.get(task.pk, 0)
+            task.attachment_count = attachments.get(task.pk, 0)
+            checklist = checklists.get(task.pk, {})
+            task.checklist_count = checklist.get('total', 0)
+            task.checklist_completed_count = checklist.get('completed', 0)
+
+    return tasks
+
+
 @require_http_methods(['GET', 'POST'])
 def task_board(request):
     if not request.user.is_authenticated:
@@ -517,45 +567,7 @@ def task_board(request):
             'tasks': dependencies,
         })
 
-    tasks = list(
-        OperatingTask.objects.filter(workspace=workspace).exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
-        .select_related(
-            'owner', 'initiative__process', 'initiative__key_result__objective',
-            'milestone', 'work_package', 'cycle', 'project', 'meeting', 'dependency',
-        )
-        .order_by('status', 'board_order', 'priority', 'due_date', 'id')
-    )
-    with access_batch(request.user, tasks):
-        tasks = [task for task in tasks if can_view(request.user, task)]
-    # Four DISTINCT counts across three joined collections multiply each
-    # task's rows (comments × attachments × checklist items). Aggregate each
-    # collection independently, then attach counts to the already loaded tasks.
-    # This is constant-query work even as projects and task sources grow.
-    if tasks:
-        ids = [task.pk for task in tasks]
-        comments = dict(
-            OperatingTaskComment.objects.filter(task_id__in=ids).values('task_id')
-            .annotate(total=Count('pk')).values_list('task_id', 'total')
-        )
-        attachments = dict(
-            OperatingTaskAttachment.objects.filter(task_id__in=ids).values('task_id')
-            .annotate(total=Count('pk')).values_list('task_id', 'total')
-        )
-        checklists = {
-            row['task_id']: row
-            for row in OperatingTaskChecklistItem.objects.filter(task_id__in=ids)
-            .values('task_id')
-            .annotate(
-                total=Count('pk'),
-                completed=Count('pk', filter=Q(is_completed=True)),
-            )
-        }
-        for task in tasks:
-            task.comment_count = comments.get(task.pk, 0)
-            task.attachment_count = attachments.get(task.pk, 0)
-            checklist = checklists.get(task.pk, {})
-            task.checklist_count = checklist.get('total', 0)
-            task.checklist_completed_count = checklist.get('completed', 0)
+    tasks = _board_read_tasks(request.user, workspace)
 
     return JsonResponse({
         'ok': True,
@@ -1044,6 +1056,10 @@ def _checklist_item_json(row):
         'is_completed': row.is_completed,
         'position': row.position,
         'created_by': _person(row.created_by),
+        'assigned_to': _person(row.assigned_to) if row.assigned_to_id else None,
+        'completed_by': _person(row.completed_by) if row.completed_by_id and row.is_completed else None,
+        'edited_by': _person(row.edited_by) if row.edited_by_id else None,
+        'edited_at': row.edited_at.isoformat() if row.edited_at else None,
         'completed_at': row.completed_at.isoformat() if row.completed_at else None,
         'created_at': row.created_at.isoformat(),
         'updated_at': row.updated_at.isoformat(),
@@ -1051,17 +1067,18 @@ def _checklist_item_json(row):
 
 
 @require_http_methods(['GET', 'POST'])
+@transaction.atomic
 def task_checklist(request, task_id):
     if not request.user.is_authenticated:
         return _error('authentication_required', 401)
-    workspace, task = _task_for(request, task_id)
+    workspace, task = _task_for(request, task_id, counts=False, lock=request.method == 'POST')
     if not workspace:
         return _error('core_workspace_required', 403)
     if not task:
         return _error('task_not_found', 404)
 
     if request.method == 'GET':
-        rows = OperatingTaskChecklistItem.objects.filter(task_id__in=family_ids(task.pk)).select_related('created_by').order_by('position','id')[:500]
+        rows = OperatingTaskChecklistItem.objects.filter(task_id__in=family_ids(task.pk)).select_related(*CHECKLIST_RELATIONS).order_by('position','id')[:500]
         return JsonResponse({
             'ok': True,
             'items': [_checklist_item_json(row) for row in rows],
@@ -1073,6 +1090,10 @@ def task_checklist(request, task_id):
     title = str(payload.get('title') or '').strip()
     if not title or len(title) > 500:
         return _error('invalid_checklist_title')
+    try:
+        assignee = checklist_assignee(workspace, task, payload.get('assigned_to_id'))
+    except ValueError as exc:
+        return _error(str(exc))
 
     last_position = (
         task.checklist_items.order_by('-position', '-id')
@@ -1084,19 +1105,23 @@ def task_checklist(request, task_id):
         title=title,
         position=last_position + 100,
         created_by=request.user,
+        assigned_to=assignee,
     )
     _log(request, task, 'task.checklist_item_added', {
         'checklist_item_id': row.pk,
         'checklist_item_title': row.title,
     })
+    if assignee or '@' in row.title:
+        checklist_notice(workspace, task, row, request.user, assignee=assignee)
     return JsonResponse({'ok': True, 'item': _checklist_item_json(row)}, status=201)
 
 
 @require_http_methods(['PATCH', 'DELETE'])
+@transaction.atomic
 def task_checklist_item(request, task_id, item_id):
     if not request.user.is_authenticated:
         return _error('authentication_required', 401)
-    workspace, task = _task_for(request, task_id)
+    workspace, task = _task_for(request, task_id, counts=False, lock=True)
     if not workspace:
         return _error('core_workspace_required', 403)
     if not task:
@@ -1106,7 +1131,7 @@ def task_checklist_item(request, task_id, item_id):
 
     row = (
         OperatingTaskChecklistItem.objects
-        .select_related('created_by')
+        .select_related(*CHECKLIST_RELATIONS)
         .filter(pk=item_id, task=task)
         .first()
     )
@@ -1124,8 +1149,15 @@ def task_checklist_item(request, task_id, item_id):
         return JsonResponse({'ok': True})
 
     payload = base._body(request)
+    if 'expected_updated_at' in payload and payload['expected_updated_at'] != row.updated_at.isoformat():
+        return _error('checklist_item_changed', 409)
+    direction = payload.get('direction')
+    if 'direction' in payload and direction not in ('up', 'down'):
+        return _error('invalid_checklist_order')
     update_fields = ['updated_at']
     changed = {}
+    old_title = row.title
+    new_assignee = None
 
     if 'title' in payload:
         title = str(payload.get('title') or '').strip()
@@ -1136,6 +1168,17 @@ def task_checklist_item(request, task_id, item_id):
             row.title = title
             update_fields.append('title')
 
+    if 'assigned_to_id' in payload:
+        try:
+            assignee = checklist_assignee(workspace, task, payload['assigned_to_id'])
+        except ValueError as exc:
+            return _error(str(exc))
+        assigned_to_id = assignee.pk if assignee else None
+        if assigned_to_id != row.assigned_to_id:
+            changed['assigned_to_id'] = {'from': row.assigned_to_id, 'to': assigned_to_id}
+            new_assignee = row.assigned_to = assignee
+            update_fields.append('assigned_to')
+
     if 'is_completed' in payload:
         is_completed = payload.get('is_completed')
         if not isinstance(is_completed, bool):
@@ -1144,7 +1187,15 @@ def task_checklist_item(request, task_id, item_id):
             changed['is_completed'] = {'from': row.is_completed, 'to': is_completed}
             row.is_completed = is_completed
             row.completed_at = timezone.now() if is_completed else None
-            update_fields.extend(['is_completed', 'completed_at'])
+            row.completed_by = request.user if is_completed else None
+            update_fields.extend(['is_completed', 'completed_at', 'completed_by'])
+
+    ordered = reorder_item(task, row, direction) if direction else []
+    if ordered:
+        changed['position'] = row.position
+        update_fields.append('position')
+    if {'title', 'assigned_to_id', 'position'} & changed.keys():
+        update_fields.extend(edited(row, request.user))
 
     if len(update_fields) > 1:
         row.save(update_fields=list(dict.fromkeys(update_fields)))
@@ -1159,8 +1210,10 @@ def task_checklist_item(request, task_id, item_id):
             'checklist_item_id': row.pk,
             'changes': changed,
         })
+        if new_assignee or 'title' in changed and '@' in row.title:
+            checklist_notice(workspace, task, row, request.user, old_title=old_title, assignee=new_assignee)
 
-    return JsonResponse({'ok': True, 'item': _checklist_item_json(row)})
+    return JsonResponse({'ok': True, 'item': _checklist_item_json(row), **({'ordered_ids': ordered} if ordered else {})})
 
 
 def _comment_json(row):
@@ -1170,6 +1223,7 @@ def _comment_json(row):
         'origin_task_id': row.task_id,
         'author': _person(row.author),
         'body': row.body,
+        'parent_id': row.parent_id,
         'mentions': [_person(user) for user in mentions],
         'created_at': row.created_at.isoformat(),
         'updated_at': row.updated_at.isoformat(),
@@ -1210,7 +1264,14 @@ def task_comments(request, task_id):
             user__is_active=True,
         ).select_related('user')
     ]
-    row = OperatingTaskComment.objects.create(task=task, author=request.user, body=body)
+    parent = None
+    if (parent_id := payload.get('parent_id')) is not None:
+        if type(parent_id) is not int:
+            return _error('invalid_comment_parent')
+        parent = task.board_comments.filter(pk=parent_id).first()
+        if parent is None:
+            return _error('invalid_comment_parent')
+    row = OperatingTaskComment.objects.create(task=task, author=request.user, body=body, parent=parent)
     if mentioned_users:
         row.mentions.set(mentioned_users)
     mentioned_ids = [user.pk for user in mentioned_users if user.pk != request.user.pk]

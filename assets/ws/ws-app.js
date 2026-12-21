@@ -545,6 +545,10 @@ function renderIndex() {
   }
 
   body.append(tree);
+  if (ui.area === 'core' && P.canOpenCore()) {
+    tree.prepend(sectionRow({ label: 'Studio', mark: 'space-core', depth: 0,
+      active: false, onClick: () => location.assign('/api/workspace-v2/studio/') }));
+  }
   // Owners and admins reach Platform Admin from the top of the Core index.
   if (ui.area === 'core' && P.isCoreAdmin()) body.prepend(coreAdminEntry(go));
   foot.textContent = '';

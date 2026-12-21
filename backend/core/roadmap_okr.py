@@ -281,12 +281,15 @@ def _valid_bound_id(mapping, key):
         return None
 
 
+def operational_okrs(state):
+    return (state.bindings or {}).get('operational_okrs') is True
+
+
 def sync_workspace_okr(workspace, actor=None, source_text=None):
     state = _state(workspace)
+    if operational_okrs(state):
+        return {'disabled': True}
     now = timezone.now()
-    state.last_attempted_at = now
-    state.source_url = ROADMAP_SOURCE_URL
-    state.save(update_fields=['last_attempted_at', 'source_url', 'updated_at'])
 
     try:
         source = source_text if source_text is not None else _fetch_source()
@@ -296,6 +299,10 @@ def sync_workspace_okr(workspace, actor=None, source_text=None):
 
         with transaction.atomic():
             state = RoadmapOKRSyncState.objects.select_for_update().get(pk=state.pk)
+            if operational_okrs(state):
+                return {'disabled': True}
+            state.last_attempted_at = now
+            state.source_url = ROADMAP_SOURCE_URL
             previous = state.bindings or {}
             previous_objectives = previous.get('objectives') or {}
             previous_krs = previous.get('key_results') or {}
@@ -380,7 +387,7 @@ def sync_workspace_okr(workspace, actor=None, source_text=None):
             state.bindings = {'objectives': next_objectives, 'key_results': next_krs}
             state.last_synced_at = now
             state.last_error = ''
-            state.save(update_fields=['source_revision', 'bindings', 'last_synced_at', 'last_error', 'updated_at'])
+            state.save(update_fields=['source_url', 'last_attempted_at', 'source_revision', 'bindings', 'last_synced_at', 'last_error', 'updated_at'])
 
         return {
             'created_objectives': created_objectives,
@@ -390,14 +397,21 @@ def sync_workspace_okr(workspace, actor=None, source_text=None):
             'revision': revision,
         }
     except Exception as exc:
-        state.last_error = str(exc)[:2000]
-        state.save(update_fields=['last_error', 'updated_at'])
+        with transaction.atomic():
+            state = RoadmapOKRSyncState.objects.select_for_update().get(pk=state.pk)
+            if operational_okrs(state):
+                return {'disabled': True}
+            state.last_error = str(exc)[:2000]
+            state.last_attempted_at = now
+            state.save(update_fields=['last_error', 'last_attempted_at', 'updated_at'])
         raise
 
 
 def ensure_roadmap_okr_sync(workspace, actor=None):
     state = _state(workspace)
     now = timezone.now()
+    if operational_okrs(state):
+        return state, False
     if state.last_synced_at and now - state.last_synced_at < AUTO_SYNC_INTERVAL:
         return state, False
     if state.last_error and state.last_attempted_at and now - state.last_attempted_at < ERROR_RETRY_INTERVAL:
@@ -424,7 +438,7 @@ def sync_status(workspace, user=None, auto=True):
             'revision': state.source_revision,
         },
         'auto_sync': {
-            'enabled': True,
+            'enabled': not operational_okrs(state),
             'interval_minutes': int(AUTO_SYNC_INTERVAL.total_seconds() // 60),
             'attempted_now': attempted,
         },
@@ -451,6 +465,8 @@ def roadmap_okr_sync(request):
 
     role = core_role(request.user, core)
     can_sync = request.user.is_superuser or role in {WorkspaceMembership.Role.OWNER, WorkspaceMembership.Role.ADMIN}
+    if operational_okrs(_state(core)):
+        return JsonResponse({'ok': True, 'sync': sync_status(core, request.user, auto=False), 'can_sync': False})
     if request.method == 'POST':
         if not can_sync:
             return JsonResponse({'ok': False, 'error': 'core_admin_required'}, status=403)

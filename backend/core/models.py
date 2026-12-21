@@ -1,3 +1,5 @@
+import uuid
+
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
@@ -526,6 +528,294 @@ class ResearchProject(models.Model):
         ordering = ['-updated_at']
 
 
+class WorkspaceStudioCanvas(models.Model):
+    project = models.OneToOneField(ResearchProject, on_delete=models.CASCADE, related_name='studio_layout')
+    canvas = models.JSONField(default=dict, blank=True)
+    versions = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=0)
+
+
+class WorkspaceStudioProject(models.Model):
+    project = models.OneToOneField(ResearchProject, on_delete=models.CASCADE, related_name='studio_project')
+    process = models.ForeignKey('OperatingProcess', on_delete=models.SET_NULL, null=True, blank=True)
+    outcome = models.CharField(max_length=8, blank=True)
+    kpis = models.JSONField(default=list)
+    report = models.JSONField(default=dict)
+    completions = models.JSONField(default=list)
+    notebook = models.JSONField(default=dict)
+    updates = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=0)
+    nextcloud_provision_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+
+class WorkspaceStudioWorkflowReview(models.Model):
+    class Status(models.TextChoices):
+        DRAFT = 'draft', 'Draft'
+        PENDING = 'pending_review', 'Pending Review'
+        CHANGES = 'changes_requested', 'Changes Requested'
+        APPROVED = 'approved', 'Approved'
+        ACTIVE = 'active', 'Active'
+        ARCHIVED = 'archived', 'Archived'
+
+    project = models.ForeignKey(ResearchProject, on_delete=models.CASCADE, related_name='studio_workflow_reviews')
+    revision = models.PositiveIntegerField()
+    status = models.CharField(max_length=20, choices=Status.choices)
+    keeps_active = models.BooleanField(default=False)
+    snapshot = models.JSONField(default=dict)
+    fingerprint = models.CharField(max_length=64, blank=True)
+    submitted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    submitted_at = models.DateTimeField(null=True)
+    reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    reviewed_at = models.DateTimeField(null=True)
+    activated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    activated_at = models.DateTimeField(null=True)
+    decision = models.CharField(max_length=16, blank=True)
+    comment = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('project', 'revision'), name='studio_workflow_review_revision'),
+            models.UniqueConstraint(fields=('project',), condition=models.Q(status='pending_review'),
+                                    name='studio_workflow_one_pending'),
+        ]
+        indexes = [models.Index(fields=('status', '-id'), name='studio_workflow_review_queue')]
+
+
+class StudioBankThread(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    parent = models.ForeignKey('self', null=True, on_delete=models.PROTECT)
+    title = models.CharField(max_length=70)
+    icon = models.CharField(max_length=20)
+    tone = models.CharField(max_length=20)
+
+
+class StudioMaterial(models.Model):
+    thread = models.ForeignKey(StudioBankThread, on_delete=models.PROTECT)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    title = models.CharField(max_length=120)
+    kind = models.CharField(max_length=16)
+    body = models.TextField(blank=True)
+    url = models.URLField(max_length=2048, blank=True)
+    filename = models.CharField(max_length=160, blank=True)
+    image = models.BinaryField(null=True)
+    mime = models.CharField(max_length=32, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    retired = models.BooleanField(default=False)
+
+
+class WorkspaceStudioPreferences(models.Model):
+    placements = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
+    personal_checks = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
+    reminders = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
+    reminder_settings = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    showroom = models.JSONField(default=dict)
+    showroom_view = models.JSONField(default=dict)
+    profile = models.JSONField(default=dict)
+    my_work_columns = models.JSONField(default=list, blank=True, db_default=models.Value([], output_field=models.JSONField()))
+
+
+class WorkspaceStudioNotebook(models.Model):
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    date = models.DateField()
+    blocks = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('user', 'date'), name='studio_notebook_user_date')]
+
+
+class WorkspaceStudioIdea(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    title = models.CharField(max_length=160)
+    body = models.TextField(blank=True)
+    process = models.ForeignKey('OperatingProcess', on_delete=models.SET_NULL, null=True, blank=True)
+    project = models.OneToOneField(ResearchProject, on_delete=models.SET_NULL, null=True, blank=True)
+    notes = models.JSONField(default=list)
+    referred_at = models.DateTimeField(null=True, blank=True)
+    promoted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkspaceStudioCheckIn(models.Model):
+    result = models.ForeignKey('KeyResult', on_delete=models.CASCADE, related_name='studio_checkins')
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    value = models.DecimalField(max_digits=16, decimal_places=4, null=True, blank=True)
+    note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class WorkspaceStudioResultLink(models.Model):
+    result = models.ForeignKey('KeyResult', on_delete=models.CASCADE, related_name='studio_links')
+    project = models.ForeignKey(ResearchProject, on_delete=models.CASCADE, null=True, blank=True)
+    area = models.ForeignKey('OperatingProcess', on_delete=models.CASCADE, null=True, blank=True)
+    task = models.ForeignKey('OperatingTask', on_delete=models.CASCADE, null=True, blank=True)
+    milestone = models.ForeignKey('OperatingMilestone', on_delete=models.CASCADE, null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=(
+                models.Q(project__isnull=False, area__isnull=True, task__isnull=True) |
+                models.Q(project__isnull=True, milestone__isnull=True, area__isnull=False, task__isnull=True) |
+                models.Q(project__isnull=True, milestone__isnull=True, area__isnull=True, task__isnull=False)
+            ), name='okr_link_reference_shape'),
+            models.UniqueConstraint(fields=('result', 'area'), name='okr_unique_area_link'),
+            models.UniqueConstraint(fields=('result', 'task'), name='okr_unique_task_link'),
+            models.UniqueConstraint(fields=('result', 'project'), condition=models.Q(milestone__isnull=True),
+                                    name='studio_unique_result_project'),
+            models.UniqueConstraint(fields=('result', 'milestone'), condition=models.Q(milestone__isnull=False),
+                                    name='studio_unique_result_milestone'),
+        ]
+
+
+class WorkspaceStudioCalendarNote(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    date = models.DateField()
+    text = models.CharField(max_length=2400)
+    visibility = models.CharField(max_length=8)
+    pinned = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class WorkspaceStudioContextNote(models.Model):
+    annotation = models.JSONField(null=True)
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name='+')
+    author_name = models.CharField(max_length=180)
+    context_type = models.CharField(max_length=20)
+    context_id = models.CharField(max_length=100, blank=True)
+    context_anchor = models.PositiveBigIntegerField(default=0)
+    source_project_id = models.PositiveBigIntegerField(default=0)
+    page = models.CharField(max_length=24, blank=True)
+    view = models.CharField(max_length=24, blank=True)
+    parent = models.ForeignKey('self', on_delete=models.CASCADE, null=True, related_name='replies')
+    client_id = models.UUIDField()
+    request_digest = models.CharField(max_length=64)
+    body = models.CharField(max_length=6000)
+    mentions = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='+')
+    resolved_at = models.DateTimeField(null=True)
+    deleted_at = models.DateTimeField(null=True)
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    edited_at = models.DateTimeField(null=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        indexes = [
+            models.Index(fields=['workspace', 'context_type', 'context_id', 'context_anchor', 'deleted_at'],
+                         name='studio_context_note_target'),
+            models.Index(fields=['workspace', 'source_project_id', 'deleted_at'], name='studio_context_note_project'),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['workspace', 'author', 'client_id'], name='studio_context_note_request'),
+        ]
+
+
+class WorkspaceStudioContextAttachment(models.Model):
+    note = models.ForeignKey(WorkspaceStudioContextNote, on_delete=models.CASCADE, related_name='attachments')
+    filename = models.CharField(max_length=180)
+    content = models.BinaryField()
+    size = models.PositiveIntegerField()
+
+
+class WorkspaceStudioNotebookImage(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    project = models.ForeignKey(ResearchProject, on_delete=models.CASCADE, null=True, blank=True)
+    date = models.DateField(null=True, blank=True)
+    filename = models.CharField(max_length=180)
+    mime_type = models.CharField(max_length=20)
+    content = models.BinaryField()
+
+
+class WorkspaceStudioTemplate(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=120)
+    description = models.TextField(blank=True)
+    snapshot = models.JSONField()
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('workspace','author','name'), name='studio_unique_template_name')]
+
+
+class WorkspaceStudioTemplateRevision(models.Model):
+    template = models.ForeignKey(WorkspaceStudioTemplate, on_delete=models.CASCADE, related_name='past_revisions')
+    number = models.PositiveIntegerField()
+    description = models.TextField(blank=True)
+    snapshot = models.JSONField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('template', 'number'), name='studio_unique_template_revision')]
+
+
+class WorkspaceStudioGoogleCalendar(models.Model):
+    workspace = models.OneToOneField(Workspace, on_delete=models.CASCADE)
+    connection = models.ForeignKey('GoogleCalendarConnection', on_delete=models.CASCADE)
+    calendar_id = models.CharField(max_length=255)
+    next_sync_at = models.DateTimeField(null=True, blank=True)
+    sync_error = models.CharField(max_length=80, blank=True)
+    last_sync_at = models.DateTimeField(null=True, blank=True)
+    sync_token = models.TextField(blank=True, db_default='')
+    full_sync_at = models.DateTimeField(null=True, blank=True)
+    requested_revision = models.PositiveBigIntegerField(default=0, db_default=0)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    watch_channel = models.UUIDField(unique=True, null=True, blank=True)
+    watch_token_digest = models.CharField(max_length=64, blank=True, db_default='')
+    watch_resource = models.CharField(max_length=255, blank=True, db_default='')
+    watch_expires_at = models.DateTimeField(null=True, blank=True)
+    watch_retry_at = models.DateTimeField(null=True, blank=True)
+    watch_message_number = models.PositiveBigIntegerField(default=0, db_default=0)
+
+
+class WorkspaceStudioGoogleEvent(models.Model):
+    calendar = models.ForeignKey(WorkspaceStudioGoogleCalendar, on_delete=models.CASCADE)
+    meeting = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE, related_name='studio_google_event')
+    event_id = models.CharField(max_length=255)
+    snapshot = models.JSONField(default=dict, blank=True)
+    meet_url = models.URLField(max_length=500, blank=True)
+    cancelled = models.BooleanField(default=False)
+    all_day = models.BooleanField(default=False)
+    recurring = models.BooleanField(default=False)
+    recurring_parent = models.CharField(max_length=255, blank=True, db_default='', db_index=True)
+    pending_push = models.BooleanField(default=False, db_default=False)
+    sync_error = models.CharField(max_length=80, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('calendar', 'event_id'), name='studio_google_event_identity'),
+        ]
+
+
+class WorkspaceStudioMeetingSeries(models.Model):
+    first = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE)
+    start = models.DateField()
+    end = models.DateField(null=True, blank=True)
+    defaults = models.JSONField()
+
+
+class WorkspaceStudioMeetingDetails(models.Model):
+    meeting = models.OneToOneField('OperatingMeeting', on_delete=models.CASCADE, related_name='studio_details')
+    series = models.ForeignKey(WorkspaceStudioMeetingSeries, on_delete=models.SET_NULL, null=True, blank=True)
+    slot = models.DateField(null=True, blank=True)
+    participant_ids = models.JSONField(default=list, blank=True)
+    agenda = models.JSONField(default=list)
+    references = models.JSONField(default=list)
+    followups = models.JSONField(default=list)
+    pinned = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=('series','slot'), name='studio_unique_meeting_slot')]
+
+
 class ProjectMembership(models.Model):
     class Role(models.TextChoices):
         OWNER = 'owner', 'Owner'
@@ -969,10 +1259,10 @@ class TopicEssayPublication(models.Model):
     source_path = models.CharField(max_length=800)
     source_etag = models.CharField(max_length=255)
     source_file_id = models.CharField(max_length=120, blank=True, default='')
-    markdown = models.TextField()
     asset_manifest = models.JSONField(default=dict, blank=True)
     sync_checked_at = models.DateTimeField(null=True, blank=True)
     sync_error = models.TextField(blank=True, default='')
+    markdown = models.TextField()
     published_at = models.DateTimeField()
     published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
 
@@ -986,8 +1276,8 @@ class TopicEssayVersion(models.Model):
     source_path = models.CharField(max_length=800)
     source_etag = models.CharField(max_length=255)
     source_file_id = models.CharField(max_length=120, blank=True, default='')
-    markdown = models.TextField()
     asset_manifest = models.JSONField(default=dict, blank=True)
+    markdown = models.TextField()
     published_at = models.DateTimeField()
     published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     publisher_name = models.CharField(max_length=150, blank=True)
@@ -1078,6 +1368,7 @@ class PrelaunchFeedback(models.Model):
     def __str__(self):
         return self.name or 'Anonymous response'
 
-# Register Pulsar projections for migration discovery.
+# Registered here with the other Core models for migration discovery.
 from .pulsar_observation_models import PulsarObservation, PulsarProductionBudget  # noqa: E402,F401
-from .pulsar_feedback_models import PulsarFeedback  # noqa: E402,F401
+from .workspace_studio_trash_models import WorkspaceStudioTrash  # noqa: E402,F401
+
