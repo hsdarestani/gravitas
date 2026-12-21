@@ -1568,7 +1568,7 @@ jobs:
       contents: read
     timeout-minutes: 40
     steps:
-      - name: Verify committed Core 75 records and provision only imported active project folders
+      - name: Reconcile imported area trash and provision active project folders in Core 75
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -1635,6 +1635,7 @@ jobs:
           apps=json.loads(occ('app:list'))['enabled']
           assert 'groupfolders' in apps and 'gravitascanonical' in apps
           print('Production Nextcloud operational, Group Folders and ACL bridge enabled')
+          areas={str(x['id']):int(x['object_id']) for t,i,x in rows if t=='workspacestudiotrash' and x['kind']=='area' and x['workspace_id']==75 and not x.get('purged_at')}
           native="""
           import sys,json,os,django,traceback,re
           from collections import Counter
@@ -1648,13 +1649,26 @@ jobs:
           from core.canonical_acl import read_acl
           from core.workspace_studio_trash_models import project_is_trashed
           from core.platform_access import can_manage
-          tables,targets=json.load(sys.stdin)
+          tables,targets,areas=json.load(sys.stdin)
           with connection.cursor() as c:
               for t,keys in tables.items():
                   assert re.fullmatch('[a-z0-9_]+',t)
                   c.execute('SELECT count(*) FROM '+connection.ops.quote_name(t)+' WHERE id=ANY(%s)',[keys])
                   assert c.fetchone()[0]==len(keys)
           print('Verified all committed IDs in 34 tables',file=sys.stderr)
+          from django.db import transaction
+          from core.operating_models import OperatingProcess
+          from core.workspace_studio_trash_models import WorkspaceStudioTrash
+          with transaction.atomic():
+              current=WorkspaceStudioTrash.objects.select_for_update().filter(workspace_id=75,kind='area',purged_at__isnull=True,pk__in=list(areas))
+              retired={int(x.object_id) for x in current if str(areas[str(x.pk)])==x.object_id}
+              live=OperatingProcess.objects.select_for_update().filter(workspace_id=75,active=True)
+              visible=set(live.values_list('pk',flat=True))
+              assert visible-retired
+              corrected=live.filter(pk__in=retired).update(active=False)
+              assert not OperatingProcess.objects.filter(workspace_id=75,active=True,pk__in=retired).exists()
+              assert visible-retired==set(live.values_list('pk',flat=True))
+          print('Area trash matched and corrected',len(retired),corrected,file=sys.stderr)
           existing={x['mount_point'] for x in cloud.list_team_folders()}
           active=[]
           stats=Counter()
@@ -1702,9 +1716,9 @@ jobs:
           print(json.dumps([dict(stats),issues]))
           """
           cmd=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native',native]
-          result=subprocess.run(cmd,input=json.dumps([tables,targets]).encode(),capture_output=True,timeout=1800)
+          result=subprocess.run(cmd,input=json.dumps([tables,targets,areas]).encode(),capture_output=True,timeout=1800)
           for line in result.stderr.decode(errors='replace').splitlines():
-              if line.startswith(('Verified all committed IDs','Adoption configured before scoped operation')):print(line)
+              if line.startswith(('Area trash matched','Verified all committed IDs','Adoption configured before scoped operation')):print(line)
           assert result.returncode==0,'native validation failed'
           stats,issues=json.loads(result.stdout.splitlines()[-1])
           with (root/('native-recovery-'+sys.argv[1]+'.json')).open('x') as out:json.dump([stats,issues],out)
