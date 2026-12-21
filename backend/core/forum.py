@@ -77,6 +77,45 @@ def external_id(user):
     return f'graviquest:{user.pk}'
 
 
+def may_annotate(user):
+    """The same account checks apply at submission and delayed delivery."""
+    if not user or not user.is_authenticated or not user.is_active:
+        return False
+    profile = getattr(user, 'gravitas_community_profile', None)
+    if profile and profile.status != 'active':
+        return False
+    # Preserve the login requirement for accounts that must confirm at signup.
+    return not (profile and profile.email_verification_required) or is_email_verified(user)
+
+
+def member_alias(user):
+    # DiscourseConnect matches by email when an external ID has no binding.
+    # An unconfirmed, user-editable mailbox must never select an existing user.
+    from django.utils.crypto import salted_hmac
+    opaque = salted_hmac('graviquest.discourse.member.v1', external_id(user), algorithm='sha256').hexdigest()
+    return 'gq-' + opaque[:40] + '@members.invalid'
+
+
+def _bound_member(user):
+    """Resume an existing ordinary Connect identity without asserting an email."""
+    from .annotation_forum import enabled
+    from .annotation_forum_worker import Forum, SyncError
+    from urllib.parse import quote
+
+    if (getattr(settings, 'GRAVIQUEST_STAGING', False) or not enabled()
+            or not may_annotate(user) or user.is_staff or user.is_superuser):
+        return False
+    forum = Forum()
+    try:
+        path = '/u/by-external/' + quote(external_id(user), safe='') + '.json'
+        row = (forum.request('GET', path, missing=True) or {}).get('user') or {}
+        return forum.confirm_member(row, user)
+    except SyncError:
+        return False
+    finally:
+        forum.close()
+
+
 def _response(data, status=200):
     response = JsonResponse(data, status=status)
     response['Cache-Control'] = 'no-store'
@@ -336,7 +375,8 @@ def forum_sso(request):
     if (not request.user.is_active or
             (profile and getattr(profile, 'status', 'active') != 'active')):
         return _response({'ok': False, 'error': 'account_unavailable'}, 403)
-    if not is_email_verified(request.user):
+    verified = is_email_verified(request.user)
+    if not verified and not _bound_member(request.user):
         # Browsers need a safe route to confirm an existing legacy account.
         # Drop the signed challenge: the user may confirm hours later, when
         # Discourse's original nonce has expired. Resume starts a fresh SSO.
@@ -349,6 +389,12 @@ def forum_sso(request):
             return response
         return _response({'ok': False, 'error': 'email_not_verified',
                           'message': 'Confirm your GraviQuest email before opening the Forum.'}, 403)
+    if not verified:
+        # The signed subject can resume only a previously linked account.
+        # Omit mailbox, roles and groups to prevent matching or overwriting them.
+        return _connect_response(request, base, secret, {
+            'nonce': nonce[0], 'external_id': external_id(request.user),
+        })
     groups = set(request.user.groups.values_list('name', flat=True))
     roles = {'researchers': 'graviquest-forum-researchers',
              'reviewers': 'graviquest-forum-reviewers'}
@@ -365,6 +411,10 @@ def forum_sso(request):
         fields['avatar_url'] = (settings.PUBLIC_BASE_URL.rstrip('/') +
                                '/api/forum/avatar/' + signing.dumps({'uid': request.user.pk}, salt='forum-avatar') + '/')
         fields['avatar_force_update'] = 'true'
+    return _connect_response(request, base, secret, fields)
+
+
+def _connect_response(request, base, secret, fields):
     outbound = base64.b64encode(urlencode(fields).encode()).decode()
     sig = hmac.new(secret.encode(), outbound.encode(), hashlib.sha256).hexdigest()
     request.session.pop('forum_pending_sso', None)
