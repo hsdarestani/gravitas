@@ -727,6 +727,9 @@ def comments(request, content_key):
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
 
+    from .forum import may_annotate
+    if not may_annotate(request.user):
+        return JsonResponse({'ok': False, 'error': 'account_unavailable'}, status=403)
     payload = _payload(request)
     body = str(payload.get('body', '')).strip()
     if not body or len(body) > 5000:
@@ -775,6 +778,9 @@ def comment_detail(request, content_key, comment_id):
         return JsonResponse({'ok': False, 'error': 'method_not_allowed'}, status=405)
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
+    from .forum import may_annotate
+    if not may_annotate(request.user):
+        return JsonResponse({'ok': False, 'error': 'account_unavailable'}, status=403)
     comment = Comment.objects.select_for_update().filter(
         pk=comment_id, content_key=content_key, author=request.user,
     ).exclude(status=Comment.Status.HIDDEN).first()

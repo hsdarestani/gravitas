@@ -21,7 +21,7 @@ from django.utils.dateparse import parse_datetime
 from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_target, from_forum, public_reply_chain, schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
-from .forum import external_id
+from .forum import external_id, may_annotate, member_alias
 from .forum_models import ForumDiscussion
 from .models import Comment, CommentLike, ContentItem
 from .topic_public_url import is_dedicated_topic, topic_public_path
@@ -100,10 +100,7 @@ class Forum:
 
     def actor(self, user_id):
         user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
-        if not user or not is_email_verified(user):
-            raise SyncError('website_author_unavailable', delay=300)
-        profile = getattr(user, 'gravitas_community_profile', None)
-        if profile and profile.status != 'active':
+        if not may_annotate(user):
             raise SyncError('website_author_unavailable', delay=300)
         identity = external_id(user)
         if identity not in self.users:
@@ -111,12 +108,13 @@ class Forum:
             data = self.request('GET', path, missing=True)
             if not data:
                 secret = settings.GRAVITAS_DISCOURSE_CONNECT_SECRET
-                if len(secret) < 32 or not user.email:
+                if len(secret) < 32:
                     raise SyncError('forum_author_needs_sso', delay=300)
-                # Reuse the native Connect identity with a website-verified
-                # email. Existing SSO continues to own group and staff roles.
+                # Only a verified mailbox may participate in email matching.
+                # The alias is non-deliverable and never verifies the user's email.
+                address = user.email if user.email and is_email_verified(user) else member_alias(user)
                 fields = {
-                    'external_id': identity, 'email': user.email, 'username': f'gq_{user.pk}',
+                    'external_id': identity, 'email': address, 'username': f'gq_{user.pk}',
                     'name': user.get_full_name() or f'Member {user.pk}', 'require_activation': 'false',
                 }
                 encoded = base64.b64encode(urlencode(fields).encode()).decode()
@@ -125,11 +123,27 @@ class Forum:
                 data = self.request('GET', path, missing=True) or {}
             record = data.get('user') or {}
             username = record.get('username')
-            if not username:
+            if (not username or record.get('active') is False or record.get('suspended_till')
+                    or record.get('staged') or record.get('external_id', identity) != identity):
                 raise SyncError('forum_author_invalid')
+            if not is_email_verified(user) and not self.confirm_member(record, user):
+                raise SyncError('forum_binding_conflict', permanent=True)
             self.users[identity] = username
             # This cache exists within one bounded worker batch.
         return self.users[identity]
+
+    def confirm_member(self, record, user):
+        """Check both directions before using a native identity without mailbox proof."""
+        pk = record.get('id')
+        if type(pk) is not int or pk < 1 or not record.get('username'):
+            return False
+        data = self.request('GET', f'/admin/users/{pk}.json', missing=True) or {}
+        native = data.get('user') or data
+        link = native.get('single_sign_on_record') or {}
+        return (native.get('id') == pk and native.get('username') == record['username']
+                and link.get('external_id') == external_id(user) and native.get('active') is True
+                and native.get('admin') is False and native.get('moderator') is False
+                and not any(native.get(key) for key in ('suspended_till', 'staged', 'silenced_till')))
 
     def website_user(self, forum_id):
         record = self.request('GET', f'/admin/users/{_positive_id(forum_id)}.json', missing=True) or {}
@@ -446,7 +460,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
         author_id = None
     else:
         author_id = forum.website_user(remote.get('user_id'))
-        if not get_user_model().objects.filter(pk=author_id, is_active=True).exists():
+        if not may_annotate(get_user_model().objects.filter(pk=author_id).first()):
             raise SyncError('website_author_unavailable', delay=300)
     original = _website_marker(raw) if mapping is None else None
     if original:
