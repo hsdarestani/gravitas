@@ -389,6 +389,34 @@ def synchronize_post(forum, event):
     AnnotationForumPost.objects.filter(pk=mapping.pk).update(digest=_digest(raw), withdrawn=False)
 
 
+def _native_like(forum, mapping, actor):
+    post = _post(forum, mapping.discourse_post_id, actor=actor)
+    if (not _visible(post) or post.get('id') != mapping.discourse_post_id
+            or post.get('topic_id') != mapping.discourse_topic_id):
+        raise SyncError('forum_reaction_target_unavailable', delay=30)
+    actions = post.get('actions_summary')
+    if not isinstance(actions, list) or not all(isinstance(row, dict) for row in actions):
+        raise SyncError('forum_reaction_state_unknown', delay=30)
+    # Discourse omits acted for an available action that has not been taken.
+    likes = [row for row in actions if row.get('id') == 2]
+    if len(likes) != 1 or type(likes[0].get('acted', False)) is not bool:
+        raise SyncError('forum_reaction_state_unknown', delay=30)
+    return likes[0].get('acted', False)
+
+
+def _set_native_like(forum, mapping, actor, desired):
+    # Every retry starts by reconciling a possibly successful prior write.
+    if _native_like(forum, mapping, actor) == desired:
+        return
+    if desired:
+        forum.request('POST', '/post_actions.json', payload={'id': mapping.discourse_post_id, 'post_action_type_id': 2},
+                      actor=actor)
+    else:
+        forum.request('DELETE', f'/post_actions/{mapping.discourse_post_id}.json?post_action_type_id=2', actor=actor)
+    if _native_like(forum, mapping, actor) != desired:
+        raise SyncError('forum_reaction_unconfirmed', delay=5)
+
+
 def synchronize_reaction(forum, payload):
     mapping = AnnotationForumPost.objects.filter(comment_id=payload['id'], withdrawn=False).first()
     reaction = CommentLike.objects.filter(comment_id=payload['id'], user_id=payload['user']).values_list('value', flat=True).first()
@@ -397,15 +425,7 @@ def synchronize_reaction(forum, payload):
             raise SyncError('waiting_for_post', delay=1)
         return
     actor = forum.actor(payload['user'])
-    post = _post(forum, mapping.discourse_post_id, actor=actor)
-    if not _visible(post):
-        return
-    liked = any(row.get('id') == 2 and row.get('acted') for row in post.get('actions_summary', []))
-    if reaction == CommentLike.Value.LIKE and not liked:
-        forum.request('POST', '/post_actions.json', payload={'id': mapping.discourse_post_id, 'post_action_type_id': 2},
-                      actor=actor)
-    elif reaction != CommentLike.Value.LIKE and liked:
-        forum.request('DELETE', f'/post_actions/{mapping.discourse_post_id}.json?post_action_type_id=2', actor=actor)
+    _set_native_like(forum, mapping, actor, reaction == CommentLike.Value.LIKE)
 
 
 def _comment_key(topic, category):
@@ -530,10 +550,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
 def _inherit_reaction(forum, mapping, forum_user):
     user_id = forum.website_user(forum_user)
     actor = forum.actor(user_id)
-    remote = _post(forum, mapping.discourse_post_id, actor=actor)
-    if not _visible(remote):
-        return
-    liked = any(row.get('id') == 2 and row.get('acted') for row in remote.get('actions_summary', []))
+    liked = _native_like(forum, mapping, actor)
     with from_forum(), transaction.atomic():
         item = Comment.objects.select_for_update().filter(pk=mapping.comment_id, status=Comment.Status.PUBLISHED).first()
         if not item or not public_reply_chain(item) or _pending_local('reaction', f'reaction:{item.pk}:{user_id}'):
