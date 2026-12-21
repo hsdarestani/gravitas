@@ -27,9 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           action=deploy
-          revision=d93ec96f62bac5d2e81bdebfa992a24eb0f93e25
+          revision=3976a12b74a460b9a9db89668af202f9dc4c253b
           current=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          ci=50626433343
+          ci=50782017838
           python3 ops/staging/audit-workflows.py | tail -1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -40,7 +40,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
             jq -e --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
               .total_count == (.workflow_runs | length) and
-              ([.workflow_runs[].id] | sort) == [50626433279, 50626433298, 50626433300, 50626433302, 50626433313, 50626433315, 50626433343, 50626433347, 50626433351, 50626433359, 50626433371, 50626433372, 50626433377, 50626433381, 50626433389, 50626433401, 50626433416] and
+              ([.workflow_runs[].id] | sort) == [50782017795, 50782017804, 50782017811, 50782017814, 50782017815, 50782017833, 50782017838, 50782017842, 50782017861, 50782017881, 50782017906, 50782017935, 50782017946, 50782017980, 50782018001, 50782018124, 50782018140] and
               all(.workflow_runs[]; .head_sha == $sha and .head_repository.full_name == $repo
                 and .status == "completed" and .conclusion == "success")
             ' >/dev/null
@@ -77,7 +77,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval checkpoints the staging application, applies migration 0149 and verifies publication of annotation 11 in the approved private category on the shared Forum. No host deletion or payment activation.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval permits dedicated private Forum configuration, checkpoints the staging application, applies migration 0149 and verifies publication of annotation 11 in the approved private category on the shared Forum. No host deletion, production administration or payment activation. Private delivery alone cannot authorize retirement.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -96,8 +96,11 @@ jobs:
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'deploy' &&
           needs.validate.outputs.expected == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e' &&
-          needs.validate.outputs.revision == 'd93ec96f62bac5d2e81bdebfa992a24eb0f93e25'
+          needs.validate.outputs.revision == '3976a12b74a460b9a9db89668af202f9dc4c253b'
         env:
+          GQ_SHARED_TEST_FORUM_KEY: ${{ secrets.GQ_SHARED_TEST_FORUM_KEY }}
+          GQ_SHARED_TEST_FORUM_WEBHOOK: ${{ secrets.GQ_SHARED_TEST_FORUM_WEBHOOK }}
+          GQ_SHARED_TEST_CATEGORIES: ${{ secrets.GQ_SHARED_TEST_CATEGORIES }}
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
           ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -138,7 +141,7 @@ jobs:
           flock -n 9
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          candidate=d93ec96f62bac5d2e81bdebfa992a24eb0f93e25
+          candidate=3976a12b74a460b9a9db89668af202f9dc4c253b
           target_ref=refs/heads/fix/shared-services-cutover
           advertised=$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git "$target_ref")
           test "$advertised" = "$(printf '%s\t%s' "$candidate" "$target_ref")"
@@ -192,9 +195,10 @@ jobs:
                   cursor.execute('SET TRANSACTION READ ONLY')
               item = Comment.objects.get(pk=11, content_key='answer-that-looked-right-essay-1-annotations')
               topic, section = content_target(item.content_key)
-              from core.email_verification import is_email_verified
-              if not item.author.is_active or not is_email_verified(item.author):
-                  raise SystemExit('Annotation 11 requires an active author with verified email before cutover. No retry.')
+              # The installed release can check account state only. The candidate
+              # enforces may_annotate and validates the scoped actor before migration.
+              if not item.author.is_active or getattr(getattr(item.author, 'gravitas_community_profile', None), 'status', 'active') != 'active':
+                  raise SystemExit('Inactive annotation author. No retry.')
               if not topic or topic.pk != 2 or section != 'essay':
                   raise SystemExit('Annotation 11 source changed. Reconcile before cutover.')
               mapping = AnnotationForumCategory.objects.filter(topic_id=topic.pk, section=section).first()
@@ -207,6 +211,8 @@ jobs:
               try:
                   actor = api.request('GET', '/u/by-external/' + external_id(item.author).replace(':','%3A') + '.json', missing=True)
                   remote = api.request('GET', '/t/external_id/gq-annotation-11.json', missing=True, redirect=True)
+                  if remote:
+                      raise SystemExit('Existing isolated submission requires reconciliation before recovery.')
                   print(json.dumps({'old_forum_identity': bool(actor and actor.get('user')),
                                     'old_forum_category': mapping.discourse_id if mapping else None,
                                     'old_forum_topic': (remote or {}).get('id'),
@@ -216,15 +222,28 @@ jobs:
           LEGACY
           journalctl -u gravitas-staging-annotation-forum -n 500 --no-pager -o cat |
             awk 'match($0, /Annotation forum event [0-9]+ failed: [a-zA-Z0-9_]+ [(][0-9]+[)]/) {print substr($0,RSTART,RLENGTH)}' | tail -15
-          test -f "$config/shared-test-forum.env"
+          test ! -L "$config/shared-test-forum.env" || { echo "Refusing symlink for shared Forum configuration"; exit 1; }
           stage_python "$source" -m django migrate --check
           systemctl is-active --quiet gravitas-staging-openedx-import.socket
           systemctl is-active --quiet gravitas-staging-openedx-queue.timer
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$source/backend"
           STAGING
           "${admin_ssh[@]}" "${remote_command%bash -s --}python3 -"  < ops/staging/shared_service_inventory.py
+          # Deliver only dedicated test credentials via SSH stdin. Never put secrets in command arguments.
+          python3 - <<'SCOPE' | "${admin_ssh[@]}" "$remote_command"
+          from pathlib import Path
+          import base64, json, os
+          names = ['GQ_SHARED_TEST_FORUM_KEY','GQ_SHARED_TEST_FORUM_WEBHOOK','GQ_SHARED_TEST_CATEGORIES']
+          data = {k:os.environ.get(k,'') for k in names}
+          script = Path('ops/staging/install-shared-scope.py').read_text()
+          assert script.count('SCOPE_B64') == 1
+          print("set -euo pipefail\npython3 - <<'CONFIG'")
+          print(script.replace('SCOPE_B64',base64.b64encode(json.dumps(data).encode()).decode()))
+          print('CONFIG')
+          SCOPE
+          unset GQ_SHARED_TEST_FORUM_KEY GQ_SHARED_TEST_FORUM_WEBHOOK GQ_SHARED_TEST_CATEGORIES
           echo "Verified current schema. Checkpoint before the single reviewed staging migration."
-          "${admin_ssh[@]}" "$remote_command prepare 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e d93ec96f62bac5d2e81bdebfa992a24eb0f93e25 $GITHUB_RUN_ID" \
+          "${admin_ssh[@]}" "$remote_command prepare 5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e 3976a12b74a460b9a9db89668af202f9dc4c253b $GITHUB_RUN_ID" \
             < ops/staging/services/activate-stage-about-support.sh
           # Transfer only the pinned operator helpers, never application secrets.
           {
@@ -453,7 +472,7 @@ jobs:
           set -euo pipefail
           service=gravitas-workspace-staging
           config=/etc/$service
-          root=/opt/$service/releases/d93ec96f62bac5d2e81bdebfa992a24eb0f93e25/source/backend
+          root=/opt/$service/releases/3976a12b74a460b9a9db89668af202f9dc4c253b/source/backend
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root"
           test "$(systemctl show gravitas-staging-annotation-forum -p WorkingDirectory --value)" = "$root"
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")

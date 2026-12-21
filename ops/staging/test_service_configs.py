@@ -40,13 +40,13 @@ class SharedServiceTests(unittest.TestCase):
         services = Path(__file__).with_name('services')
         probe = (services / 'check-annotation-forum.py').read_text()
         block = probe[probe.index('    if not mapping:'):probe.index('    deadline =')]
-        event = dict(pk=117, finished_at=True, attempts=15, error='website_author_unavailable',
+        event = dict(pk=117, kind='post', finished_at=True, attempts=15, error='website_author_unavailable',
                      publication_started_at=None, lease_until=None, payload={'id': 11})
         api, call = Mock(), Mock()
         context = dict(mapping=None, item=SimpleNamespace(pk=11, author_id=5), api=api,
                        call_command=call, origin='https://staging.graviquest.com')
         import textwrap
-        for changes in ({'pk': 118}, {'attempts': 14}, {'error': 'forum_permission_denied'},
+        for changes in ({'kind': 'reaction'}, {'pk': 118}, {'attempts': 14}, {'error': 'forum_permission_denied'},
                         {'publication_started_at': True}, {'lease_until': True}, {'payload': {'id': 22}}, {}):
             api.actor.return_value = 'gq_staging_bridge' if changes else 'other'
             with self.assertRaises(SystemExit):
@@ -55,3 +55,14 @@ class SharedServiceTests(unittest.TestCase):
         api.actor.return_value = 'gq_staging_bridge'
         exec(textwrap.dedent(block), dict(context, event=SimpleNamespace(**event)))
         call.assert_called_once_with('process_annotation_forum', retry_event=117, expected_origin=context['origin'])
+
+    def test_scoped_config_cannot_expand_or_inject_credentials(self):
+        import runpy
+        scope = runpy.run_path(str(Path(__file__).with_name('install-shared-scope.py')))
+        k,h,c = (scope[name] for name in ('KEY','HOOK','CATEGORIES'))
+        data = {k:'a'*48,h:'b'*48,c:'2/essay=81'}
+        scope['validate'](data)
+        for override in ({k:''}, {h:'a'*48}, {h:'c'*32+'\nEXTRA=1'}, {c:'2/essay=81 2/discussion=82'},
+                         {c:'3/essay=81'}, {'GRAVITAS_DISCOURSE_CONNECT_SECRET':'forbidden'}):
+            with self.assertRaises(SystemExit):
+                scope['validate']({**data,**override})

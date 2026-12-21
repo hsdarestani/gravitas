@@ -43,6 +43,9 @@ flock -n 9
 if [[ "$mode" == prepare ]]; then
     test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root/releases/$previous/source/backend"
     test "$(git -C "$root/releases/$previous/source" rev-parse HEAD)" = "$previous"
+    marker=$config/qa-release
+    test -f "$marker" && test ! -L "$marker" && test "$(stat -c '%u:%a' "$marker")" = 0:600
+    test "$(cat "$marker")" = "$previous"
     target_ref=refs/heads/fix/shared-services-cutover
     test "$(git ls-remote --exit-code "$source_url" "$target_ref")" = \
       "$(printf '%s\t%s' "$revision" "$target_ref")"
@@ -89,7 +92,11 @@ api = Forum()
 try:
     if api.actor(item.author_id) != 'gq_staging_bridge':
         raise SystemExit('Unexpected author binding for staging annotation 11')
-    _test_category(api, topic, section)
+    category = _test_category(api, topic, section)
+    if api.request('GET', f'/c/{category}/show.json', public=True, missing=True) is not None:
+        raise SystemExit('The shared category must deny anonymous access.')
+    if api.request('GET', '/t/external_id/gq-staging-annotation-11.json', missing=True, redirect=True):
+        raise SystemExit('Reconcile an existing shared topic before activation.')
     actor = api.request('GET', '/session/current.json')['current_user']
     assert actor['username'] == 'gq_staging_bridge' and not actor['admin'] and not actor['moderator']
 finally:
@@ -122,17 +129,7 @@ PY
 EnvironmentFile=$forum_env
 UNIT
     systemctl daemon-reload
-    marker=$config/qa-release
-    test ! -L "$marker"
-    if test -e "$marker"; then
-        test "$(stat -c '%u:%a' "$marker")" = 0:600
-        test "$(cat "$marker")" = "$previous"
-    else
-        pending=$(mktemp "$config/.qa-release.XXXXXX")
-        printf '%s\n' "$previous" > "$pending"
-        mv -T -- "$pending" "$marker"
-    fi
-    echo "Verified isolated additive staging migrations and recorded the approved QA window."
+    echo "Verified additive migration under the existing QA release window."
     exit 0
 fi
 

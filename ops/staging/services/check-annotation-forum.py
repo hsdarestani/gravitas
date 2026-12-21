@@ -5,7 +5,7 @@ from time import monotonic, sleep
 import requests
 from django.conf import settings
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, transaction
 
 from core.annotation_forum import content_target, enabled
 from core.annotation_forum_models import AnnotationForumEvent, AnnotationForumPost
@@ -29,16 +29,21 @@ api = Forum()
 try:
     category = _test_category(api, topic, section)
     call_command('inspect_annotation', '11', expected_origin=origin, expected_key=key)
-    event = AnnotationForumEvent.objects.filter(key='post:11').first()
-    mapping = AnnotationForumPost.objects.filter(comment_id=11).first()
-    if not mapping:
-        if not (event and event.pk == 117 and event.finished_at and event.attempts == 15
-                and event.error == 'website_author_unavailable' and not event.publication_started_at
-                and not event.lease_until and event.payload.get('id') == item.pk):
-            raise SystemExit('Delivery state changed since protected inspection. Reconcile before retry.')
-        if api.actor(item.author_id) != 'gq_staging_bridge':
-            raise SystemExit('Unverified staging actor. No retry.')
-        call_command('process_annotation_forum', retry_event=event.pk, expected_origin=origin)
+    with transaction.atomic():
+        current = Comment.objects.select_for_update().get(pk=item.pk)
+        if (current.author_id, current.content_key, current.status, current.anchor, current.body, current.parent_id) != (
+                item.author_id, key, 'published', item.anchor, item.body, None):
+            raise SystemExit('Publication changed before retry.')
+        event = AnnotationForumEvent.objects.select_for_update().filter(key='post:11').first()
+        mapping = AnnotationForumPost.objects.filter(comment_id=11).first()
+        if not mapping:
+            if not (event and event.kind == 'post' and event.pk == 117 and event.finished_at and event.attempts == 15
+                    and event.error == 'website_author_unavailable' and not event.publication_started_at
+                    and not event.lease_until and event.payload.get('id') == item.pk):
+                raise SystemExit('Delivery state changed since protected inspection. Reconcile before retry.')
+            if api.actor(item.author_id) != 'gq_staging_bridge':
+                raise SystemExit('Unverified staging actor. No retry.')
+            call_command('process_annotation_forum', retry_event=event.pk, expected_origin=origin)
     deadline = monotonic() + 60
     while monotonic() < deadline:
         mapping = AnnotationForumPost.objects.filter(comment_id=11, shared_test=True, root=True, withdrawn=False).first()
