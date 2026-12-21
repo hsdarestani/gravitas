@@ -2443,7 +2443,7 @@ jobs:
               cli.append("SELECT json_build_array('preserved Core owner',owner_id IS NOT DISTINCT FROM "+("NULL" if original_owner is None else str(int(original_owner)))+") FROM core_workspace WHERE id=75;")
               names_sql=','.join(table_name(t) for t in sorted(grouped))
               cli[1:1]=["SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s';",f"LOCK TABLE {names_sql} IN SHARE ROW EXCLUSIVE MODE;",f"""DO $guard$ BEGIN
-                IF (SELECT owner_id FROM core_workspace WHERE id=75) IS DISTINCT FROM {int(original_owner)}
+                IF NOT EXISTS (SELECT 1 FROM core_workspace WHERE id=75 AND owner_id IS NOT DISTINCT FROM {'NULL' if original_owner is None else int(original_owner)} FOR UPDATE)
                 OR EXISTS (SELECT 1 FROM core_workspacestudioproject sp JOIN core_researchproject rp ON rp.id=sp.project_id WHERE rp.workspace_id=75 AND rp.id IN ({','.join(str(v) for v in projects.values())}))
                 THEN RAISE EXCEPTION 'Core conflict'; END IF;
               END $guard$;"""]
