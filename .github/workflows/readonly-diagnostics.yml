@@ -1621,15 +1621,23 @@ jobs:
           assert len(projects)==len(set(projects.values()))==15
           assert set(snaps)=={'11','33','39','48','58'}
           protected={}
+          issues=[]
           for key,b in snaps.items():
               entry=index.get(('workspacestudiotrash',key))
+              trial=b['trial_target']
+              target=projects.get(int(b['source_project']))
               if key in {'39','58'}:
-                  assert entry is None and b['trial_target'] is None
+                  if entry is not None or trial is not None:issues.append((key,'QA in projection'))
                   continue
-              assert entry and entry['kind']=='project' and not entry['native_snapshot']
-              assert int(entry['object_id'])==int(b['trial_target'])==projects[b['source_project']]
-              protected[key]={'entry':entry['id'],'project':int(entry['object_id'])}
-          print('Mapped protected trash entries',len(protected),'excluded 2')
+              if not entry:issues.append((key,'absent from projection'))
+              elif entry['kind']!='project':issues.append((key,'wrong kind'))
+              elif entry['native_snapshot']:issues.append((key,'nonempty native snapshot'))
+              if trial is None:issues.append((key,'no trial target'))
+              if target is None:issues.append((key,'source project excluded'))
+              if entry and trial is not None and int(entry['object_id'])==int(trial)==target:
+                  protected[key]={'entry':entry['id'],'project':target}
+              else:issues.append((key,'unresolved destination'))
+          print('Snapshot reconciliation',sorted(protected),'exceptions',issues)
           targets=[]
           profile=Counter()
           for f in files:
@@ -1644,9 +1652,10 @@ jobs:
           live={x['id']:x for x in json.loads(out.stdout)}
           changed=[f['id'] for f in files if live.get(f['id'])!={k:v for k,v in f.items() if k!='target_project_id'}]
           print('Live source inventory',len(live),'changed',len(changed))
+          assert not issues and set(protected)=={'11','33','48'}, 'snapshot reconciliation incomplete'
+          assert len(live)==140 and not changed, 'source inventory mismatch'
           result=json.dumps(dict(targets=targets,protected=protected,changed=changed),sort_keys=True).encode()
           with (root/('bindings-'+sys.argv[1]+'.json')).open('xb') as fp:fp.write(result)
           print('Private map digest',hashlib.sha256(result).hexdigest())
-          assert len(live)==140 and not changed
           PY
           STUDIO
