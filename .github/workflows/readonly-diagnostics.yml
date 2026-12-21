@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[studio75-bindings]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1556,5 +1556,97 @@ jobs:
               print('Offline trial complete. Remaining sections',problems,'excluded after reconciliation',len(held),'release authorization NONE')
               if problems:raise RuntimeError()
           finally:run(['docker','rm','-f','-v',cid],stdout=sp.DEVNULL)
+          PY
+          STUDIO
+
+  studio75-bindings:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-bindings]')
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency: gravitas-production
+    permissions:
+      contents: read
+    timeout-minutes: 8
+    steps:
+      - name: Map protected Studio files and snapshots to approved production objects
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID" <<'STUDIO'
+          set -euo pipefail
+          umask 077
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          python3 -I -u - "$1" <<'PY'
+          import hashlib, json, os, subprocess, sys
+          from pathlib import Path
+          from collections import Counter
+          os.umask(0o077)
+          root=Path('/var/backups/gravitas-studio-rehearsal-50332849420')
+          plan=root/'plan-50588455996'
+          for d in (root,plan):
+              assert d.resolve()==d and d.stat().st_uid==0 and not d.stat().st_mode&0o077
+          def read(name,sha):
+              path=plan/name
+              assert path.resolve()==path and path.stat().st_uid==0
+              data=path.read_bytes()
+              assert hashlib.sha256(data).hexdigest()==sha
+              return json.loads(data)
+          rows=read('verified-projection-input.json','9cdea8695e474665834cb6a094d3ec739b2a46307ab8b9c6c4000f13646c5228')
+          files=read('protected-studio-files.json','225663958c138e2eacbd3dc48f68c73fc8c204f0b7050cde62d764949698789c')
+          snaps=read('deferred-native-bindings.json','79becfba335e703a5510a917053862861b4c6d1cbfba5f51e7e522bc726b3c42')
+          assert len(rows)==1822 and len(files)==140 and len({f['id'] for f in files})==140
+          index={(t,str(i)):x for t,i,x in rows}
+          assert len(index)==1822
+          projects={int(i):x['id'] for (t,i),x in index.items() if t=='researchproject'}
+          assert len(projects)==len(set(projects.values()))==15
+          assert set(snaps)=={'11','33','39','48','58'}
+          protected={}
+          for key,b in snaps.items():
+              entry=index.get(('workspacestudiotrash',key))
+              if key in {'39','58'}:
+                  assert entry is None and b['trial_target'] is None
+                  continue
+              assert entry and entry['kind']=='project' and not entry['native_snapshot']
+              assert int(entry['object_id'])==int(b['trial_target'])==projects[b['source_project']]
+              protected[key]={'entry':entry['id'],'project':int(entry['object_id'])}
+          print('Mapped protected trash entries',len(protected),'excluded 2')
+          targets=[]
+          profile=Counter()
+          for f in files:
+              assert projects[f['project_id']]==f['target_project_id']
+              kind=f['object_type'] or ''
+              obj=index.get((kind.lower(),str(f['object_id'])))
+              profile[(kind if kind.isalnum() else 'other',bool(f['deleted']),bool(obj))]+=1
+              targets.append([f['id'],f['target_project_id'],obj['id'] if obj else None])
+          print('Types, retired, mapped',dict(profile))
+          sql="SELECT json_agg(row_to_json(c)) FROM (SELECT id,project_id,path,file_id,etag,object_type,object_id,deleted FROM core_canonicalfile WHERE project_id IN ("+','.join(map(str,projects))+")) c"
+          out=subprocess.run(['docker','exec','-e','PGOPTIONS=-c default_transaction_read_only=on','gravitas-workspace-staging-postgres','psql','-XAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','gravitas_workspace_staging','-c',sql],capture_output=True,check=True,timeout=60)
+          live={x['id']:x for x in json.loads(out.stdout)}
+          changed=[f['id'] for f in files if live.get(f['id'])!={k:v for k,v in f.items() if k!='target_project_id'}]
+          print('Live source inventory',len(live),'changed',len(changed))
+          result=json.dumps(dict(targets=targets,protected=protected,changed=changed),sort_keys=True).encode()
+          with (root/('bindings-'+sys.argv[1]+'.json')).open('xb') as fp:fp.write(result)
+          print('Private map digest',hashlib.sha256(result).hexdigest())
+          assert len(live)==140 and not changed
           PY
           STUDIO
