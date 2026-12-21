@@ -1,8 +1,8 @@
-name: GraviQuest protected staging inspection
+name: GraviQuest staging owner email confirmation
 on:
   push:
     branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/inspect-shared.sh, ops/staging/audit-workflows.py]
+    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/verify-owner-mail.sh, ops/staging/audit-workflows.py]
 permissions:
   contents: read
   actions: read
@@ -69,8 +69,8 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          bash -n ops/staging/inspect-shared.sh
-          echo 'Read-only inspection of the deployed staging revision, annotation 11, shared service readiness and resource inventory. No deployment, publication, restart, migration or deletion.' >> "$GITHUB_STEP_SUMMARY"
+          bash -n ops/staging/verify-owner-mail.sh
+          echo 'Approval authorizes one staging email confirmation for annotation 11 only if its author matches the protected staging owner. No deployment, identity changes, event retry or deletion.' >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
     if: needs.validate.outputs.operation == 'inspect'
@@ -114,13 +114,16 @@ jobs:
           test "$EXPECTED" = "$REVISION"
           "${stage_ssh[@]}" "inspect $EXPECTED $EXPECTED $GITHUB_RUN_ID ops/staging-release-control" |
             grep -Fx "staging_live_revision=$EXPECTED"
-      - name: Inspect annotation 11 and inventory the existing host
+      - name: Send one confirmation only to the matching staging owner
         if: >-
           github.run_attempt == 1 &&
           needs.validate.outputs.operation == 'inspect' &&
           needs.validate.outputs.expected == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e' &&
           needs.validate.outputs.revision == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e'
         env:
+          OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          GQ_STAGING_SMTP_USER: ${{ secrets.GQ_STAGING_SMTP_USER }}
+          GQ_STAGING_SMTP_PASSWORD: ${{ secrets.GQ_STAGING_SMTP_PASSWORD }}
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
           ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -147,5 +150,16 @@ jobs:
           admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
             -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          echo "571e4175073602918d1f97dce9e72376dfab86003b98c638050d07d2a3069e3a  ops/staging/inspect-shared.sh" | sha256sum -c -
-          "${admin_ssh[@]}" "$remote_command" < ops/staging/inspect-shared.sh
+          echo "580a1f480dd452748445327bf2065d80f100274b40eb09a0143f64e2e91a408f  ops/staging/verify-owner-mail.sh" | sha256sum -c -
+          test -n "$OWNER_EMAIL" || { echo "::error::Missing WORKSPACE_STAGING_OWNER_EMAIL"; exit 1; }
+          owner_digest=$(python3 -c 'import os,hashlib; print(hashlib.sha256(os.environ["OWNER_EMAIL"].strip().lower().encode()).hexdigest())')
+          unset OWNER_EMAIL
+          # Never expand passwords in shell commands, files or job outputs.
+          python3 - <<'PYTHON' | "${admin_ssh[@]}" "$remote_command $owner_digest"
+          from pathlib import Path
+          import os,base64,json
+          pair=[os.getenv(name,'') for name in ('GQ_STAGING_SMTP_USER','GQ_STAGING_SMTP_PASSWORD')]
+          script=Path('ops/staging/verify-owner-mail.sh').read_text()
+          assert script.count('REPLACE_STAGING_MAIL_PAIR')==1
+          print(script.replace('REPLACE_STAGING_MAIL_PAIR',base64.b64encode(json.dumps(pair).encode()).decode()))
+          PYTHON
