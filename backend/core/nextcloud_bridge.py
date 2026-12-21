@@ -213,6 +213,9 @@ def ensure_project_space(project):
     project room can still open safely in read-only/degraded mode and a later
     reconciliation can finish the repair.
     """
+    from .workspace_studio_trash_models import project_is_trashed
+    if project_is_trashed(project.pk):
+        raise NextcloudBridgeError('Project is in Trash')
     mountpoint = cloud.project_mountpoint(project)
     group_id = cloud.project_group_id(project)
     team = cloud.ensure_team_folder(mountpoint, group_id, group_permissions=cloud.NC_PERMISSION_READ)
@@ -343,9 +346,13 @@ def _explicit_roles(obj):
     return roles
 
 
+def native_acl_uses_object_owner(visibility):
+    return visibility in {'specific', 'private'}
+
+
 def _acl_user_roles(obj, project, visibility):
     roles = _explicit_roles(obj)
-    if visibility in {'specific', 'private'}:
+    if native_acl_uses_object_owner(visibility):
         for user in _manager_users(project):
             roles[user.pk] = (user, 'manage')
         for attr in ('owner', 'created_by'):

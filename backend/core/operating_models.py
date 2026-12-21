@@ -55,6 +55,7 @@ class OperatingProcess(models.Model):
     flow = models.JSONField(default=list, blank=True)
     cadence = models.JSONField(default=list, blank=True)
     kpis = models.JSONField(default=list, blank=True)
+    studio_task_presets = models.JSONField(default=list, blank=True)
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -66,9 +67,10 @@ class OperatingProcess(models.Model):
 
 class StrategicObjective(models.Model):
     workspace = models.ForeignKey('core.Workspace', on_delete=models.CASCADE, related_name='strategic_objectives')
+    code = models.CharField(max_length=32, blank=True, default='', db_default='')
     title = models.CharField(max_length=240)
     description = models.TextField(blank=True)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='gravitas_objectives_owned')
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='gravitas_objectives_owned')
     quarter = models.CharField(max_length=32, blank=True)
     source_locked = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0, db_index=True)
@@ -81,12 +83,18 @@ class StrategicObjective(models.Model):
 
     class Meta:
         ordering = ['-updated_at']
+        constraints = [models.UniqueConstraint(fields=('workspace', 'code'), condition=~Q(code=''),
+                                               name='okr_unique_objective_code')]
 
 
 class KeyResult(models.Model):
     objective = models.ForeignKey(StrategicObjective, on_delete=models.CASCADE, related_name='key_results')
+    code = models.CharField(max_length=32, blank=True, default='', db_default='')
     title = models.CharField(max_length=240)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='gravitas_key_results_owned')
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='gravitas_key_results_owned')
+    description = models.TextField(blank=True, default='', db_default='')
+    target_text = models.TextField(blank=True, default='', db_default='')
+    priority = models.TextField(blank=True, default='', db_default='')
     metric_name = models.CharField(max_length=120, blank=True)
     source_locked = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0, db_index=True)
@@ -103,6 +111,24 @@ class KeyResult(models.Model):
 
     class Meta:
         ordering = ['objective_id', 'id']
+        constraints = [models.UniqueConstraint(fields=('objective', 'code'), condition=~Q(code=''),
+                                               name='okr_unique_result_code')]
+
+
+class KeyResultMilestone(models.Model):
+    progress_percent = models.PositiveSmallIntegerField(null=True)
+    result = models.ForeignKey(KeyResult, on_delete=models.CASCADE, related_name='monthly_milestones')
+    month = models.PositiveSmallIntegerField()
+    title = models.TextField()
+    due_date = models.DateField(blank=True, null=True)
+    completed = models.BooleanField(default=False)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['sort_order', 'pk']
+        constraints = [
+            models.CheckConstraint(condition=Q(month__gte=1, month__lte=6), name='okr_milestone_month_in_cycle'),
+        ]
 
 
 class Initiative(models.Model):
@@ -161,6 +187,7 @@ class OperatingMilestone(models.Model):
     status = models.CharField(max_length=16, choices=WorkStatus.choices, default=WorkStatus.ACTIVE)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    studio_linked_tasks = models.ManyToManyField('OperatingTask', blank=True, related_name='studio_linked_milestones')
 
     @transaction.atomic
     def save(self, *args, **kwargs):
@@ -263,6 +290,9 @@ class OperatingTask(models.Model):
     status = models.CharField(max_length=16, choices=WorkStatus.choices, default=WorkStatus.ACTIVE)
     due_date = models.DateField(blank=True, null=True)
     definition_of_done = models.TextField()
+    studio_contributors = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name='studio_contributions')
+    studio_duration_days = models.PositiveSmallIntegerField(blank=True, null=True)
+    studio_labels = models.JSONField(default=list, blank=True, db_default=models.Value([], output_field=models.JSONField()))
     dependency = models.ForeignKey('self', on_delete=models.SET_NULL, related_name='dependants', blank=True, null=True)
     parent = models.ForeignKey('self', on_delete=models.PROTECT, related_name='subtasks', blank=True, null=True)
     workflow_state = models.CharField(max_length=8, choices=WorkflowState.choices, default='', editable=False)
@@ -299,19 +329,12 @@ class OperatingTask(models.Model):
             cursor = cursor.parent
         if self.pk and self.subtasks.exclude(workspace_id=self.workspace_id, project_id=self.project_id).exists():
             raise ValidationError({'project': 'Move the complete task family together.'})
-        # Dependencies are finish-to-start. Read the edges once rather than
-        # walking a long chain with one query per predecessor.
         if self.dependency_id:
-            edges = dict(type(self).objects.filter(workspace_id=self.workspace_id).values_list('pk', 'dependency_id'))
-            seen = {self.pk} if self.pk else set()
-            cursor = self.dependency_id
-            while cursor is not None:
-                if cursor in seen:
-                    raise ValidationError({'dependency': 'Task dependencies cannot contain a cycle.'})
-                if cursor not in edges:
-                    raise ValidationError({'dependency': 'Dependencies must share a workspace.'})
-                seen.add(cursor)
-                cursor = edges[cursor]
+            from .task_dependencies import active_edges, validate_dependency_graph
+            additional = active_edges(self.workspace_id).filter(task_id=self.pk).values_list('predecessor_id', flat=True) if self.pk else ()
+            validate_dependency_graph(self.workspace_id, {
+                self.pk: {self.dependency_id, *additional},
+            })
 
     @transaction.atomic
     def save(self, *args, **kwargs):
@@ -336,10 +359,19 @@ class OperatingTask(models.Model):
                     )
                 ):
                     raise WorkflowTaskError('Use the parent workflow to manage this step.', code='workflow_step_locked')
-        if self.dependency_id and (previous is None or previous['dependency_id'] != self.dependency_id):
-            # Serialize competing edge additions before the final cycle check.
+        fields_to_write = kwargs.get('update_fields')
+        entering_work = (previous and previous['status'] != self.status and self.status in (WorkStatus.ACTIVE, WorkStatus.DONE)
+                         and (fields_to_write is None or 'status' in fields_to_write))
+        new_dependency = self.dependency_id and (previous is None or previous['dependency_id'] != self.dependency_id)
+        if new_dependency or entering_work:
+            # A transition and an edge edit must observe the same canonical graph.
             from .models import Workspace
             Workspace.objects.select_for_update().get(pk=self.workspace_id)
+        if entering_work and self.additional_predecessors.exists():
+            from .task_dependencies import active_edges
+            if (active_edges(self.workspace_id).filter(task_id=self.pk).exclude(predecessor__status=WorkStatus.DONE).exists()
+                    or self.dependency_id and self.dependency.status != WorkStatus.DONE):
+                raise WorkflowTaskError('Finish the prerequisites first.', code='task_prerequisites_incomplete')
         self.clean()
         from .task_dates import track_dates
         fields = track_dates(self, previous, kwargs.get('update_fields'))
@@ -384,6 +416,19 @@ class OperatingTask(models.Model):
         ]
 
 
+class OperatingTaskPredecessor(models.Model):
+    """Additional finish-to-start edges. The legacy primary edge stays on the task."""
+
+    task = models.ForeignKey(OperatingTask, on_delete=models.CASCADE, related_name='additional_predecessors')
+    predecessor = models.ForeignKey(OperatingTask, on_delete=models.CASCADE, related_name='additional_dependants')
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('task', 'predecessor'), name='grav_unique_task_predecessor'),
+            models.CheckConstraint(condition=~Q(task=models.F('predecessor')), name='grav_task_predecessor_not_self'),
+        ]
+
+
 class OperatingTaskWorkflow(models.Model):
     """The task's template snapshot and versioned QA. Steps are ordinary subtasks."""
 
@@ -395,6 +440,7 @@ class OperatingTaskWorkflow(models.Model):
     creation_id = models.UUIDField(null=True, unique=True)
     creation_fingerprint = models.CharField(max_length=64, blank=True)
     final_approval = models.JSONField(default=dict, blank=True)
+    studio_reviewers = models.JSONField(default=dict, blank=True)
 
 
 class GoogleCalendarConnection(models.Model):
@@ -611,6 +657,13 @@ class OperatingTaskChecklistItem(models.Model):
         related_name='gravitas_operating_task_checklist_items',
     )
     completed_at = models.DateTimeField(blank=True, null=True)
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='+')
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                     related_name='+')
+    edited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                  related_name='+')
+    edited_at = models.DateTimeField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -716,6 +769,7 @@ class OperatingTaskComment(models.Model):
         related_name='gravitas_operating_task_comments',
     )
     body = models.TextField(max_length=10000)
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.SET_NULL, related_name='replies')
     mentions = models.ManyToManyField(
         settings.AUTH_USER_MODEL,
         related_name='gravitas_operating_task_mentions',

@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.urls import include, path
+from core import annotation_forum
 from core import forum
 from core.forum_moderation import forum_moderation_classify
 
@@ -23,11 +24,11 @@ from core.oidc_provider import (
 )
 from core.operating_api_v4 import operating_dashboard, milestones, risks, tasks, work_packages
 from core.project_cockpit_v2 import project_cockpit
-from core import pulsar_control_api
 from core.pulsar_api import public_pulsar_ask
 from core.pulsar_feedback_api import response_feedback
 from core.pulsar_profile_api import pulsar_memory_profile
 from core.pulsar_runtime_api import pulsar_runtime_status
+from core import pulsar_control_api
 from core.pulsar_memory_api import pulsar_memories, pulsar_memory_disable, pulsar_thread_state
 from core.pulsar_agent_api import pulsar_agent_run
 from core.pulsar_schedule_api import pulsar_reminders, pulsar_reminder_detail
@@ -83,15 +84,114 @@ from core.shared_service_access import (
     shared_with_me_layer_safe,
 )
 from core.sharing_consistency_api import sharing_v5
+from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
+from core.workspace_studio_api import (
+    studio_google_calendar,
+    studio_task_schedule,
+    studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
+)
 from core.workspace_pages_api import workspace_page_detail, workspace_pages
 
+from core.workspace_studio_projects import (
+    studio_idea, studio_meeting_series, studio_milestone, studio_notebook, studio_preferences, studio_project, studio_project_note, studio_result, studio_review, studio_profile, studio_template,
+    studio_template_version,
+)
+from core.workspace_studio_evidence import studio_calendar_note, studio_notebook_image
+from core.workspace_studio_context_notes import (
+    studio_context_attachment, studio_context_note, studio_context_notes, studio_mentions,
+)
+from core.workspace_studio_data_management import studio_data_management
+from core.workspace_meeting_import import studio_meeting_import
+from core.workspace_studio_report_data import studio_project_report_data
+from core.workspace_studio_okrs import studio_okrs
+from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
+from core.workspace_studio_my_work import studio_my_work, peer_board
+from core.studio_bank import content_bank, bank_image
+from core.studio_reminders import reminders, remind_task
+from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
+from core.workspace_studio_activity import studio_admin_activity
+
 urlpatterns = [
+    path('workspace-v2', studio_shell),
+    path('workspace-v2/', studio_shell),
+    path('api/workspace-v2/state/', studio_state),
+    path('api/workspace-v2/context-notes/', studio_context_notes),
+    path('api/workspace-v2/context-notes/<int:note_id>/', studio_context_note),
+    path('api/workspace-v2/context-notes/<int:note_id>/attachments/<int:attachment_id>/', studio_context_attachment),
+    path('api/workspace-v2/mentions/', studio_mentions),
+    path('api/workspace-v2/data-management/', studio_data_management),
+    path('api/workspace-v2/my-work/<int:member_id>/', peer_board),
+    path('api/workspace-v2/content-bank/', content_bank),
+    path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
+    path('api/workspace-v2/reminders/', reminders),
+    path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),
+    path('api/workspace-v2/my-work/', studio_my_work),
+    path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
+    path('api/workspace-v2/pulsar/feedback/', pulsar_control_api.feedback),
+    path('api/workspace-v2/pulsar/requests/', pulsar_control_api.requests),
+    path('api/workspace-v2/pulsar/requests/<str:request_id>/', pulsar_control_api.request_detail),
+    path('api/workspace-v2/pulsar/requests/<str:request_id>/content/', pulsar_control_api.request_content),
+    path('api/workspace-v2/pulsar/knowledge/', pulsar_control_api.knowledge),
+    path('api/workspace-v2/pulsar/knowledge/<int:entry_id>/content/', pulsar_control_api.knowledge_content),
+    path('api/workspace-v2/pulsar/providers/', pulsar_control_api.providers),
+    path('api/workspace-v2/pulsar/memory/', pulsar_control_api.memory),
+    path('api/workspace-v2/pulsar/memory/<int:entry_id>/content/', pulsar_control_api.memory_content),
+    path('api/workspace-v2/pulsar/threads/<int:thread_id>/', pulsar_control_api.thread),
+    path('api/workspace-v2/pulsar/evaluation/', pulsar_control_api.evaluation),
+    path('api/workspace-v2/pulsar/evaluation/run/', pulsar_control_api.run_evaluation),
+    path('api/workspace-v2/projects/', studio_project),
+    path('api/workspace-v2/projects/<int:project_id>/', studio_project),
+    path('api/workspace-v2/notebook/', studio_notebook),
+    path('api/workspace-v2/projects/<int:project_id>/notes/', studio_project_note),
+    path('api/workspace-v2/projects/<int:project_id>/notes/<int:note_id>/', studio_project_note),
+    path('api/workspace-v2/projects/<int:project_id>/report-data/', studio_project_report_data),
+    path('api/workspace-v2/calendar/google/', studio_google_calendar),
+    path(WEBHOOK_PATH.lstrip('/'), google_calendar_notification),
+    path('api/workspace-v2/calendar/notes/', studio_calendar_note),
+    path('api/workspace-v2/calendar/notes/<int:note_id>/', studio_calendar_note),
+    path('api/workspace-v2/notebook/images/', studio_notebook_image),
+    path('api/workspace-v2/notebook/images/<uuid:image_id>/', studio_notebook_image),
+    path('api/workspace-v2/projects/<int:project_id>/milestones/', studio_milestone),
+    path('api/workspace-v2/projects/<int:project_id>/milestones/<int:milestone_id>/', studio_milestone),
+    path('api/workspace-v2/projects/<int:project_id>/review/', studio_review),
+    path('api/workspace-v2/projects/<int:project_id>/workflow-review/', studio_workflow_review),
+    path('api/workspace-v2/admin/workflow-reviews/', studio_workflow_review_queue),
+    path('api/workspace-v2/admin/activity/', studio_admin_activity),
+    path('api/workspace-v2/ideas/', studio_idea),
+    path('api/workspace-v2/ideas/<int:idea_id>/', studio_idea),
+    path('api/workspace-v2/results/<int:result_id>/', studio_result),
+    path('api/workspace-v2/preferences/', studio_preferences),
+    path('api/workspace-v2/review-interval/', studio_review_interval),
+    path('api/workspace-v2/profile/', studio_profile),
+    path('api/workspace-v2/areas/', studio_area),
+    path('api/workspace-v2/areas/<int:process_id>/', studio_area),
+    path('api/workspace-v2/okrs/', studio_okrs),
+    path('api/workspace-v2/okr-owner/<str:item_type>/<int:item_id>/', studio_okr_owner),
+    path('api/workspace-v2/members/', studio_add_member),
+    path('api/workspace-v2/members/<int:user_id>/', studio_profile),
+    path('api/workspace-v2/templates/', studio_template),
+    path('api/workspace-v2/templates/<int:template_id>/revisions/<int:number>/', studio_template_version),
+    path('api/workspace-v2/csrf/', studio_csrf),
+    path('api/workspace-v2/tasks/', studio_task),
+    path('api/workspace-v2/schedule/', studio_task_schedule),
+    path('api/workspace-v2/tasks/<int:task_id>/', studio_task),
+    path('api/workspace-v2/tasks/<int:task_id>/details/', studio_task_details),
+    path('api/workspace-v2/tasks/<int:task_id>/<slug:kind>/', studio_task_content),
+    path('api/workspace-v2/tasks/<int:task_id>/<slug:kind>/<int:item_id>/', studio_task_content),
+    path('api/workspace-v2/dependencies/', studio_dependency),
+    path('api/workspace-v2/meetings/', studio_meeting),
+    path('api/workspace-v2/meetings/import/', studio_meeting_import),
+    path('api/workspace-v2/meetings/<str:meeting_id>/', studio_meeting),
+    path('api/workspace-v2/meeting-series/<int:series_id>/', studio_meeting_series),
+    path('api/workspace-v2/projects/<int:project_id>/canvas/', studio_project_canvas),
     path('api/forum/config/', forum.forum_config),
     path('api/forum/moderation/classify/', forum_moderation_classify),
     path('api/forum/start/', forum.forum_start),
     path('api/forum/open/<slug:content_key>/', forum.forum_open),
     path('api/forum/feed/', forum.forum_feed),
     path('api/forum/discussions/<slug:content_key>/', forum.forum_discussion),
+    path('api/forum/annotation-webhook/', annotation_forum.webhook),
+    path('api/forum/annotations/<int:comment_id>/vote/', annotation_forum.vote),
     path('api/forum/sso/', forum.forum_sso),
     path('api/forum/resume/', forum.forum_resume),
     path('api/forum/avatar/<str:token>/', forum.forum_avatar),

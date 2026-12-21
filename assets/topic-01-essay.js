@@ -739,10 +739,12 @@
     document.body.append(pop, backButton);
     const stored = readStore();
     const linked = /^#essay-(\d+)(?:$|-)/.exec(location.hash);
+    const annotationLink = new URLSearchParams(location.search);
+    const linkedAnnotation = linked && /^\d+$/.test(annotationLink.get('annotation') || '');
     const state = {
       essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : stored.essay))),
-      mode: stored.mode === 'depth' ? 'depth' : 'overview',
-      level: stored.level || '',
+      mode: linkedAnnotation || stored.mode === 'depth' ? 'depth' : 'overview',
+      level: linkedAnnotation && annotationLink.get('level') || stored.level || '',
       /* On by default everywhere but a phone (2026-11-23, the owner). On a
          phone the panel is a sheet over half the essay (topic-talk.css,
          640px and under), so there it waits to be asked for. A new key: the

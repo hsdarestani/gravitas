@@ -213,7 +213,7 @@ def platform_bootstrap_v3(request):
         'research': has_research,
         'core': has_core,
         'core_role': role,
-        'pulsar_control': settings.GQ_PULSAR_OBSERVATIONS and role in ('owner', 'admin'),
+        'pulsar_control': getattr(settings, 'GQ_PULSAR_OBSERVATIONS', False) and role in ('owner', 'admin'),
         'community_role': profile.role if profile else 'member',
         'community_status': profile.status if profile else 'active',
         'levels': {

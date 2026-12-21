@@ -226,6 +226,12 @@ def dav_read(path, etag=None):
     return {'content': response.content.decode('utf-8'), 'etag': etag, 'file_id': file_id}
 
 
+
+class NativeWriteReceiptPending(cloud.CloudError):
+    def __init__(self, etag):
+        super().__init__('canonical_write_readback_unavailable')
+        self.etag = etag
+
 def dav_write(path, content, etag=None):
     parent = str(PurePosixPath(path).parent)
     if not etag:
@@ -234,7 +240,15 @@ def dav_write(path, content, etag=None):
                               headers={'Accept-Encoding': 'identity', **({'If-Match': etag} if etag else {'If-None-Match': '*'})}, data=content.encode('utf-8'))
     if response.status_code == 412:
         return None
-    result = dav_read(path)
+    accepted_etag = response.headers.get('ETag') or response.headers.get('OC-ETag')
+    try:
+        result = dav_read(path)
+    except cloud.CloudError as exc:
+        # Keep the conditional PUT receipt even if the following GET times out.
+        # The journal can later restore this exact revision under If-Match.
+        if accepted_etag and accepted_etag.startswith('"') and accepted_etag.endswith('"'):
+            raise NativeWriteReceiptPending(accepted_etag) from exc
+        raise
     if not result or result['content'] != content or not result['etag']:
         raise cloud.CloudError('canonical_write_readback_failed')
     return result
@@ -383,6 +397,9 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
     etag = remote['etag'] if remote else None
     if remote and not etag:
         raise cloud.CloudError('canonical_revision_missing')
+    if file.deleted and remote:
+        # A new file at a retired path belongs to its current author until reviewed.
+        raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
     if created and remote and remote['content'] != mine:
         raise CanonicalConflict(path, '', mine, remote['content'], etag)
     if not created and remote and etag != file.etag:
@@ -390,13 +407,16 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
         # revision or overwrite newer local database edits during a merge.
         # Defer conflicts to review while keeping the accepted DB edit intact.
         if reject_external_changes:
-            raise CanonicalConflict(path, file.base_content, mine, remote['content'], remote['etag'])
-        merged = merge_content(obj, file.base_content, mine, remote['content'])
-        if merged is None:
-            raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
-        decode(obj, merged)  # Validate before touching remote content.
-        mine = merged
-    elif not created and not remote:
+            # A journal restore can give the same file and bytes a new ETag.
+            if not file.file_id or remote['file_id'] != file.file_id or remote['content'] != file.base_content:
+                raise CanonicalConflict(path, file.base_content, mine, remote['content'], remote['etag'])
+        else:
+            merged = merge_content(obj, file.base_content, mine, remote['content'])
+            if merged is None:
+                raise CanonicalConflict(path, file.base_content, mine, remote['content'], etag)
+            decode(obj, merged)  # Validate before touching remote content.
+            mine = merged
+    elif not created and not remote and not file.deleted:
         # External deletes are an explicit conflict, never recreation from DB.
         raise CanonicalConflict(path, file.base_content, mine, '', '')
     if not remote or remote['content'] != mine:
@@ -408,6 +428,7 @@ def export_object(obj, actor=None, adopting=False, *, reject_external_changes=Fa
         if remote is None:
             latest = dav_read(full) or {'content': '', 'etag': ''}
             raise CanonicalConflict(path, file.base_content, mine, latest['content'], latest['etag'])
+    file.deleted = False
     cache(file, remote, actor)
     # Any merged remote change must also be reflected in the database cache.
     if encode(obj) != mine:
@@ -462,7 +483,7 @@ def refresh_project(project, user=None):
 
 
 @transaction.atomic
-def refresh_task_scope(project, user=None, task_id=None):
+def refresh_task_scope(project, user=None, task_id=None, *, require_task_file=True):
     """Refresh the addressed Core task, without crawling unrelated history."""
     if not active(project):
         return
@@ -473,7 +494,8 @@ def refresh_task_scope(project, user=None, task_id=None):
     wanted=Q(object_type='ResearchProject',object_id=project.pk)
     if task_id is not None:
         wanted |= Q(object_type='OperatingTask',object_id=task_id)
-        if not CanonicalFile.objects.filter(project=project,object_type='OperatingTask',object_id=task_id,deleted=False).exists():
+        if require_task_file and not CanonicalFile.objects.filter(
+                project=project, object_type='OperatingTask', object_id=task_id, deleted=False).exists():
             raise cloud.CloudError('canonical_task_projection_file_missing')
     for file in CanonicalFile.objects.filter(wanted,project=project,deleted=False).select_related('project'):
         refresh_file(file,user)
@@ -496,6 +518,9 @@ def adopt_project(project, actor):
         raise ValueError('canonical_adoption_pending_operational_validation')
     state, _ = CanonicalProject.objects.get_or_create(project=project)
     state = CanonicalProject.objects.select_for_update().get(pk=state.pk)
+    from .workspace_studio_trash_models import project_is_trashed
+    if project_is_trashed(project.pk):
+        return state
     if state.enabled:
         refresh_project(project, actor)
         return state
