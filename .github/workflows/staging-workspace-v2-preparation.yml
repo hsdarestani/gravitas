@@ -192,8 +192,17 @@ jobs:
                   cursor.execute('SET TRANSACTION READ ONLY')
               item = Comment.objects.get(pk=11, content_key='answer-that-looked-right-essay-1-annotations')
               topic, section = content_target(item.content_key)
+              from core.email_verification import is_email_verified
+              if not item.author.is_active or not is_email_verified(item.author):
+                  raise SystemExit('Annotation 11 requires an active author with verified email before cutover. No retry.')
+              if not topic or topic.pk != 2 or section != 'essay':
+                  raise SystemExit('Annotation 11 source changed. Reconcile before cutover.')
               mapping = AnnotationForumCategory.objects.filter(topic_id=topic.pk, section=section).first()
               event = AnnotationForumEvent.objects.filter(key='post:11').first()
+              if not (event and event.pk == 117 and event.finished_at and event.attempts == 15
+                      and event.error == 'website_author_unavailable' and not event.publication_started_at
+                      and not event.lease_until and event.payload.get('id') == item.pk):
+                  raise SystemExit('Delivery state changed since protected inspection. Reconcile before cutover.')
               api = Forum()
               try:
                   actor = api.request('GET', '/u/by-external/' + external_id(item.author).replace(':','%3A') + '.json', missing=True)

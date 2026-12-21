@@ -33,3 +33,25 @@ class SharedServiceTests(unittest.TestCase):
         peer['Mounts'] = []
         peer['NetworkSettings']['Networks'][NETWORK] = {}
         self.assertFalse(assess([self.row, peer])['forum_candidate'])
+
+    def test_incident_retry_is_exact_and_requires_verified_actor(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        services = Path(__file__).with_name('services')
+        probe = (services / 'check-annotation-forum.py').read_text()
+        block = probe[probe.index('    if not mapping:'):probe.index('    deadline =')]
+        event = dict(pk=117, finished_at=True, attempts=15, error='website_author_unavailable',
+                     publication_started_at=None, lease_until=None, payload={'id': 11})
+        api, call = Mock(), Mock()
+        context = dict(mapping=None, item=SimpleNamespace(pk=11, author_id=5), api=api,
+                       call_command=call, origin='https://staging.graviquest.com')
+        import textwrap
+        for changes in ({'pk': 118}, {'attempts': 14}, {'error': 'forum_permission_denied'},
+                        {'publication_started_at': True}, {'lease_until': True}, {'payload': {'id': 22}}, {}):
+            api.actor.return_value = 'gq_staging_bridge' if changes else 'other'
+            with self.assertRaises(SystemExit):
+                exec(textwrap.dedent(block), dict(context, event=SimpleNamespace(**(event | changes))))
+            call.assert_not_called()
+        api.actor.return_value = 'gq_staging_bridge'
+        exec(textwrap.dedent(block), dict(context, event=SimpleNamespace(**event)))
+        call.assert_called_once_with('process_annotation_forum', retry_event=117, expected_origin=context['origin'])

@@ -87,6 +87,8 @@ assert item.anchor.get('level') == 'researcher'
 topic, section = content_target(item.content_key)
 api = Forum()
 try:
+    if api.actor(item.author_id) != 'gq_staging_bridge':
+        raise SystemExit('Unexpected author binding for staging annotation 11')
     _test_category(api, topic, section)
     actor = api.request('GET', '/session/current.json')['current_user']
     assert actor['username'] == 'gq_staging_bridge' and not actor['admin'] and not actor['moderator']

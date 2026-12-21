@@ -31,9 +31,13 @@ try:
     call_command('inspect_annotation', '11', expected_origin=origin, expected_key=key)
     event = AnnotationForumEvent.objects.filter(key='post:11').first()
     mapping = AnnotationForumPost.objects.filter(comment_id=11).first()
-    if not event and not mapping:
-        call_command('process_annotation_forum', enqueue_missing=11, expected_key=key, expected_origin=origin)
-    elif not mapping and event and event.finished_at and event.error and not event.publication_started_at:
+    if not mapping:
+        if not (event and event.pk == 117 and event.finished_at and event.attempts == 15
+                and event.error == 'website_author_unavailable' and not event.publication_started_at
+                and not event.lease_until and event.payload.get('id') == item.pk):
+            raise SystemExit('Delivery state changed since protected inspection. Reconcile before retry.')
+        if api.actor(item.author_id) != 'gq_staging_bridge':
+            raise SystemExit('Unverified staging actor. No retry.')
         call_command('process_annotation_forum', retry_event=event.pk, expected_origin=origin)
     deadline = monotonic() + 60
     while monotonic() < deadline:
