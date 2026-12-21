@@ -12,14 +12,14 @@ BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
-    'ops/staging/install-shared-scope.py': '0500a8f08863a691f62253ad161a0d13936b3e58eb71a360449aa041867c02ae',
+    'ops/staging/install-shared-scope.py': 'c03287f3012dca3fdf2ffed1c761dc011db66c337bc1ded04adc25012b43a9c0',
     'ops/staging/inspect-shared.sh': '571e4175073602918d1f97dce9e72376dfab86003b98c638050d07d2a3069e3a',
     'ops/staging/verify-owner-mail.sh': '580a1f480dd452748445327bf2065d80f100274b40eb09a0143f64e2e91a408f',
     'ops/staging/shared_service_inventory.py': 'dc219d9adf5fb321179658015d1dc6c6f36e106d3ae07ebdfa6d8d58f4621db3',
     'ops/staging/site_config.py': '793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072',
-    'ops/staging/services/activate-stage-about-support.sh': '243b8f77335e8ddc7396961354a93d662d859161212d44b3e7bad1b38a2fdb93',
+    'ops/staging/services/activate-stage-about-support.sh': '663efc06943fb81bb070db0708c838c933528628fe53f6fa5be4af5f255ff309',
     'ops/staging/services/check-annotation-forum.py': 'e68ef49f117b529024c18beb9e14ae866bbd027103e8238d42d092c671fd5f1b',
-    PREPARATION: '4ddc15e8c3ae13ef8dabe06c40a21203e3205cc7b4e6eb9e6305eae74ec8c24f',
+    PREPARATION: 'cab3ec51986820728d96288aade8fa68b5138ea07f41643a06be9f7eccd2fea2',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -69,5 +69,3 @@ def audit():
 
 if __name__ == '__main__':
     raise SystemExit(audit())
-
-

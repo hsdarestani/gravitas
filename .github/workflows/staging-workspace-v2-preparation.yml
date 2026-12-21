@@ -77,7 +77,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          printf 'Approval permits dedicated private Forum configuration, checkpoints the staging application, applies migration 0149 and verifies publication of annotation 11 in the approved private category on the shared Forum. No host deletion, production administration or payment activation. Private delivery alone cannot authorize retirement.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approval permits dedicated private Forum configuration, checkpoints the staging application, applies migration 0149 and, only with a configured private scope, verifies publication of annotation 11 in the approved private category on the shared Forum. No host deletion, production administration or payment activation. Private delivery alone cannot authorize retirement.\n' >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -474,6 +474,11 @@ jobs:
           config=/etc/$service
           root=/opt/$service/releases/3976a12b74a460b9a9db89668af202f9dc4c253b/source/backend
           test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$root"
+          if [[ ! -e "$config/shared-test-forum.env" && ! -L "$config/shared-test-forum.env" ]]; then
+            test "$(systemctl show gravitas-staging-annotation-forum -p ActiveState --value)" = inactive
+            echo "::warning::Application deployed without private Forum delivery. Event 117 held. Forum acceptance pending."
+            exit 0
+          fi
           test "$(systemctl show gravitas-staging-annotation-forum -p WorkingDirectory --value)" = "$root"
           runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]

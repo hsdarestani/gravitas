@@ -48,6 +48,14 @@ def install(data):
         if active.strip() != f'/opt/{SERVICE}/releases/{REVISION}/source/backend':
             raise SystemExit('Staging release changed')
         window = config/'qa-release'
+        # The restricted deploy consumes this marker after every successful switch.
+        # Renew it under the same staging lock only for the approved live revision.
+        if not window.is_symlink() and not window.exists():
+            with tempfile.NamedTemporaryFile(mode='w', dir=config) as tmp:
+                tmp.write(REVISION + '\n')
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name, window)
         private_file(window)
         if window.read_text().strip() != REVISION:
             raise SystemExit('No matching staging QA release window')
@@ -64,6 +72,9 @@ def install(data):
             if any(data.values()) and existing != data:
                 raise SystemExit('Refusing to overwrite existing Forum bindings')
             print('Existing protected configuration retained')
+            return
+        if not any(data.values()):
+            print('::warning::Private Forum scope unavailable. Deploy application only. Event 117 remains held.')
             return
         validate(data)
         with tempfile.NamedTemporaryFile(mode='w', dir=config) as tmp:

@@ -18,6 +18,9 @@ forum_env=$config/shared-test-forum.env
 source_url=https://github.com/hsdarestani/gravitas.git
 test "$(cat "$config/created-by")" = "$service"
 test "$(systemctl show "$service" -p User --value)" = "$identity"
+forum_args=()
+if [[ -e "$forum_env" || -L "$forum_env" ]]; then
+forum_args=(-p "EnvironmentFile=$forum_env")
 test -f "$forum_env" && test ! -L "$forum_env" && test "$(stat -c '%u:%a' "$forum_env")" = '0:600'
 # Do not install credentials or configure the production Forum from staging.
 python3 - "$forum_env" <<'PY'
@@ -31,6 +34,7 @@ values = dict(line.split('=', 1) for line in lines)
 assert set(values) == allowed and values['GQ_SHARED_TEST_FORUM_ENABLED'] == '1'
 assert all(values.values())
 PY
+fi
 curl -fsS --max-time 12 https://forum.graviquest.com/site.json >/dev/null
 unit=$(systemctl show "$service" -p FragmentPath --value)
 test "$unit" = "/etc/systemd/system/$service.service"
@@ -79,7 +83,8 @@ from core.annotation_forum import enabled, content_target
 from core.annotation_forum_worker import Forum, _test_category
 from core.models import Comment
 from core.annotation_forum_models import AnnotationForumEvent, AnnotationForumPost
-assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com' and enabled()
+assert settings.PUBLIC_BASE_URL == 'https://staging.graviquest.com' and settings.GRAVITAS_FORUM_URL == 'https://forum.graviquest.com'
+assert enabled() == settings.GRAVITAS_ANNOTATION_FORUM_ENABLED
 db = connection.settings_dict
 assert (db['NAME'],db['USER'],db['HOST'],str(db['PORT'])) == ('gravitas_workspace_staging','gravitas_workspace_staging','127.0.0.1','15432')
 item = Comment.objects.get(pk=11, content_key='answer-that-looked-right-essay-1-annotations', parent=None, status='published')
@@ -88,19 +93,23 @@ fingerprint = chr(0).join((item.author.first_name or item.author.get_username(),
 assert hashlib.sha256(fingerprint.encode()).hexdigest() == '277f35348762b998ede1e6dd5317a207056b15e787c31016d6b77f41739dae32'
 assert item.anchor.get('level') == 'researcher'
 topic, section = content_target(item.content_key)
-api = Forum()
-try:
-    if api.actor(item.author_id) != 'gq_staging_bridge':
-        raise SystemExit('Unexpected author binding for staging annotation 11')
-    category = _test_category(api, topic, section)
-    if api.request('GET', f'/c/{category}/show.json', public=True, missing=True) is not None:
-        raise SystemExit('The shared category must deny anonymous access.')
-    if api.request('GET', '/t/external_id/gq-staging-annotation-11.json', missing=True, redirect=True):
-        raise SystemExit('Reconcile an existing shared topic before activation.')
-    actor = api.request('GET', '/session/current.json')['current_user']
-    assert actor['username'] == 'gq_staging_bridge' and not actor['admin'] and not actor['moderator']
-finally:
-    api.close()
+if enabled():
+    api = Forum()
+    try:
+        if api.actor(item.author_id) != 'gq_staging_bridge':
+            raise SystemExit('Unexpected author binding for staging annotation 11')
+        category = _test_category(api, topic, section)
+        if api.request('GET', f'/c/{category}/show.json', public=True, missing=True) is not None:
+            raise SystemExit('The shared category must deny anonymous access.')
+        if api.request('GET', '/t/external_id/gq-staging-annotation-11.json', missing=True, redirect=True):
+            raise SystemExit('Reconcile an existing shared topic before activation.')
+        actor = api.request('GET', '/session/current.json')['current_user']
+        assert actor['username'] == 'gq_staging_bridge' and not actor['admin'] and not actor['moderator']
+    finally:
+        api.close()
+else:
+    assert not settings.GRAVITAS_ANNOTATION_FORUM_API_KEY and not settings.GRAVITAS_TEST_CATEGORIES
+    print('Private Forum publishing disabled. No retry.')
 assert not AnnotationForumPost.objects.filter(comment_id=11).exists(), 'Reconcile the legacy mapping first'
 assert not AnnotationForumEvent.objects.filter(key='post:11', publication_started_at__isnull=False).exists(), 'Review previous native submission first'
 assert not AnnotationForumEvent.objects.filter(finished_at=None).exclude(key='post:11').exists(), 'Resolve prior deliveries first'
@@ -118,11 +127,15 @@ PY
 )
     stage_python() {
         systemd-run --wait --pipe --collect -p "User=$identity" -p "WorkingDirectory=$candidate/backend" \
-          -p "EnvironmentFile=$config/application.env" -p "EnvironmentFile=$forum_env" \
+          -p "EnvironmentFile=$config/application.env" "${forum_args[@]}" \
           "$runtime/bin/python" -m django "$@"
     }
     stage_python shell --command "$migration"
     stage_python migrate --check
+    if (( ! ${#forum_args[@]} )); then
+        test ! -e "/etc/systemd/system/$service.service.d/annotation-forum.conf"
+        exit 0
+    fi
     install -d -m 0755 "/etc/systemd/system/$service.service.d"
     cat > "/etc/systemd/system/$service.service.d/annotation-forum.conf" <<UNIT
 [Service]
@@ -165,6 +178,13 @@ curl --noproxy '*' -fsS --max-time 15 --resolve staging.graviquest.com:443:127.0
   echo "staging_worker_revision=$revision"
 )
 worker=gravitas-staging-annotation-forum
+if (( ! ${#forum_args[@]} )); then
+    # Retain the former unit for rollback. Its old release cannot publish new events.
+    systemctl stop "$worker.service"
+    test "$(systemctl show "$worker.service" -p ActiveState --value)" = inactive
+    echo "Old private worker stopped. Shared delivery pending protected scope."
+    exit 0
+fi
 cat > "/etc/systemd/system/$worker.service" <<UNIT
 [Unit]
 Description=GraviQuest staging-only annotation synchronization worker
