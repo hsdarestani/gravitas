@@ -48,7 +48,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'core.public_session.PublicSessionMiddleware',
     'core.execution_history.ExecutionActorMiddleware',
-    'core.canonical_middleware.CanonicalProjectMiddleware',
+    'core.studio_project_middleware.StudioProjectMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -342,3 +342,19 @@ GRAVITAS_CANONICAL_ADOPTION_ENABLED = os.environ.get('GRAVITAS_CANONICAL_ADOPTIO
 
 # Production Research Workspace project for the first public Topic.
 TOPIC_01_RESEARCH_PROJECT_ID = int(os.environ.get('TOPIC_01_RESEARCH_PROJECT_ID', '213'))
+
+# Enable only after separately provisioning and validating the paired forum.
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.getenv('GRAVITAS_ANNOTATION_FORUM_ENABLED') == '1'
+GRAVITAS_ANNOTATION_FORUM_API_KEY = os.getenv('GRAVITAS_ANNOTATION_FORUM_API_KEY', '')
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.getenv('GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET', '')
+
+# Separate feature switches keep application rollout independent of data import.
+WORKSPACE_STUDIO_ENABLED = os.getenv('WORKSPACE_STUDIO_ENABLED') == '1'
+WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS = WORKSPACE_STUDIO_ENABLED and os.getenv('WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS') == '1'
+WORKSPACE_STUDIO_CALENDAR_ENABLED = WORKSPACE_STUDIO_ENABLED and os.getenv('WORKSPACE_STUDIO_CALENDAR_ENABLED') == '1'
+GOOGLE_MEETINGS_CALENDAR_ID = os.getenv('GOOGLE_MEETINGS_CALENDAR_ID', '').strip()
+
+READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
+RELEASE_CENTER_ENABLED = os.getenv('GQ_RELEASE_CENTER_ENABLED') == '1'
+GQ_PUBLISH_REVIEWED_COPY = os.getenv('GQ_PUBLISH_REVIEWED_COPY') == '1'
+GRAVITAS_PUBLIC_ROOT = os.getenv('GRAVITAS_PUBLIC_ROOT', '/var/www/gravitas' if str(BASE_DIR).startswith('/opt/gravitas-backend') else str(BASE_DIR.parent))

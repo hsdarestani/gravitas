@@ -2,6 +2,8 @@ import base64
 import hashlib
 import json
 import secrets
+import re
+from .readly_access import registration
 from datetime import timedelta
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -151,9 +153,14 @@ def oidc_authorize(request):
     code_challenge = str(request.GET.get('code_challenge') or '')[:160]
     code_challenge_method = str(request.GET.get('code_challenge_method') or '')
 
-    if client_id != _client_id():
+    client = registration()
+    readly = bool(client and client_id == client[0])
+    if readly and (scope != 'openid' or not nonce or not state or not request.user.is_active
+                   or not re.fullmatch(r'[A-Za-z0-9_-]{43}', code_challenge)):
+        return _oauth_error('invalid_request', 'Readly requires state, nonce and S256 PKCE')
+    if not readly and client_id != _client_id():
         return _oauth_error('unauthorized_client', 'Unknown OIDC client')
-    if not _valid_redirect_uri(redirect_uri):
+    if not (redirect_uri == client[1] if readly else _valid_redirect_uri(redirect_uri)):
         return _oauth_error('invalid_request', 'Invalid redirect URI')
     if response_type != 'code':
         return _oauth_error('unsupported_response_type', 'Only authorization code flow is supported')
@@ -163,7 +170,8 @@ def oidc_authorize(request):
         return _oauth_error('invalid_request', 'Only PKCE S256 is supported')
 
     try:
-        nextcloud_bridge.ensure_user(request.user)
+        if not readly:
+            nextcloud_bridge.ensure_user(request.user)
     except Exception:
         return _oauth_error('temporarily_unavailable', 'Could not provision the linked Nextcloud identity', 503)
 
@@ -203,11 +211,13 @@ def _client_credentials(request):
 @csrf_exempt
 @require_POST
 def oidc_token(request):
-    configured_secret = _client_secret()
+    supplied_id, supplied_secret = _client_credentials(request)
+    client = registration()
+    readly = bool(client and supplied_id == client[0])
+    configured_secret = client[2] if readly else _client_secret()
     if not configured_secret:
         return _oauth_error('temporarily_unavailable', 'OIDC client secret is not configured', 503)
-    supplied_id, supplied_secret = _client_credentials(request)
-    if supplied_id != _client_id() or not secrets.compare_digest(supplied_secret, configured_secret):
+    if (not readly and supplied_id != _client_id()) or not secrets.compare_digest(supplied_secret.encode(), configured_secret.encode()):
         response = _oauth_error('invalid_client', 'Client authentication failed', 401)
         response['WWW-Authenticate'] = 'Basic realm="GraviQuest OIDC"'
         return response
@@ -221,10 +231,13 @@ def oidc_token(request):
 
     with transaction.atomic():
         code = OIDCAuthorizationCode.objects.select_for_update().select_related('user').filter(code_hash=_hash_token(raw_code)).first()
-        if not code or code.used_at is not None or code.expires_at <= now:
+        if not code or not code.user.is_active or code.used_at is not None or code.expires_at <= now:
             return _oauth_error('invalid_grant', 'Authorization code is invalid or expired')
         if code.client_id != supplied_id or code.redirect_uri != redirect_uri:
             return _oauth_error('invalid_grant', 'Authorization code does not match this request')
+        if readly and (redirect_uri != client[1] or not code.code_challenge or
+                       not re.fullmatch(r'[A-Za-z0-9._~-]{43,128}', verifier)):
+            return _oauth_error('invalid_grant', 'Invalid Readly exchange')
         if code.code_challenge:
             if not verifier:
                 return _oauth_error('invalid_grant', 'PKCE verifier is required')
@@ -243,7 +256,13 @@ def oidc_token(request):
         scope=code.scope,
         expires_at=now + timedelta(seconds=expires_in),
     )
-    claims = _claims(code.user)
+    if readly:
+        session_id = secrets.token_hex(32)
+        OIDCAccessToken.objects.create(token_hash=_hash_token(session_id), user=code.user,
+            client_id=supplied_id, scope='readly_session', expires_at=now + timedelta(hours=12))
+        claims = {'sub': f'gravitas:{code.user_id}', 'sid': session_id}
+    else:
+        claims = _claims(code.user)
     claims.update({
         'iss': _issuer(),
         'aud': supplied_id,
@@ -276,10 +295,12 @@ def oidc_userinfo(request):
         return response
     raw = authorization.split(None, 1)[1].strip()
     token = OIDCAccessToken.objects.select_related('user').filter(token_hash=_hash_token(raw)).first()
-    if not token or token.expires_at <= timezone.now():
+    if not token or token.scope == 'readly_session' or not token.user.is_active or token.expires_at <= timezone.now():
         response = _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)
         response['WWW-Authenticate'] = 'Bearer error="invalid_token"'
         return response
+    if token.client_id != _client_id():
+        return _no_store(JsonResponse({'sub': f'gravitas:{token.user_id}'}))
     return _no_store(JsonResponse(_claims(token.user)))
 
 

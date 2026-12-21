@@ -53,7 +53,7 @@ class WriteBatch:
         return self.mutate(project, path, None, etag, 'delete')
 
     def mutate(self, project, path, content, etag, kind):
-        from .canonical_projects import dav_read, dav_write
+        from .canonical_projects import NativeWriteReceiptPending, dav_read, dav_write
         before = dav_read(path)
         if (before['etag'] if before else None) != etag:
             return None
@@ -63,7 +63,12 @@ class WriteBatch:
         operation = {'kind': kind, 'path': path, 'before': before, 'content': content, 'written_etag': None}
         journal['manifest']['operations'].append(operation)
         self.persist(journal)
-        result = dav_delete(path, etag) if kind == 'delete' else dav_write(path, content, etag)
+        try:
+            result = dav_delete(path, etag) if kind == 'delete' else dav_write(path, content, etag)
+        except NativeWriteReceiptPending as exc:
+            operation['written_etag'] = exc.etag
+            self.persist(journal)
+            raise
         if result is None or result is False:
             operation['not_written'] = True
         elif kind == 'delete':
@@ -295,7 +300,8 @@ def recover_journal(path):
                     raise RecoveryRequired('canonical_journal_changed:' + path)
                 remote = saved
                 continue
-            if not current or not op['written_etag'] or current['etag'] != op['written_etag']:
+            if (not current or not op['written_etag'] or current['etag'] != op['written_etag']
+                    or current['content'] != op['content']):
                 raise RecoveryRequired('canonical_recovery_review_required:' + path)
             if before:
                 result = dav_write(op['path'], before['content'], current['etag'])

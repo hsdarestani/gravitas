@@ -20,7 +20,7 @@
    ========================================================================== */
 
 import * as notes from './ws-notes-store.js?v=20261016-task1';
-import { fiveLayerRoute, renderFiveLayer, coreAdminEntry } from './ws-five-layer.js?v=20261016-task1&patch=20261210capture';
+import { fiveLayerRoute, renderFiveLayer, coreAdminEntry } from './ws-five-layer.js?v=20261016-task1&patch=20261210capture&copy=20261220a';
 import { renderNotesRoute, renderMirrorRoute, leaveNotes } from './ws-nextcloud-native.js?v=20261016-task1&patch=20261022canonicalnote1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import { renderCoreTeam } from './ws-core-team.js?v=20261016-task1';
@@ -186,6 +186,7 @@ function shellDrawsIndex(path = location.pathname) {
 
 function fiveLayerName(path = location.pathname) {
   if (path.startsWith('/workspace/core/work-reports')) return 'Core';
+  if (fiveLayerRoute(path)?.kind === 'release-tools') return 'Platform Admin';
   if (path.startsWith('/workspace/learning')) return 'Learning';
   if (path.startsWith('/workspace/core/admin')) return 'Platform Admin';
   if (path.startsWith('/workspace/research')) return 'Research';
@@ -1263,7 +1264,21 @@ function render() {
     stopClock();
     leaveNotes();
     if (ui.booting) renderHandoff();
-    else renderFiveLayer(host, { go, renderNotesMirror: renderMirrorRoute });
+    else if (fiveLayerRoute()?.kind === 'release-tools' && !P.platform.boot) {
+      const signedOut = P.platform.error === 'signed-out';
+      const message = signedOut ? 'Sign in to open these tools.' : 'Workspace could not load. Try again.';
+      const recovery = signedOut ? el('a', 'g-btn g-btn--secondary', 'Sign in') :
+        el('button', 'g-btn g-btn--secondary', 'Retry');
+      if (signedOut) recovery.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+      else {
+        recovery.type = 'button';
+        recovery.addEventListener('click', () => location.reload());
+      }
+      const notice = el('p', 'g-muted', message);
+      notice.setAttribute('role', 'status');
+      $('#ws-index-body').replaceChildren(notice);
+      host.replaceChildren(el('p', 'g-muted', message), recovery);
+    } else renderFiveLayer(host, { go, renderNotesMirror: renderMirrorRoute });
     updateStatus();
     return;
   }
@@ -1862,6 +1877,10 @@ export async function start() {
   // Dashboard/LMS-only accounts do not use the editor tree. Avoid hydrating
   // Research/Space entirely for them: this both enforces the layer boundary
   // in the client and removes a large unnecessary startup request.
+  if (P.platform.error === 'unreachable' && fiveLayerRoute()?.kind === 'release-tools') {
+    render();
+    return;
+  }
   if (!P.canOpenResearch() && !P.canOpenCore()) {
     const here = location.pathname;
     if (here.startsWith('/workspace/research') || here.startsWith('/workspace/operating') || here.startsWith('/workspace/core')) {
