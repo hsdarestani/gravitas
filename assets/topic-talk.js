@@ -114,6 +114,23 @@
     });
   }
 
+  var refreshes = new Map();
+  function watchDelivery(key, comment) {
+    if (comment.status !== 'published' || comment.discourse_url || !/-annotations$/.test(key)) return;
+    if (refreshes.has(key)) clearTimeout(refreshes.get(key));
+    var delays = [1500, 4000, 10000, 30000];
+    function refresh() {
+      refreshes.delete(key);
+      list(key, true).then(function (rows) {
+        notify(key);
+        if (delays.length && rows.some(function (row) {
+          return row.mine && (row.forum_sync === 'queued' || row.forum_sync === 'retrying');
+        })) refreshes.set(key, setTimeout(refresh, delays.shift()));
+      }).catch(function () {});
+    }
+    refreshes.set(key, setTimeout(refresh, delays.shift()));
+  }
+
   function post(key, body, opts) {
     opts = opts || {};
     var payload = { body: body };
@@ -121,12 +138,14 @@
     if (opts.anchor) payload.anchor = opts.anchor;
     return request(API + encodeURIComponent(key) + '/', 'POST', payload).then(function (data) {
       storeComment(key, data.comment);
+      watchDelivery(key, data.comment);
       return data.comment;
     });
   }
   function edit(key, id, body) {
     return request(API + encodeURIComponent(key) + '/' + id + '/', 'PATCH', { body: body }).then(function (data) {
       storeComment(key, data.comment);
+      watchDelivery(key, data.comment);
       return data.comment;
     });
   }
@@ -273,10 +292,12 @@
     var vote = !pending && c.forum_vote
       ? '<button class="tk-link" type="button" data-tk-vote aria-pressed="' + c.forum_vote.selected +
         '">Vote · ' + Number(c.forum_vote.count) + '</button>' : '';
+    var sync = { queued: 'Sending to Forum…', retrying: 'Forum delivery delayed', needs_review: 'Forum delivery needs review' };
+    if (c.mine && sync[c.forum_sync]) note += '<p class="tk-pending">' + esc(sync[c.forum_sync]) + '</p>';
     var acts = editing ? '' : '<footer class="tk-acts">' + reactions(c) +
       (pending ? '' : '<button class="tk-link" type="button" data-tk-reply>Reply</button>') +
       vote + '<button class="tk-link" type="button" data-tk-copy>Copy</button>' +
-      (/^https:\/\/forum(?:-staging)?\.graviquest\.com\/t\/\d+\/\d+$/.test(c.discourse_url || '')
+      (/^https:\/\/forum\.graviquest\.com\/t\/\d+\/\d+$/.test(c.discourse_url || '')
         ? '<a class="tk-link" href="' + esc(c.discourse_url) + '">Open in Forum</a>' : '') + own + '</footer>';
     return '<' + (isReply ? 'div class="tk-reply' : 'article class="tk-thread') + (pending ? ' is-pending' : '') + (c.mine ? ' is-mine' : '') + (ctx.active === c.id ? ' is-on' : '') + '" data-tk-id="' + c.id + '" id="tk-c-' + c.id + '">' +
       head + anchor + body + note + acts + '<div class="tk-rbox" data-tk-rbox="' + c.id + '"></div>' +

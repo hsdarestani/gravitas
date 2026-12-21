@@ -258,8 +258,7 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = location.hostname === 'staging.graviquest.com'
-    ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
+  var FORUM_ORIGIN = 'https://forum.graviquest.com';
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from

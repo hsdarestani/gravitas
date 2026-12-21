@@ -49,7 +49,7 @@ import { completionRecord, initializeProjectRecords, reportReady, upgradeProject
 import { eventsForDay, markRead, noteRecipients, notifications, recipientsFor, threadNotes } from './journal.js';
 
 import { mountGravityGrid } from './gravity-header.js';
-import { captureTemplate, materializeTemplate, reachable, starterTemplate, workflowStages } from './planning.js';
+import { captureTemplate, dependencyChanges, materializeTemplate, reachable, starterTemplate, workflowStages } from './planning.js';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -330,7 +330,7 @@ function sidebar() {
           ${navButton('page','calendar','Calendar','timeline',ui.page==='calendar')}
         </div><div class="nav-group">
           <div class="eyebrow">Workspace</div>
-          <a class="nav-button" href="${location.hostname==='staging.graviquest.com'?'https://readly-staging.graviquest.com':'https://readly.graviquest.com'}/" target="_blank" rel="noopener">${symbol('journal')}<span>Readly</span></a>
+          <a class="nav-button" href="https://readly.graviquest.com/" target="_blank" rel="noopener">${symbol('journal')}<span>Readly</span></a>
           ${navButton('page','meetings','Meetings','people',ui.page==='meetings')}
           ${navButton('page','workload','Team workload','people',ui.page==='workload')}
           ${navButton('page','okrs','OKRs','target',ui.page==='okrs')}
@@ -4509,7 +4509,7 @@ function connectShapes(flow,from,to) {
     flow.edges=result.edges;
     return persistCanvas(flow,()=>{ui.linkStart=null;});
   }
-  const edges=result.edges.filter(([a,b])=>!flow.edges.some(([prior,next])=>prior===a&&next===b));
+  const edges=result.added;
   runWrite(()=>workspaceApi.dependencies(edges.map(([a,b])=>({from:a,to:b,action:'add'}))),()=>{
     ui.linkStart=null;
   });
@@ -4556,20 +4556,7 @@ function saveCanvasTask(form,fields,flow) {
   announce('Task circle added.');
 }
 function connectEdges(flow,from,to) {
-  const next={...flow,edges:flow.edges.slice()};
-  for (const start of from) for (const end of to) {
-    const fromItem=workflowShape(flow,start),toItem=workflowShape(flow,end);
-    if (fromItem?.project!==flow.id||toItem?.project!==flow.id) return {error:'Choose two steps in this workflow.'};
-    if (reachable(next,end).has(start)) return {error:'This dependency would create a cycle. Use a review loop for repeated work.'};
-    if (next.edges.some(([a,b])=>a===start&&b===end)) continue;
-    if (!toItem.targetProjectId&&['doing','done'].includes(toItem.status)&&(fromItem.status!=='done'||hasBlockers(fromItem))) return {error:'A task already started cannot gain an unfinished prerequisite.'};
-    next.edges.push([start,end]);
-  }
-  if (next.edges.length===flow.edges.length) return {error:'These tasks are already connected.'};
-  if (flow.groups.some(group=>group.members.some(id=>group.members.some(other=>other!==id&&reachable(next,id).has(other))))) {
-    return {error:'This dependency makes two tasks in a parallel group wait on one another.'};
-  }
-  return {edges:next.edges};
+  return dependencyChanges(flow,from,to,id=>workflowShape(flow,id),hasBlockers);
 }
 function selectBuilderShape(id,extend=false) {
   const flow=currentProject();

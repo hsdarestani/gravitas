@@ -93,6 +93,7 @@ def _comment_json(comment, user=None, reactions=None):
         'dislike_count': dislikes,
         'viewer_liked': reaction == CommentLike.Value.LIKE,
         'viewer_reaction': reaction,
+        **({'forum_sync': comment.forum_sync} if hasattr(comment, 'forum_sync') else {}),
         **({'discourse_url': comment.discourse_url} if hasattr(comment, 'discourse_url') else {}),
         **({'forum_vote': comment.forum_vote} if hasattr(comment, 'forum_vote') else {}),
     }
@@ -689,7 +690,7 @@ def comments(request, content_key):
             .select_related('author')
         ).order_by('created_at')[:COMMENT_LIST_LIMIT])
         if topic:
-            from .annotation_forum_models import AnnotationForumPost, AnnotationForumVote
+            from .annotation_forum_models import AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 
             queryset = list(visible_thread_rows(queryset, content_key))
             post_links = {
@@ -703,8 +704,17 @@ def comments(request, content_key):
                 voted = set(AnnotationForumVote.objects.filter(
                     post_id__in=[post.pk for post in post_links.values() if post.votable], user=request.user,
                 ).values_list('post_id', flat=True))
+            owned = [f'post:{item.pk}' for item in queryset if item.author_id == request.user.pk
+                     and item.status == Comment.Status.PUBLISHED]
+            events = {e.key: e for e in AnnotationForumEvent.objects.filter(key__in=owned)}
             for item in queryset:
                 post = post_links.get(item.pk)
+                if item.author_id == request.user.pk and item.status == Comment.Status.PUBLISHED:
+                    event = events.get(f'post:{item.pk}')
+                    if event and not event.finished_at:
+                        item.forum_sync = 'retrying' if event.error else 'queued'
+                    elif not post or (event and event.error):
+                        item.forum_sync = 'needs_review'
                 if post:
                     item.discourse_url = f'{settings.GRAVITAS_FORUM_URL}/t/{post.discourse_topic_id}/{post.post_number}'
                     if post.votable:
@@ -717,6 +727,9 @@ def comments(request, content_key):
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
 
+    from .forum import may_annotate
+    if not may_annotate(request.user):
+        return JsonResponse({'ok': False, 'error': 'account_unavailable'}, status=403)
     payload = _payload(request)
     body = str(payload.get('body', '')).strip()
     if not body or len(body) > 5000:
@@ -765,6 +778,9 @@ def comment_detail(request, content_key, comment_id):
         return JsonResponse({'ok': False, 'error': 'method_not_allowed'}, status=405)
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
+    from .forum import may_annotate
+    if not may_annotate(request.user):
+        return JsonResponse({'ok': False, 'error': 'account_unavailable'}, status=403)
     comment = Comment.objects.select_for_update().filter(
         pk=comment_id, content_key=content_key, author=request.user,
     ).exclude(status=Comment.Status.HIDDEN).first()

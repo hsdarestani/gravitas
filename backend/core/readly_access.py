@@ -13,14 +13,13 @@ from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
 
 def registration():
     site = settings.PUBLIC_BASE_URL.rstrip('/')
-    staging = bool(getattr(settings, 'GRAVIQUEST_STAGING', False))
-    expected = 'https://staging.graviquest.com' if staging else 'https://graviquest.com'
+    if getattr(settings, 'GRAVIQUEST_STAGING', False) or site != 'https://graviquest.com':
+        return None
     secret = getattr(settings, 'READLY_OIDC_CLIENT_SECRET', '')
-    if (site != expected or settings.GRAVITAS_OIDC_ISSUER.rstrip('/') != site + '/api/oidc'
+    if (settings.GRAVITAS_OIDC_ISSUER.rstrip('/') != site + '/api/oidc'
             or len(secret) < 32 or secret == settings.GRAVITAS_OIDC_CLIENT_SECRET):
         return None
-    origin = 'https://readly-staging.graviquest.com' if staging else 'https://readly.graviquest.com'
-    return ('readly-staging' if staging else 'readly-web', origin + '/login/oidc/callback', secret)
+    return ('readly-web', 'https://readly.graviquest.com/login/oidc/callback', secret)
 
 
 @receiver(user_logged_out, dispatch_uid='readly.revoke')

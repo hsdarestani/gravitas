@@ -15,6 +15,7 @@ from core.legacy_folder_cleanup import project_legacy_folders
 from core.nextcloud_notes_fast_api import native_notes_fast
 from core.nextcloud_public_api import nextcloud_client_credentials_canonical, nextcloud_status_canonical
 from core.readly_access import readly_scope
+from core.openedx_sso import session_status as openedx_session_status
 from core.support_page import support_page
 from core.pulsar_lab import demonstration
 from core.oidc_provider import (
@@ -207,6 +208,7 @@ urlpatterns = [
     path('api/oidc/jwks/', oidc_jwks),
     path('api/oidc/userinfo/', oidc_userinfo),
     path('api/oidc/readly/', readly_scope),
+    path('api/oidc/openedx/', openedx_session_status),
     path('support', support_page),
     path('support/', support_page),
     path('api/labs/<slug:slug>/demonstration/', demonstration),

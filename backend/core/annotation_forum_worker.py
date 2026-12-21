@@ -21,7 +21,7 @@ from django.utils.dateparse import parse_datetime
 from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_target, from_forum, public_reply_chain, schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
-from .forum import external_id
+from .forum import external_id, may_annotate, member_alias
 from .forum_models import ForumDiscussion
 from .models import Comment, CommentLike, ContentItem
 from .topic_public_url import is_dedicated_topic, topic_public_path
@@ -100,10 +100,7 @@ class Forum:
 
     def actor(self, user_id):
         user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
-        if not user or not is_email_verified(user):
-            raise SyncError('website_author_unavailable', delay=300)
-        profile = getattr(user, 'gravitas_community_profile', None)
-        if profile and profile.status != 'active':
+        if not may_annotate(user):
             raise SyncError('website_author_unavailable', delay=300)
         identity = external_id(user)
         if identity not in self.users:
@@ -111,12 +108,13 @@ class Forum:
             data = self.request('GET', path, missing=True)
             if not data:
                 secret = settings.GRAVITAS_DISCOURSE_CONNECT_SECRET
-                if len(secret) < 32 or not user.email:
+                if len(secret) < 32:
                     raise SyncError('forum_author_needs_sso', delay=300)
-                # Reuse the native Connect identity with a website-verified
-                # email. Existing SSO continues to own group and staff roles.
+                # Only a verified mailbox may participate in email matching.
+                # The alias is non-deliverable and never verifies the user's email.
+                address = user.email if user.email and is_email_verified(user) else member_alias(user)
                 fields = {
-                    'external_id': identity, 'email': user.email, 'username': f'gq_{user.pk}',
+                    'external_id': identity, 'email': address, 'username': f'gq_{user.pk}',
                     'name': user.get_full_name() or f'Member {user.pk}', 'require_activation': 'false',
                 }
                 encoded = base64.b64encode(urlencode(fields).encode()).decode()
@@ -125,11 +123,27 @@ class Forum:
                 data = self.request('GET', path, missing=True) or {}
             record = data.get('user') or {}
             username = record.get('username')
-            if not username:
+            if (not username or record.get('active') is False or record.get('suspended_till')
+                    or record.get('staged') or record.get('external_id', identity) != identity):
                 raise SyncError('forum_author_invalid')
+            if not is_email_verified(user) and not self.confirm_member(record, user):
+                raise SyncError('forum_binding_conflict', permanent=True)
             self.users[identity] = username
             # This cache exists within one bounded worker batch.
         return self.users[identity]
+
+    def confirm_member(self, record, user):
+        """Check both directions before using a native identity without mailbox proof."""
+        pk = record.get('id')
+        if type(pk) is not int or pk < 1 or not record.get('username'):
+            return False
+        data = self.request('GET', f'/admin/users/{pk}.json', missing=True) or {}
+        native = data.get('user') or data
+        link = native.get('single_sign_on_record') or {}
+        return (native.get('id') == pk and native.get('username') == record['username']
+                and link.get('external_id') == external_id(user) and native.get('active') is True
+                and native.get('admin') is False and native.get('moderator') is False
+                and not any(native.get(key) for key in ('suspended_till', 'staged', 'silenced_till')))
 
     def website_user(self, forum_id):
         record = self.request('GET', f'/admin/users/{_positive_id(forum_id)}.json', missing=True) or {}
@@ -180,11 +194,11 @@ def _category(forum, topic, section, parent=None):
     if record is None and parent is None:
         record = _linked_public_category(topic, rows)
     if record is None:
-        fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
         if parent:
-            fields['parent_category_id'] = parent
-            fields['custom_fields'] = {'enable_topic_voting': True}
-        record = forum.request('POST', '/categories.json', payload=fields).get('category') or {}
+            return parent
+        raise SyncError('forum_category_unbound', permanent=True)
+    if record.get('read_restricted') is not False and not parent:
+        raise SyncError('forum_category_not_public', permanent=True)
     identity = _positive_id(record.get('id'))
     return AnnotationForumCategory.objects.get_or_create(
         topic_id=topic.pk, section=section, defaults={'discourse_id': identity},
@@ -220,6 +234,10 @@ def _source_url(topic, comment, section):
     level = (comment.anchor or {}).get('level', '') if isinstance(comment.anchor, dict) else ''
     query = f'annotation={comment.pk}' + ('&level=' + quote(level, safe='') if level else '')
     return f'{settings.PUBLIC_BASE_URL}{path}{separator}{query}#{anchor}'
+
+
+def external_topic_id(comment_id):
+    return f'gq-annotation-{comment_id}'
 
 
 def _marker(comment_id):
@@ -310,7 +328,7 @@ def _ensure_post(forum, topic, section, comment, raw, event):
             return existing
         body.update(topic_id=parent.discourse_topic_id, reply_to_post_number=parent.post_number)
     else:
-        identity = f'gq-annotation-{comment.pk}'
+        identity = external_topic_id(comment.pk)
         if event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
@@ -323,6 +341,9 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         category = _category(forum, topic, section, parent_category)
         body.update(title=f'{SECTIONS[section]} — GraviQuest annotation {comment.pk}',
                     category=category, external_id=identity)
+    if event.publication_started_at:
+        # A 404 does not distinguish an absent topic from a moderation hold.
+        raise SyncError('forum_creation_requires_reconciliation', permanent=True)
     # Keep this marker across lease failures, admin retries and coalesced
     # updates. Next time, reconcile any authoritative remote identity first.
     AnnotationForumEvent.objects.filter(pk=event.pk, publication_started_at__isnull=True).update(
@@ -368,6 +389,34 @@ def synchronize_post(forum, event):
     AnnotationForumPost.objects.filter(pk=mapping.pk).update(digest=_digest(raw), withdrawn=False)
 
 
+def _native_like(forum, mapping, actor):
+    post = _post(forum, mapping.discourse_post_id, actor=actor)
+    if (not _visible(post) or post.get('id') != mapping.discourse_post_id
+            or post.get('topic_id') != mapping.discourse_topic_id):
+        raise SyncError('forum_reaction_target_unavailable', delay=30)
+    actions = post.get('actions_summary')
+    if not isinstance(actions, list) or not all(isinstance(row, dict) for row in actions):
+        raise SyncError('forum_reaction_state_unknown', delay=30)
+    # Discourse omits acted for an available action that has not been taken.
+    likes = [row for row in actions if row.get('id') == 2]
+    if len(likes) != 1 or type(likes[0].get('acted', False)) is not bool:
+        raise SyncError('forum_reaction_state_unknown', delay=30)
+    return likes[0].get('acted', False)
+
+
+def _set_native_like(forum, mapping, actor, desired):
+    # Every retry starts by reconciling a possibly successful prior write.
+    if _native_like(forum, mapping, actor) == desired:
+        return
+    if desired:
+        forum.request('POST', '/post_actions.json', payload={'id': mapping.discourse_post_id, 'post_action_type_id': 2},
+                      actor=actor)
+    else:
+        forum.request('DELETE', f'/post_actions/{mapping.discourse_post_id}.json?post_action_type_id=2', actor=actor)
+    if _native_like(forum, mapping, actor) != desired:
+        raise SyncError('forum_reaction_unconfirmed', delay=5)
+
+
 def synchronize_reaction(forum, payload):
     mapping = AnnotationForumPost.objects.filter(comment_id=payload['id'], withdrawn=False).first()
     reaction = CommentLike.objects.filter(comment_id=payload['id'], user_id=payload['user']).values_list('value', flat=True).first()
@@ -376,15 +425,7 @@ def synchronize_reaction(forum, payload):
             raise SyncError('waiting_for_post', delay=1)
         return
     actor = forum.actor(payload['user'])
-    post = _post(forum, mapping.discourse_post_id, actor=actor)
-    if not _visible(post):
-        return
-    liked = any(row.get('id') == 2 and row.get('acted') for row in post.get('actions_summary', []))
-    if reaction == CommentLike.Value.LIKE and not liked:
-        forum.request('POST', '/post_actions.json', payload={'id': mapping.discourse_post_id, 'post_action_type_id': 2},
-                      actor=actor)
-    elif reaction != CommentLike.Value.LIKE and liked:
-        forum.request('DELETE', f'/post_actions/{mapping.discourse_post_id}.json?post_action_type_id=2', actor=actor)
+    _set_native_like(forum, mapping, actor, reaction == CommentLike.Value.LIKE)
 
 
 def _comment_key(topic, category):
@@ -439,7 +480,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
         author_id = None
     else:
         author_id = forum.website_user(remote.get('user_id'))
-        if not get_user_model().objects.filter(pk=author_id, is_active=True).exists():
+        if not may_annotate(get_user_model().objects.filter(pk=author_id).first()):
             raise SyncError('website_author_unavailable', delay=300)
     original = _website_marker(raw) if mapping is None else None
     if original:
@@ -509,10 +550,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
 def _inherit_reaction(forum, mapping, forum_user):
     user_id = forum.website_user(forum_user)
     actor = forum.actor(user_id)
-    remote = _post(forum, mapping.discourse_post_id, actor=actor)
-    if not _visible(remote):
-        return
-    liked = any(row.get('id') == 2 and row.get('acted') for row in remote.get('actions_summary', []))
+    liked = _native_like(forum, mapping, actor)
     with from_forum(), transaction.atomic():
         item = Comment.objects.select_for_update().filter(pk=mapping.comment_id, status=Comment.Status.PUBLISHED).first()
         if not item or not public_reply_chain(item) or _pending_local('reaction', f'reaction:{item.pk}:{user_id}'):
@@ -570,13 +608,27 @@ def _apply_webhook(forum, payload):
     mapping = mapped_root if 'post' not in payload else AnnotationForumPost.objects.filter(
         discourse_topic_id=topic_id, discourse_post_id=payload['post'],
     ).first()
-    if not mapped_root and not AnnotationForumCategory.objects.exclude(section='').exists():
+    if not mapped_root and not AnnotationForumCategory.objects.exists():
         return
     public_topic = _topic(forum, topic_id, public=True)
     if not _public_topic(public_topic):
         _visibility(mapped_root, False)
         return
     category = AnnotationForumCategory.objects.exclude(section='').filter(discourse_id=public_topic.get('category_id')).first()
+    if not category:
+        # A shared top-level room has no section of its own. Require either
+        # an existing root or a signed origin marker for a moderated post.
+        room = AnnotationForumCategory.objects.filter(section='', discourse_id=public_topic.get('category_id')).first()
+        if room:
+            source_id = mapped_root.comment_id if mapped_root else None
+            if not source_id:
+                first = _first_post(public_topic)
+                if first:
+                    source_id = _website_marker((_post(forum, first['id']) or {}).get('raw') or '')
+            source = Comment.objects.filter(pk=source_id).first() if source_id else None
+            target, section = content_target(source.content_key) if source else (None, None)
+            if target and target.pk == room.topic_id:
+                category = AnnotationForumCategory(topic_id=target.pk, section=section, discourse_id=room.discourse_id)
     if not category or mapped_root and mapped_root.website_topic_id != category.topic_id:
         _visibility(mapped_root, False)
         return

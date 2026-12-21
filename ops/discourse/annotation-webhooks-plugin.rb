@@ -7,7 +7,6 @@
 after_initialize do
   on(:like_destroyed) do |like, _destroyer|
     paired_origins = {
-      "https://forum-staging.graviquest.com" => "https://staging.graviquest.com",
       "https://forum.graviquest.com" => "https://graviquest.com",
     }
     origin = paired_origins[Discourse.base_url]
