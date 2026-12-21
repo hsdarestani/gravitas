@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[studio75-transfer]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[studio75-native]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1559,8 +1559,8 @@ jobs:
           PY
           STUDIO
 
-  studio75-transfer:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-transfer]')
+  studio75-native:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-native]')
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production
@@ -1568,7 +1568,7 @@ jobs:
       contents: read
     timeout-minutes: 40
     steps:
-      - name: Back up, rehearse and commit Core 75 data then provision native files
+      - name: Verify committed Core 75 records and provision only imported active project folders
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -1597,1022 +1597,118 @@ jobs:
           exec 9>/run/lock/gravitas-workspace-staging.lock
           flock -n 9
           python3 -I -u - "$1" <<'PY'
-          import datetime, os, re, sys, json, shutil, subprocess as sp
-          from collections import defaultdict, Counter
+          import os,sys,hashlib,json,subprocess,re
           from pathlib import Path
           assert os.geteuid()==0 and sys.argv[1].isdigit()
-          os.umask(0o077)
-          stage='gravitas-workspace-staging'
-          rev='2bcd9518f1a97d9c84375387345e7e1ef182697d'
-          def run(command, **kw):
-              kw.setdefault("stderr",sp.PIPE)
-              return sp.run(command,check=True,timeout=900,**kw)
-          def get(command):
-              return run(command,stdout=sp.PIPE).stdout.decode().strip()
-
-          import hashlib,tarfile,sys,secrets,time,traceback
-          sys.excepthook=lambda typ,val,tb: print('Verification stopped',typ.__name__,[x.lineno for x in traceback.extract_tb(tb) if x.filename=='<stdin>'])
-          base=Path('/var/backups/gravitas-studio-rehearsal-50332849420')
-          assert base.resolve()==base and base.stat().st_uid==0 and base.stat().st_mode&0o077==0
-          checks={"stage.dump":"e84162b9b5b4b76dfc606945dfd1d586067945f014911e38aac9138f5ee7bc37","prod.dump":"15ef46516cecdc9484b9f048485f577ce7bce136a027ccc594ac3455ae67150b","private-review.json":"d59a7e596a2ab8fd0ef9c3f77822d9d19af8d048a1a3d5994ca1a6eaf08a6ebc","stage-uploads.tar":"0429000759c9f562e25277b8c3f549e9b3882244eb75c71a4e51bc97b840db3d","prod-uploads.tar":"839a3808f50757a3d109b82cbbbeb73b14d95caf28f8fa4584707220b6dae92f","stagenc.dump":"20edf9339e0ec45b144a029153b13e4077a7471218f096e3fff338a97c99b570","stagenc.tar":"856833b650817532c803e825c4becefd295d85e5195a8d9e49b726e3dad2f5ba","prodnc.dump":"2f84214de74fccc84aa6501ad30559906909060c2157ecfcf3a9c9f8009450a8","prodnc.tar":"2ec1dbfc138b5c63ef4cced982e517a39022fe73d1d7ca00f3346b51ae34b91b"}
-          for name,h in checks.items():
-              path=base/name
-              if name not in ('stage.dump','prod.dump','private-review.json'):continue
-              assert path.is_file() and not path.is_symlink() and get(['sha256sum',str(path)]).split()[0]==h
-          print('Using immutable database inputs from 50332849420')
           root=Path('/var/backups/gravitas-studio-rehearsal-50332849420')
-          plan=root/'plan-50588455996'
-          for d in (root,plan):
-              assert d.resolve()==d and d.stat().st_uid==0 and not d.stat().st_mode&0o077
-          def read(name,sha):
-              path=plan/name
-              assert path.resolve()==path and path.stat().st_uid==0
-              data=path.read_bytes()
-              assert hashlib.sha256(data).hexdigest()==sha
+          assert root.resolve()==root and root.stat().st_uid==0 and not root.stat().st_mode&0o077
+          assert (root/'core75-50925962224.committed').read_text().strip()=='50928393422'
+          plan=root/'plan-50928393422'
+          def read(name,digest):
+              p=plan/name
+              assert p.resolve()==p and p.stat().st_uid==0
+              data=p.read_bytes()
+              assert hashlib.sha256(data).hexdigest()==digest
               return json.loads(data)
-          rows=read('verified-projection-input.json','9cdea8695e474665834cb6a094d3ec739b2a46307ab8b9c6c4000f13646c5228')
-          files=read('protected-studio-files.json','225663958c138e2eacbd3dc48f68c73fc8c204f0b7050cde62d764949698789c')
-          snaps=read('deferred-native-bindings.json','79becfba335e703a5510a917053862861b4c6d1cbfba5f51e7e522bc726b3c42')
-          assert len(rows)==1822 and len(files)==140 and len({f['id'] for f in files})==140
-          index={(t,str(i)):x for t,i,x in rows}
-          assert len(index)==1822
-          projects={int(i):x['id'] for (t,i),x in index.items() if t=='researchproject'}
-          assert len(projects)==len(set(projects.values()))==15
-          assert set(snaps)=={'11','33','39','48','58'}
-          assert shutil.disk_usage('/var/lib/docker').free>4*1024**3
-          dbs={}
-          def query(env,sql):
-              pre,db=dbs[env]
-              wrapped="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout='45s'; SET LOCAL lock_timeout='3s';\n"+sql+"\nROLLBACK;\n"
-              result=run(pre+['psql','-X','-qAt','-v','ON_ERROR_STOP=1','-d',db],input=wrapped.encode(),stdout=sp.PIPE,stderr=sp.PIPE)
-              return [json.loads(line) for line in result.stdout.splitlines()]
-          image=get(['docker','inspect','--format','{{.Image}}',stage+'-postgres'])
-          assert re.fullmatch('sha256:[a-f0-9]{64}',image)
-          def restore(container,db,path):
-              cli=['docker','exec','-i','-u','postgres',container]
-              run(cli+['createdb',db])
-              # Stream the verified custom dump. Strip OAuth fields before COPY.
-              with path.open('rb') as f, sp.Popen(cli+['pg_restore','-O','-x','--exit-on-error','-f','-'],stdin=f,stdout=sp.PIPE,stderr=sp.DEVNULL) as reader, sp.Popen(cli+['psql','-Xq','-v','ON_ERROR_STOP=1','-d',db],stdin=sp.PIPE,stdout=sp.DEVNULL,stderr=sp.DEVNULL) as writer:
-                  fields=None
-                  found=False
-                  for line in reader.stdout:
-                      if fields is None:
-                          if line.startswith(b'COPY '):
-                              match=re.fullmatch(rb'COPY (\S+) \((.+)\) FROM stdin;\n',line)
-                              assert match
-                              table=match[1].lower()
-                              fields=match[2].lower().replace(b'"',b'').split(b', ')
-                              masked=[i for i,k in enumerate(fields) if re.search(rb'(access|refresh|oauth|id)_?token(?!_expires|_expiry)|credentials_json',k) and not re.search(rb'expir|_at$|_type$',k)]
-                              if table.endswith(b'core_googlecalendarconnection'):
-                                  assert masked
-                                  found=True
-                      elif line==b'\\.\n':
-                          fields=None
-                      elif masked:
-                          values=line[:-1].split(b'\t')
-                          assert len(values)==len(fields)
-                          for i in masked:
-                              if values[i]!=b'\\N':values[i]=b'{}' if fields[i].endswith(b'json') else b''
-                          line=b'\t'.join(values)+b'\n'
-                      writer.stdin.write(line)
-                  writer.stdin.close()
-                  assert reader.wait(timeout=60)==writer.wait(timeout=120)==0 and fields is None and found
-              print('Restored with OAuth fields stripped',db)
-              dbs[db]=(cli,db)
-
-          def copy_instance():
-              cid=get(['docker','run','--rm','--detach','--network','none','--cpus','1','--memory','1g','--pids-limit','128','--pull','never','-e','POSTGRES_PASSWORD='+secrets.token_hex(24),image,'postgres','-c','listen_addresses='])
-              assert re.fullmatch('[a-f0-9]{64}',cid)
-              return cid
-          def ready(cid):
-              for i in range(90):
-                  if sp.run(['docker','exec',cid,'sh','-c','test "$(cat /proc/1/comm)" = postgres && pg_isready -U postgres'],capture_output=True).returncode==0:return
-                  time.sleep(1)
-              raise RuntimeError()
-
-          import base64,copy
-          from decimal import Decimal
-          # These are process-local constants: the protected resolution job runs in a separate Python process.
-          EXCLUDED_PROJECTS={1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
-          EXCLUDED_WORKSPACES={12}
-          review=json.loads((base/'private-review.json').read_text())
-          resolution_dir=base/'diagnostic-50347252480'/'resolution'
-          assert resolution_dir.is_dir() and not resolution_dir.is_symlink() and resolution_dir.stat().st_uid==0 and resolution_dir.stat().st_mode&0o077==0
-          resolution_path=resolution_dir/'migration-resolution-overrides-private.json'
-          assert resolution_path.is_file() and not resolution_path.is_symlink()
-          resolution_plan=json.loads(resolution_path.read_text())
-          assert resolution_plan['exclude_project_ids']==sorted(EXCLUDED_PROJECTS)
-          assert resolution_plan['exclude_workspace_ids']==sorted(EXCLUDED_WORKSPACES)
-          assert resolution_plan['workspace_id_map']=={'2':75,'3':75}
-          assert resolution_plan['entity_id_map']['workspace']==resolution_plan['workspace_id_map']
-          assert resolution_plan['google_calendar']['sync_enabled'] is False
-          assert resolution_plan['google_calendar']['oauth_tokens_copied'] is False
-          assert resolution_plan['production_mutations']==0 and resolution_plan['requires_final_owner_approval'] is True
-          excluded_dependency_keys={(x['entity_type'],x['id']) for x in resolution_plan['exclude_project_dependencies']}
-          excluded_dependency_keys.update((x['entity_type'],x['id']) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
-          assert all(set(x.get('linked_project_ids') or []).issubset(EXCLUDED_PROJECTS) for x in resolution_plan['exclude_project_dependencies'])
-          assert all(set(x.get('workspace_ids') or []).issubset(EXCLUDED_WORKSPACES) for x in resolution_plan.get('exclude_workspace_dependencies',[]))
-          dest=base/('plan-'+sys.argv[1])
-          dest.mkdir(mode=0o700)
-          def save(name,x):
-              data=json.dumps(x,default=str,sort_keys=False,ensure_ascii=False).encode()
-              with (dest/name).open('xb') as f:f.write(data)
-              print('Private evidence',name,len(data),hashlib.sha256(data).hexdigest())
-          def table_name(t):
+          rows=read('verified-projection-input.json','fa0a229204eecf56a711b6230ef088b7d9f989621d82ef58048c18650c18c515')
+          files=read('refreshed-files.json','978e77a481f9017c6150e0ef7ec1723eb2d6e75cc56942f8b868fe891334ab87')
+          assert len(rows)==1916 and len(files)==152
+          index={(t,i):x['id'] for t,i,x in rows}
+          assert len(index)==1916
+          projects={i:x['id'] for t,i,x in rows if t=='researchproject' and x['workspace_id']==75}
+          assert len(projects)==15 and not set(projects)&{1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
+          targets={str(v):[] for v in projects.values()}
+          for f in files:
+              if f['deleted']:continue
+              typ=f['object_type'] or ''
+              key=index.get((typ.lower(),int(f['object_id']))) if str(f['object_id']).isdigit() else None
+              targets[str(projects[f['project_id']])].append([f['id'],typ,key])
+          tables={}
+          for (t,i),pk in index.items():
               assert re.fullmatch('[a-z0-9_]+',t)
-              return t if t in ('auth_user','django_content_type') else 'core_'+t
-          def tables(db):
-              return {t.removeprefix('core_') for t in query(db,"SELECT to_json(tablename) FROM pg_tables WHERE schemaname='public' AND (tablename LIKE 'core_%' OR tablename IN ('auth_user','django_content_type'));")}
-          def dataset(db,allow):
-              d={}
-              sql=[]
-              for t in sorted(allow&tables(db)):
-                  fields={'auth_user':'id,username,email,first_name,last_name,is_active,is_staff,is_superuser,date_joined,last_login',
-                          'googlecalendarconnection':'id,user_id,google_email,calendar_id',
-                          'workspacestudiogooglecalendar':'id,workspace_id,connection_id,calendar_id',
-                          'canonicalfile':'id,project_id,path,file_id,etag,object_type,object_id,deleted',
-                          'nextcloudidentity':'user_id,username'}.get(t,'*')
-                  sql.append(f"SELECT json_build_array('{t}',to_jsonb(q)) FROM (SELECT {fields} FROM {table_name(t)}) q;")
-                  d[t]={}
-              for t,x in query(db,'\n'.join(sql)):
-                  d[t][x.get('id',x.get('user_id'))]=x
-              return d
-          def references():
-              return {(a.removeprefix('core_'),c):b.removeprefix('core_') for a,c,b in query('stage',"""SELECT json_build_array(a.relname,attr.attname,b.relname) FROM pg_constraint k JOIN pg_class a ON k.conrelid=a.oid JOIN pg_class b ON k.confrelid=b.oid JOIN pg_attribute attr ON attr.attrelid=a.oid AND attr.attnum=k.conkey[1] WHERE k.contype='f' AND a.relnamespace='public'::regnamespace;""")}
-          def norm(v):return (v or '').strip().casefold()
-          def calendar(s,p,users):
-              mapping={}
-              for cal in s['workspacestudiogooglecalendar'].values():
-                  conn=s['googlecalendarconnection'][cal['connection_id']]
-                  uid=users.get(conn['user_id'])
-                  account=norm(conn['google_email'])
-                  candidates=list(p.get('googlecalendarconnection',{}).values())
-                  by_user=[c for c in candidates if c['user_id']==uid]
-                  by_mail=[c for c in candidates if account and norm(c['google_email'])==account]
-                  by_external=[c for c in candidates if cal['calendar_id'] and cal['calendar_id']!='primary' and c['calendar_id']==cal['calendar_id']]
-                  exact=[c for c in by_user if c in by_mail and c in by_external]
-                  print('Google Calendar account matching evidence collected; exact identity matches',len(exact),'sync remains disconnected')
-                  shared=[c for c in by_user if c in by_external]
-                  if len(exact)==1:mapping[conn['id']]=exact[0]['id']
-                  elif conn['user_id']==6 and uid==18 and len(shared)==1 and p['auth_user'][uid]['is_active']:
-                      # This tests the shared-calendar candidate on a disconnected copy only.
-                      mapping[conn['id']]=shared[0]['id']
-                      print('Disconnected shared calendar projection only, no OAuth or webhook writes')
-                  print('Google Calendar account identity evidence evaluated without exposing account or user identifiers')
-              return mapping
-          scope=set("""researchproject researchprojectprofile projectmembership operatingprocess operatingtask operatingtaskpredecessor operatingtask_studio_contributors operatingtaskcomment operatingtaskcomment_mentions operatingtaskattachment operatingtaskchecklistitem operatingtaskworkflow operatingtaskexternallink operatingmilestone operatingmilestone_studio_linked_tasks operatingmeeting strategicobjective keyresult keyresultmilestone initiative objectpolicy accessgrant studiobankthread studiomaterial tasknotificationpreference""".split())
-          extras=set('auth_user django_content_type googlecalendarconnection canonicalfile workspace workspaceprofile workspacemembership nextcloudidentity'.split())
-          kinds=dict(zip('task project area result objective initiative milestone meeting dependency checklist comment template series project-note'.split(),'operatingtask researchproject operatingprocess keyresult strategicobjective initiative operatingmilestone operatingmeeting operatingtaskpredecessor operatingtaskchecklistitem operatingtaskcomment workspacestudiotemplate workspacestudiomeetingseries workspacestudiocontextnote'.split()))
-          kinds['project-membership']='projectmembership'
-          def offline_sql(sql):
-              cli,db=dbs['prod']
-              assert cli==['docker','exec','-i','-u','postgres',cid] and db=='prod'
-              return run(cli+['psql','-XAtq','-v','ON_ERROR_STOP=1','-d',db],input=sql,stdout=sp.PIPE).stdout
-          def prepare_schema(names,existing):
-              added=sorted(names-existing)
-              if added:
-                  opts=[v for t in added for v in ('-t','public.'+table_name(t))]
-                  ddl=run(dbs['stage'][0]+['pg_dump','--schema-only','-O','-x',*opts,'stage'],stdout=sp.PIPE).stdout
-                  offline_sql(b'BEGIN;\n'+ddl+b'\nCOMMIT;\n')
-              def schema(db):
-                  return {(t.removeprefix('core_'),c):kind for t,c,kind in query(db,"""SELECT json_build_array(relname,attname,format_type(atttypid,atttypmod)) FROM pg_attribute JOIN pg_class ON attrelid=pg_class.oid WHERE relnamespace='public'::regnamespace AND relkind='r' AND attnum>0 AND NOT attisdropped;""")}
-              a,b=schema('stage'),schema('prod')
-              # V9 migration 0143 makes both OKR owners optional. Check the source schema first.
-              nullable=set(query('stage',"""SELECT to_json(table_name) FROM information_schema.columns WHERE table_schema='public' AND column_name='owner_id' AND is_nullable='YES' AND table_name IN ('core_keyresult','core_strategicobjective');"""))
-              assert nullable=={'core_keyresult','core_strategicobjective'}
-              add=[f'ALTER TABLE {t} ALTER COLUMN owner_id DROP NOT NULL;' for t in sorted(nullable)]
-              for (t,c),kind in a.items():
-                  if t not in names or (t,c) in b:continue
-                  assert re.fullmatch('[a-z0-9_]+',c) and re.fullmatch(r'[a-z0-9 ()]+',kind)
-                  add.append(f'ALTER TABLE {table_name(t)} ADD COLUMN "{c}" {kind};')
-              add.extend(["CREATE UNIQUE INDEX trial_kr_code ON core_keyresult (objective_id,code) WHERE code<>'';", "CREATE UNIQUE INDEX trial_objective_code ON core_strategicobjective (workspace_id,code) WHERE code<>'';"])
-              if add:offline_sql(('BEGIN;'+''.join(add)+'COMMIT;').encode())
-              print('Offline schema projection',len(added),'new tables',len(add),'additive fields, release migrations still required')
-
-          def core_mapping(s,p):
-              for d,w in ((s,2),(p,75)):
-                  assert [x['workspace_id'] for x in d['workspaceprofile'].values() if x['purpose']=='core']==[w]
-              assert [x['purpose'] for x in s['workspaceprofile'].values() if x['workspace_id']==3]==['research']
-              org=s['workspace'][2]['organization_id']
-              assert org is not None and s['workspace'][3]['organization_id']==org
-              return {int(i):j for i,j in resolution_plan['workspace_id_map'].items()}
-
-          def include_project_resources(s,names):
-              # Reconciliation 50526663560. Only these two policies have live,
-              # non-QA project targets. Keep the 50 other grants outside scope.
-              resources=s['knowledgeresource']
-              for policy,rid in ((59,1),(60,2)):
-                  row=s['objectpolicy'][policy]
-                  ct=s['django_content_type'][row['content_type_id']]
-                  assert (ct['app_label'],ct['model'],row['object_id'])==('core','knowledgeresource',rid)
-                  resource=resources[rid]
-                  assert resource['project_id']==28 and resource['workspace_id']==3
-                  assert resource['collection_id'] is None, 'additional collection binding required'
-                  assert not resource.get('storage_path'), 'binary resource requires scoped file binding'
-                  assert resource.get('ingestion_status') not in ('pending','processing')
-              s['knowledgeresource']={k:resources[k] for k in (1,2)}
-              names.add('knowledgeresource')
-
-          def resolve_holds(blocks,eligible,real_closure,ids,links,s):
-              preserved={('objectpolicy',59),('objectpolicy',60)}
-              assert preserved <= eligible.keys() and preserved <= real_closure
-              assert not (blocks.keys() & real_closure)
-              assert not any(links[k] & blocks.keys() for k in eligible)
-              original=set(blocks)|preserved
-              assert len(original)==113 and len(blocks)==111
-              assert hashlib.sha256(json.dumps(sorted(original),separators=(',',':')).encode()).hexdigest()=='dac920e25480f6766a48b5da17253c3d7c507e13ba7eb12c9dbb61a01da5443f'
-              manifest=[]
-              for t,i in sorted(original):
-                  if (t,i) in preserved:
-                      assert eligible[t,i]['object_id']==ids['knowledgeresource'][s[t][i]['object_id']]
-                      why='verified project 28 resource'
-                  elif t=='objectpolicy':
-                      row=s[t][i]
-                      model=s['django_content_type'][row['content_type_id']]['model']
-                      if model=='operatingtask':
-                          assert int(row['object_id']) not in s['operatingtask']
-                          why='missing source task'
-                      else:
-                          assert model=='knowledgeresource'
-                          why='orphan or excluded project resource'
-                  elif t=='workspacestudionotebook' and i==1:
-                      why='no verified source task'
-                  else:
-                      why='fixture, trash or dependent without a real Studio link'
-                  manifest.append(dict(model=t,id=i,action='migrate' if (t,i) in preserved else 'exclude',reason=why))
-              save('final-dispositions.json',dict(run=50526663560,records=manifest))
-              for t,i in blocks:ids.get(t,{}).pop(i,None)
-              return manifest
-          def reserved_targets(content_types, pairs):
-              # Generic foreign keys survive deletion of their target. A new row
-              # must never inherit a stale policy, grant, capability or entity link.
-              high={}
-              for ct, target in pairs:
-                  info=content_types.get(ct)
-                  if info and info['app_label']=='core' and target is not None:
-                      model=info['model']
-                      high[model]=max(high.get(model,0),int(target))
-              return high
-
-          def existing_targets(p):
-              pairs=[]
-              for name in ('objectpolicy','accessgrant'):
-                  pairs.extend((r['content_type_id'],r['object_id']) for r in p[name].values())
-              present=tables('prod')
-              for table,prefix in [('sharelink',''),('accessrequest',''),('entitylink','source_'),('entitylink','target_')]:
-                  if table in present:
-                      pairs.extend(query('prod',f"SELECT json_build_array({prefix}content_type_id,max({prefix}object_id)) FROM {table_name(table)} GROUP BY {prefix}content_type_id;"))
-              return reserved_targets(p['django_content_type'],pairs)
-          def construct(s,p,fk,names):
-              ids=defaultdict(dict)
-              links=defaultdict(set)
-              blocks=defaultdict(set)
-              rows={}
-              def hold(key,reason):blocks[key].add(reason)
-              users=ids['auth_user']
-              for i,j in review['identity_candidates'].items():
-                  i=int(i)
-                  assert s['auth_user'][i]['is_active'] and p['auth_user'][j]['is_active'] and norm(s['auth_user'][i]['email'])==norm(p['auth_user'][j]['email'])
-                  users[i]=j
-              u=copy.deepcopy(s['auth_user'][4])
-              assert norm(u['email'])=='info@graviquest.com' and 4 not in users
-              u.update(id=max(p['auth_user'])+1,username='historic-studio-2-4',password='!',is_active=False,is_staff=False,is_superuser=False,last_login=None)
-              assert not any(norm(x['email'])==norm(u['email']) or x['username']==u['username'] for x in p['auth_user'].values())
-              users[4]=u['id']
-              rows['auth_user',4]=u
-              ids['workspace']=core_mapping(s,p)
-              assert not names & {'workspace','workspaceprofile','workspacemembership'}
-              for i,x in s['django_content_type'].items():
-                  match=[j for j,y in p['django_content_type'].items() if (x['app_label'],x['model'])==(y['app_label'],y['model'])]
-                  if len(match)==1:ids['django_content_type'][i]=match[0]
-              ids['googlecalendarconnection']=calendar(s,p,users)
-              flags=review['flags']
-              qa={i for i,x in s['auth_user'].items() if norm(x['email']).endswith(('@example.test','@example.invalid'))}
-              system_keys={'content','research','commercial','technology','operations'}
-              reserved=existing_targets(p)
-              for t in sorted(names):
-                  start=max(max(p.get(t,{}) or [0]),reserved.get(t,0))
-                  for offset,(i,row) in enumerate(sorted(s[t].items()),1):
-                      key=t,i
-                      if type(i)!=int:
-                          hold(key,'noninteger key');continue
-                      if t=='operatingprocess' and row['workspace_id']==2 and row['key'] in system_keys:
-                          system=[j for j,y in p[t].items() if y['workspace_id']==75 and row['key']==y['key']]
-                          if len(system)==1:
-                              ids[t][i]=system[0]
-                              target=p[t][system[0]]
-                              print('Existing system process reused; production row unchanged')
-                              continue
-                      if t=='tasknotificationpreference' and row['user_id'] in users:
-                          mapped_user=users[row['user_id']]
-                          matches=[y for y in p.get(t,{}).values() if y['user_id']==mapped_user]
-                          assert len(matches)<=1
-                          if matches:
-                              existing=matches[0]
-                              ids[t][i]=existing['id']
-                              changes=[field for field in row if field not in ('user_id','id','updated_at','created_at') and row[field]!=existing.get(field)]
-                              print('Existing production notification preference retained; differing field count',len(changes))
-                              continue
-                      ids[t][i]=start+offset
-                      rows[key]=copy.deepcopy(row)
-                      if t=='workspacestudiotrash':continue
-                      if t=='researchproject' and i not in {x['project_id'] for x in s['workspacestudioproject'].values()}:hold(key,'non Studio project')
-                      if t=='operatingtask' and i in {90,91,94,97,134}:hold(key,'team attribution, retain for review')
-                      if t=='workspacestudiogooglecalendar':
-                          rows[key].update(next_sync_at=None,sync_error='',last_sync_at=None,sync_token='',full_sync_at=None,requested_revision=0,lease_until=None,watch_channel=None,watch_token_digest='',watch_resource='',watch_expires_at=None,watch_retry_at=None,watch_message_number=0)
-
-                      if t=='operatingprocess' and any(x['workspace_id']==75 and x['key']==row['key'] for x in p[t].values()):hold(key,'existing process key')
-                      if t=='strategicobjective' and row.get('code') and any(x['workspace_id']==75 and x.get('code')==row['code'] for x in p[t].values()):hold(key,'existing objective code')
-              print('Reserved fixture principals retained only as inactive historical attribution',len(qa))
-              def remap(key,target,v):
-                  if v is None or v=='':return v
-                  if not str(v).isdigit() or int(v) not in ids.get(target,{}):
-                      hold(key,'reserved principal' if target=='auth_user' and v in qa else 'unmapped '+target)
-                      return v
-                  n=int(v)
-                  if (target,n) in rows:links[key].add((target,n))
-                  return str(ids[target][n]) if isinstance(v,str) else ids[target][n]
-              json_fields=dict(kinds)
-              json_fields.update(targetproject='researchproject',user='auth_user',actor='auth_user',assignee='auth_user',participant='auth_user',owner='auth_user',author='auth_user',reviewer='auth_user',member='auth_user',contributor='auth_user',process='operatingprocess',workspace='workspace',keyresult='keyresult',predecessor='operatingtask',parenttask='operatingtask')
-              stats=Counter()
-              def rewrite(key,x,field=''):
-                  label=re.sub('[^a-z]','',field.lower())
-                  if isinstance(x,list):return [rewrite(key,v,field) for v in x]
-                  if isinstance(x,dict):
-                      y={}
-                      for k,v in x.items():
-                          if k=='id' and isinstance(x.get('type'),str) and x.get('type') in kinds and isinstance(v,(str,int)):
-                              y[k]=remap(key,kinds[x['type']],v)
-                          elif str(k).isdigit() and label=='placements':
-                              y[str(remap(key,'operatingtask',k))]=rewrite(key,v,k)
-                          else:y[k]=rewrite(key,v,k)
-                      return y
-                  entity=re.sub('ids?$','',label)
-                  if str(x).isdigit() and entity in json_fields:
-                      stats['mapped or held']+=1
-                      return remap(key,json_fields[entity],x)
-                  if isinstance(x,str) and re.fullmatch(r'(project|task|meeting|area|objective|result|milestone|workflow):[0-9]+',x):
-                      a,b=x.split(':')
-                      return a+':'+remap(key,kinds.get(a,'researchproject'),b)
-                  if str(x).isdigit() and label.endswith(('id','ids')) and label!='id':
-                      if re.fullmatch('[a-z]{1,28}ids?',label):print('Review numeric JSON field',key[0],label)
-                      hold(key,'unknown embedded id');stats['unclassified']+=1
-                  return x
-              def map_layout(layout,task):
-                  out=copy.deepcopy(layout)
-                  def endpoint(v):
-                      return task(v) if str(v).isdigit() else v
-                  if 'positions' in out:
-                      out['positions']={endpoint(k):v for k,v in layout['positions'].items()}
-                      assert len(out['positions'])==len(layout['positions'])
-                  for group in out.get('groups',[]):
-                      group['members']=[endpoint(v) for v in group['members']]
-                  for edge in out.get('arrows',[])+out.get('loops',[]):
-                      for field in ('from','to'):edge[field]=endpoint(edge[field])
-                  if 'handoffs' in out:out['handoffs']=[[endpoint(v) for v in pair] for pair in layout['handoffs']]
-                  if 'arrow_labels' in out:
-                      labels={}
-                      for k,v in layout['arrow_labels'].items():
-                          if k.startswith('dependency:'):k='dependency:'+'/'.join(endpoint(item) for item in k[11:].split('/'))
-                          assert k not in labels
-                          labels[k]=v
-                      out['arrow_labels']=labels
-                  return out
-              bindings={}
-              for key,x in rows.items():
-                  t,i=key
-                  if t=='auth_user':continue
-                  x['id']=ids[t][i]
-                  for c,v in list(x.items()):
-                      if t=='workspacestudiotrash' and c=='native_snapshot' and isinstance(v,dict) and v.get('folder_id') is not None:
-                          # External Nextcloud identity. Preserve the source snapshot privately,
-                          # never bind a staging folder or its ACL to a production project.
-                          assert x['kind']=='project' and type(v['folder_id']) is int and isinstance(v.get('groups'),dict)
-                          if x['native_state']!='complete' or x['native_operation']!='trash':hold(key,'native transition pending')
-                          bindings[i]=dict(source_project=int(s[t][i]['object_id']),snapshot=copy.deepcopy(v))
-                          x[c]={}
-                          continue
-                      if (t,c) in fk:x[c]=remap(key,fk[t,c],v)
-                      elif t=='workspacestudiocanvas' and c=='canvas':
-                          def task_endpoint(n):
-                              task=s['operatingtask'].get(int(n))
-                              if task and task['project_id']!=s[t][i]['project_id']:hold(key,'foreign project canvas endpoint')
-                              return remap(key,'operatingtask',n)
-                          x[c]=map_layout(rewrite(key,v,c),task_endpoint)
-                      elif isinstance(v,(dict,list)):x[c]=rewrite(key,v,c)
-                  if t=='workspacestudiotrash':
-                      obj=kinds.get(x['kind'],'unknown')
-                      x['object_id']=remap(key,obj,x['object_id'])
-                      objkey=(obj,int(s[t][i]['object_id'])) if str(s[t][i]['object_id']).isdigit() else None
-                      if objkey in rows:links[objkey].add(key)
-                  if t in ('objectpolicy','accessgrant'):
-                      ct=s['django_content_type'][s[t][i]['content_type_id']]
-                      target=ct['model'] if ct['app_label']=='core' else 'external'
-                      if target not in names or (target=='knowledgeresource' and int(x['object_id']) not in s[target]):hold(key,'outside Studio grants')
-                      else:
-                          x['object_id']=remap(key,target,x['object_id'])
-                          original=s[t][i]['object_id']
-                          if str(original).isdigit() and (target,int(original)) in rows:links[target,int(original)].add(key)
-                  if t=='workspacestudiocontextnote':
-                      if x.get('source_project_id'):x['source_project_id']=remap(key,'researchproject',x['source_project_id'])
-                      if x.get('context_id'):x['context_id']=remap(key,kinds.get(x['context_type'],'unknown'),x['context_id'])
-                  if t=='researchprojectprofile':
-                      if x.get('nextcloud_root'):x['nextcloud_root']=x['nextcloud_root'].replace('GRV-%06d'%s[t][i]['project_id'],'GRV-%06d'%x['project_id'])
-                      if x.get('public_slug') and any(y.get('public_slug')==x['public_slug'] for y in p[t].values()):hold(key,'slug conflict')
-                  if t=='projectmembership':
-                      proj=('researchproject',s[t][i]['project_id'])
-                      if proj in rows:links[proj].add(key)
-                  if t=='workspacestudiogoogleevent':
-                      x['pending_push']=False
-                      x['sync_error']=''
-                  if t=='operatingtaskattachment':hold(key,'attachment object store binding')
-                  if t=='workspacestudiocontextattachment':hold(key,'content binding')
-              for t,i in list(rows):
-                  if t=='researchprojectprofile':
-                      links['researchproject',s[t][i]['project_id']].add((t,i))
-                  if t=='workspacestudiomeetingdetails':
-                      links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
-              print('Embedded fields',dict(stats))
-              for t,i in rows:
-                  if t=='workspacestudiogoogleevent':
-                      links['operatingmeeting',s[t][i]['meeting_id']].add((t,i))
-                  if t=='workspacestudioproject':links['researchproject',s[t][i]['project_id']].add((t,i))
-              # Exclude only the 18 owner-approved QA project roots and their exclusive
-              # dependent records. A dependency reachable from any other Studio project is shared
-              # and remains eligible.
-              children=defaultdict(set)
-              excluded_task_ids={i for i,x in s.get('operatingtask',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
-              excluded_meeting_ids={i for i,x in s.get('operatingmeeting',{}).items() if x.get('project_id') in EXCLUDED_PROJECTS}
-              for child_key in rows:
-                  child_type,child_id=child_key
-                  source=s[child_type][child_id]
-                  for field,value in source.items():
-                      parent_type=fk.get((child_type,field))
-                      if parent_type and value is not None and str(value).isdigit():
-                          parent=(parent_type,int(value))
-                          if parent in rows or parent_type=='workspace':children[parent].add(child_key)
-                  for field in ('project_id','source_project_id'):
-                      project_id=source.get(field)
-                      if project_id is not None and str(project_id).isdigit() and ('researchproject',int(project_id)) in rows:
-                          children[('researchproject',int(project_id))].add(child_key)
-                  if child_type in ('accessgrant','objectpolicy'):
-                      ct=s.get('django_content_type',{}).get(source.get('content_type_id'),{})
-                      model=ct.get('model')
-                      target=model if ct.get('app_label')=='core' and model in names else None
-                      object_id=source.get('object_id')
-                      if target and object_id is not None and str(object_id).isdigit():
-                          parent=(target,int(object_id))
-                          if parent in rows:children[parent].add(child_key)
-                  if child_type in ('workspacestudiocontextnote','workspacestudiocontextattachment'):
-                      target=kinds.get(str(source.get('context_type') or '').lower())
-                      object_id=source.get('context_id')
-                      if target and object_id is not None and str(object_id).isdigit():
-                          parent=(target,int(object_id))
-                          if parent in rows:children[parent].add(child_key)
-                  if child_type=='workspacestudiotrash':
-                      kind=source.get('kind'); object_id=source.get('object_id')
-                      model={'project':'researchproject','task':'operatingtask','meeting':'operatingmeeting','dependency':'operatingtaskpredecessor'}.get(kind)
-                      if model and object_id is not None and str(object_id).isdigit():
-                          parent=(model,int(object_id))
-                          if parent in rows:children[parent].add(child_key)
-              studio_project_ids={int(x['project_id']) for x in s.get('workspacestudioproject',{}).values()}
-              assert EXCLUDED_WORKSPACES.issubset(set(s.get('workspace',{})))
-              real_project_workspaces={int(s['researchproject'][pid]['workspace_id']) for pid in studio_project_ids-EXCLUDED_PROJECTS}
-              conflicting_project_workspaces=sorted((pid, int(s['researchproject'][pid]['workspace_id'])) for pid in studio_project_ids-EXCLUDED_PROJECTS
-                                                     if int(s['researchproject'][pid]['workspace_id']) in EXCLUDED_WORKSPACES)
-              protected={12,13,15,16,17,18,19,21,23,24,25,28,31,32,33}
-              assert protected <= studio_project_ids-EXCLUDED_PROJECTS
-              assert all(s['researchproject'][i]['workspace_id']==3 for i in protected)
-              assert real_project_workspaces <= set(ids['workspace'])
-              assert not (real_project_workspaces & EXCLUDED_WORKSPACES), (
-                  'synthetic-only workspace unexpectedly owns a real Studio project; conflicting (project_id, workspace_id): '
-                  + repr(conflicting_project_workspaces)
-              )
-              excluded_roots={('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
-              excluded_roots.update(('workspace',wid) for wid in EXCLUDED_WORKSPACES)
-              real_roots={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS if ('researchproject',pid) in rows}
-              def dependent_closure(roots):
-                  seen=set(roots); stack=list(roots)
-                  while stack:
-                      parent=stack.pop()
-                      for child in children.get(parent,()):
-                          if child not in seen:
-                              seen.add(child);stack.append(child)
-                  return seen
-              excluded_closure=dependent_closure(excluded_roots)
-              real_closure=dependent_closure(real_roots)
-              # Include prerequisites as well as children. A reference across
-              # the QA boundary must be held, never silently dropped or granted.
-              stack=list(real_closure)
-              while stack:
-                  for dep in links.get(stack.pop(),()):
-                      if dep in rows and dep not in real_closure and dep not in excluded_roots:
-                          real_closure.add(dep)
-                          stack.append(dep)
-              excluded_keys=(excluded_closure-real_closure)&rows.keys()
-              assert not real_closure & excluded_roots
-              assert not real_closure & excluded_keys
-              assert {('researchproject',pid) for pid in EXCLUDED_PROJECTS if ('researchproject',pid) in rows}.issubset(excluded_keys)
-              assert real_roots=={('researchproject',pid) for pid in studio_project_ids-EXCLUDED_PROJECTS}
-              assert not ((excluded_dependency_keys & rows.keys()) - (excluded_keys | real_closure))
-              assert not any(t=='researchproject' and i not in EXCLUDED_PROJECTS for t,i in excluded_keys)
-              assert not (set(ids['workspace']) & EXCLUDED_WORKSPACES)
-              for key in list(rows):
-                  if key not in excluded_keys and links[key]&excluded_keys:
-                      hold(key,'references owner-excluded QA project scope')
-              excluded_counts=Counter(t for t,i in excluded_keys)
-              excluded_calendar_events=sum(1 for t,i in excluded_keys if t=='workspacestudiogoogleevent')
-              for t,i in excluded_keys:
-                  rows.pop((t,i),None)
-                  blocks.pop((t,i),None)
-                  ids.get(t,{}).pop(i,None)
-              while True:
-                  bad={k for k in rows if k not in blocks and links[k]&blocks.keys()}
-                  if not bad:break
-                  for k in bad:hold(k,'related held row')
-              eligible={k:x for k,x in rows.items() if k not in blocks}
-              # Keep a private inventory of files and unresolved storage bindings.
-              # No external file operations or implicit workspace-wide grants.
-              files=[dict(x,target_project_id=ids['researchproject'][x['project_id']])
-                     for x in s.get('canonicalfile',{}).values() if x.get('project_id') in studio_project_ids-EXCLUDED_PROJECTS]
-              save('protected-studio-files.json',files)
-              missing=real_closure-eligible.keys()
-              assert missing <= blocks.keys()
-              assert len(set(users.values()))==len(users), 'distinct source principals would merge'
-              # Workspace visibility cannot be copied onto Core #75 unchanged:
-              # it would grant every Core member access. For non-project objects,
-              # preserve the exact source workspace audience as explicit per-object
-              # grants and change only that policy to SPECIFIC. ResearchProject's
-              # WORKSPACE policy already resolves through ProjectMembership.
-              scoped=set()
-              for t,i in real_closure:
-                  src=s[t][i]
-                  if any(str(v).lower() in ('workspace','workspace_members','workspace_all') for c,v in src.items()
-                         if c in ('visibility','scope','audience','access_mode','access_level','principal_type','grantee_type')):
-                      scoped.add((t,i))
-              workspace_policy_keys={k for k in scoped if k[0]=='objectpolicy' and s[k[0]][k[1]].get('visibility')=='workspace'}
-              unhandled_scope=scoped-workspace_policy_keys
-              assert not unhandled_scope, ('unclassified workspace-scoped records',sorted(unhandled_scope))
-              projected_policy_keys=set()
-              adjusted_grant_keys=set()
-              synthetic_acl_keys=set()
-              acl_projection=[]
-              role_rank={'view':10,'comment':20,'edit':30,'manage':40}
-              membership_role={'member':'edit','admin':'manage','owner':'manage'}
-              next_grant_id=max([0,*p.get('accessgrant',{}).keys(),*ids.get('accessgrant',{}).values()])+1
-              for key in sorted(workspace_policy_keys):
-                  t,i=key
-                  if key not in eligible:continue
-                  policy_src=s[t][i]
-                  ct=s['django_content_type'][policy_src['content_type_id']]
-                  target=ct['model']
-                  if target=='researchproject':
-                      # The runtime intentionally treats this policy as project-scoped.
-                      continue
-                  assert target in s and int(policy_src['object_id']) in s[target], ('workspace policy target missing',target,i)
-                  obj=s[target][int(policy_src['object_id'])]
-                  source_workspace_id=obj.get('workspace_id')
-                  if source_workspace_id is None and obj.get('project_id') is not None:
-                      source_workspace_id=s['researchproject'][int(obj['project_id'])]['workspace_id']
-                  assert source_workspace_id is not None and int(source_workspace_id) in (2,3), ('workspace policy outside approved mappings',target,i,source_workspace_id)
-                  policy_dst=eligible[key]
-                  policy_dst['visibility']='specific'
-                  projected_policy_keys.add(key)
-                  source_members=sorted((m for m in s['workspacemembership'].values()
-                                          if int(m['workspace_id'])==int(source_workspace_id)),
-                                         key=lambda m:int(m['user_id']))
-                  for member in source_members:
-                      source_uid=int(member['user_id'])
-                      if source_uid in qa:continue
-                      assert source_uid in users, ('unmapped real workspace member blocks exact ACL projection',source_workspace_id,source_uid)
-                      dest_uid=users[source_uid]
-                      member_role=membership_role.get(member['role'])
-                      assert member_role is not None, ('unknown source workspace membership role',member['role'])
-                      matches=[g for g in s.get('accessgrant',{}).values()
-                               if g['content_type_id']==policy_src['content_type_id']
-                               and int(g['object_id'])==int(policy_src['object_id'])
-                               and int(g['user_id'])==source_uid]
-                      assert len(matches)<=1
-                      if matches:
-                          source_grant=matches[0]
-                          grant_key=('accessgrant',int(source_grant['id']))
-                          assert grant_key in eligible, ('source direct grant is held; exact ACL projection blocked',grant_key)
-                          target_grant=eligible[grant_key]
-                          effective_role=member_role
-                          expires=source_grant.get('expires_at')
-                          active=True
-                          if expires:
-                              expiry=datetime.datetime.fromisoformat(str(expires).replace('Z','+00:00'))
-                              if expiry.tzinfo is None:expiry=expiry.replace(tzinfo=datetime.timezone.utc)
-                              active=expiry>datetime.datetime.now(datetime.timezone.utc)
-                          if active:
-                              assert target_grant['role'] in role_rank
-                              if role_rank[target_grant['role']]>role_rank[effective_role]:
-                                  effective_role=target_grant['role']
-                          target_grant['role']=effective_role
-                          target_grant['expires_at']=None
-                          adjusted_grant_keys.add(grant_key)
-                      else:
-                          created_values=[v for v in (member.get('created_at'),policy_src.get('created_at')) if v]
-                          updated_values=[v for v in (member.get('created_at'),policy_src.get('created_at'),policy_src.get('updated_at')) if v]
-                          created_at=max(created_values) if created_values else None
-                          updated_at=max(updated_values) if updated_values else None
-                          grant={'id':next_grant_id,'content_type_id':policy_dst['content_type_id'],
-                                 'object_id':policy_dst['object_id'],'user_id':dest_uid,'role':member_role,
-                                 'granted_by':policy_dst.get('created_by'),'expires_at':None,
-                                 'created_at':created_at,'updated_at':updated_at}
-                          eligible['accessgrant',next_grant_id]=grant
-                          synthetic_acl_keys.add(('accessgrant',next_grant_id))
-                          next_grant_id+=1
-                  expected_users={users[int(m['user_id'])] for m in source_members
-                                  if int(m['user_id']) in users and int(m['user_id']) not in qa}
-                  expected_users.update(users[int(g['user_id'])] for g in s.get('accessgrant',{}).values()
-                                        if g['content_type_id']==policy_src['content_type_id']
-                                        and int(g['object_id'])==int(policy_src['object_id'])
-                                        and int(g['user_id']) in users
-                                        and ('accessgrant',int(g['id'])) in eligible)
-                  actual_users={g['user_id'] for (gt,gi),g in eligible.items()
-                                if gt=='accessgrant' and g['content_type_id']==policy_dst['content_type_id']
-                                and g['object_id']==policy_dst['object_id']}
-                  assert actual_users==expected_users, ('workspace ACL audience mismatch',target,i)
-                  acl_projection.append({'policy_id':i,'target_model':target,
-                      'source_workspace_id':int(source_workspace_id),'source_member_count':len(source_members),
-                      'explicit_grant_count':len(expected_users)})
-              save('workspace-scope-acl-projection.json',acl_projection)
-              print('Workspace-scoped records',len(scoped),'converted to exact per-object ACLs',
-                    len(projected_policy_keys),'synthetic grants',len(synthetic_acl_keys),
-                    'adjusted grants',len(adjusted_grant_keys),'project-membership policies retained',
-                    sum(1 for t,i in workspace_policy_keys if s[t][i]['content_type_id'] in ids['django_content_type']
-                        and s['django_content_type'][s[t][i]['content_type_id']]['model']=='researchproject'),flush=True)
-              print('Protected Studio scope',len(real_roots),'projects; files inventoried',len(files),
-                    'held by type',dict(Counter(t for t,i in missing)),flush=True)
-              for t,i in real_closure & eligible.keys():
-                  src,dst=s[t][i],eligible[t,i]
-                  if src.get('workspace_id') in (2,3):assert dst['workspace_id']==75
-                  if t in ('projectmembership','accessgrant','objectpolicy'):
-                      for c,v in src.items():
-                          if c=='visibility' and (t,i) in projected_policy_keys:
-                              assert dst[c]=='specific'
-                              continue
-                          if c in ('role','expires_at') and (t,i) in adjusted_grant_keys:
-                              continue
-                          if c not in ('id','object_id') and (t,c) not in fk:
-                              assert dst[c]==v,(t,c)
-                      if (t,i) in adjusted_grant_keys:
-                          assert dst['expires_at'] is None and dst['role'] in role_rank
-              source_calendar_events=len(s.get('workspacestudiogoogleevent',{}))
-              eligible_calendar_events=sum(1 for t,i in eligible if t=='workspacestudiogoogleevent')
-              assert eligible_calendar_events==source_calendar_events-excluded_calendar_events
-              assert not {('researchproject',pid) for pid in EXCLUDED_PROJECTS}&set(eligible)
-              assert not {('workspace',wid) for wid in EXCLUDED_WORKSPACES}&set(eligible)
-              assert not (set(EXCLUDED_WORKSPACES)&set(ids.get('workspace',{})))
-              shared_dependencies=excluded_closure&real_closure
-              assert not (shared_dependencies&excluded_keys)
-              # Reconcile the earlier owner-resolution count (265) against the
-              # successful isolated rehearsal hold set (212) by exact entity IDs.
-              resolution_dir=base/'diagnostic-50347252480'/'resolution'
-              baseline_path=resolution_dir/'pre-owner-decision-held-record-dispositions-private.json'
-              assert baseline_path.is_file() and not baseline_path.is_symlink()
-              baseline_rows=json.loads(baseline_path.read_text())
-              baseline_by_key={(x['entity_type'],x['id']):x for x in baseline_rows if x.get('action')=='owner_decision'}
-              prior_path=base/'plan-50360441579'/'decisions.json'
-              assert prior_path.is_file() and not prior_path.is_symlink()
-              prior_decisions=json.loads(prior_path.read_text())
-              prior_hold_keys={(x[0],int(x[1])) for x in prior_decisions.get('holds',[])}
-              assert len(baseline_by_key)==265 and len(prior_hold_keys)==212
-              baseline_keys=set(baseline_by_key)
-              overlap=baseline_keys&prior_hold_keys
-              owner_only=baseline_keys-prior_hold_keys
-              rehearsal_only=prior_hold_keys-baseline_keys
-              reconciliation={'owner_resolution_held_count':len(baseline_keys),'prior_rehearsal_held_count':len(prior_hold_keys),
-               'overlap_count':len(overlap),'owner_resolution_only_count':len(owner_only),'prior_rehearsal_only_count':len(rehearsal_only),
-               'difference_count':len(owner_only)+len(rehearsal_only),'exact_53_reconciliation':len(overlap)==212 and len(owner_only)==53 and not rehearsal_only,
-               'owner_resolution_only_records':[{'entity_type':t,'id':i,'name':baseline_by_key[(t,i)].get('name'),
-                'reason':baseline_by_key[(t,i)].get('reason'),'project_ids':baseline_by_key[(t,i)].get('project_ids'),
-                'root_causes':baseline_by_key[(t,i)].get('root_causes'),
-                'source_project_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('project_id'),
-                'workspace_id':(baseline_by_key[(t,i)].get('record',{}).get('source_record') or {}).get('workspace_id')}
-                for t,i in sorted(owner_only,key=lambda z:(z[0],str(z[1])))],
-               'prior_rehearsal_only_records':[{'entity_type':t,'id':i} for t,i in sorted(rehearsal_only,key=lambda z:(z[0],str(z[1])))],
-               'newly_excluded_project_ids':sorted(EXCLUDED_PROJECTS),'newly_excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES)}
-              save('held-count-reconciliation-private.json',reconciliation)
-              print('Held-count reconciliation',{'owner_report':len(baseline_keys),'prior_rehearsal':len(prior_hold_keys),'overlap':len(overlap),'owner_only':len(owner_only),'rehearsal_only':len(rehearsal_only),'exact_53':reconciliation['exact_53_reconciliation']})
-              save('approved-qa-scope-exclusions.json',{'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
-               'excluded_record_counts':dict(excluded_counts),'excluded_record_ids':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
-               'shared_dependency_count':len(shared_dependencies),'shared_dependencies_preserved':True,
-               'shared_dependency_ids':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
-               'eligible_record_counts':dict(Counter(t for t,i in eligible)),
-               'excluded_calendar_events':excluded_calendar_events,'eligible_calendar_events':eligible_calendar_events,
-               'source_calendar_events':source_calendar_events})
-              print('Approved QA scope exclusion counts',sum(excluded_counts.values()),'records across',len(excluded_counts),'entity types','shared dependencies preserved',len(shared_dependencies),'eligible calendar events',eligible_calendar_events,'of',source_calendar_events)
-              for i,b in bindings.items():
-                  k=('workspacestudiotrash',i)
-                  assert b['snapshot']==s[k[0]][i]['native_snapshot']
-                  b['trial_target']=eligible[k]['object_id'] if k in eligible else None
-                  if k in eligible:
-                      assert int(b['trial_target'])==ids['researchproject'][b['source_project']]
-                      assert not eligible[k]['native_snapshot']
-              save('deferred-native-bindings.json',bindings)
-              print('External snapshot bindings pending',len(bindings))
-              assert not ({212,219}&set(ids['researchproject'].values()))
-              checked=Counter()
-              def canvas_targets(value):
-                  if isinstance(value,dict):
-                      for field,v in value.items():
-                          if re.sub('[^a-z]','',field.lower()) in ('targetproject','targetprojectid') and str(v).isdigit():yield int(v)
-                          yield from canvas_targets(v)
-                  elif isinstance(value,list):
-                      for item in value:yield from canvas_targets(item)
-              for (t,i),x in eligible.items():
-                  if t=='auth_user':continue
-                  if (t,i) in synthetic_acl_keys:
-                      assert t=='accessgrant' and x['role'] in role_rank and x['expires_at'] is None
-                      checked['workspace ACL grants']+=1
-                      continue
-                  if t=='workspacestudiocanvas':
-                      expected=[ids['researchproject'][n] for n in canvas_targets(s[t][i])]
-                      assert list(canvas_targets(x))==expected
-                      checked['canvas targets']+=len(expected)
-                      project=s[t][i]['project_id']
-                      def verify_endpoint(n):
-                          task=int(n)
-                          assert ('operatingtask',task) in eligible and s['operatingtask'][task]['project_id']==project
-                          checked['canvas task references']+=1
-                          return str(ids['operatingtask'][task])
-                      original=s[t][i]['canvas']
-                      layout=map_layout(original,verify_endpoint)
-                      for field in ('positions','groups','arrows','loops','handoffs','arrow_labels'):
-                          assert layout.get(field)==x['canvas'].get(field)
-                      for old,new in zip(original.get('nodes',[]),x['canvas'].get('nodes',[])):
-                          if old.get('milestoneId'):assert str(ids['operatingmilestone'][int(old['milestoneId'])])==new['milestoneId']
-                  for c,v in s[t][i].items():
-                      if (t,c) in fk and v is not None and v!='':
-                          target=fk[t,c]
-                          assert str(x[c])==str(ids[target][int(v)]),(t,c)
-                          checked[target]+=1
-                          if target=='auth_user' and v==4:checked['historical attribution']+=1
-              print('Verified mapped foreign keys by entity type',dict(checked))
-              assert len([1 for t,i in eligible if t=='workspacestudiogoogleevent'])==source_calendar_events-excluded_calendar_events
-              print('Remaining held records by entity type',dict(Counter(k[0] for k in blocks)))
-              assert not any(x['user_id'] in {v['user_id'] for v in p.get(t,{}).values()} for (t,i),x in eligible.items() if t=='tasknotificationpreference')
-              print('Historical identity attribution rows retained',sum(1 for (t,i),x in eligible.items() if t=='researchproject' and s[t][i]['owner_id']==4))
-              print('Migrated Studio project count',sum(1 for t,i in eligible if t=='researchproject'))
-              print('Held project count',sum(1 for t,i in blocks if t=='researchproject'))
-              for t in ['researchproject','operatingtask','workspacestudiomeetingdetails','operatingmeeting','workspacestudiocanvas']:
-                  print('Hold summary',t,dict(Counter(r for k,reasons in blocks.items() if k[0]==t for r in reasons)))
-              print('Reasons',dict(Counter(reason for r in blocks.values() for reason in r)))
-              print('Held by model',dict(Counter(k[0] for k in blocks)))
-              save('decisions.json',{'ids':ids,'holds':[[t,i,sorted(v)] for (t,i),v in blocks.items()],
-               'links':[[t,i,sorted(v)] for (t,i),v in links.items()],
-               'excluded_keys':[[t,i] for t,i in sorted(excluded_keys,key=lambda z:(z[0],str(z[1])))],
-               'excluded_project_ids':sorted(EXCLUDED_PROJECTS),'excluded_workspace_ids':sorted(EXCLUDED_WORKSPACES),
-               'shared_dependency_keys':[[t,i] for t,i in sorted(shared_dependencies,key=lambda z:(z[0],str(z[1])))],
-               'eligible_record_counts':dict(Counter(t for t,i in eligible))})
-              for t in ('operatingtask','projectmembership','researchprojectprofile','workspacestudiocanvas','workspacestudioproject'):
-                  expected={(t,i) for i,x in s[t].items() if x.get('project_id') in protected}
-                  assert expected <= eligible.keys(),t
-                  print('Workspace 3 protected',t,len(expected))
-              assert real_roots <= eligible.keys(), 'protected Studio project held'
-              assert not missing, 'protected dependencies require binding or access review'
-              assert real_roots and files and eligible_calendar_events>0
-              existing={(x['content_type_id'],x['object_id']) for x in p['objectpolicy'].values()}
-              planned=[(x['content_type_id'],x['object_id']) for (t,_),x in eligible.items() if t=='objectpolicy']
-              assert len(planned)==len(set(planned)) and existing.isdisjoint(planned), 'policy destination collision'
-              for name in ('objectpolicy','accessgrant'):
-                  for (t,i),row in eligible.items():
-                      if t!=name:continue
-                      model=p['django_content_type'][row['content_type_id']]['model']
-                      if model=='knowledgeresource':
-                          assert row['object_id']>reserved.get(model,0) and row['object_id'] in ids[model].values()
-              print('Validated distinct policy targets',len(planned),'including reserved generic relationships')
-              manifest=resolve_holds(blocks,eligible,real_closure,ids,links,s)
-              save('verified-projection-input.json',[[t,i,x] for (t,i),x in sorted(eligible.items())])
-              print('Exact reconciliation complete',dict(Counter(r['action'] for r in manifest)))
-              return eligible,ids,links,blocks
-
-          def encode(x):
-              return base64.b64encode(json.dumps(x,ensure_ascii=False,allow_nan=False).encode()).decode()
-          def execute(rows,ids,links,s):
-              grouped=defaultdict(list)
-              for (t,i),x in rows.items():grouped[t].append(x)
-              for t in grouped:
-                  assert all(type(x.get('id'))==int for x in grouped[t])
-              print('Calendar projection coverage',len(grouped.get('workspacestudiogoogleevent',[])),'of',len(s['workspacestudiogoogleevent']))
-              print('Native table candidates',{k:len(v) for k,v in grouped.items()})
-              assert rows['auth_user',4]['is_active']==False
-              cli=['BEGIN;','SET CONSTRAINTS ALL DEFERRED;','CREATE TEMP TABLE saved_preferences ON COMMIT DROP AS SELECT * FROM core_tasknotificationpreference;']
-              for t in sorted(grouped):
-                  name=table_name(t)
-                  cli.append(f'CREATE TEMP TABLE before_{t} ON COMMIT DROP AS SELECT * FROM {name};')
-              for t in sorted(grouped,key=lambda k:k!='auth_user'):
-                  name=table_name(t)
-                  payload=encode(grouped[t])
-                  cli.append(f"""CREATE TEMP TABLE input_{t} ON COMMIT DROP AS SELECT * FROM jsonb_populate_recordset(NULL::{name},convert_from(decode('{payload}','base64'),'UTF8')::jsonb);
-                  INSERT INTO {name} OVERRIDING SYSTEM VALUE SELECT * FROM input_{t};""")
-              cli.append('SET CONSTRAINTS ALL IMMEDIATE;')
-              for t in sorted(grouped):
-                  name=table_name(t)
-                  cli.append(f"""DO $guard$ BEGIN
-                      IF EXISTS (SELECT to_jsonb(b) FROM before_{t} b EXCEPT SELECT to_jsonb(r) FROM {name} r)
-                      OR EXISTS (SELECT to_jsonb(a) FROM input_{t} a EXCEPT SELECT to_jsonb(r) FROM {name} r)
-                      OR (SELECT COUNT(*) FROM {name})<>(SELECT COUNT(*) FROM before_{t})+{len(grouped[t])}
-                      THEN RAISE EXCEPTION 'integrity'; END IF;
-                  END $guard$;""")
-              cli.append("""DO $guard$ BEGIN
-                  IF EXISTS (SELECT to_jsonb(b) FROM saved_preferences b EXCEPT SELECT to_jsonb(n) FROM core_tasknotificationpreference n)
-                  OR NOT EXISTS (SELECT 1 FROM core_workspace WHERE id=75)
-                  OR EXISTS (SELECT 1 FROM auth_user WHERE username='historic-studio-2-4' AND (is_staff OR is_active OR is_superuser OR password NOT LIKE '!%'))
-                  THEN RAISE EXCEPTION 'identity'; END IF;
-              END $guard$;""")
-              if 'workspacestudiogoogleevent' in grouped:
-                  cli.append("""DO $guard$ BEGIN
-                      IF EXISTS (SELECT 1 FROM core_workspacestudiogoogleevent WHERE pending_push)
-                      OR EXISTS (SELECT 1 FROM core_workspacestudiogooglecalendar WHERE watch_channel IS NOT NULL OR sync_token<>'' OR watch_token_digest<>'')
-                      THEN RAISE EXCEPTION 'sync state'; END IF;
-                  END $guard$;""")
-              if 'operatingtaskpredecessor' in grouped:
-                  cli.append("""DO $guard$ BEGIN
-                  IF EXISTS(WITH RECURSIVE edge(a,b) AS (
-                    SELECT task_id,predecessor_id FROM input_operatingtaskpredecessor e
-                    WHERE NOT EXISTS (SELECT 1 FROM core_workspacestudiotrash z WHERE z.kind='dependency' AND z.object_id=e.id::text)
-                    UNION SELECT id,dependency_id FROM core_operatingtask WHERE workspace_id=75 AND dependency_id IS NOT NULL),
-                    path(a,b) AS (SELECT * FROM edge UNION SELECT p.a,e.b FROM path p JOIN edge e ON p.b=e.a)
-                    SELECT 1 FROM path WHERE a=b)
-                  THEN RAISE EXCEPTION 'dependency cycle'; END IF;
-                  END $guard$;""")
-              cli.append("SELECT json_build_array('preserved Core owner',owner_id IS NOT DISTINCT FROM "+("NULL" if original_owner is None else str(int(original_owner)))+") FROM core_workspace WHERE id=75;")
-              names_sql=','.join(table_name(t) for t in sorted(grouped))
-              cli[1:1]=["SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='60s';",f"LOCK TABLE {names_sql} IN SHARE ROW EXCLUSIVE MODE;",f"""DO $guard$ BEGIN
-                IF NOT EXISTS (SELECT 1 FROM core_workspace WHERE id=75 AND owner_id IS NOT DISTINCT FROM {'NULL' if original_owner is None else int(original_owner)} FOR UPDATE)
-                OR EXISTS (SELECT 1 FROM core_workspacestudioproject sp JOIN core_researchproject rp ON rp.id=sp.project_id WHERE rp.workspace_id=75 AND rp.id IN ({','.join(str(v) for v in projects.values())}))
-                THEN RAISE EXCEPTION 'Core conflict'; END IF;
-              END $guard$;"""]
-              for t in sorted(grouped):
-                  name=table_name(t)
-                  cli.append(f"""DO $seq$ DECLARE seq regclass:=pg_get_serial_sequence('{name}','id')::regclass; high bigint; current_value bigint;
-                  BEGIN
-                    IF seq IS NOT NULL THEN
-                      SELECT max(id) INTO high FROM {name};
-                      EXECUTE format('SELECT last_value FROM %s',seq) INTO current_value;
-                      IF high>=current_value THEN EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s',seq,high+1); END IF;
-                    END IF;
-                  END $seq$;""")
-              cli.append('ROLLBACK;')
-              try:
-                  # Replay twice on the isolated target and compare all touched rows after rollback.
-                  snapshot=lambda:query('prod','\n'.join(f"SELECT json_build_array('{t}',count(*),md5(coalesce(string_agg(to_jsonb(r)::text,'' ORDER BY id),''))) FROM {table_name(t)} r;" for t in sorted(grouped)))
-                  initial=snapshot()
-                  for _ in range(2):
-                      out=offline_sql(('\n'.join(cli)).encode())
-                      assert json.loads(out.strip())[1] is True and snapshot()==initial
-                  assert json.loads(out.strip())[1] is True
-                  print('Native inserts verified and rolled back',len(rows),'all previous rows identical in affected tables, Core owner unchanged')
-                  return cli
-              except sp.CalledProcessError as e:
-                  error=e.stderr.decode(errors='replace')
-                  save('insert-error.json',error[:2048])
-                  print('Schema fields involved',sorted(set(re.findall(r'(?:column|constraint|relation) "([a-z0-9_]{1,63})"',error))))
-                  print('Insert blocked', [k for k in ('duplicate key','foreign key','not-null','does not exist','check constraint','syntax error','invalid input','dependency cycle','integrity','too long','cannot insert') if k in error],sorted(t for t in grouped if table_name(t) in error))
-                  raise
-          baseline={(t,int(i)):x for t,i,x in rows}
-          save('deferred-history.json',{k:snaps[k] for k in ('11','33','48')})
-          print('Separate historical snapshots 11 33 48. QA excluded 39 58')
-          def pg(*args):
-              return ['runuser','-u','postgres','--',*args]
-          databases=get(pg('psql','-XAt','-d','postgres','-c',"select datname from pg_database where datallowconn and not datistemplate")).splitlines()
-          matches=[]
-          for db in databases:
-              if not re.fullmatch('[a-zA-Z0-9_]+',db) or 'stag' in db.lower():continue
-              probe=sp.run(pg('psql','-XAt','-d',db,'-c',"SELECT count(*) FROM core_workspace WHERE id=75 AND EXISTS (SELECT 1 FROM django_migrations WHERE app='core' AND name='0148_studio_v9')"),capture_output=True,timeout=10)
-              if probe.returncode==0 and probe.stdout.strip()==b'1':matches.append(db)
-          assert len(matches)==1,'ambiguous production'
-          commands={'prod':pg('pg_dump','-Fc','--lock-wait-timeout=5s','-d',matches[0]),'stage':['docker','exec','-u','postgres',stage+'-postgres','pg_dump','-Fc','--lock-wait-timeout=5s','-d','gravitas_workspace_staging']}
-          for db,cmd in commands.items():
-              path=dest/(db+'.dump')
-              with path.open('xb') as fp:
-                  run(cmd,stdout=fp)
-                  fp.flush()
-                  os.fsync(fp.fileno())
-              print('Backup',db,path.stat().st_size,get(['sha256sum',str(path)]).split()[0])
-          cid=copy_instance()
-          try:
-              ready(cid)
-              for db in commands:restore(cid,db,dest/(db+'.dump'))
-              restore(cid,'previous',base/'stage.dump')
-              names=(scope|{t for t in tables('stage') if t.startswith('workspacestudio')})&tables('stage')
-              source=names|extras|{'knowledgeresource','projectauditevent'}
-              old=dataset('previous',source)
-              s=dataset('stage',source)
-              p=dataset('prod',names|extras|{'knowledgeresource'})
-              original_owner=p['workspace'][75]['owner_id']
-              delta={}
-              for t in sorted(source):
-                  a,b=old.get(t,{}),s.get(t,{})
-                  diff=[sorted(b.keys()-a.keys()),sorted(a.keys()-b.keys()),sorted(i for i in a.keys()&b.keys() if a[i]!=b[i])]
-                  if any(diff):
-                      delta[t]=diff
-                      print('Added removed changed',t,*map(len,diff))
-              save('source-delta.json',delta)
-              inventory=[x for x in s['canonicalfile'].values() if x['project_id'] in projects]
-              save('refreshed-files.json',inventory)
-              print('Prior approved project file references',len(inventory),'retired',sum(bool(x['deleted']) for x in inventory))
-              print('Destination IDs occupied',dict(Counter(t for (t,i),x in baseline.items() if x['id'] in p.get(t,{}))))
-              print('Absent prior source rows',dict(Counter(t for t,i in baseline if i not in s.get(t,{}))))
-              include_project_resources(s,names)
-              fk=references()
-              rows,ids,links,held=construct(s,p,fk,names)
-              print('Projection added removed remapped',len(rows.keys()-baseline.keys()),len(baseline.keys()-rows.keys()),sum(rows[k]['id']!=baseline[k]['id'] for k in rows.keys()&baseline.keys()))
-              assert not any(('workspacestudiotrash',k) in rows for k in (39,58))
-              prior=base/'plan-50925962224'/'verified-projection-input.json'
-              assert prior.resolve()==prior and prior.stat().st_uid==0
-              raw=prior.read_bytes()
-              assert hashlib.sha256(raw).hexdigest()=='fa0a229204eecf56a711b6230ef088b7d9f989621d82ef58048c18650c18c515'
-              approved={(t,i):x for t,i,x in json.loads(raw)}
-              assert len(approved)==1916 and rows.keys()==approved.keys(), 'source scope changed'
-              moved=Counter(t for (t,i),x in rows.items() if x['id']!=approved[t,i]['id'])
-              print('Destination remaps',dict(moved))
-              assert not moved
-              assert not set(projects)&EXCLUDED_PROJECTS
-              assert all(rows['researchproject',i]['id']==v for i,v in projects.items())
-              assert not any(('workspacestudiotrash',k) in rows for k in (11,33,48,39,58))
-              assert all(x['workspace_id']==75 for (t,i),x in rows.items() if t=='researchproject')
-              assert not set(projects.values())&p['researchproject'].keys()
-              assert not {x['title'].strip().casefold() for x in p['researchproject'].values() if x['workspace_id']==75}&{rows['researchproject',i]['title'].strip().casefold() for i in projects}
-              receipt=base/'core75-50925962224.committed'
-              if receipt.exists():raise RuntimeError('already applied')
-              cli=execute(rows,ids,links,s)
-              assert cli[-1]=='ROLLBACK;'
-              print('Live transfer ready',len(rows))
-          finally:run(['docker','rm','-f','-v',cid],stdout=sp.DEVNULL)
-          expected={str(v):[] for v in projects.values()}
-          for ref in inventory:
-              if ref['deleted']:continue
-              model=ref['object_type']
-              obj=rows.get((model.lower(),int(ref['object_id']))) if model and str(ref['object_id']).isdigit() else None
-              expected[str(projects[ref['project_id']])].append([model,obj['id'] if obj else None])
+              tables.setdefault(t if t=='auth_user' else 'core_'+t,[]).append(pk)
+          assert len(tables)==34
+          def occ(*args):
+              return subprocess.check_output(['docker','exec','-u','www-data','gravitas-nextcloud','php','occ',*args,'--output=json'],stderr=subprocess.DEVNULL,timeout=60)
+          state=json.loads(occ('status'))
+          assert state['installed'] and not state['maintenance'] and not state.get('needsDbUpgrade')
+          apps=json.loads(occ('app:list'))['enabled']
+          assert 'groupfolders' in apps and 'gravitascanonical' in apps
+          print('Production Nextcloud operational, Group Folders and ACL bridge enabled')
           native="""
-          import django,json,sys,os
+          import sys,json,os,django,traceback,re
+          from collections import Counter
           os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
           django.setup()
+          from django.conf import settings
           from django.db import connection
           from core.models import ResearchProject
           from core.canonical_projects import adopt_project,dav_read,cloud
           from core.canonical_models import CanonicalFile,CanonicalProject
+          from core.canonical_acl import read_acl
           from core.workspace_studio_trash_models import project_is_trashed
-          db,expected,apply=json.load(sys.stdin)
+          from core.platform_access import can_manage
+          tables,targets=json.load(sys.stdin)
           with connection.cursor() as c:
-              c.execute('SELECT current_database()')
-              assert c.fetchone()[0]==db
-          if not apply:sys.exit(0)
-          from collections import Counter
-          totals=Counter()
-          for pk,refs in expected.items():
+              for t,keys in tables.items():
+                  assert re.fullmatch('[a-z0-9_]+',t)
+                  c.execute('SELECT count(*) FROM '+connection.ops.quote_name(t)+' WHERE id=ANY(%s)',[keys])
+                  assert c.fetchone()[0]==len(keys)
+          print('Verified all committed IDs in 34 tables',file=sys.stderr)
+          existing={x['mount_point'] for x in cloud.list_team_folders()}
+          active=[]
+          stats=Counter()
+          issues=[]
+          for pk,refs in targets.items():
+              project=ResearchProject.objects.get(pk=int(pk),workspace_id=75)
+              if project_is_trashed(project.pk):
+                  stats['historical']+=1
+                  issues.extend([r[0],'historical'] for r in refs)
+                  continue
+              active.append((project,refs))
+          assert len(active)==14 and stats['historical']==1
+          print('Adoption configured before scoped operation',settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED,file=sys.stderr)
+          for project,refs in active:
               try:
-                  project=ResearchProject.objects.get(pk=int(pk),workspace_id=75)
-                  if project_is_trashed(project.pk):
-                      totals['historical']+=1
-                      continue
+                  mount=cloud.project_mountpoint(project)
                   if not CanonicalProject.objects.filter(project=project,enabled=True).exists():
-                      adopt_project(project,project.owner)
+                      if mount in existing:raise ValueError('existing_mount')
+                      if not can_manage(project.owner,project):raise ValueError('owner_permission')
+                      # The protected native operation enables adoption only for this verified project.
+                      previous=settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED
+                      try:
+                          settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED=True
+                          adopt_project(project,project.owner)
+                      finally:
+                          settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED=previous
                   assert CanonicalProject.objects.filter(project=project,enabled=True).exists()
-                  totals['active']+=1
+                  read_acl(mount)
+                  stats['active']+=1
                   valid=set()
                   for f in CanonicalFile.objects.filter(project=project,deleted=False):
-                      remote=dav_read(cloud.project_mountpoint(project)+'/'+f.path)
+                      remote=dav_read(mount+'/'+f.path)
                       if remote and f.file_id and remote['file_id']==f.file_id and remote['content']==f.base_content:
                           valid.add((f.object_type,f.object_id))
-                  for model,i in refs:
-                      if i is not None and (model,i) in valid:totals['verified']+=1
-                      else:totals['unresolved_'+model if model in ('OperatingTask','ResearchProject','ResearchProjectProfile','ProjectAuditEvent','KnowledgeResource') else 'other']+=1
+                  for source,model,i in refs:
+                      if i is not None and (model,i) in valid:stats['verified']+=1
+                      else:
+                          issues.append([source,'unmatched'])
+                          stats['unmatched_'+model if model in ('OperatingTask','ResearchProject','ResearchProjectProfile','ProjectAuditEvent','KnowledgeResource') else 'other']+=1
               except Exception as e:
-                  totals['failure_'+type(e).__name__]+=1
-          print(json.dumps(dict(totals)))
+                  frame=traceback.extract_tb(e.__traceback__)[-1]
+                  reason=str(e) if str(e) in ('existing_mount','owner_permission','canonical_adoption_pending_operational_validation','migration_count_mismatch','canonical_acl_snapshot_unavailable') else type(e).__name__
+                  stats['failure_'+reason+'_'+frame.name+'_'+str(frame.lineno)]+=1
+                  issues.extend([r[0],'project_error'] for r in refs)
+          print(json.dumps([dict(stats),issues]))
           """
-          def provision(apply):
-              cmd=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','studio',native]
-              result=sp.run(cmd,input=json.dumps([matches[0],expected,apply]).encode(),capture_output=True,timeout=900)
-              assert result.returncode==0,'native setup failed'
-              if apply:return json.loads(result.stdout.splitlines()[-1])
-          provision(False)
-          assert not receipt.exists()
-          cli[-1]='COMMIT;'
-          try:
-              result=run(pg('psql','-XAtq','-v','ON_ERROR_STOP=1','-d',matches[0]),input='\n'.join(cli).encode(),stdout=sp.PIPE)
-          except sp.CalledProcessError as e:
-              print('Transaction failure', [k for k in ('duplicate key','foreign key','not-null','lock timeout','permission denied','integrity','Core conflict') if k in e.stderr.decode(errors='replace')])
-              raise
-          with receipt.open('x') as out:out.write(sys.argv[1])
-          print('Committed Core 75 records',len(rows))
-          checks=[]
-          for t in sorted({t for t,i in rows}):
-              keys=[str(x['id']) for (kind,i),x in rows.items() if kind==t]
-              checks.append(f"SELECT count(*)={len(keys)} FROM {table_name(t)} WHERE id IN ({','.join(keys)});")
-          status=get(pg('psql','-XAtq','-v','ON_ERROR_STOP=1','-d',matches[0],'-c',' '.join(checks)))
-          assert status.splitlines()==['t']*len(checks)
-          print('Verified live destination tables',len(checks))
-          totals=provision(True)
-          save('native-results.json',totals)
-          print('Production native adoption',totals)
-          assert totals.get('active',0)+totals.get('historical',0)==len(projects)
+          cmd=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native',native]
+          result=subprocess.run(cmd,input=json.dumps([tables,targets]).encode(),capture_output=True,timeout=1800)
+          for line in result.stderr.decode(errors='replace').splitlines():
+              if line.startswith(('Verified all committed IDs','Adoption configured before scoped operation')):print(line)
+          assert result.returncode==0,'native validation failed'
+          stats,issues=json.loads(result.stdout.splitlines()[-1])
+          with (root/('native-recovery-'+sys.argv[1]+'.json')).open('x') as out:json.dump([stats,issues],out)
+          print('Native results',stats,'unresolved references',len(issues),'retired',sum(bool(f['deleted']) for f in files))
+          assert stats.get('active')==14 and not any(k.startswith('failure_') for k in stats)
           PY
           STUDIO
