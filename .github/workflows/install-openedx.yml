@@ -3,10 +3,6 @@ name: Install Gravitas Open edX
 # Tutor v22 / Open edX Verawood production installer. Kept idempotent so a
 # validated Gravitas deploy can safely resume a previously interrupted setup.
 on:
-  push:
-    paths:
-      - '.github/workflows/install-openedx.yml'
-      - 'ops/openedx/**'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +15,8 @@ concurrency:
 
 jobs:
   install:
+    if: github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    environment: workspace-production
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

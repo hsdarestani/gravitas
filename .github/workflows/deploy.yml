@@ -6,6 +6,8 @@ on:
     # Read-only inspections must never trigger the checkpoint routine, which
     # briefly pauses production services to take a consistent snapshot.
     paths-ignore:
+      - '.github/workflows/sso-readiness.yml'
+      - '.github/workflows/install-openedx.yml'
       - 'ops/readonly_runtime_diagnostics.py'
       - '.github/workflows/readonly-diagnostics.yml'
       - '.github/workflows/backend-recover.yml'
@@ -57,6 +59,10 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          if [[ "$(git diff --name-only "$BEFORE" "$GITHUB_SHA")" == $'.github/workflows/deploy.yml\n.github/workflows/install-openedx.yml\n.github/workflows/sso-readiness.yml' ]]; then
+            echo "::notice::Workflow-only SSO registration. Prevent application release and production write tests."
+            exit 1
+          fi
           bootstrap=.github/workflows/staging-operator-bootstrap.yml
           deploy=.github/workflows/deploy.yml
           changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")

@@ -1,0 +1,106 @@
+name: Protected SSO readiness
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gravitas-production
+  cancel-in-progress: false
+
+jobs:
+  verify-protection:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm production reviewer, branch protection, and main-only policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and
+            .branch_policies[0].type == "branch"
+          ' >/dev/null
+  maintain:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    needs: verify-protection
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check production identity configuration without changing services
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
+          test "$SSH_HOST_FINGERPRINT" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          test -n "$SSH_KEY"
+
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$work/key"
+          unset SSH_KEY
+          if [[ "$port" == 22 ]]; then host_entry="$SSH_HOST"; else host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" \
+            'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$work/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$work/known_hosts" | awk '{print $2}')" = "$SSH_HOST_FINGERPRINT"
+
+          ssh_args=(-F /dev/null -T -i "$work/key" -p "$port"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10
+            -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes)
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          remote='sudo -n /usr/bin/python3 -'
+          if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
+          from pathlib import Path
+          import json,re,subprocess
+          def run(*args):
+              return subprocess.run(args,capture_output=True,text=True,timeout=60,check=True).stdout.strip()
+          def flags(path,keys):
+              lines=Path(path).read_text().splitlines()
+              for key in keys:
+                  print(key,any(line.startswith(key+'=') and line.split('=',1)[1].strip(" '\"") for line in lines))
+          flags('/etc/gravitas/backend.env',['READLY_OIDC_CLIENT_SECRET','OPENEDX_OIDC_CLIENT_SECRET','GRAVITAS_OIDC_PRIVATE_KEY_B64'])
+          flags('/etc/readly-pilot/web.env',['READLY_OIDC_CLIENT_ID','READLY_GITHUB_CLIENT_ID','READLY_VERIFIED_PILOT_LINKS'])
+          version=json.loads(Path('/etc/readly-pilot/release.json').read_text())['version']
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
+          print('readly_release',version)
+          for name in ['readly-pilot-web','readly-pilot-db']:
+              print(name,run('docker','inspect','--format','{{.State.Running}}',name)=='true')
+          print('readly_backup_timer',run('systemctl','show','-p','ActiveState','--value','readly-pilot-backup.timer')=='active')
+          print('tutor_config',Path('/var/lib/openedx/tutor/config.yml').is_file())
+          for service in ['lms','cms']:
+              ids=run('docker','ps','--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}').splitlines()
+              print(service,'running',len(ids))
+              if service!='lms' or len(ids)!=1: continue
+              check="""from django.conf import settings as s
+          from social_django.models import UserSocialAuth
+          from django.contrib.auth import get_user_model
+          import json
+          print('GQSTATUS='+json.dumps([bool(getattr(s,'ENABLE_THIRD_PARTY_AUTH',False)),bool(getattr(s,'SOCIAL_AUTH_OIDC_KEY',None)),UserSocialAuth.objects.filter(provider='oidc').count(),get_user_model().objects.filter(is_active=True).count(),sum('graviquest_identity' in x for x in s.MIDDLEWARE)]))"""
+              result=run('docker','exec',ids[0],'./manage.py','lms','shell','-c',check)
+              status=json.loads(next(l[9:] for l in result.splitlines() if l.startswith('GQSTATUS=')))
+              assert len(status)==5 and all(type(v) in (bool,int) for v in status)
+              print('third_party,oidc,linked,active,middleware',status)
+          PY
