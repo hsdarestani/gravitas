@@ -109,6 +109,98 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertTrue(response['Location'].startswith('/login?oidc_next='))
 
+    def test_password_sign_in_resumes_the_pending_client_once(self):
+        target = self._authorization_url()
+        self.assertEqual(self.client.get(target).status_code, 302)
+        self.client.force_login(self.user)
+        resume = '/api/forum/resume/?next=https://untrusted.invalid'
+        self.assertEqual(self.client.get(resume)['Location'], target)
+        self.assertNotIn('pending_oidc', self.client.session)
+        self.assertTrue(self.client.get(target)['Location'].startswith('https://cloud.graviquest.com/'))
+
+    @override_settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com')
+    def test_expired_request_and_forged_queries_never_select_a_destination(self):
+        session = self.client.session
+        session['pending_oidc'] = [self._authorization_url(), 1]
+        session.save()
+        self.client.force_login(self.user)
+        result = self.client.get('/api/forum/resume/?oidc_next=https://untrusted.invalid')
+        self.assertEqual(result['Location'], 'https://forum.graviquest.com/session/sso')
+        self.assertNotIn('pending_oidc', self.client.session)
+
+    def test_invalid_authorization_cannot_plant_a_return_target(self):
+        target = self._authorization_url().replace('cloud.graviquest.com', 'other.invalid')
+        self.assertEqual(self.client.get(target).status_code, 400)
+        self.assertNotIn('pending_oidc', self.client.session)
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       OPENEDX_ENABLED=True, OPENEDX_LMS_URL='https://learn.graviquest.com',
+                       OPENEDX_OIDC_CLIENT_SECRET='m'*48, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_openedx_pkce_verified_learner_and_client_isolation(self):
+        from . import openedx_sso
+        from .email_verification import mark_email_verified
+        client, callback, secret = openedx_sso.registration()
+        verifier = 'x'*64
+        params = dict(client_id=client, response_type='code', scope='openid profile email',
+                      state='test-state', nonce='test-nonce', code_challenge_method='S256',
+                      code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()), redirect_uri=callback)
+        self.client.force_login(self.user)
+        auth = '/api/oidc/authorize/'
+        self.assertEqual(self.client.get(auth, params).status_code, 403)
+        mark_email_verified(self.user)
+        for override in ({'redirect_uri':'https://learn-staging.graviquest.com/auth/complete/oidc/'},
+                         {'state':''}, {'nonce':''}, {'code_challenge':''}, {'scope':'openid email admin'}):
+            self.assertEqual(self.client.get(auth, {**params, **override}).status_code, 400)
+        redirect = self.client.get(auth, params)['Location']
+        self.assertTrue(redirect.startswith(callback+'?'))
+        code = parse_qs(urlparse(redirect).query)['code'][0]
+        body = dict(client_id=client, client_secret=secret, grant_type='authorization_code',
+                    redirect_uri=callback, code=code, code_verifier=verifier)
+        endpoint = '/api/oidc/token/'
+        self.assertEqual(self.client.post(endpoint, {**body, 'client_secret':'r'*48}).status_code, 401)
+        self.assertEqual(self.client.post(endpoint, {**body, 'code_verifier':'z'*64}).status_code, 400)
+        response = self.client.post(endpoint, body).json()
+        self.assertEqual(self.client.post(endpoint, body).status_code, 400)
+        claims = _decode_part(response['id_token'].split('.')[1])
+        self.assertEqual(claims['aud'], client)
+        self.assertEqual(claims['nonce'], params['nonce'])
+        self.assertEqual(claims['sub'], f'gravitas:{self.user.pk}')
+        self.assertFalse({'is_staff', 'is_superuser', 'roles', 'nextcloud_uid', 'email_verified'} & claims.keys())
+        self.ensure_identity.assert_not_called()
+        def info():
+            return self.client.get('/api/oidc/userinfo/', HTTP_AUTHORIZATION='Bearer '+response['access_token'])
+        self.assertEqual(info().json(), openedx_sso.claims(self.user))
+        def status(key):
+            return self.client.post('/api/oidc/openedx/', {'session':claims['sid']},
+                                    HTTP_AUTHORIZATION='Bearer '+key)
+        self.assertEqual(status(secret).json(), {'active':True, 'sub':claims['sub']})
+        self.assertEqual(status('r'*48).status_code, 401)
+        self.assertEqual(self.client.get('/api/oidc/userinfo/',
+                         HTTP_AUTHORIZATION='Bearer '+claims['sid']).status_code, 401)
+        self.client.logout()
+        self.assertEqual(info().status_code, 401)
+        self.assertEqual(status(secret).json(), {'active':False})
+        with override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com',
+                               GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc'):
+            self.assertIsNone(openedx_sso.registration())
+        with override_settings(OPENEDX_OIDC_CLIENT_SECRET='r'*48):
+            self.assertIsNone(openedx_sso.registration())
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       OPENEDX_ENABLED=True, OPENEDX_LMS_URL='https://learn.graviquest.com',
+                       OPENEDX_OIDC_CLIENT_SECRET='m'*48)
+    def test_launch_preserves_course_path_and_existing_custom_links(self):
+        from .openedx_sso import launch_url
+        course = SimpleNamespace(provider='openedx', openedx_course_key='course-v1:Org+Math+2026',
+                                 openedx_course_url='')
+        target = urlparse(launch_url(course))
+        self.assertEqual(target.netloc, 'learn.graviquest.com')
+        self.assertEqual(target.path, '/auth/login/oidc/')
+        self.assertEqual(parse_qs(target.query), {'auth_entry':['login'],
+                         'next':['/courses/course-v1:Org+Math+2026/course/']})
+        course.openedx_course_url = 'https://learn.graviquest.com/learning/special'
+        self.assertEqual(launch_url(course), course.openedx_course_url)
+
     def test_authorization_code_exchange_maps_existing_nextcloud_user(self):
         code = self._authorize()
         self.assertEqual(OIDCAuthorizationCode.objects.count(), 1)
@@ -175,3 +267,77 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertEqual(response.status_code, 302)
         params = parse_qs(urlparse(response['Location']).query)
         self.assertEqual(params['redirectUrl'], ['/index.php/apps/files/files'])
+
+    @override_settings(GRAVIQUEST_STAGING=True, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_readly_rejects_reused_lms_secret(self):
+        from .readly_access import registration
+        with override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                               OPENEDX_OIDC_CLIENT_SECRET='r'*48):
+            self.assertIsNone(registration())
+
+    @override_settings(GRAVIQUEST_STAGING=True, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_readly_never_registers_on_staging(self):
+        from .readly_access import registration
+        self.assertIsNone(registration())
+        with override_settings(PUBLIC_BASE_URL='https://staging.graviquest.com',
+                           GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc'):
+            self.assertIsNone(registration())
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_readly_scoped_session_and_logout(self):
+        import hashlib
+        from urllib.parse import urlparse, parse_qs
+        self.client.force_login(self.user)
+        verifier = 'x'*64
+        query = dict(client_id='readly-web', response_type='code', scope='openid', state='state', nonce='nonce',
+                     code_challenge_method='S256', code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()),
+                     redirect_uri='https://readly.graviquest.com/login/oidc/callback')
+        authorize = '/api/oidc/authorize/'
+        for change in ({'code_challenge':''}, {'nonce':''}, {'redirect_uri':'https://readly-staging.graviquest.com/login/oidc/callback'}):
+            self.assertEqual(self.client.get(authorize, {**query,**change}).status_code,400)
+        url = self.client.get(authorize,query)['Location']
+        code = parse_qs(urlparse(url).query)['code'][0]
+        body = dict(client_id=query['client_id'], client_secret='r'*48, redirect_uri=query['redirect_uri'],
+                    grant_type='authorization_code',code=code,code_verifier=verifier)
+        token = self.client.post('/api/oidc/token/',body)
+        self.assertEqual(token.status_code,200)
+        self.assertEqual(self.client.post('/api/oidc/token/',body).status_code,400)
+        claims = _decode_part(token.json()['id_token'].split('.')[1])
+        self.assertEqual(claims['sub'],f'gravitas:{self.user.pk}')
+        self.assertNotIn('nextcloud_uid',claims)
+        endpoint = '/api/oidc/readly/'
+        data = {'session':claims['sid']}
+        self.assertEqual(self.client.post(endpoint,data).status_code,401)
+        def status():
+            return self.client.post(endpoint,data,HTTP_AUTHORIZATION='Bearer '+'r'*48).json()
+        self.assertTrue(status()['active'])
+        self.client.logout()
+        self.assertFalse(status()['active'])
+
+    @override_settings(WORKSPACE_STUDIO_ENABLED=True)
+    def test_readly_projects_require_current_core_and_project_access(self):
+        from .models import ProjectMembership, ResearchProject, WorkspaceMembership
+        from .operating_models import OperatingTask, WorkStatus
+        from .platform_runtime_v3 import ensure_platform_workspaces
+        from .readly_access import studio_scope
+
+        spaces = ensure_platform_workspaces(self.user)
+        peer = User.objects.create_user(username='readly-peer@example.test')
+        core = spaces['core']
+        project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.user, title='Reading')
+        task = OperatingTask.objects.create(workspace=core, project=project, owner=self.user,
+                                            title='Read', status=WorkStatus.READY, definition_of_done='Discuss')
+        ResearchProject.objects.create(workspace=spaces['research'], owner=peer, title='Unrelated')
+        self.assertEqual(studio_scope(peer), [])
+        scope = studio_scope(self.user)
+        self.assertEqual([p['id'] for p in scope], [project.pk])
+        self.assertEqual(scope[0]['tasks'], [{'id': task.pk, 'title': task.title}])
+        self.assertEqual(scope[0]['role'], 'owner')
+        membership = WorkspaceMembership.objects.create(workspace=core, user=peer)
+        grant = ProjectMembership.objects.create(project=project, user=peer, role='viewer')
+        self.assertEqual([p['role'] for p in studio_scope(peer) if p['id']==project.pk], ['viewer'])
+        grant.delete()
+        self.assertNotIn(project.pk, [p['id'] for p in studio_scope(peer)])
+        membership.delete()
+        self.assertEqual(studio_scope(peer), [])

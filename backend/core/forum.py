@@ -25,6 +25,7 @@ from django.db import transaction
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_save, pre_delete
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
+from django.utils import timezone
 from django.utils.html import strip_tags
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
@@ -326,6 +327,7 @@ def forum_sso(request):
     if not request.user.is_authenticated:
         # No SSO payload or user data in the login URL. The account frontend
         # resumes this same-origin endpoint only after Django confirms login.
+        request.session.pop('pending_oidc', None)
         request.session['forum_pending_sso'] = {'sso': encoded, 'sig': signature}
         response = HttpResponseRedirect('/login?continue=forum')
         response.set_cookie('gq_forum_continue', '1', max_age=1800, secure=True, samesite='Lax')
@@ -375,6 +377,14 @@ def forum_sso(request):
 @require_GET
 @never_cache
 def forum_resume(request):
+    if request.user.is_authenticated:
+        pending_oidc = request.session.pop('pending_oidc', None)
+        if pending_oidc:
+            target, started = pending_oidc
+            route = target.split('?', 1)[0]
+            if (route in {'/api/oidc/authorize/', '/api/platform/nextcloud/sso/'}
+                    and 0 <= timezone.now().timestamp() - started < 300):
+                return HttpResponseRedirect(target)
     pending = request.session.get('forum_pending_sso')
     if not pending:
         try:
