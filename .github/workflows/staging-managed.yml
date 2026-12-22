@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 concurrency:
   group: gravitas-workspace-staging
   cancel-in-progress: false
@@ -14,6 +15,7 @@ jobs:
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
     runs-on: ubuntu-latest
     outputs:
+      window: ${{ steps.check.outputs.window }}
       operation: ${{ steps.check.outputs.operation }}
       revision: ${{ steps.check.outputs.revision }}
       expected: ${{ steps.check.outputs.expected }}
@@ -35,6 +37,16 @@ jobs:
             inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;;
             *) exit 2 ;;
           esac
+          window=$(jq -er '.qa_window // "manual"' "$request")
+          case "$window" in
+            manual) ;;
+            owner-review)
+              test "$action" = deploy
+              jq -e 'has("performance") == false and has("acceptance") == false' "$request" >/dev/null
+              ;;
+            *) exit 2 ;;
+          esac
+          echo "window=$window" >> "$GITHUB_OUTPUT"
           performance=$(jq -er '.performance // ""' "$request")
           case "$performance" in ""|workspace-452|workspace-area-471|workspace-startup|workspace-saves) ;; *) exit 2 ;; esac
           if [ -n "$performance" ]; then
@@ -79,9 +91,14 @@ jobs:
           printf 'performance=%s\n' "$performance" >> "$GITHUB_OUTPUT"
           printf 'acceptance=%s\n' "$acceptance" >> "$GITHUB_OUTPUT"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
+  approved-release:
+    needs: validate
+    if: needs.validate.outputs.window == 'owner-review'
+    uses: ./.github/workflows/staging-workspace-v2-preparation.yml
+    secrets: inherit
   staging:
     needs: validate
-    if: needs.validate.outputs.operation != ''
+    if: needs.validate.outputs.operation != '' && needs.validate.outputs.window == 'manual'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment:

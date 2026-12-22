@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = Path(__file__).with_name('legacy-production-workflows.txt')
-# The separately authorized preparation is pinned to one staging candidate.
+# Each protected staging window is pinned to one reviewed candidate.
 # A change to the workflow or any remote script requires another review.
 PREPARATION = '.github/workflows/staging-workspace-v2-preparation.yml'
 REVIEWED_STAGING_FILES = {
@@ -19,7 +19,8 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/site_config.py': '793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072',
     'ops/staging/services/activate-stage-about-support.sh': '243b8f77335e8ddc7396961354a93d662d859161212d44b3e7bad1b38a2fdb93',
     'ops/staging/services/check-annotation-forum.py': 'e68ef49f117b529024c18beb9e14ae866bbd027103e8238d42d092c671fd5f1b',
-    PREPARATION: 'e15e7082e9ac90f3426227180096486e87c7aef7c6bd6c97146e6e29904e71a4',
+    'ops/staging/qa_window.py': 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93',
+    PREPARATION: '1612094ed519666e341e15b87e917c454f74344b418800e1ae808a69bbcd2f90',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -49,7 +50,7 @@ def audit():
             (ROOT / name).is_file() and sha256((ROOT / name).read_bytes()).hexdigest() == digest
             for name, digest in REVIEWED_STAGING_FILES.items()
         ):
-            kind = 'reviewed one-time staging operator preparation'
+            kind = 'reviewed staging operator preparation'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
