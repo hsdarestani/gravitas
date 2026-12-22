@@ -119,3 +119,8 @@ PULSAR_SEMANTIC_ENABLED = False
 GRAVITAS_PRIVATE_PULSAR_MERGE_ENABLED = False
 GRAVITAS_PROJECT_DATABASE_ALIASES = {}
 GRAVITAS_PROJECT_DATABASE_DATASETS = {}
+
+STAGING_RP_SECRET = os.getenv('GQ_STAGING_RP_SECRET', '')
+STAGING_RP_LINKS = os.getenv('GQ_STAGING_RP_LINKS', '[]')
+MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
+                  'core.staging_signin.check_session')

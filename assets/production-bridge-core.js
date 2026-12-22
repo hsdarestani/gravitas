@@ -506,6 +506,10 @@
         if (onSignup) location.replace(FORUM_HOME);
       });
     } else {
+      if (data && data.core_login && location.pathname === "/login" && !params.has("local") && !resetUid && !params.has("email_verified")) {
+        location.replace("/api/auth/core/start/");
+        return;
+      }
       readerSignedOut();
     }
     // A failed request is left alone deliberately: it cannot tell a signed-out

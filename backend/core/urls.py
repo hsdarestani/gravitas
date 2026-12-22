@@ -1,3 +1,4 @@
+from . import staging_signin
 from core.release_center_api import release_change, release_changes, release_status, visual_catalog, visual_preview
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_api import project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
@@ -294,6 +295,8 @@ urlpatterns = [
     path('platform/admin/prelaunch-feedback/', admin_prelaunch_feedback),
     path('auth/csrf/', auth_csrf),
     path('auth/signup/', auth_signup),
+    path('auth/core/start/', staging_signin.start),
+    path('auth/core/callback/', staging_signin.callback),
     path('auth/login/', auth_login),
     path('auth/google/start/', auth_google_start),
     path('auth/google/callback/', auth_google_callback),
