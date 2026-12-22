@@ -1802,6 +1802,9 @@ jobs:
           url=subprocess.check_output(prod+['import os; print(os.environ.get("NEXTCLOUD_INTERNAL_URL","http://127.0.0.1:8081").rstrip("/"))'],text=True,stderr=subprocess.DEVNULL).strip()
           retired={int(x['object_id']) for t,i,x in rows if t=='workspacestudiotrash' and x['kind']=='project' and not x.get('purged_at')}
           assert len(retired&set(projects.values()))==1
+          historical=[k for k,v in refs.items() if projects[v[0]] in retired]
+          print('Historical file references retained separately',len(historical))
+          assert len(refs)==146 and len(historical)==31
           cmd=['systemd-run','--quiet','--wait','--pipe','--collect','--uid='+user,'--working-directory='+str(wd),*['-p'+'EnvironmentFile='+e for e in envs],python,'-c',source,url]
           def fail(step,err):
               print(step,'failed',re.findall(rb'([A-Za-z]+(?:Error|Exception)):',err)[-2:])
@@ -1816,10 +1819,10 @@ jobs:
               r=subprocess.run(prod+[destination],stdin=f,capture_output=True,timeout=1750)
               if r.returncode:fail('destination DAV',r.stderr)
           stats,report=json.loads(r.stdout.splitlines()[-1])
-          with (root/('file-reconciliation-'+sys.argv[1]+'.json')).open('x') as out:json.dump(report,out)
+          with (root/('file-reconciliation-'+sys.argv[1]+'.json')).open('x') as out:json.dump({'active':report,'historical':historical},out)
           print('Verified production Studio files',stats)
-          assert stats.get('complete')==14 and stats.get('native_bound',0)+stats.get('audit_archived',0)==len(refs)
+          assert stats.get('complete')==14 and stats.get('native_bound',0)+stats.get('audit_archived',0)==len(refs)-len(historical)
           assert not any(stats.get(k) for k in ('review_acl','source_diverged','new_reference','no_mapping','archive_acl_conflict'))
-          assert stats.get('293_ok',0)>0 and not stats.get('293_errors') and not any(k.startswith(('error_','member_error_','source_error_')) for k in stats)
+          assert stats.get('task_1239_verified')==1 and stats.get('293_ok',0)>0 and not stats.get('293_errors') and not any(k.startswith(('error_','member_error_','source_error_')) for k in stats)
           PY
           STUDIO
