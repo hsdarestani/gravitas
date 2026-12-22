@@ -315,6 +315,14 @@ def _course_json(course, user=None, *, include_structure=False):
         data['lesson_count'] = Lesson.objects.filter(module__course=course, published=True).count()
         return data
 
+    if staging and author and is_openedx:
+        from .lms_models import StagingOlxImport
+        metadata = StagingOlxImport.objects.filter(
+            course=course, course_key=course.openedx_course_key, state='succeeded',
+        ).values_list('source_metadata', flat=True).first()
+        if metadata and 'outline' in metadata:
+            data['imported_outline'] = metadata['outline']
+
     modules = []
     for module in course.modules.prefetch_related('lessons', 'assessments').all():
         lessons = []

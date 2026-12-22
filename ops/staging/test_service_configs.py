@@ -1,37 +1,35 @@
-import json
 from pathlib import Path
-import subprocess
-import sys
 import unittest
 
+from shared_service_inventory import assess, NETWORK, SHARED, STAGE, TUTOR
 
-SERVICES = Path(__file__).with_name('services')
 
+class SharedServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.row = {'Name': '/' + STAGE,
+                    'Config': {'Labels': {'graviquest.scope': 'staging-forum'},
+                               'Env': ['DISCOURSE_HOSTNAME=forum-staging.graviquest.com']},
+                    'NetworkSettings': {'Networks': {NETWORK: {}}},
+                    'Mounts': [{'Source': SHARED, 'Destination': '/shared', 'Type': 'bind'}]}
 
-class IsolatedServiceConfigs(unittest.TestCase):
-    def test_discourse_renderer_uses_scoped_hosts_volumes_and_smtp(self):
-        result = subprocess.run(
-            [sys.executable, str(SERVICES / 'discourse.py')], input='staging-fixture-only-' * 3,
-            capture_output=True, text=True, check=True,
-        )
-        data = json.loads(result.stdout)
-        self.assertEqual(data['expose'], ['127.0.0.1:18882:80'])
-        self.assertEqual(data['env']['DISCOURSE_HOSTNAME'], 'forum-staging.graviquest.com')
-        self.assertEqual(data['env']['DISCOURSE_SMTP_ADDRESS'], 'mailpit-staging')
-        self.assertEqual(data['env']['DISCOURSE_DISCOURSE_CONNECT_URL'],
-                         'https://staging.graviquest.com/api/forum/sso/')
-        self.assertTrue(all(vol['volume']['host'].startswith('/var/lib/graviquest-staging/')
-                            for vol in data['volumes']))
-        self.assertRegex(data['params']['version'], '^[a-f0-9]{40}$')
+    def test_isolated_launchers_removed(self):
+        for name in ('discourse.py', 'ingress.conf', 'tutor.sh', 'install-isolated-discourse.sh'):
+            self.assertFalse((Path(__file__).with_name('services') / name).exists())
 
-    def test_discourse_renderer_refuses_short_secret(self):
-        result = subprocess.run([sys.executable, str(SERVICES / 'discourse.py')], input='demo',
-                                capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, '')
+    def test_rejects_production_hostname_and_unknown_mount(self):
+        self.assertTrue(assess([self.row])['forum_candidate'])
+        self.row['Config']['Env'] = ['DISCOURSE_HOSTNAME=forum.graviquest.com']
+        self.assertFalse(assess([self.row])['forum_candidate'])
+        self.row['Config']['Env'] = ['DISCOURSE_HOSTNAME=forum-staging.graviquest.com']
+        self.row['Mounts'].append({'Source': '/var/discourse', 'Destination': '/extra', 'Type': 'bind'})
+        self.assertFalse(assess([self.row])['forum_candidate'])
 
-    def test_tutor_rejects_unknown_operation_before_running(self):
-        result = subprocess.run(['bash', str(SERVICES / 'tutor.sh'), 'preview'],
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('config|launch', result.stderr)
+    def test_all_consumers_including_stopped_containers_count(self):
+        peer = {'Name': '/other', 'Config': {'Labels': {'com.docker.compose.project': TUTOR}},
+                'NetworkSettings': {'Networks': {}}, 'Mounts': [{'Source': '/var/lib/graviquest-staging'}]}
+        report = assess([self.row, peer])
+        self.assertEqual(report['duplicate_tutor_candidates'], ['/other'])
+        self.assertFalse(report['forum_candidate'])
+        peer['Mounts'] = []
+        peer['NetworkSettings']['Networks'][NETWORK] = {}
+        self.assertFalse(assess([self.row, peer])['forum_candidate'])

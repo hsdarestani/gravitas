@@ -37,7 +37,7 @@ def job_json(job):
     return {
         'id': str(job.pk), 'title': job.title, 'key': job.course_key,
         'mode': job.mode, 'state': job.state, 'error': job.error,
-        'source': job.source_metadata,
+        'source': {k: v for k, v in job.source_metadata.items() if k != 'outline'},
         'course_id': job.course_id,
         'studio_url': f'{bridge.settings.OPENEDX_CMS_URL}/course/{key}' if linked else '',
         'learner_url': f'{bridge.settings.OPENEDX_LMS_URL}/courses/{key}/course/' if linked else '',

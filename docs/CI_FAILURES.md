@@ -4,7 +4,7 @@ Additional reviewed failures on 2026-12-20 are tracked below in CI-028 and CI-03
 
 ## 1. Evidence and coverage
 
-- 4,643 distinct failed workflow run IDs across 156 workflow names, from 2026-08-13 through 2026-12-19. The GitHub Actions API was queried with `status=failure`, paginated in successive date windows because a search is limited to 1,000 retrievable results. Boundary dates were checked and IDs deduplicated.
+- 4,645 distinct failed workflow run IDs across 156 workflow names, from 2026-08-13 through 2026-12-19. The GitHub Actions API was queried with `status=failure`, paginated in successive date windows because a search is limited to 1,000 retrievable results. Boundary dates were checked and IDs deduplicated.
 - 86 runs selected for job/log inspection, including recent failures, older repeated failures, and explicit fix references. Some jobs had no readable diagnostic, only exit codes, or no runner. Older logs may expire. The inventory is the accessible failure history at collection time, not proof that every historical failure remains available, nor that every run was individually diagnosed.
 - 352 repair, recovery, validation and CI-related PRs located through repository searches (300 merged). See [fix-prs.csv](ci-failures/fix-prs.csv) for the candidate repair history. A linked or merged PR is not proof of resolution. Only a passing affected check on the corrected SHA or a successful fresh acceptance run establishes resolution.
 - Each monthly CSV contains all retrieved failed runs for that month, including duplicates of a root cause across workflows. `related_prs` is context only, `repair_reference_prs` means a merged PR explicitly mentions the run, and `review_status` indicates whether jobs/logs were inspected. Empty repair fields intentionally mean unverified. Do not invent a fix or retry history to fill them.
@@ -16,7 +16,7 @@ Additional reviewed failures on 2026-12-20 are tracked below in CI-028 and CI-03
 | 2026-09 | 1281 | [2026-09.csv](ci-failures/2026-09.csv) |
 | 2026-10 | 1111 | [2026-10.csv](ci-failures/2026-10.csv) |
 | 2026-11 | 722 | [2026-11.csv](ci-failures/2026-11.csv) |
-| 2026-12 | 506 | [2026-12.csv](ci-failures/2026-12.csv) |
+| 2026-12 | 508 | [2026-12.csv](ci-failures/2026-12.csv) |
 
 ### Most frequent failing workflow names
 
@@ -82,6 +82,9 @@ Status key: **verified** = passing corrective run observed; **documented** = exp
 | CI-031 | Django test settings context raises TypeError | Avoid shadowing TestCase.settings with an override_settings instance. Use the imported override_settings context manager for nested overrides. | Local staging and production OIDC tests passed after correction. |
 | CI-032 | Login completes at the default Forum destination during an OIDC flow | A query parameter alone cannot resume a client. Store the validated local request in the Django session and consume it once at the common resume endpoint. Test expired targets, registered redirects and a real PKCE client exchange. Run Ruff on the provider to catch unused imports and unbounded exception handling. | Local Django and Python Social Auth exchange on both candidates, December 20 |
 | CI-033 | LMS test returns 503 despite successful code exchange | requests.post and requests.request can reach separate call paths. Bind both to the isolated Django client and block network transport. Tutor 22 uses explicit MOUNTS for LMS, the LMS worker and LMS jobs. Validate rendered compose files, not just syntax. | Local Python Social Auth 4.9.0 session middleware check |
+| CI-034 | Workspace dependency tests could not import dependencyChanges after V9 embedded the validation in the canvas. | Export a single validator from planning.js, use it for the canvas and preserve the delta check for legacy parallel groups. Run node --test tests/workspace-studio-dependencies.test.mjs on every Studio change. | Local regression suite passed on December 20. |
+| CI-035 | Staging preview digests failed on [50607955179](https://github.com/hsdarestani/gravitas/actions/runs/50607955179). Canonical activation then failed after Nginx reload on [50610249062](https://github.com/hsdarestani/gravitas/actions/runs/50610249062). | The served route did not match the pinned HTML. Use exact-file aliases from #704 and verify both extensionless URLs and byte hashes over HTTPS before acceptance. The initial preview mismatch was observed but its exact origin remains unconfirmed. | [Repair 50613774625](https://github.com/hsdarestani/gravitas/actions/runs/50613774625) passed. |
+| CI-037 | [50779858699](https://github.com/hsdarestani/gravitas/actions/runs/50779858699) stopped because the annotation author differed from the protected operator. No mail was sent. | The operator challenge is limited to one mailbox. Do not retry it for another member. Use publication authorization, immutable external IDs and scoped private staging delivery. Preserve signup restrictions and reject account collisions. | Run core.test_member_annotation_flow with multiple non-admin accounts and verify the private category and native links before live acceptance. |
 
 ## 3. Pre-push checklist (select checks relevant to changed files)
 

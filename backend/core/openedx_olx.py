@@ -44,6 +44,51 @@ def _policy(archive, files, name):
     return result
 
 
+def _outline(archive, files, root, course, policy):
+    """Retain ordered labels only. Studio owns bodies, answers and live visibility."""
+    containers = {'chapter', 'sequential', 'vertical', 'split_test', 'library_content'}
+    seen = set()
+    count = 0
+
+    def children(parent, depth):
+        nonlocal count
+        rows = []
+        for child in parent:
+            kind = child.tag
+            if not isinstance(kind, str) or kind in {'meta', 'wiki', 'grading_policy'}:
+                continue
+            count += 1
+            if count > 5000 or depth > 16:
+                raise ValueError('olx_outline_too_large')
+            key = child.get('url_name', '')
+            node = child
+            if key:
+                if not re.fullmatch(r'[A-Za-z0-9_.-]+', key) or key in {'.', '..'}:
+                    raise ValueError('olx_invalid_block_key')
+                path = root / kind / f'{key}.xml'
+                if path in files:
+                    if path in seen:
+                        raise ValueError('olx_duplicate_block')
+                    seen.add(path)
+                    node = etree.fromstring(_metadata(archive, files[path]),
+                                            etree.XMLParser(resolve_entities=False, no_network=True))
+                    if node.tag != kind or node.getroottree().docinfo.doctype:
+                        raise ValueError('olx_invalid_block')
+                elif kind in containers and not len(child) and len(child.attrib) == 1:
+                    raise ValueError('olx_missing_container')
+            config = policy.get(f'{kind}/{key}', {})
+            if not isinstance(config, dict):
+                raise ValueError('olx_invalid_policy')
+            label = config.get('display_name') or node.get('display_name') or child.get('display_name') or key or kind
+            hidden = config.get('visible_to_staff_only', node.get('visible_to_staff_only', False))
+            rows.append({'type': kind[:80], 'title': ' '.join(str(label).split())[:240],
+                         'staff_only': str(hidden).lower() in {'true', '1'},
+                         'children': children(node, depth + 1) if kind in containers else []})
+        return rows
+
+    return children(course, 1)
+
+
 def _privacy_policies(archive, files, metadata=None):
     roots = [name for name in files if name.name == 'course.xml']
     if len(roots) != 1:
@@ -74,6 +119,7 @@ def _privacy_policies(archive, files, metadata=None):
     if metadata is not None:
         title = course_settings.get('display_name') or course_xml.get('display_name') or pointer.get('display_name')
         code = pointer.get('course') or pointer.get('number') or run
+        metadata['outline'] = _outline(archive, files, root, course_xml, course_policy)
         metadata.update(title=' '.join(str(title or code).split())[:240],
                         source_org=str(pointer.get('org') or '')[:120],
                         source_course=str(code)[:120], source_run=str(run)[:120],

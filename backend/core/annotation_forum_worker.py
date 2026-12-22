@@ -21,7 +21,7 @@ from django.utils.dateparse import parse_datetime
 from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_target, from_forum, public_reply_chain, schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
-from .forum import external_id
+from .forum import external_id, may_annotate, member_alias
 from .models import Comment, CommentLike, ContentItem
 from .topic_public_url import is_dedicated_topic, topic_public_path
 
@@ -48,6 +48,14 @@ def _positive_id(value):
     return value
 
 
+def staging():
+    return getattr(settings, 'GRAVIQUEST_STAGING', False)
+
+
+def external_topic_id(comment_id):
+    return ('gq-staging-annotation-' if staging() else 'gq-annotation-') + str(comment_id)
+
+
 class Forum:
     def __init__(self):
         self.base = settings.GRAVITAS_FORUM_URL
@@ -61,6 +69,8 @@ class Forum:
 
     def request(self, method, path, *, payload=None, actor=None, public=False, missing=False, redirect=False):
         headers = {'Accept': 'application/json'}
+        if staging() and (path.startswith('/admin/') or actor not in (None, 'gq_staging_bridge')):
+            raise SyncError('invalid_staging_actor', permanent=True)
         if not public:
             headers.update({'Api-Key': settings.GRAVITAS_ANNOTATION_FORUM_API_KEY,
                             'Api-Username': actor or settings.GRAVITAS_DISCOURSE_API_USERNAME})
@@ -99,23 +109,24 @@ class Forum:
 
     def actor(self, user_id):
         user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
-        if not user or not is_email_verified(user):
+        if not may_annotate(user):
             raise SyncError('website_author_unavailable', delay=300)
-        profile = getattr(user, 'gravitas_community_profile', None)
-        if profile and profile.status != 'active':
-            raise SyncError('website_author_unavailable', delay=300)
+        if staging():
+            # No local ID, role, username or email may select a production account.
+            return 'gq_staging_bridge'
         identity = external_id(user)
         if identity not in self.users:
             path = '/u/by-external/' + quote(identity, safe='') + '.json'
             data = self.request('GET', path, missing=True)
             if not data:
                 secret = settings.GRAVITAS_DISCOURSE_CONNECT_SECRET
-                if len(secret) < 32 or not user.email:
+                if len(secret) < 32:
                     raise SyncError('forum_author_needs_sso', delay=300)
-                # Reuse the native Connect identity with a website-verified
-                # email. Existing SSO continues to own group and staff roles.
+                # Only a verified mailbox may participate in email matching.
+                # The alias is non-deliverable and never verifies the user's email.
+                address = user.email if user.email and is_email_verified(user) else member_alias(user)
                 fields = {
-                    'external_id': identity, 'email': user.email, 'username': f'gq_{user.pk}',
+                    'external_id': identity, 'email': address, 'username': f'gq_{user.pk}',
                     'name': user.get_full_name() or f'Member {user.pk}', 'require_activation': 'false',
                 }
                 encoded = base64.b64encode(urlencode(fields).encode()).decode()
@@ -124,13 +135,31 @@ class Forum:
                 data = self.request('GET', path, missing=True) or {}
             record = data.get('user') or {}
             username = record.get('username')
-            if not username:
+            if (not username or record.get('active') is False or record.get('suspended_till')
+                    or record.get('staged') or record.get('external_id', identity) != identity):
                 raise SyncError('forum_author_invalid')
+            if not is_email_verified(user) and not self.confirm_member(record, user):
+                raise SyncError('forum_binding_conflict', permanent=True)
             self.users[identity] = username
             # This cache exists within one bounded worker batch.
         return self.users[identity]
 
+    def confirm_member(self, record, user):
+        """Check both directions before using a native identity without mailbox proof."""
+        pk = record.get('id')
+        if type(pk) is not int or pk < 1 or not record.get('username'):
+            return False
+        data = self.request('GET', f'/admin/users/{pk}.json', missing=True) or {}
+        native = data.get('user') or data
+        link = native.get('single_sign_on_record') or {}
+        return (native.get('id') == pk and native.get('username') == record['username']
+                and link.get('external_id') == external_id(user) and native.get('active') is True
+                and native.get('admin') is False and native.get('moderator') is False
+                and not any(native.get(key) for key in ('suspended_till', 'staged', 'silenced_till')))
+
     def website_user(self, forum_id):
+        if staging():
+            raise SyncError('unbound_native_identity', permanent=True)
         record = self.request('GET', f'/admin/users/{_positive_id(forum_id)}.json', missing=True) or {}
         user = record.get('user') or record
         identity = (user.get('single_sign_on_record') or {}).get('external_id', '')
@@ -141,32 +170,28 @@ class Forum:
         return int(match[1])
 
 
-def _category_rows(forum, *, parent=None):
-    if parent is None:
-        root = forum.request('GET', '/categories.json?include_subcategories=true')
-        return root.get('category_list', {}).get('categories', [])
-    root = forum.request('GET', f'/c/{parent}/show.json')
-    return root.get('category', {}).get('subcategory_list', [])
-
-
 def _category(forum, topic, section, parent=None):
+    if staging():
+        raise SyncError('staging_category_write_forbidden', permanent=True)
     mapped = AnnotationForumCategory.objects.filter(topic_id=topic.pk, section=section).first()
     if mapped:
         return mapped.discourse_id
-    slug = f'gq-topic-{topic.pk}' + (f'-{section}' if section else '')
-    label = SECTIONS[section] if section else topic.title
-    rows = _category_rows(forum, parent=parent)
-    record = next((row for row in rows if row.get('slug') == slug and row.get('parent_category_id') == parent), None)
-    if record is None:
-        fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
-        if parent:
-            fields['parent_category_id'] = parent
-            fields['custom_fields'] = {'enable_topic_voting': True}
-        record = forum.request('POST', '/categories.json', payload=fields).get('category') or {}
-    identity = _positive_id(record.get('id'))
-    return AnnotationForumCategory.objects.get_or_create(
-        topic_id=topic.pk, section=section, defaults={'discourse_id': identity},
-    )[0].discourse_id
+    if parent:
+        # Many existing GraviQuest categories have no subcategories. Never
+        # create one as a side effect of a publication or change site settings.
+        return parent
+    from .forum_models import ForumDiscussion
+    link = ForumDiscussion.objects.filter(content=topic, content_key=topic.slug, is_public=True).first()
+    if not link:
+        raise SyncError('forum_category_unbound', permanent=True)
+    identity = link.discourse_category_id
+    if (ForumDiscussion.objects.filter(discourse_category_id=identity, content__isnull=False)
+            .exclude(content=topic).exists()):
+        raise SyncError('forum_category_ambiguous', permanent=True)
+    row = forum.request('GET', f'/c/{identity}/show.json', public=True).get('category') or {}
+    if row.get('id') != identity or row.get('read_restricted') is not False:
+        raise SyncError('forum_category_not_public', permanent=True)
+    return identity
 
 
 def _sections(topic):
@@ -180,10 +205,11 @@ def _sections(topic):
 
 def synchronize_topic(forum, topic_id):
     topic = ContentItem.objects.filter(pk=topic_id, status=ContentItem.Status.PUBLISHED, kind=ContentItem.Kind.TOPIC).first()
+    if topic and staging():
+        # No category provisioning or global forum configuration on staging.
+        return
     if topic:
-        parent = _category(forum, topic, '')
-        for section in sorted(_sections(topic)):
-            _category(forum, topic, section, parent)
+        _category(forum, topic, '')
         return
     root_ids = AnnotationForumPost.objects.filter(website_topic_id=topic_id, root=True, withdrawn=False).values_list('comment_id', flat=True)
     for comment_id in root_ids.iterator(chunk_size=100):
@@ -226,6 +252,10 @@ def _raw(topic, comment, section):
         if type(anchor.get('t')) is int:
             lines.append(f'Video timestamp {anchor["t"] // 60}:{anchor["t"] % 60:02}')
         lines.append('[Original annotation on GraviQuest](' + _source_url(topic, comment, section) + ')')
+    if staging():
+        from django.utils.crypto import salted_hmac
+        ref = salted_hmac('graviquest.private-test.author', str(comment.author_id), algorithm='sha256')
+        lines.append('Staging test member ' + ref.hexdigest()[:16])
     suffix = '\n\n'.join(lines)
     return comment.body + _marker(comment.pk) + ('\n\n' + suffix if suffix else '')
 
@@ -277,7 +307,7 @@ def _locate_reply(forum, topic_id, comment):
     return None
 
 
-def _ensure_post(forum, topic, section, comment, raw, event):
+def _ensure_post(forum, topic, section, comment, raw, event, category=None):
     username = forum.actor(comment.author_id)
     body = {'raw': raw, 'created_at': comment.created_at.isoformat(), 'auto_track': False}
     if comment.parent_id:
@@ -288,19 +318,29 @@ def _ensure_post(forum, topic, section, comment, raw, event):
             return existing
         body.update(topic_id=parent.discourse_topic_id, reply_to_post_number=parent.post_number)
     else:
-        identity = f'gq-annotation-{comment.pk}'
-        if event.publication_started_at:
+        identity = external_topic_id(comment.pk)
+        if staging() or event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
                 topic_data = _topic(forum, _positive_id(existing.get('id'))) or existing
                 first = _first_post(topic_data)
-                if first and first.get('username') == username:
+                if first and first.get('username') == username and (
+                    not staging() or (topic_data.get('category_id') == category and
+                                      _marker(comment.pk) in (_post(forum, first['id']) or {}).get('raw', ''))
+                ):
                     return first
                 raise SyncError('topic_identity_conflict', permanent=True)
-        parent_category = _category(forum, topic, '')
-        category = _category(forum, topic, section, parent_category)
+        if not staging():
+            parent_category = _category(forum, topic, '')
+            category = _category(forum, topic, section, parent_category)
         body.update(title=f'{SECTIONS[section]} — GraviQuest annotation {comment.pk}',
                     category=category, external_id=identity)
+    if staging():
+        body.pop('created_at', None)
+        if 'title' in body:
+            body['title'] = '[Staging test] ' + body['title']
+        if event.publication_started_at:
+            raise SyncError('forum_creation_requires_reconciliation', permanent=True)
     # Keep this marker across lease failures, admin retries and coalesced
     # updates. Next time, reconcile any authoritative remote identity first.
     AnnotationForumEvent.objects.filter(pk=event.pk, publication_started_at__isnull=True).update(
@@ -314,22 +354,66 @@ def _ensure_post(forum, topic, section, comment, raw, event):
     return result
 
 
+def _test_category(forum, topic, section):
+    category = settings.GRAVITAS_TEST_CATEGORIES.get((topic.pk, section))
+    if not category:
+        raise SyncError('test_category_unbound', permanent=True)
+    row = forum.request('GET', f'/c/{category}/show.json').get('category') or {}
+    if (row.get('id') != category or row.get('read_restricted') is not True
+            or not str(row.get('slug', '')).startswith('gq-staging-')):
+        raise SyncError('test_category_not_private', permanent=True)
+    return category
+
+
+def _check_test_mapping(forum, mapping, category):
+    if not mapping.shared_test:
+        raise SyncError('legacy_forum_mapping', permanent=True)
+    remote = _topic(forum, mapping.discourse_topic_id) or {}
+    post = _post(forum, mapping.discourse_post_id) or {}
+    if (remote.get('category_id') != category or post.get('topic_id') != mapping.discourse_topic_id
+            or post.get('username') != 'gq_staging_bridge' or _marker(mapping.comment_id) not in (post.get('raw') or '')):
+        raise SyncError('unverified_test_mapping', permanent=True)
+
+
 def synchronize_post(forum, event):
     comment_id = event.payload['id']
     comment = Comment.objects.filter(pk=comment_id).first()
     mapping = AnnotationForumPost.objects.filter(comment_id=comment_id).first()
     topic, section = content_target(comment.content_key) if comment else (None, None)
+    category = None
+    if staging():
+        if not topic:
+            if not mapping:
+                return
+            topic_record = ContentItem.objects.filter(pk=mapping.website_topic_id).first()
+            candidates = [(topic_id, name) for topic_id, name in settings.GRAVITAS_TEST_CATEGORIES
+                          if topic_id == mapping.website_topic_id]
+            if not topic_record or not mapping.shared_test:
+                raise SyncError('test_source_requires_review', permanent=True)
+            native = _topic(forum, mapping.discourse_topic_id) or {}
+            section = next((name for pk, name in candidates
+                            if settings.GRAVITAS_TEST_CATEGORIES[pk, name] == native.get('category_id')), None)
+            category = _test_category(forum, topic_record, section)
+        else:
+            category = _test_category(forum, topic, section)
+        if mapping:
+            _check_test_mapping(forum, mapping, category)
+        elif comment.parent_id:
+            parent = AnnotationForumPost.objects.filter(comment_id=comment.parent_id, withdrawn=False).first()
+            if not parent:
+                raise SyncError('waiting_for_parent', delay=1)
+            _check_test_mapping(forum, parent, category)
     if not topic or comment.status != Comment.Status.PUBLISHED or not public_reply_chain(comment):
         if mapping:
             _withdraw(forum, mapping)
         return
     raw = _raw(topic, comment, section)
     if not mapping:
-        remote = _ensure_post(forum, topic, section, comment, raw, event)
+        remote = _ensure_post(forum, topic, section, comment, raw, event, category)
         AnnotationForumPost.objects.create(
-            comment_id=comment_id, website_topic_id=topic.pk, discourse_topic_id=_positive_id(remote.get('topic_id')),
+            comment_id=comment_id, website_topic_id=topic.pk, shared_test=staging(), discourse_topic_id=_positive_id(remote.get('topic_id')),
             discourse_post_id=_positive_id(remote.get('id')), post_number=_positive_id(remote.get('post_number')),
-            root=not comment.parent_id, votable=not comment.parent_id and remote.get('can_vote') is True,
+            root=not comment.parent_id, votable=not staging() and not comment.parent_id and remote.get('can_vote') is True,
             digest=_digest(raw), remote_revision=remote.get('version') or 0,
         )
         return
@@ -417,7 +501,7 @@ def _import_post(forum, remote_topic, remote_post, category, topic, mapping):
         author_id = None
     else:
         author_id = forum.website_user(remote.get('user_id'))
-        if not get_user_model().objects.filter(pk=author_id, is_active=True).exists():
+        if not may_annotate(get_user_model().objects.filter(pk=author_id).first()):
             raise SyncError('website_author_unavailable', delay=300)
     original = _website_marker(raw) if mapping is None else None
     if original:
@@ -534,6 +618,25 @@ def _inherit_vote(forum, mapping, forum_user):
 
 
 def _apply_webhook(forum, payload):
+    if staging():
+        # Private forum replies cannot be copied to a public staging page.
+        # Apply moderation only to an already bound test post.
+        if 'topic' not in payload:
+            return
+        rows = AnnotationForumPost.objects.filter(discourse_topic_id=payload['topic'], withdrawn=False, shared_test=True)
+        mapping = (rows.filter(discourse_post_id=payload['post']) if 'post' in payload else rows.filter(root=True)).first()
+        if not mapping:
+            return
+        item = Comment.objects.filter(pk=mapping.comment_id).first()
+        topic, section = content_target(item.content_key) if item else (None, None)
+        if not topic:
+            return
+        category = _test_category(forum, topic, section)
+        native = _topic(forum, mapping.discourse_topic_id)
+        post = _post(forum, mapping.discourse_post_id)
+        if not _public_topic(native) or native.get('category_id') != category or not _visible(post):
+            _visibility(mapping, False)
+        return
     if 'category' in payload:
         topic_id = AnnotationForumCategory.objects.filter(discourse_id=payload['category']).values_list('topic_id', flat=True).first()
         if topic_id:
@@ -555,6 +658,15 @@ def _apply_webhook(forum, payload):
         _visibility(mapped_root, False)
         return
     category = AnnotationForumCategory.objects.exclude(section='').filter(discourse_id=public_topic.get('category_id')).first()
+    if not category and mapped_root:
+        # A category shared by essay, timeline and discussion cannot identify
+        # the section on its own. Only import replies to known roots here.
+        source = Comment.objects.filter(pk=mapped_root.comment_id).first()
+        target, section = content_target(source.content_key) if source else (None, None)
+        if target and target.pk == mapped_root.website_topic_id:
+            parent = _category(forum, target, '')
+            if parent == public_topic.get('category_id'):
+                category = AnnotationForumCategory(topic_id=target.pk, section=section, discourse_id=parent)
     if not category or mapped_root and mapped_root.website_topic_id != category.topic_id:
         _visibility(mapped_root, False)
         return
@@ -634,6 +746,8 @@ def drain(limit=20):
                 break
             failure = None
             try:
+                if staging() and event.kind in ('reaction', 'vote'):
+                    raise SyncError('unbound_native_identity', permanent=True)
                 if event.kind == 'post':
                     synchronize_post(forum, event)
                 elif event.kind == 'topic':

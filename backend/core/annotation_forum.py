@@ -42,10 +42,15 @@ VOTE_EVENTS = {'topic_upvote', 'topic_unvote'}
 def enabled():
     website = urlsplit(settings.PUBLIC_BASE_URL)
     forum = urlsplit(settings.GRAVITAS_FORUM_URL)
-    expected = {'graviquest.com': 'forum.graviquest.com', 'staging.graviquest.com': 'forum-staging.graviquest.com'}
+    stage = getattr(settings, 'GRAVIQUEST_STAGING', False)
+    expected = 'https://staging.graviquest.com' if stage else 'https://graviquest.com'
     return (
         settings.GRAVITAS_ANNOTATION_FORUM_ENABLED and website.scheme == forum.scheme == 'https'
-        and website.netloc in expected and forum.netloc == expected[website.netloc]
+        and settings.PUBLIC_BASE_URL.rstrip('/') == expected and forum.netloc == 'forum.graviquest.com'
+        and (not stage or (settings.GRAVITAS_DISCOURSE_API_USERNAME == 'gq_staging_bridge'
+                           and not settings.GRAVITAS_DISCOURSE_CONNECT_SECRET
+                           and not settings.GRAVITAS_DISCOURSE_API_KEY
+                           and bool(getattr(settings, 'GRAVITAS_TEST_CATEGORIES', {}))))
         and forum.path in ('', '/') and not (forum.query or forum.fragment)
         and bool(settings.GRAVITAS_ANNOTATION_FORUM_API_KEY)
         and len(settings.GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) >= 32
@@ -175,6 +180,8 @@ def vote(request, comment_id):
             raise ValueError()
     except (ValueError, KeyError, TypeError):
         return JsonResponse({'ok': False, 'error': 'invalid_vote'}, status=400)
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return JsonResponse({'ok': False, 'error': 'native_identity_required'}, status=409)
     post = AnnotationForumPost.objects.filter(comment_id=comment_id, root=True, votable=True, withdrawn=False).first()
     comment = Comment.objects.select_for_update().filter(pk=comment_id, status=Comment.Status.PUBLISHED).first()
     if not post or not comment or not content_target(comment.content_key)[0]:

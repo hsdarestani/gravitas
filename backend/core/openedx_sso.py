@@ -18,13 +18,10 @@ from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
 
 
 def registration():
-    stage = getattr(settings, "GRAVIQUEST_STAGING", False)
-    site = "https://staging.graviquest.com" if stage else "https://graviquest.com"
-    lms = (
-        "https://learn-staging.graviquest.com"
-        if stage
-        else "https://learn.graviquest.com"
-    )
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        return None
+    site = "https://graviquest.com"
+    lms = "https://learn.graviquest.com"
     secret = getattr(settings, "OPENEDX_OIDC_CLIENT_SECRET", "")
     if (
         not settings.OPENEDX_ENABLED
@@ -42,7 +39,7 @@ def registration():
     ):
         return None
     return (
-        "graviquest-openedx-staging" if stage else "graviquest-openedx",
+        "graviquest-openedx",
         lms + "/auth/complete/oidc/",
         secret,
     )
@@ -72,13 +69,18 @@ def launch_url(course, *, approved_url=None):
         if approved_url is not None
         else (course.openedx_course_url or f"{base}/courses/{key}/course/")
     )
-    if not registration():
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        from .openedx_bridge import staging_course_allowed
+
+        if base != "https://learn.graviquest.com" or not staging_course_allowed(key):
+            return ""
+        # Only the production issuer can sign identities for this LMS. Enable
+        # the handoff once the native backend is installed and verified.
+        if not getattr(settings, "SHARED_LMS_OIDC_READY", False):
+            return f"{base}/courses/{key}/course/"
+        url = f"{base}/courses/{key}/course/"
+    elif not registration():
         return url
-    if (
-        getattr(settings, "GRAVIQUEST_STAGING", False)
-        and key not in settings.OPENEDX_STAGING_COURSE_KEYS
-    ):
-        return ""
     # Use a relative target generated from the course key. Custom URLs never
     # become a redirect parameter, even when entered by an authorized editor.
     if not re.fullmatch(

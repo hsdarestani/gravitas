@@ -18,12 +18,12 @@ from .models import Comment, ContentItem
 
 
 SECRET = 'staging-webhook-test-only-0123456789'
-FORUM = 'https://forum-staging.graviquest.com'
+FORUM = 'https://forum.graviquest.com'
 
 
 @override_settings(
     GRAVITAS_ANNOTATION_FORUM_ENABLED=True, GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET=SECRET,
-    GRAVITAS_FORUM_URL=FORUM, PUBLIC_BASE_URL='https://staging.graviquest.com',
+    GRAVITAS_FORUM_URL=FORUM, PUBLIC_BASE_URL='https://graviquest.com',
     GRAVITAS_ANNOTATION_FORUM_API_KEY='staging-test-api-key',
 )
 class AnnotationForumTests(TestCase):
@@ -98,7 +98,7 @@ class AnnotationForumTests(TestCase):
                                               content_type='application/json', headers=headers).status_code, 202)
         self.assertEqual(AnnotationForumEvent.objects.get(key='webhook:12').payload,
                          {'event': 'post_edited', 'topic': 9, 'post': 42})
-        with self.settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com'):
+        with self.settings(GRAVITAS_FORUM_URL='https://forum-staging.graviquest.com'):
             self.assertEqual(self.client.post('/api/forum/annotation-webhook/', payload,
                                               content_type='application/json', headers=headers).status_code, 404)
 
@@ -191,3 +191,60 @@ class AnnotationForumTests(TestCase):
         self.assertIn('> Selected passage', arguments['payload']['raw'])
         self.assertIn(f'?annotation={comment.pk}#essay-1', arguments['payload']['raw'])
         self.assertEqual(AnnotationForumPost.objects.get(comment_id=comment.pk).discourse_topic_id, 200)
+
+    def test_existing_production_category_is_reused_without_admin_writes(self):
+        from .forum_models import ForumDiscussion
+        from .annotation_forum_worker import _category
+        ForumDiscussion.objects.create(content=self.topic, content_key=self.topic.slug, is_public=True,
+                                       discourse_topic_id=50, discourse_category_id=6)
+        api = Mock()
+        api.request.return_value = {'category': {'id': 6, 'read_restricted': False}}
+        self.assertEqual(_category(api, self.topic, 'essay', _category(api, self.topic, '')), 6)
+        api.request.assert_called_once_with('GET', '/c/6/show.json', public=True)
+
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com',
+                       GRAVITAS_DISCOURSE_CONNECT_SECRET='', GRAVITAS_DISCOURSE_API_KEY='',
+                       GRAVITAS_DISCOURSE_API_USERNAME='gq_staging_bridge')
+    def test_shared_forum_rejects_public_category_and_reconciles_ambiguous_delivery(self):
+        from django.core.management import call_command
+        from io import StringIO
+        with self.settings(GRAVITAS_TEST_CATEGORIES={(self.topic.pk, 'essay'): 81}):
+            self.author.email = 'fixture@example.test'
+            self.author.save()
+            mark_email_verified(self.author)
+            item = Comment.objects.create(author=self.author, content_key=self.key, body='Fixture question',
+                                          anchor={'kind': 'passage', 'quote': 'reviewers'}, status=Comment.Status.PUBLISHED)
+            event = AnnotationForumEvent.objects.get(key=f'post:{item.pk}')
+            out = StringIO()
+            call_command('inspect_annotation', str(item.pk), expected_origin='https://staging.graviquest.com',
+                         expected_key=self.key, stdout=out)
+            self.assertEqual(json.loads(out.getvalue())['event']['id'], event.pk)
+            self.assertNotIn(item.body, out.getvalue())
+            self.assertNotIn(self.author.email, out.getvalue())
+            api = Forum()
+            self.addCleanup(api.close)
+            row = {'category': {'id': 81, 'slug': 'gq-staging-essay', 'read_restricted': False}}
+            with patch.object(api, 'request', return_value=row) as request:
+                with self.assertRaisesRegex(SyncError, 'test_category_not_private'):
+                    synchronize_post(api, event)
+                request.assert_called_once_with('GET', '/c/81/show.json')
+            row['category']['read_restricted'] = True
+            with patch.object(api, 'request', side_effect=[row, None, {'action': 'enqueued'}]) as request:
+                with self.assertRaisesRegex(SyncError, 'requires_reconciliation'):
+                    synchronize_post(api, event)
+                create = request.call_args_list[-1]
+                self.assertEqual(create.kwargs['actor'], 'gq_staging_bridge')
+                self.assertEqual(create.kwargs['payload']['external_id'], f'gq-staging-annotation-{item.pk}')
+                self.assertEqual(create.kwargs['payload']['category'], 81)
+            event.refresh_from_db()
+            with patch.object(api, 'request', side_effect=[row, None]) as request:
+                with self.assertRaisesRegex(SyncError, 'requires_reconciliation'):
+                    synchronize_post(api, event)
+                self.assertTrue(all(call.args[0] == 'GET' for call in request.call_args_list))
+            first = {'id': 88, 'topic_id': 99, 'post_number': 1, 'username': 'gq_staging_bridge'}
+            topic = {'id': 99, 'category_id': 81, 'post_stream': {'posts': [first]}}
+            with patch.object(api, 'request', side_effect=[row, {'id': 99}, topic, {'raw': _raw(self.topic, item, 'essay')}]):
+                synchronize_post(api, event)
+            result = self.client.get(f'/api/community/comments/{self.key}/').json()['comments'][0]
+            self.assertEqual(result['discourse_url'], FORUM + '/t/99/1')
+            self.assertEqual(AnnotationForumPost.objects.filter(comment_id=item.pk).count(), 1)

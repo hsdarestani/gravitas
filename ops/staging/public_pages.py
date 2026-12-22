@@ -23,7 +23,8 @@ FORUM_NOTICE = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width, initial-scale=1">'
     '<title>Staging forum</title></head><body><main><h1>Forum</h1>'
-    '<p>An isolated Discourse instance is required to test forum accounts, posts and moderation.</p>'
+    '<p>The Forum is shared with the live website. Only post tests in a designated test category.</p>'
+    '<p><a href="/api/forum/resume/">Sign in to the shared Forum</a></p>'
     '<p><a href="/site">Return to staging</a></p></main></body></html>'
 )
 FORUM_ORIGIN = re.compile(r"""https?://forum[.]graviquest[.]com(?:/[^"'\s<>]*)?""", re.I)

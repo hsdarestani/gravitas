@@ -334,3 +334,17 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertNotIn(project.pk, [p['id'] for p in studio_scope(peer)])
         membership.delete()
         self.assertEqual(studio_scope(peer), [])
+
+    @override_settings(GRAVIQUEST_STAGING=True, SHARED_LMS_OIDC_READY=True,
+                       OPENEDX_STAGING_COURSE_KEYS={'course-v1:GraviQuestStaging+Math+Test'},
+                       OPENEDX_LMS_URL='https://learn.graviquest.com')
+    def test_shared_lms_uses_native_login_without_registering_staging_issuer(self):
+        from .openedx_sso import launch_url, registration
+        course = SimpleNamespace(provider='openedx', openedx_course_key='course-v1:GraviQuestStaging+Math+Test',
+                                 openedx_course_url='https://other.invalid/')
+        self.assertIsNone(registration())
+        target = urlparse(launch_url(course))
+        self.assertEqual((target.netloc, target.path), ('learn.graviquest.com', '/auth/login/oidc/'))
+        self.assertEqual(parse_qs(target.query)['next'], ['/courses/course-v1:GraviQuestStaging+Math+Test/course/'])
+        course.openedx_course_key = 'course-v1:Other+Math+Test'
+        self.assertEqual(launch_url(course), '')

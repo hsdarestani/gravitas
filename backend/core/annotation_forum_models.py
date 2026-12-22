@@ -26,6 +26,8 @@ class AnnotationForumPost(models.Model):
     remote_revision = models.PositiveIntegerField(default=0)
     digest = models.CharField(max_length=64, blank=True)
     withdrawn = models.BooleanField(default=False)
+    # Legacy staging identifiers belong to a different Discourse database.
+    shared_test = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
