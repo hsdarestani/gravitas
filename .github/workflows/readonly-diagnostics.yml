@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[studio75-native]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1559,16 +1559,16 @@ jobs:
           PY
           STUDIO
 
-  studio75-native:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-native]')
+  studio75-files:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-files]')
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production
     permissions:
       contents: read
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
-      - name: Reconcile imported area trash and provision active project folders in Core 75
+      - name: Copy approved project files and verify member access using production Studio
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -1617,112 +1617,212 @@ jobs:
           assert len(index)==1916
           projects={i:x['id'] for t,i,x in rows if t=='researchproject' and x['workspace_id']==75}
           assert len(projects)==15 and not set(projects)&{1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
-          targets={str(v):[] for v in projects.values()}
-          for f in files:
-              if f['deleted']:continue
-              typ=f['object_type'] or ''
-              key=index.get((typ.lower(),int(f['object_id']))) if str(f['object_id']).isdigit() else None
-              targets[str(projects[f['project_id']])].append([f['id'],typ,key])
-          tables={}
-          for (t,i),pk in index.items():
-              assert re.fullmatch('[a-z0-9_]+',t)
-              tables.setdefault(t if t=='auth_user' else 'core_'+t,[]).append(pk)
-          assert len(tables)==34
-          def occ(*args):
-              return subprocess.check_output(['docker','exec','-u','www-data','gravitas-nextcloud','php','occ',*args,'--output=json'],stderr=subprocess.DEVNULL,timeout=60)
-          state=json.loads(occ('status'))
-          assert state['installed'] and not state['maintenance'] and not state.get('needsDbUpgrade')
-          apps=json.loads(occ('app:list'))['enabled']
-          assert 'groupfolders' in apps and 'gravitascanonical' in apps
-          print('Production Nextcloud operational, Group Folders and ACL bridge enabled')
-          areas={str(x['id']):int(x['object_id']) for t,i,x in rows if t=='workspacestudiotrash' and x['kind']=='area' and x['workspace_id']==75 and not x.get('purged_at')}
-          native="""
-          import sys,json,os,django,traceback,re
-          from collections import Counter
+          source=r'''
+          import os,sys,json,django,base64,hashlib
+          from urllib.parse import unquote,urlparse
+          from xml.etree import ElementTree as ET
           os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
           django.setup()
           from django.conf import settings
-          from django.db import connection
-          from core.models import ResearchProject
-          from core.canonical_projects import adopt_project,dav_read,cloud
-          from core.canonical_models import CanonicalFile,CanonicalProject
+          from core import cloud
           from core.canonical_acl import read_acl
-          from core.workspace_studio_trash_models import project_is_trashed
-          from core.platform_access import can_manage
-          tables,targets,areas=json.load(sys.stdin)
+          from core.canonical_models import CanonicalFile
+          from core.models import ResearchProject
+          from core.platform_models import ProjectAuditEvent
+          from core.nextcloud_bridge import project_users
+          from django.db import connection
           with connection.cursor() as c:
-              for t,keys in tables.items():
-                  assert re.fullmatch('[a-z0-9_]+',t)
-                  c.execute('SELECT count(*) FROM '+connection.ops.quote_name(t)+' WHERE id=ANY(%s)',[keys])
-                  assert c.fetchone()[0]==len(keys)
-          print('Verified all committed IDs in 34 tables',file=sys.stderr)
-          from django.db import transaction
-          from core.operating_models import OperatingProcess
-          from core.workspace_studio_trash_models import WorkspaceStudioTrash
-          with transaction.atomic():
-              current=WorkspaceStudioTrash.objects.select_for_update().filter(workspace_id=75,kind='area',purged_at__isnull=True,pk__in=list(areas))
-              retired={int(x.object_id) for x in current if str(areas[str(x.pk)])==x.object_id}
-              live=OperatingProcess.objects.select_for_update().filter(workspace_id=75,active=True)
-              visible=set(live.values_list('pk',flat=True))
-              assert visible-retired
-              corrected=live.filter(pk__in=retired).update(active=False)
-              assert not OperatingProcess.objects.filter(workspace_id=75,active=True,pk__in=retired).exists()
-              assert visible-retired==set(live.values_list('pk',flat=True))
-          print('Area trash matched and corrected',len(retired),corrected,file=sys.stderr)
-          existing={x['mount_point'] for x in cloud.list_team_folders()}
-          active=[]
-          stats=Counter()
-          issues=[]
-          for pk,refs in targets.items():
-              project=ResearchProject.objects.get(pk=int(pk),workspace_id=75)
-              if project_is_trashed(project.pk):
-                  stats['historical']+=1
-                  issues.extend([r[0],'historical'] for r in refs)
-                  continue
-              active.append((project,refs))
-          assert len(active)==14 and stats['historical']==1
-          print('Adoption configured before scoped operation',settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED,file=sys.stderr)
-          for project,refs in active:
+              c.execute("SELECT current_database()")
+              assert c.fetchone()[0]=='gravitas_workspace_staging'
+          assert 'stag' in (settings.PUBLIC_BASE_URL+settings.NEXTCLOUD_PUBLIC_URL).lower()
+          assert settings.NEXTCLOUD_INTERNAL_URL!=sys.argv[1]
+          def emit(**kw):print(json.dumps(kw),flush=True)
+          def walk(pk,path,private=False):
+              root='GRV-%06d'%pk
+              full=root+'/'+path if path else root
+              url=cloud._admin_dav_url(full)
+              r=cloud._request('PROPFIND',url,auth=cloud._admin_auth(),expected={207},headers={'Depth':'1','Content-Type':'application/xml'},data=b'<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:resourcetype/><d:getetag/><d:getcontentlength/><oc:fileid/></d:prop></d:propfind>')
+              for item in ET.fromstring(r.content).findall('{DAV:}response'):
+                  href=unquote(urlparse(item.findtext('{DAV:}href')).path).rstrip('/')
+                  if href.endswith('/'+full):continue
+                  name=href.rsplit('/',1)[-1]
+                  assert name not in ('','.','..') and '\\' not in name and href.endswith('/'+full+'/'+name)
+                  rel=(path+'/' if path else '')+name
+                  if name in ('.gravitas','.ocdata') or rel.startswith(('06_Archive/CanonicalTransactions','06_Archive/CanonicalMigration','06_Archive/UserTrash','.gravitas')):continue
+                  if item.find('.//{DAV:}collection') is not None:
+                      try:locked=private or bool(read_acl(root+'/'+rel)['rules'])
+                      except Exception:locked=True
+                      walk(pk,rel,locked)
+                      continue
+                  row=CanonicalFile.objects.filter(project_id=pk,path=rel).first()
+                  if row and row.deleted:continue
+                  etag=item.findtext('.//{DAV:}getetag')
+                  assert etag
+                  res=cloud._request('GET',cloud._admin_dav_url(root+'/'+rel),auth=cloud._admin_auth(),expected={200},headers={'If-Match':etag})
+                  meta={}
+                  if row:
+                      assert row.file_id and row.etag==etag or row.base_content.encode()==res.content
+                      meta=dict(model=row.object_type,object=row.object_id,ref=row.pk,clean=row.base_content.encode()==res.content)
+                      if row.object_type=='ProjectAuditEvent':
+                          event=ProjectAuditEvent.objects.get(project_id=pk,pk=row.object_id)
+                          meta.update(actor=event.actor_id,created=event.created_at.isoformat())
+                  else:
+                      try:meta['restricted']=private or bool(read_acl(root+'/'+rel)['rules'])
+                      except Exception:meta['restricted']=True
+                  emit(pk=pk,path=rel,digest=hashlib.sha256(res.content).hexdigest(),data=base64.b64encode(res.content).decode(),**meta)
+          for pk in json.load(sys.stdin):
               try:
-                  mount=cloud.project_mountpoint(project)
-                  if not CanonicalProject.objects.filter(project=project,enabled=True).exists():
-                      if mount in existing:raise ValueError('existing_mount')
-                      if not can_manage(project.owner,project):raise ValueError('owner_permission')
-                      # The protected native operation enables adoption only for this verified project.
-                      previous=settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED
-                      try:
-                          settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED=True
-                          adopt_project(project,project.owner)
-                      finally:
-                          settings.GRAVITAS_CANONICAL_ADOPTION_ENABLED=previous
-                  assert CanonicalProject.objects.filter(project=project,enabled=True).exists()
-                  read_acl(mount)
-                  stats['active']+=1
-                  valid=set()
-                  for f in CanonicalFile.objects.filter(project=project,deleted=False):
-                      remote=dav_read(mount+'/'+f.path)
-                      if remote and f.file_id and remote['file_id']==f.file_id and remote['content']==f.base_content:
-                          valid.add((f.object_type,f.object_id))
-                  for source,model,i in refs:
-                      if i is not None and (model,i) in valid:stats['verified']+=1
-                      else:
-                          issues.append([source,'unmatched'])
-                          stats['unmatched_'+model if model in ('OperatingTask','ResearchProject','ResearchProjectProfile','ProjectAuditEvent','KnowledgeResource') else 'other']+=1
+                  assert ResearchProject.objects.filter(pk=pk,workspace_id__in=[2,3]).exists()
+                  emit(pk=pk,members=[u.pk for u in project_users(ResearchProject.objects.get(pk=pk))])
+                  walk(pk,'')
+                  emit(pk=pk,complete=True)
               except Exception as e:
-                  frame=traceback.extract_tb(e.__traceback__)[-1]
-                  reason=str(e) if str(e) in ('existing_mount','owner_permission','canonical_adoption_pending_operational_validation','migration_count_mismatch','canonical_acl_snapshot_unavailable') else type(e).__name__
-                  stats['failure_'+reason+'_'+frame.name+'_'+str(frame.lineno)]+=1
-                  issues.extend([r[0],'project_error'] for r in refs)
-          print(json.dumps([dict(stats),issues]))
-          """
-          cmd=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native',native]
-          result=subprocess.run(cmd,input=json.dumps([tables,targets,areas]).encode(),capture_output=True,timeout=1800)
-          for line in result.stderr.decode(errors='replace').splitlines():
-              if line.startswith(('Area trash matched','Verified all committed IDs','Adoption configured before scoped operation')):print(line)
-          assert result.returncode==0,'native validation failed'
-          stats,issues=json.loads(result.stdout.splitlines()[-1])
-          with (root/('native-recovery-'+sys.argv[1]+'.json')).open('x') as out:json.dump([stats,issues],out)
-          print('Native results',stats,'unresolved references',len(issues),'retired',sum(bool(f['deleted']) for f in files))
-          assert stats.get('active')==14 and not any(k.startswith('failure_') for k in stats)
+                  emit(pk=pk,error=type(e).__name__)
+          '''
+          destination=r'''
+          import os,sys,django,hashlib,base64,json,re
+          from collections import Counter
+          from pathlib import PurePosixPath
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
+          django.setup()
+          from core.models import ResearchProject
+          from core import cloud,nextcloud_bridge as bridge
+          from core.canonical_projects import dav_read,active,object_for,relative_path,encode
+          from core.canonical_models import CanonicalFile
+          from core.canonical_api import listing,managed_path
+          from core.platform_access import can_view
+          from core.workspace_studio_trash_models import project_is_trashed
+          from core.canonical_acl import read_acl,desired_rules,write_acl
+          from core.operating_models import OperatingTask
+          cfg=json.loads(sys.stdin.readline())
+          assert OperatingTask.objects.filter(pk=1239,project_id=293,workspace_id=75).exists()
+          stats=Counter()
+          records=[]
+          projects={}
+          allowed={}
+          for src,dst in cfg['projects'].items():
+              p=ResearchProject.objects.get(pk=dst,workspace_id=75)
+              if project_is_trashed(p.pk):
+                  stats['historical']+=1
+                  continue
+              if not active(p):
+                  stats['not_active']+=1
+                  continue
+              projects[int(src)]=p
+              for user in bridge.project_users(p):
+                  if not user.is_active or not can_view(user,p):continue
+                  try:
+                      listing(p,user,'')
+                      stats['member_ok']+=1
+                      if dst==293:stats['293_ok']+=1
+                  except Exception as e:
+                      stats['member_error_'+type(e).__name__]+=1
+                      if dst==293:stats['293_errors']+=1
+          def put(path,data):
+              url=cloud._admin_dav_url(path)
+              cloud._request('PUT',url,auth=cloud._admin_auth(),headers={'If-None-Match':'*'},expected={201,204,412},data=data)
+              resp=cloud._request('GET',url,auth=cloud._admin_auth(),expected={200})
+              if resp.content!=data:raise ValueError('conflict')
+          def transfer(row):
+              pk=row['pk']
+              if pk not in projects:return 'inactive'
+              p=projects[pk]
+              mount=cloud.project_mountpoint(p)
+              if 'members' in row:
+                  members={cfg['users'].get(str(uid)) for uid in row['members']}
+                  allowed[pk]={u.pk for u in bridge.project_users(p)}<=members
+                  return 'source_project'
+              if 'error' in row:return 'source_error_'+row['error']
+              if row.get('complete'):return 'complete'
+              path=row['path']
+              assert cloud.safe_relative_path(path)==path
+              data=base64.b64decode(row.pop('data'),validate=True)
+              assert hashlib.sha256(data).hexdigest()==row['digest']
+              if 'ref' in row:
+                  binding=cfg['refs'].get(str(row['ref']))
+                  if not binding or binding[:3]!=[pk,row['model'],row['object']]:return 'new_reference'
+                  if not row['clean']:return 'source_diverged'
+                  if row['model']=='ProjectAuditEvent':
+                      # Preserve historical evidence as immutable project archives, never as new production activity.
+                      folder=mount+'/06_Archive/StudioHistory'
+                      cloud.admin_make_folder(folder)
+                      roles={bridge.ensure_user(u).username:'manage' for u in bridge._manager_users(p) if u.is_active and can_view(u,p)}
+                      rules=desired_rules(cloud.project_group_id(p),roles,'specific',cloud.canonical_native_groups(p).values())
+                      before=read_acl(folder)
+                      if before['rules']!=rules:
+                          if before['rules']:return 'archive_acl_conflict'
+                          assert write_acl(folder,rules,before) is not None
+                      assert read_acl(folder)['rules']==rules
+                      target=folder+'/event-'+str(row['ref'])+'.json'
+                      put(target,data)
+                      row['target']=target
+                      return 'audit_archived'
+                  if not binding[3]:return 'no_mapping'
+                  f=CanonicalFile.objects.get(project=p,object_type=row['model'],object_id=binding[3],deleted=False)
+                  obj=object_for(f)
+                  assert obj and relative_path(obj)==f.path
+                  remote=dav_read(mount+'/'+f.path)
+                  assert remote['file_id'] and remote['file_id']==f.file_id and remote['content']==f.base_content
+                  row['target']=f.path
+                  row['destination_id']=f.file_id
+                  if p.pk==293 and f.object_type=='OperatingTask' and f.object_id==1239:stats['task_1239_verified']+=1
+                  return 'native_bound'
+              if managed_path(path) or row.get('restricted') or not allowed.get(pk):return 'review_acl'
+              target=mount+'/'+path
+              cloud.admin_make_folder(str(PurePosixPath(target).parent))
+              put(target,data)
+              row['target']=target
+              return 'uploaded'
+          for line in sys.stdin:
+              row=json.loads(line)
+              try:outcome=transfer(row)
+              except Exception as exc:outcome='error_'+type(exc).__name__
+              stats[outcome]+=1
+              records.append([outcome,{k:row[k] for k in ('pk','path','ref','digest','target','destination_id') if k in row}])
+          print(json.dumps([stats,records]))
+          '''
+          from tempfile import TemporaryFile
+          stage='gravitas-workspace-staging'
+          def prop(k):
+              return subprocess.check_output(['systemctl','show',stage,'-p',k,'--value'],text=True).strip()
+          wd=Path(prop('WorkingDirectory')).resolve()
+          assert str(wd).startswith('/opt/'+stage+'/') and wd.name=='backend'
+          user=prop('User')
+          assert user and user not in ('root','0') and re.fullmatch('[a-z][a-z0-9_-]+',user)
+          envs=re.findall(r'(/etc/gravitas-workspace-staging/[A-Za-z0-9_.-]+)',prop('EnvironmentFiles'))
+          assert envs and all(Path(e).is_file() and not Path(e).is_symlink() for e in envs)
+          python=next((str(p) for p in (Path('/opt')/stage/'.venv/bin/python',Path('/opt')/stage/'venv/bin/python',wd/'.venv/bin/python',Path(prop('ExecStart').split('path=')[1].split(' ')[0]).parent/'python') if p.is_file()),None)
+          assert python
+          review=root/'private-review.json'
+          assert hashlib.sha256(review.read_bytes()).hexdigest()=='d59a7e596a2ab8fd0ef9c3f77822d9d19af8d048a1a3d5994ca1a6eaf08a6ebc'
+          users=json.loads(review.read_text())['identity_candidates']
+          refs={str(f['id']):[f['project_id'],f['object_type'],f['object_id'],index.get((f['object_type'].lower(),int(f['object_id'])))] for f in files if not f['deleted'] and str(f['object_id']).isdigit() and f['object_type']}
+          cfg=dict(users=users,projects=projects,refs=refs)
+          prod=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native']
+          url=subprocess.check_output(prod+['import os; print(os.environ.get("NEXTCLOUD_INTERNAL_URL","http://127.0.0.1:8081").rstrip("/"))'],text=True,stderr=subprocess.DEVNULL).strip()
+          retired={int(x['object_id']) for t,i,x in rows if t=='workspacestudiotrash' and x['kind']=='project' and not x.get('purged_at')}
+          assert len(retired&set(projects.values()))==1
+          historical=[k for k,v in refs.items() if projects[v[0]] in retired]
+          print('Historical file references retained separately',len(historical))
+          assert len(refs)==146 and len(historical)==31
+          cmd=['systemd-run','--quiet','--wait','--pipe','--collect','--uid='+user,'--working-directory='+str(wd),*['-p'+'EnvironmentFile='+e for e in envs],python,'-c',source,url]
+          def fail(step,err):
+              print(step,'failed',re.findall(rb'([A-Za-z]+(?:Error|Exception)):',err)[-2:])
+              raise RuntimeError(step)
+          with TemporaryFile(dir=root) as f:
+              f.write((json.dumps(cfg)+'\n').encode())
+              f.flush()
+              r=subprocess.run(cmd,input=json.dumps(sorted(i for i,v in projects.items() if v not in retired)).encode(),stdout=f,stderr=subprocess.PIPE,timeout=1400)
+              if r.returncode:fail('source DAV',r.stderr)
+              f.seek(0)
+              print('Staging stream captured')
+              r=subprocess.run(prod+[destination],stdin=f,capture_output=True,timeout=1750)
+              if r.returncode:fail('destination DAV',r.stderr)
+          stats,report=json.loads(r.stdout.splitlines()[-1])
+          with (root/('file-reconciliation-'+sys.argv[1]+'.json')).open('x') as out:json.dump({'active':report,'historical':historical},out)
+          print('Verified production Studio files',stats)
+          assert stats.get('complete')==14 and stats.get('native_bound',0)+stats.get('audit_archived',0)==len(refs)-len(historical)
+          assert not any(stats.get(k) for k in ('review_acl','source_diverged','new_reference','no_mapping','archive_acl_conflict'))
+          assert stats.get('task_1239_verified')==1 and stats.get('293_ok',0)>0 and not stats.get('293_errors') and not any(k.startswith(('error_','member_error_','source_error_')) for k in stats)
           PY
           STUDIO
