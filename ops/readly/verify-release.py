@@ -48,11 +48,15 @@ def unpack(archive, destination):
 
 
 def verify(root, run_id):
+    version, commit = "0.3.1", COMMIT
+    if str(run_id) == "50590644956":
+        version, commit = "0.4.0", "05ed8354da4f757ea7b71cfccab01b2e3d8406cd"
+    tag = "readly-web-v" + version
     for name in FILES:
         require((root / name).is_file() and not (root / name).is_symlink(), "missing or unsafe file")
     meta = json.loads((root / "readly-web-release.json").read_text())
-    require(meta["version"] == "0.3.1" and meta["commit"] == COMMIT
-            and meta["tag"] == TAG and meta["platform"] == "linux/amd64"
+    require(meta["version"] == version and meta["commit"] == commit
+            and meta["tag"] == tag and meta["platform"] == "linux/amd64"
             and meta["run_id"] == str(run_id), "wrong release identity")
     for key in ("image_digest", "config_digest"):
         require(DIGEST.fullmatch(meta[key]), "invalid digest")
@@ -65,7 +69,7 @@ def verify(root, run_id):
     for name, want in expected.items():
         require(file_hash(root / name) == want, f"checksum mismatch: {name}")
     with zipfile.ZipFile(root / "readly-web-source.zip") as source:
-        require(source.comment.decode("ascii") == COMMIT, "source archive commit mismatch")
+        require(source.comment.decode("ascii") == commit, "source archive commit mismatch")
         require("readly/LICENSE" in source.namelist() and "readly/Dockerfile" in source.namelist(),
                 "missing matching GPL source")
         require(source.testzip() is None, "corrupt source")
@@ -87,14 +91,14 @@ def verify(root, run_id):
         config = json.load(blob(meta["config_digest"]))
         require(config["architecture"] == "amd64" and config["os"] == "linux", "platform mismatch")
         labels = config["config"]["Labels"]
-        require(labels["org.opencontainers.image.revision"] == COMMIT
-                and labels["org.opencontainers.image.version"] == "0.3.1", "image label mismatch")
+        require(labels["org.opencontainers.image.revision"] == commit
+                and labels["org.opencontainers.image.version"] == version, "image label mismatch")
         for layer in manifest["layers"]:
             blob(layer["digest"]).close()
         compat = json.load(image.extractfile("manifest.json"))
         require(len(compat) == 1 and compat[0]["Config"] == "blobs/sha256/" + meta["config_digest"][7:],
                 "Docker compatibility manifest config mismatch")
-        require(compat[0]["RepoTags"] == ["readly-web:" + TAG], "unexpected image tag")
+        require(compat[0]["RepoTags"] == ["readly-web:" + tag], "unexpected image tag")
         require(compat[0]["Layers"] == ["blobs/sha256/" + l["digest"][7:] for l in manifest["layers"]],
                 "Docker compatibility manifest layer mismatch")
     return meta

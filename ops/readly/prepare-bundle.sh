@@ -20,6 +20,7 @@ PYTHON
 fi
 case "$op" in
   provision)
+    [[ "$RUN_ID" == 48976937515 ]] || exit 2
     : "${READLY_ADMIN_PASSWORD:?Missing dedicated Readly operator password}"
     [[ "$READLY_ADMIN_PASSWORD" =~ ^[a-zA-Z0-9_-]{24,128}$ ]]
     printf '%s' "$READLY_ADMIN_PASSWORD" > "$bundle/operator-password"
