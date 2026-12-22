@@ -925,6 +925,10 @@
     }).then(function (response) { return response.ok ? response.json() : null; });
     return read.then(function (data) {
       if (!data) return;
+      if (!data.authenticated && data.core_login && location.pathname === '/login' && !params.has('local') && !resetUid && !params.has('email_verified')) {
+        location.replace('/api/auth/core/start/');
+        return;
+      }
       if (!data.authenticated) return applyPublicSession('guest');
       sessionProfileLoaded = true;
       markAccount(data.user && data.user.email, data.user);

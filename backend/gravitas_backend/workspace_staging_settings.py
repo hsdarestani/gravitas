@@ -186,3 +186,8 @@ GQ_PULSAR_CAPTURE_CONTENT = os.environ.get('GQ_PULSAR_CAPTURE_CONTENT') == '1'
 GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
 
 STUDIO_REMINDERS_ON_WORKER = True
+
+STAGING_RP_SECRET = os.getenv('GQ_STAGING_RP_SECRET', '')
+STAGING_RP_LINKS = os.getenv('GQ_STAGING_RP_LINKS', '[]')
+MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
+                  'core.staging_signin.check_session')
