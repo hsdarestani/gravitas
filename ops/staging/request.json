@@ -3,6 +3,7 @@
   "revision": "e909fbb749b6647922e0457a5fc14865f5f6daac",
   "expected_current_sha": "5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e",
   "ci_run": 51077517690,
+  "retry_of": 51102298360,
   "qa_window": "owner-review",
   "application_pr": 731,
   "checks": [
