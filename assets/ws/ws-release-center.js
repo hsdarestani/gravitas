@@ -252,7 +252,7 @@ export async function renderReleaseCenter(host) {
 export async function renderVisualEditor(host) {
   if (new URLSearchParams(location.search).get('copy') === '1') {
     try {
-      const module = await import('./copy-studio.js?v=20261220a');
+      const module = await import('./copy-studio.js?v=20261222');
       await module.mountCopyStudio(host, call);
     } catch (error) {
       host.replaceChildren(status(error?.data?.error || error.message));
@@ -260,7 +260,7 @@ export async function renderVisualEditor(host) {
     return;
   }
   const main = shell(host, 'Visual Editor', 'Select an element and prepare a versioned staging draft.', CENTER);
-  main.querySelector('header').append(link('Copy Studio', EDITOR + '?copy=1'));
+  main.querySelector('header').append(link('Copy Studio', EDITOR + '?copy=1&page=' + encodeURIComponent(new URLSearchParams(location.search).get('page') || 'home')));
   const message = status('Loading editable pages…');
   main.append(message);
   try {
@@ -335,18 +335,8 @@ export async function renderVisualEditor(host) {
       const target = selectedTarget || doc.querySelector(`[data-visual-field="${id}"]`);
       target?.setAttribute('data-visual-selected', '');
       if (reveal && loadedPage === 'support') {
-        const dialog = doc.querySelector('#checkout');
-        dialog.open = Boolean(target.closest('dialog'));
         const details = target.closest('details');
         if (details && !target.closest('summary')) details.open = true;
-        const root = doc.documentElement;
-        const frequency = target.closest('[data-support-show-frequency]')?.dataset.supportShowFrequency;
-        if (frequency) {
-          root.dataset.supportFrequency = frequency;
-          doc.querySelector('#monthly').setAttribute('aria-pressed', String(frequency === 'monthly'));
-          doc.querySelector('#once').setAttribute('aria-pressed', String(frequency === 'once'));
-        }
-        root.dataset.supportAmountState = target.closest('[data-support-show-amount="invalid"]') ? 'invalid' : 'valid';
         target.scrollIntoView({block: 'nearest'});
       }
       const baseline = originals.get(id).value;

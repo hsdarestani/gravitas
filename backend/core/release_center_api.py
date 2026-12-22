@@ -293,7 +293,8 @@ def release_change(request, change_id):
                     return reply('independent_publisher_required', 403)
                 if (not production and not getattr(settings, 'GRAVIQUEST_STAGING', False)) or not allowed['rehearse'] or core_role(request.user) not in ('owner', 'admin'):
                     return reply('production_admin_required' if production else 'staging_admin_required', 403)
-                if (change.kind != Kind.VISUAL or change.page == 'support' or change.state != State.RELEASED
+                if (change.kind != Kind.VISUAL or (production and change.page == 'support')
+                        or change.state != State.RELEASED
                         or change.approved_revision != change.revision or not change.reviewer_id
                         or change.reviewer_id == change.author_id or change.events.filter(action__in=('published_staging', 'published_production')).exists()):
                     return reply('rehearsed_revision_required', 409)
@@ -382,7 +383,7 @@ def visual_catalog(request):
 @require_http_methods(['GET'])
 def published_copy(request, page):
     if not ((production_copy() or getattr(settings, 'GRAVIQUEST_STAGING', False)) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
-            and page in PAGES and page != 'support'):
+            and page in PAGES and (page != 'support' or getattr(settings, 'GRAVIQUEST_STAGING', False))):
         return reply('unknown_page', 404)
     return reply(values=copy_values(page, live=True))
 
@@ -397,7 +398,7 @@ def visual_preview(request, page):
     if page not in PAGES:
         return reply('unknown_page', 404)
     overrides = {}
-    if request.GET.get('target') == 'rehearsal' or page == 'support':
+    if request.GET.get('target') == 'rehearsal':
         overrides = copy_values(page)
     if identifier := request.GET.get('change'):
         if not identifier.isdecimal() or len(identifier) > 10:

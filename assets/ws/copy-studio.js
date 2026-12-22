@@ -191,8 +191,8 @@ export async function mountCopyStudio(host, call) {
         doc.addEventListener('dblclick',e=>{
           e.preventDefault();
           if (readonly || !writable()) return;
-          const target=e.target.closest('[data-visual-field]');
-          if (target?.dataset.visualField!==active || target.dataset.visualAttribute) {
+          const target=e.target.closest('[data-visual-field],[data-visual-ref]');
+          if ((target?.dataset.visualField || target?.dataset.visualRef)!==active || target.dataset.visualAttribute) {
             inspector.querySelector('textarea')?.focus();return;
           }
           const initial=value(active), key=active;
@@ -306,7 +306,7 @@ export async function mountCopyStudio(host, call) {
           inspector.append(button('Publish on graviquest.com',()=>{
             if(confirm('Publish this reviewed revision on graviquest.com?')) return write('publish_production');
           },'primary'));
-        if(catalog.staging_admin && page.id!=='support' && !change.history.some(h=>h.action==='published_staging'))
+        if(catalog.staging_admin && !change.history.some(h=>h.action==='published_staging'))
           inspector.append(button('Publish on staging',()=>write('publish_staging'),'primary'));
         if(caps.author)inspector.append(button('Draft restoration',()=>write('restore')));
       }
@@ -322,5 +322,6 @@ export async function mountCopyStudio(host, call) {
     checks();
   }
   await refresh();
-  open('home','heading');root.inert = false;
+  const selected = new URLSearchParams(location.search).get('page');
+  open(catalog.pages.some(p => p.id === selected) ? selected : 'home', 'heading');root.inert = false;
 }
