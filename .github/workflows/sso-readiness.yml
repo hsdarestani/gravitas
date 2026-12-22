@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Check settings or enable the existing Open edX identity adapter
+        description: Check settings or activate one existing login client
         type: choice
-        options: [inspect, activate-lms]
+        options: [inspect, activate-lms, activate-staging]
         default: inspect
 run-name: Protected SSO ${{ inputs.operation }}
 permissions:
@@ -52,6 +52,7 @@ jobs:
           sparse-checkout: ops/openedx
       - name: Run reviewed identity operation
         env:
+          PAIRS: ${{ inputs.operation == 'activate-staging' && secrets.GQ_STAGING_RP_LINKS || '' }}
           OPERATION: ${{ inputs.operation }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -85,6 +86,105 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == activate-staging ]]; then
+            test -n "$PAIRS" || { echo "Missing protected GQ_STAGING_RP_LINKS"; exit 1; }
+            python3 -c 'import json,os; print("pairs="+repr(json.loads(os.environ["PAIRS"])))' > "$work/action"
+            unset PAIRS
+            cat >> "$work/action" <<'PY'
+          import os,json,re,secrets,tempfile,subprocess,fcntl
+          from pathlib import Path
+          os.umask(0o077)
+          stage='gravitas-workspace-staging'
+          lock=open('/run/lock/'+stage+'.lock','a')
+          fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+          def run(*cmd,data=None):
+              result=subprocess.run(cmd,input=data,text=True,capture_output=True,timeout=90)
+              if result.returncode:
+                  raise RuntimeError('SSO preflight or restart failed: '+cmd[0])
+              return result.stdout.strip()
+          def require(value):
+              if not value:
+                  raise RuntimeError('Unexpected host configuration or invalid account links')
+          core=Path('/etc/gravitas/backend.env')
+          preview=Path('/etc/gravitas-workspace-staging/application.env')
+          service='gravitas-backend'
+          require(run('systemctl','show',stage,'-p','WorkingDirectory','--value')==
+                  '/opt/gravitas-workspace-staging/releases/7dd7b95f0b5c02961324d457b935610287c1e483/source/backend')
+          require(run('systemctl','show',service,'-p','WorkingDirectory','--value')=='/opt/gravitas-backend')
+          require(Path('/opt/gravitas-backend/core/staging_client.py').is_file())
+          require(isinstance(pairs,list) and 0<len(pairs)<=100)
+          prod,local=set(),set()
+          for pair in pairs:
+              require(isinstance(pair,list) and len(pair)==2)
+              sub,uid=pair
+              require(isinstance(sub,str) and re.fullmatch('gravitas:[1-9][0-9]{0,17}',sub))
+              require(type(uid) is int and uid>0)
+              prod.add(int(sub.split(':')[1]))
+              local.add(uid)
+          require(len(local)==len(prod)==len(pairs))
+          original={}
+          for path in [core,preview]:
+              require(path.is_file() and not path.is_symlink() and path.stat().st_uid==0 and not path.stat().st_mode & 0o027)
+              original[path]=path.read_bytes()
+              require(b'STAGING_RP_SECRET=' not in original[path] and b'STAGING_RP_LINKS=' not in original[path])
+          def verify(unit,env,user,ids,production):
+              directory=run('systemctl','show',unit,'-p','WorkingDirectory','--value')
+              command=run('systemctl','show',unit,'-p','ExecStart','--value')
+              binary=re.search(r'path=(/opt/gravitas[-a-z0-9./_]+/bin/)gunicorn\s',command)
+              require(binary and '..' not in binary[1])
+              script="""import django,json,sys
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.conf import settings
+          from core.email_verification import is_email_verified
+          ids=json.load(sys.stdin)
+          assert bool(getattr(settings,'GRAVIQUEST_STAGING',False)) == STAGE
+          users=list(get_user_model().objects.filter(pk__in=ids,is_active=True))
+          assert len(users)==len(ids)
+          assert all(getattr(getattr(u,'gravitas_community_profile',None),'status','active')=='active' for u in users)
+          if not STAGE:
+              assert all(is_email_verified(u) for u in users)
+          print('validated')
+          """
+              args=['systemd-run','--quiet','--collect','--wait','--pipe','-p','User='+user,
+                    '-p','EnvironmentFile='+str(env),'-p','WorkingDirectory='+directory]
+              if production: args.extend(['-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings'])
+              require('validated' in run(*args,binary[1]+'python','-c','STAGE='+str(not production)+'\n'+script,data=json.dumps(sorted(ids))))
+          verify(service,core,'gravitas',prod,True)
+          verify(stage,preview,'gq-workspace-stage',local,False)
+          print('Validated existing accounts on both sides. No role changes.',flush=True)
+          def write(path,content):
+              st=path.stat()
+              with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+                  f.write(content)
+                  os.fchown(f.fileno(),0,st.st_gid)
+                  os.fchmod(f.fileno(),st.st_mode & 0o640)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.replace(f.name,path)
+          def restart(unit,host):
+              run('systemctl','restart',unit)
+              run('curl','-fsS','--retry','10','--retry-all-errors','--retry-delay','2','--max-time','5',
+                  'https://'+host+'/api/health/')
+          secret=secrets.token_urlsafe(48).encode()
+          try:
+              write(core,original[core]+b'\nSTAGING_RP_SECRET='+secret+b'\n')
+              restart(service,'graviquest.com')
+              write(preview,original[preview]+b'\nGQ_STAGING_RP_SECRET='+secret+
+                    b"\nGQ_STAGING_RP_LINKS='"+json.dumps(pairs,separators=(',',':')).encode()+b"'\n")
+              restart(stage,'staging.graviquest.com')
+              require(json.loads(run('curl','-fsS','--max-time','10','https://staging.graviquest.com/api/auth/me/')).get('core_login') is True)
+          except BaseException:
+              for path in [preview,core]: write(path,original[path])
+              try:restart(service,'graviquest.com')
+              finally:restart(stage,'staging.graviquest.com')
+              raise
+          print('Staging authentication enabled for reviewed account links only')
+          PY
+            python3 -m py_compile "$work/action"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/action"
+            exit 0
+          fi
           if [[ "$OPERATION" == activate-lms ]]; then
             echo '30d8786ba55534a5462d02b3ba482c54ce59a66433a735ad2071c985cd7a8546  ops/openedx/graviquest_identity.py' | sha256sum -c -
             python3 -c 'from pathlib import Path; print("adapter="+repr(Path("ops/openedx/graviquest_identity.py").read_text()))' > "$work/action"
