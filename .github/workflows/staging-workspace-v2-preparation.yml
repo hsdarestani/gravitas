@@ -1,17 +1,14 @@
-name: GraviQuest consolidated staging verification
+name: Protected staging QA window and deployment
 on:
-  push:
-    branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-workspace-v2-preparation.yml, ops/staging/rehearse-olx-import.sh, ops/staging/audit-workflows.py]
+  workflow_call:
 permissions:
   contents: read
   actions: read
-concurrency:
-  group: gravitas-workspace-staging
-  cancel-in-progress: false
+  pull-requests: read
+# The managed caller owns the gravitas-workspace-staging concurrency lock.
 jobs:
   validate:
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
+    if: github.event_name == 'push' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control'
     runs-on: ubuntu-latest
     outputs:
       operation: ${{ steps.check.outputs.operation }}
@@ -26,21 +23,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo '::error::Submit a fresh reviewed request for each QA window.'; exit 1; }
+          request=ops/staging/request.json
+          jq -e '.operation == "deploy" and .qa_window == "owner-review" and
+            (.application_pr | type == "number") and (.checks | type == "array" and length > 0)' "$request" >/dev/null
           action=deploy
-          revision=7dd7b95f0b5c02961324d457b935610287c1e483
-          current=5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e
-          ci=51058213473
+          revision=$(jq -er .revision "$request")
+          current=$(jq -er .expected_current_sha "$request")
+          ci=$(jq -er .ci_run "$request")
+          pr=$(jq -er .application_pr "$request")
+          [[ "$pr" =~ ^[1-9][0-9]*$ && "$ci" =~ ^[1-9][0-9]*$ && "$current" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ && "$current" != "$revision" ]]
           python3 ops/staging/audit-workflows.py | tail -1
+          sha256sum -c <<< 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd  ops/staging/release.sh'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
           python3 ops/staging/release_gate.py ci ci.json "$GITHUB_REPOSITORY" "$revision"
-          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/feat/staging-core-login-live" |
-            jq -e --arg sha "$revision" '.object.type == "commit" and .object.sha == $sha' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" |
             jq -e --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
+              .head.repo.full_name == $repo and .head.sha == $sha and .state == "open" and
+              .draft == false and .base.ref == "release/consolidated-staging"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=$revision&per_page=100" |
+            jq -e --slurpfile request "$request" --arg sha "$revision" --arg repo "$GITHUB_REPOSITORY" '
               .total_count == (.workflow_runs | length) and
-              ([.workflow_runs[].id] | sort) == [51058213411,51058213435,51058213473,51058213499,51058213532,51058213556,51058213560,51058213584,51058213665,51058213685,51058213690,51058213703,51058213760,51058213992] and
+              ($request[0].checks | index($request[0].ci_run) != null) and
+              ([.workflow_runs[].id] | sort) == ($request[0].checks | sort) and
               all(.workflow_runs[]; .head_sha == $sha and .head_repository.full_name == $repo
                 and .status == "completed" and .conclusion == "success")
             ' >/dev/null
@@ -69,7 +76,7 @@ jobs:
               (.reviewers | length) == 1)
           ' environment.json >/dev/null
           printf 'operation=%s\nrevision=%s\nexpected=%s\n' "$action" "$revision" "$current" >> "$GITHUB_OUTPUT"
-          echo 'Approve staging-only runtime preparation and SSO login code. No migrations, content changes or production configuration.' >> "$GITHUB_STEP_SUMMARY"
+          echo "Only after the QA owner releases the slot, approve workspace-staging with review comment \`QA released ${current:0:7}\`. Otherwise keep the hold." >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
     needs: validate
@@ -83,6 +90,24 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Confirm owner release evidence and current control revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg note "QA released ${EXPECTED:0:7}" '
+              any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+                .comment == $note and any(.environments[]; .name == "workspace-staging"))' >/dev/null || {
+              echo "::error::QA release attestation missing for ${EXPECTED:0:7}. No window opened."
+              exit 1
+            }
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=20" |
+            jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
       - name: Prepare staging-only runtime for verified Core sign-in
         if: >-
           github.run_attempt == 1 &&
@@ -217,6 +242,34 @@ jobs:
           root_receipt "$config/prepared-runtimes/$current" "$previous/requirements.txt" "$old_runtime"
           root_receipt "$config/prepared-runtimes/$candidate" "$source/backend/requirements.txt" "$runtime"
           STAGING
+      - name: Verify installed operator and renew one staging QA window
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          echo 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93  ops/staging/qa_window.py' | sha256sum -c -
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='python3 -I -'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n python3 -I -'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $EXPECTED $REVISION $GITHUB_RUN_ID" < ops/staging/qa_window.py
       - name: Execute the verified stage-only server command
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}

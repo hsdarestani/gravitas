@@ -91,7 +91,10 @@ To enroll the GitHub Actions key or update the reviewed host-side commands, use 
 sudo ./ops/staging/install-operator.sh /secure/path/gq-stage-deploy.pub
 ```
 
-One release at a time can occupy staging. Record the QA owner, current SHA, deadline and requested next slot in the existing task. The current QA owner explicitly releases the slot. Only then does the infrastructure owner create the root-owned mode `0600` file `/etc/gravitas-workspace-staging/qa-release` containing the exact currently deployed SHA. A successful switch consumes it. If QA is in progress, queue the request and continue CI or disposable local testing.
+One release at a time can occupy staging. Record the QA owner, current SHA, deadline and requested next slot in the existing task. The current QA owner explicitly releases the slot. For a manual window, only then does the infrastructure owner create the root-owned mode `0600` file `/etc/gravitas-workspace-staging/qa-release` containing the exact currently deployed SHA. A successful switch consumes it. If QA is in progress, queue the request and continue CI or disposable local testing.
+
+For a managed code-only deployment on `ops/staging-release-control`, update `ops/staging/request.json` in a reviewed PR. Set `qa_window` to `owner-review`, include the open staging application PR number, its full head SHA, current staging SHA, Platform CI run ID and the exact list of successful PR run IDs in `checks`. The QA owner must release the current slot in the existing task first. The designated reviewer confirms this in **Review deployments** with the exact comment `QA released <first seven characters of current SHA>` and approves `workspace-staging`. If held, do not approve. A fresh request is required for a new release attempt. The protected job records the window, rejects stale or unsafe markers, and uses the installed restricted operator for the switch. Rollbacks, cleanup and special preparations retain their separate procedures.
+
 
 ```sh
 printf '%s\n' "$CURRENT_STAGING_SHA" | sudo install -o root -g root -m 0600 /dev/stdin /etc/gravitas-workspace-staging/qa-release
