@@ -25,7 +25,7 @@ def registration():
 
 @receiver(user_logged_out, dispatch_uid='readly.revoke')
 def revoke(sender, user, **kwargs):
-    if user is not None and (client := registration()):
+    if user is not None and user.pk and (client := registration()):
         OIDCAccessToken.objects.filter(client_id=client[0], user=user).update(expires_at=timezone.now())
         OIDCAuthorizationCode.objects.filter(client_id=client[0], user=user, used_at=None).update(used_at=timezone.now())
 
