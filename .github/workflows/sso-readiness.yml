@@ -1,6 +1,13 @@
 name: Protected SSO readiness
 on:
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Check settings or enable the existing Open edX identity adapter
+        type: choice
+        options: [inspect, activate-lms]
+        default: inspect
+run-name: Protected SSO ${{ inputs.operation }}
 permissions:
   contents: read
   actions: read
@@ -38,8 +45,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Check production identity configuration without changing services
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: inputs.operation == 'activate-lms'
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/openedx
+      - name: Run reviewed identity operation
         env:
+          OPERATION: ${{ inputs.operation }}
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
           SSH_USER: ${{ secrets.DEPLOY_USER }}
@@ -72,6 +85,165 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == activate-lms ]]; then
+            echo '30d8786ba55534a5462d02b3ba482c54ce59a66433a735ad2071c985cd7a8546  ops/openedx/graviquest_identity.py' | sha256sum -c -
+            python3 -c 'from pathlib import Path; print("adapter="+repr(Path("ops/openedx/graviquest_identity.py").read_text()))' > "$work/action"
+            cat >> "$work/action" <<'PY'
+          import os, sys, json, time, subprocess, secrets, tempfile, shutil, re, fcntl
+          from pathlib import Path
+          os.umask(0o077)
+          lock = open('/run/lock/graviquest-lms-login.lock','a')
+          fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          def run(*args, data=None, timeout=90):
+              p = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
+              if p.returncode:
+                  # Never log settings, process environments or exception arguments.
+                  kinds = re.findall(r'(?m)^([a-zA-Z_.]+(?:Error|Exception|Configured|DoesNotExist)):',p.stderr)
+                  raise RuntimeError('command failed: '+Path(args[0]).name+' '+str(p.returncode)+' '+str(kinds[-1:]))
+              return p.stdout.strip()
+          def require(value, message):
+              if not value:
+                  raise RuntimeError(message)
+          def write(path, data, uid, gid, mode):
+              with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+                  f.write(data)
+                  os.fchown(f.fileno(),uid,gid)
+                  os.fchmod(f.fileno(),mode)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.replace(f.name,path)
+          def healthy():
+              for _ in range(45):
+                  try:
+                      run('curl','-fsS','--max-time','5','https://learn.graviquest.com/heartbeat')
+                      run('curl','-fsS','--max-time','5','https://studio.graviquest.com/heartbeat')
+                      return
+                  except RuntimeError:
+                      time.sleep(2)
+              raise RuntimeError('Open edX availability check failed')
+          root=Path('/var/lib/openedx/tutor')
+          dc=['/opt/gravitas-tutor/bin/tutor','--root='+str(root),'local','dc']
+          def container(name):
+              value=run(*dc,'ps','-q',name)
+              require(re.fullmatch('[a-f0-9]{12,64}',value),'Expected one running '+name)
+              return value
+          def apply():
+              run(*dc,'up','-d','--no-deps','--no-build','--pull','never','lms',timeout=180)
+              healthy()
+          env=Path('/etc/gravitas/backend.env')
+          directory=Path('/etc/gravitas/edx-identity')
+          override=root/'env/local/docker-compose.prod.override.yml'
+          for path in [directory,override]:
+              require(not os.path.lexists(path),'Existing configuration requires review: '+str(path))
+          require(env.is_file() and not env.is_symlink() and env.stat().st_uid==0,'Unexpected Core environment')
+          original=env.read_bytes()
+          require(b'OPENEDX_OIDC_CLIENT_SECRET=' not in original,'Existing client requires reconciliation')
+          require(run(*dc[:2],'config','printvalue','LOCAL_PROJECT_NAME')=='gravitas_openedx_local','Wrong Tutor project')
+          lms=container('lms')
+          cms=container('cms')
+          uid=int(run('docker','exec',lms,'id','-u'))
+          require(uid>0,'Expected unprivileged LMS runtime')
+          config=json.loads(run('docker','inspect','--format','{{json .Config.Env}}',lms))
+          variables=dict(x.split('=',1) for x in config if '=' in x)
+          require(variables.get('DJANGO_SETTINGS_MODULE')=='lms.envs.tutor.production','Unexpected LMS configuration')
+          extra=variables.get('PYTHONPATH','')
+          require(re.fullmatch('[A-Za-z0-9_./:-]*',extra),'Unexpected Python path')
+          healthy()
+          print('Validated existing Tutor, LMS, CMS and Core environment',flush=True)
+          secret=secrets.token_urlsafe(48)
+          settings=dict(lms_host='learn.graviquest.com',issuer='https://graviquest.com/api/oidc',client_id='graviquest-openedx',secret=secret)
+          # Verify the existing Django/social-auth pipeline before any persistent change.
+          check="""from django.conf import settings
+          from social_django.models import UserSocialAuth
+          from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig
+          from django.contrib.sites.models import Site
+          assert settings.LMS_ROOT_URL == 'https://learn.graviquest.com'
+          assert Site.objects.filter(domain='learn.graviquest.com').count()==1
+          assert not UserSocialAuth.objects.filter(provider='oidc').exists()
+          assert not OAuth2ProviderConfig.objects.filter(backend_name='oidc').exists()
+          ns={k:getattr(settings,k) for k in dir(settings) if k.isupper()}
+          exec(ADAPTER,globals())
+          configure(ns,**INPUT)
+          print('pipeline-ok')
+          """
+          def shell(code):
+              return run('docker','exec','-i',container('lms'),'./manage.py','lms','shell','-c','import sys;exec(sys.stdin.read())',data=code)
+          require('pipeline-ok' in shell('ADAPTER='+repr(adapter)+'\nINPUT='+repr(settings)+'\n'+check),'Pipeline validation failed')
+          print('Existing account and authentication pipeline checks passed',flush=True)
+          adapter += """
+          def require_existing(backend, user=None, social=None, **kwargs):
+              if backend.name == 'oidc' and user is None and social is None:
+                  raise PermissionDenied('Use your existing LMS account settings to link GraviQuest.')
+          """
+          module="""from lms.envs.tutor.production import *
+          import json
+          import graviquest_identity
+          with open('/openedx/gq-identity/config.json') as f:
+              graviquest_identity.configure(globals(), **json.load(f))
+          # This rollout is limited to previously linked accounts or an authenticated
+          # account-settings link. Never enter registration for an unlinked subject.
+          SOCIAL_AUTH_PIPELINE = list(SOCIAL_AUTH_PIPELINE)
+          SOCIAL_AUTH_PIPELINE.insert(SOCIAL_AUTH_PIPELINE.index("graviquest_identity.protect_link"),"graviquest_identity.require_existing")
+          """
+          custom={'services':{'lms':{'environment':{'DJANGO_SETTINGS_MODULE':'gq_lms_settings',
+              'PYTHONPATH':'/openedx/gq-identity'+(':'+extra if extra else '')},
+              'volumes':[str(directory)+':/openedx/gq-identity:ro']}}}
+          st=env.stat()
+          def core(data):
+              write(env,data,0,st.st_gid,st.st_mode & 0o640)
+              run('systemctl','restart','gravitas-backend.service')
+              run('curl','-fsS','--retry','8','--retry-connrefused','--retry-delay','2','--max-time','5',
+                  '-H','X-Forwarded-Proto: https','-H','Host: graviquest.com','http://127.0.0.1:8000/api/health/')
+          changed=False
+          recreate=False
+          directory.mkdir(mode=0o700)
+          try:
+              for name,value in [('graviquest_identity.py',adapter),('config.json',json.dumps(settings)),('gq_lms_settings.py',module)]:
+                  write(directory/name,value.encode(),uid,0,0o400)
+              os.chown(directory,uid,0)
+              os.chmod(directory,0o500)
+              write(override,json.dumps(custom).encode(),0,0,0o600)
+              rendered=json.loads(run(*dc,'config','--format','json'))['services']['lms']
+              require(rendered['environment']['DJANGO_SETTINGS_MODULE']=='gq_lms_settings','Override inactive')
+              require(any(m['target']=='/openedx/gq-identity' and m.get('read_only') for m in rendered['volumes']),'Mount mismatch')
+              changed=True
+              core(original.rstrip(b'\n')+b'\nOPENEDX_OIDC_CLIENT_SECRET='+secret.encode()+b'\n')
+              # A missing session must be inactive, not an unauthorized client.
+              import urllib.request
+              req=urllib.request.Request(settings['issuer']+'/openedx/',data=b'scope=session',
+                                         headers={'Authorization':'Bearer '+secret})
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs): return None
+              with urllib.request.build_opener(NoRedirect).open(req,timeout=10) as response:
+                  require(json.load(response)=={'active':False},'Core registration inactive')
+              print('Core registration confirmed',flush=True)
+              recreate=True
+              apply()
+              require(container('cms')==cms,'Unexpected CMS change')
+              require('provider-ok' in shell("""from django.conf import settings
+          from django.db import transaction
+          import graviquest_identity
+          assert settings.SOCIAL_AUTH_OIDC_KEY=='graviquest-openedx'
+          with transaction.atomic():
+              graviquest_identity.provision()
+              print('provider-ok')
+          """),'Provider validation failed')
+          except BaseException:
+              print('Activation failed. Restoring previous LMS and Core configuration.',flush=True)
+              override.unlink(missing_ok=True)
+              try:
+                  if recreate: apply()
+              finally:
+                  if changed: core(original)
+                  shutil.rmtree(directory)
+              raise
+          print('LMS provider enabled. Existing users and CMS unchanged.')
+          PY
+            python3 -m py_compile "$work/action"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/action"
+            exit 0
+          fi
+          [[ "$OPERATION" == inspect ]]
           ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
           from pathlib import Path
           import json,re,subprocess
