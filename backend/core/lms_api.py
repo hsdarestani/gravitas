@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_http_methods
 
-from . import openedx_bridge
+from . import openedx_bridge, openedx_sso
 from .layer_access import module_access, record_activity, set_module_grant
 from .layer_models import ActivityEvent, ModuleGrant
 from .lms_models import (
@@ -258,14 +258,7 @@ def _course_json(course, user=None, *, include_structure=False):
         'certificate_enabled': course.certificate_enabled,
         'provider': course.provider,
         'openedx_course_key': course.openedx_course_key if author else '',
-        'openedx_launch_url': (
-            course.openedx_course_url
-            or (
-                f"{openedx_bridge.settings.OPENEDX_LMS_URL}/courses/{course.openedx_course_key}/course/"
-                if course.provider == Course.Provider.OPENEDX and course.openedx_course_key
-                else ''
-            )
-        ) if entitled or admin else '',
+        'openedx_launch_url': openedx_sso.launch_url(course) if entitled or admin else '',
         'openedx_studio_url': course.openedx_studio_url if author else '',
         'category': (
             {'id': course.category_id, 'slug': course.category.slug, 'name': course.category.name}
