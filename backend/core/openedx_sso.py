@@ -94,7 +94,7 @@ def launch_url(course, *, approved_url=None):
 
 @receiver(user_logged_out, dispatch_uid="openedx.revoke")
 def revoke(sender, user, **kwargs):
-    if user is not None and (client := registration()):
+    if user is not None and user.pk and (client := registration()):
         OIDCAccessToken.objects.filter(client_id=client[0], user=user).update(
             expires_at=timezone.now()
         )

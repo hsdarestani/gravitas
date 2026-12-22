@@ -341,3 +341,35 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertNotIn(project.pk, [p['id'] for p in studio_scope(peer)])
         membership.delete()
         self.assertEqual(studio_scope(peer), [])
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       STAGING_RP_SECRET='s'*48, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_staging_rp(self):
+        from . import staging_client as rp
+        from .email_verification import mark_email_verified
+        self.client.force_login(self.user)
+        verifier = 'x'*64
+        query = dict(client_id=rp.CLIENT, response_type='code', scope='openid', state='state', nonce='nonce',
+                     code_challenge_method='S256', code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()),
+                     redirect_uri=rp.CALLBACK)
+        url = '/api/oidc/authorize/'
+        self.assertEqual(self.client.get(url, query).status_code, 403)
+        mark_email_verified(self.user)
+        with override_settings(GRAVIQUEST_STAGING=True):
+            self.assertIsNone(rp.registration())
+        for change in ({'scope':'openid email'}, {'nonce':''}, {'redirect_uri':'https://graviquest.com/'}):
+            self.assertEqual(self.client.get(url, {**query, **change}).status_code, 400)
+        code = parse_qs(urlparse(self.client.get(url, query)['Location']).query)['code'][0]
+        body = dict(client_id=rp.CLIENT, redirect_uri=rp.CALLBACK, grant_type='authorization_code',
+                    code=code, code_verifier=verifier, client_secret='s'*48)
+        endpoint = '/api/oidc/token/'
+        self.assertEqual(self.client.post(endpoint, {**body,'client_secret':'r'*48}).status_code, 401)
+        token = self.client.post(endpoint,body).json()
+        self.assertEqual(self.client.post(endpoint,body).status_code, 400)
+        self.assertEqual(set(_decode_part(token['id_token'].split('.')[1])),
+                         {'iss','sub','aud','exp','iat','auth_time','nonce'})
+        def info():
+            return self.client.get('/api/oidc/userinfo/', HTTP_AUTHORIZATION='Bearer '+token['access_token'])
+        self.assertEqual(info().json(), {'sub':f'gravitas:{self.user.pk}'})
+        self.client.logout()
+        self.assertEqual(info().status_code,401)
