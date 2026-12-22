@@ -11,7 +11,7 @@ on:
       operation:
         description: Fixed Readly infrastructure operation
         type: choice
-        options: [inspect, assess, verify-release, provision, sync-testers, activate, refresh-ingress, health, rollback, external-monitor]
+        options: [inspect, assess, verify-release, oidc-upgrade, provision, sync-testers, activate, refresh-ingress, health, rollback, external-monitor]
         default: inspect
       release_run_id:
         description: Successful reviewed Readly Web packaging run
@@ -103,6 +103,23 @@ jobs:
           READLY_GITHUB_CLIENT_SECRET: ${{ secrets.READLY_GITHUB_CLIENT_SECRET }}
           READLY_GITHUB_USER_IDS: ${{ vars.READLY_GITHUB_USER_IDS }}
         run: bash ops/readly/prepare-bundle.sh provision "$RUNNER_TEMP/readly-bundle"
+      - name: Verify the pinned OIDC upgrade and require approved subject pairs
+        if: inputs.operation == 'oidc-upgrade'
+        env:
+          GH_TOKEN: ${{ secrets.READLY_ARTIFACT_TOKEN }}
+          RUN_ID: ${{ inputs.release_run_id }}
+          VERIFIED_PAIRS: ${{ secrets.READLY_VERIFIED_PILOT_LINKS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUN_ID" = 50590644956
+          test -n "$VERIFIED_PAIRS" || { echo "Missing protected pilot bindings"; exit 1; }
+          bundle="$RUNNER_TEMP/readly-bundle"
+          mkdir "$bundle"
+          printf '%s' "$VERIFIED_PAIRS" > "$bundle/links"
+          unset VERIFIED_PAIRS
+          cp ops/readly/{oidc-upgrade.sh,verify-release.py} "$bundle/"
+          bash ops/readly/fetch-release.sh "$RUN_ID" "$bundle/release"
       - name: Prepare the approved tester list
         if: inputs.operation == 'sync-testers'
         env:
@@ -114,7 +131,7 @@ jobs:
           READLY_OPERATION: ${{ inputs.operation }}
         run: bash ops/readly/prepare-bundle.sh "$READLY_OPERATION" "$RUNNER_TEMP/readly-bundle"
       - name: Apply only the approved Readly operation
-        if: contains(fromJSON('["provision","sync-testers","activate","refresh-ingress","health","rollback"]'), inputs.operation)
+        if: contains(fromJSON('["oidc-upgrade","provision","sync-testers","activate","refresh-ingress","health","rollback"]'), inputs.operation)
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           SSH_HOST: ${{ secrets.DEPLOY_HOST }}
@@ -137,6 +154,6 @@ jobs:
       - name: External HTTPS and liveness verification
         run: |
           set -euo pipefail
-          curl -fsS --max-time 10 https://readly.graviquest.com/healthz | jq -e '.status=="ok" and .version=="0.3.1"'
+          curl -fsS --max-time 10 https://readly.graviquest.com/healthz | jq -e '.status=="ok" and (.version=="0.3.1" or .version=="0.4.0")'
           timeout 15 openssl s_client -connect readly.graviquest.com:443 -servername readly.graviquest.com -verify_hostname readly.graviquest.com -verify_return_error </dev/null 2>/dev/null |
             openssl x509 -noout -checkend 1209600

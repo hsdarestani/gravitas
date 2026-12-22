@@ -11,6 +11,13 @@ from django.views.decorators.http import require_POST
 from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
 
 
+def eligible(user):
+    from .email_verification import is_email_verified
+    return (user.is_active and bool(user.email) and is_email_verified(user)
+            and str(user.pk) in settings.READLY_ALLOWED_CORE_IDS
+            and getattr(getattr(user, 'gravitas_community_profile', None), 'status', 'active') == 'active')
+
+
 def registration():
     site = settings.PUBLIC_BASE_URL.rstrip('/')
     if getattr(settings, 'GRAVIQUEST_STAGING', False) or site != 'https://graviquest.com':
@@ -75,7 +82,7 @@ def readly_scope(request):
     token = OIDCAccessToken.objects.select_related('user').filter(
         token_hash=_hash_token(session), client_id=client[0], scope='readly_session',
         user__is_active=True, expires_at__gt=timezone.now()).first()
-    if not token:
+    if not token or not eligible(token.user):
         return JsonResponse({'active':False})
     result = {'active':True,'sub':f'gravitas:{token.user_id}'}
     if request.POST.get('scope') == 'projects':

@@ -28,10 +28,15 @@ opts=(-F /dev/null -i "$ssh_files/key" -p "$port" -o BatchMode=yes
 case "$op" in
   assess) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/preflight.py ;;
   inspect) ssh "${opts[@]}" "$login@$SSH_HOST" 'sudo -n /usr/bin/python3 -I -' < ops/readly/inspect-dependencies.py ;;
-  provision|sync-testers|activate|refresh-ingress)
+  oidc-upgrade|provision|sync-testers|activate|refresh-ingress)
     bundle="$2"
     [[ -d "$bundle" ]]
     case "$op" in
+      oidc-upgrade)
+        [[ "$3" == 50590644956 ]]
+        files=(oidc-upgrade.sh verify-release.py release links)
+        command='bash "$work/oidc-upgrade.sh" "$work"'
+        ;;
       provision)
         run_id="$3"; [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
         files=(provision.sh verify-release.py health.sh release postgres-image operator-password github.env github-users)
