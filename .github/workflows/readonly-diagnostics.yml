@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[studio75-scope]') && !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1824,5 +1824,68 @@ jobs:
           assert stats.get('complete')==14 and stats.get('native_bound',0)+stats.get('audit_archived',0)==len(refs)-len(historical)
           assert not any(stats.get(k) for k in ('review_acl','source_diverged','new_reference','no_mapping','archive_acl_conflict'))
           assert stats.get('task_1239_verified')==1 and stats.get('293_ok',0)>0 and not stats.get('293_errors') and not any(k.startswith(('error_','member_error_','source_error_')) for k in stats)
+          PY
+          STUDIO
+
+  studio75-scope:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-scope]')
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency: gravitas-production
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - name: Inspect scope in a read-only transaction
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID" <<'STUDIO'
+          set -euo pipefail
+          runuser -u gravitas -- bash -c 'set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -' <<'PY'
+          import django, os, hashlib, json
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
+          django.setup()
+          from django.db import transaction, connection
+          from core.models import Workspace, WorkspaceStudioProject
+          from core.operating_models import OperatingProcess, OperatingTask
+          from core.workspace_studio_api import _projects_for_workspace
+          from core.workspace_studio_trash_models import exclude_trashed
+          with transaction.atomic():
+              with connection.cursor() as c:
+                  c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+              w=Workspace.objects.get(pk=75)
+              areas=OperatingProcess.objects.filter(workspace=w)
+              ids=set(exclude_trashed(areas.filter(active=True),w,'area').values_list('pk',flat=True))
+              projects=_projects_for_workspace(w,include_trashed=True)
+              live=_projects_for_workspace(w).filter(archived=False,studio_project__process_id__in=ids)
+              tasks=OperatingTask.objects.filter(workspace=w)
+              eligible=exclude_trashed(tasks.filter(project__in=live),w,'task').exclude(status='archived')
+              print('Active area IDs and eligible project IDs',json.dumps({i:sorted(live.filter(studio_project__process_id=i).values_list('pk',flat=True)) for i in sorted(ids)}))
+              print('Eligible and excluded projects/tasks',live.count(),projects.count()-live.count(),eligible.count(),tasks.count()-eligible.count())
+              area=areas.get(name__iexact='Gravitas Core')
+              p=sorted(WorkspaceStudioProject.objects.filter(process=area).values_list('project_id',flat=True))
+              t=OperatingTask.objects.filter(project_id__in=p)
+              print('Core area ID, active, project IDs, roots, subtasks, foreign tasks, external children',area.pk,area.pk in ids,p,t.filter(parent=None).count(),t.exclude(parent=None).count(),t.exclude(workspace=w).count(),OperatingTask.objects.filter(parent__in=t).exclude(pk__in=t).count())
+              print('Hierarchy SHA256',hashlib.sha256(json.dumps([area.pk,area.active,sorted(projects.filter(pk__in=p).values_list('pk','archived')),sorted(t.values_list('pk','project_id','parent_id','status'))]).encode()).hexdigest())
           PY
           STUDIO
