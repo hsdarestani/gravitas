@@ -1,3 +1,4 @@
+import {renderReleaseCenter, renderVisualEditor} from './ws-release-center.js?v=20261224c';
 import { renderWorkReports } from './ws-work-reports.js?v=20261016-task1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {
@@ -58,6 +59,8 @@ const LEARNING_INDEX = [
 ];
 
 const ADMIN_INDEX = [
+  ['Copy Studio','/workspace/core/copy-studio','topic','Edit production copy'],
+  ['Release Center','/workspace/core/releases','activity','Copy publication history'],
   ['Overview', '/workspace/core/admin', 'overview', 'The whole platform at a glance'],
   ['Pulsar', '/workspace/core/admin/pulsar', 'activity', 'Pulsar Control Center'],
   ['Users', '/workspace/core/admin/users', 'team', 'Accounts, roles and permissions'],
@@ -79,6 +82,8 @@ const ADMIN_INDEX = [
 ];
 
 function pathKind(path = location.pathname) {
+  if (/^\/workspace\/core\/(copy-studio|visual-editor|releases)\/?$/.test(path))
+    return {kind:'copy',ledger:path.includes('releases')};
   if (path === '/workspace' || path === '/workspace/' || path === '/workspace/my-work' || path === '/workspace/my-work/') {
     return { kind: 'redirect', to: '/workspace/dashboard' };
   }
@@ -469,6 +474,12 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
 
   const host = hostNode || $('#ws-view');
   if (!host) return false;
+  if(route.kind==='copy'){
+    if(!P.canOpenCore()){go('/workspace/dashboard',{replace:true});return true;}
+    if(route.ledger)await renderReleaseCenter(host);
+    else await renderVisualEditor(host);
+    return true;
+  }
   const ctx = { go };
 
   if (route.kind === 'dashboard') {

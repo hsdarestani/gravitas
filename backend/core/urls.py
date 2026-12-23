@@ -1,3 +1,5 @@
+from core.release_center_api import (copy_access, publication_history, import_staging_publication, publisher_access,
+                                     published_copy, release_change, release_changes, visual_catalog, visual_preview)
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.topic_essay_events_api import nextcloud_essay_event
@@ -283,6 +285,15 @@ urlpatterns = [
     path('platform/work-reports/overview/', report_overview_api),
     path('platform/work-reports/<uuid:report_id>/', report_decision_api),
     path('health/', health),
+    path('release-center/history/<slug:page>/', publication_history),
+    path('release-center/copy/<slug:page>/', published_copy),
+    path('release-center/changes/', release_changes),
+    path('release-center/changes/<int:change_id>/', release_change),
+    path('release-center/publisher-access/', publisher_access),
+    path('release-center/visual/', visual_catalog),
+    path('release-center/visual/<slug:page>/preview/', visual_preview),
+    path('release-center/promote/', import_staging_publication),
+    path('release-center/access/', copy_access),
     path('content/', content_list),
     path('content/topic-page/<slug:slug>/', dedicated_topic_page),
     path('content/public-sitemap/', public_sitemap),

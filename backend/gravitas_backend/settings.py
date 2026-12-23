@@ -353,3 +353,7 @@ GOOGLE_MEETINGS_CALENDAR_ID = os.getenv('GOOGLE_MEETINGS_CALENDAR_ID', '').strip
 OPENEDX_OIDC_CLIENT_SECRET = os.getenv('OPENEDX_OIDC_CLIENT_SECRET', '')
 READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
 STAGING_RP_SECRET = os.getenv('STAGING_RP_SECRET', '')
+
+# Local, copy-only projection. No application deployment authority.
+RELEASE_CENTER_ENABLED = os.environ.get('GQ_COPY_STUDIO_ENABLED', '1') == '1'
+GQ_PUBLISH_REVIEWED_COPY = os.environ.get('GQ_PUBLISH_REVIEWED_COPY', '1') == '1'
