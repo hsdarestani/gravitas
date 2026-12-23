@@ -45,58 +45,19 @@ def production_copy():
             and settings.PUBLIC_BASE_URL.rstrip('/') == 'https://graviquest.com')
 
 
-PUBLISH_GROUPS = {
-    'staging': 'GraviQuest / Copy Studio / Staging publishers',
-    'production': 'GraviQuest / Copy Studio / Production publishers',
-}
-
-
 def local_target():
     if getattr(settings, 'GRAVIQUEST_STAGING', False):
         return 'staging'
     return 'production' if production_copy() else None
 
 
-@never_cache
-@require_http_methods(['POST'])
-@transaction.atomic
-def publisher_access(request):
-    from django.contrib.admin.models import CHANGE, LogEntry
-    from django.contrib.auth.models import Group
-    from django.contrib.contenttypes.models import ContentType
-
-    _, denied = grants(request)
-    if denied:
-        return denied
-    if core_role(request.user) not in ('owner', 'admin'):
-        return reply('core_admin_required', 403)
-    try:
-        data = data_from(request)
-        username = text_value(data, 'username', 150, required=True)
-    except (ValueError, TypeError):
-        return reply('invalid_request', 400)
-    target = local_target()
-    if not target or data.get('target') != target:
-        return reply('wrong_environment', 403)
-    user = get_user_model().objects.select_for_update().filter(username=username, is_active=True).first()
-    if not user or not core_access(user):
-        return reply('active_core_member_required', 404)
-    if core_role(user) in ('owner', 'admin'):
-        return reply('inherited_admin_access', 409)
-    action = data.get('action')
-    if action not in ('grant', 'revoke'):
-        return reply('invalid_action', 400)
-    group, _ = Group.objects.select_for_update().get_or_create(name=PUBLISH_GROUPS[target])
-    if group.permissions.exists():
-        return reply('publisher_group_has_other_permissions', 409)
-    if action == 'grant':
-        user.groups.add(group)
-    else:
-        user.groups.remove(group)
-    LogEntry.objects.create(user=request.user, content_type=ContentType.objects.get_for_model(user),
-                            object_id=str(user.pk), object_repr=user.get_username()[:200],
-                            action_flag=CHANGE, change_message=f'{action} {target} copy publication')
-    return reply(publisher=publisher(user, target))
+def core_admin(user):
+    if not user or not getattr(user, 'is_active', False):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+    return bool(core is not None and core_role(user, core) in ('owner', 'admin'))
 
 
 def publisher(user, target):
@@ -104,8 +65,7 @@ def publisher(user, target):
         enabled = getattr(settings, 'GRAVIQUEST_STAGING', False)
     else:
         enabled = target == 'production' and production_copy()
-    return bool(enabled and (core_role(user) in ('owner', 'admin')
-                             or user.groups.filter(name=PUBLISH_GROUPS[target]).exists()))
+    return bool(enabled and core_admin(user))
 
 
 def can_publish_here(user):
@@ -207,8 +167,14 @@ def import_staging_publication(request):
         page = source['page']
         if page not in PAGES or source.get('ok') is not True:
             return reply('unsupported_destination',409)
-        after = validate_edits(page, source['after'])
-        if (after != source['after'] or set(after) != set(source['before'])
+        edits = source['after']
+        if not isinstance(edits, dict) or not isinstance(source.get('before'), dict):
+            return reply('invalid_transfer',400)
+        unsupported = sorted(set(edits) - set(fields_for(page)))
+        if unsupported:
+            return reply('unsupported_copy_fields',409,fields=unsupported)
+        after = validate_edits(page, edits)
+        if (after != edits or set(after) != set(source['before'])
                 or any(type(source[k]) is not int for k in ('change','revision'))):
             return reply('invalid_transfer',400)
         origin = {'change':source['change'], 'revision':source['revision']}
@@ -301,9 +267,8 @@ def grants(request):
         return {}, reply('authentication_required', 401)
     if not core_access(user):
         return {}, reply('release_center_forbidden', 403)
-    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
-    core_admin = bool(user.is_active and core is not None and core_role(user, core) in ('owner', 'admin'))
-    allowed = {name: core_admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
+    admin = core_admin(user)
+    allowed = {name: admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
     return (allowed, None) if any(allowed.values()) or can_publish_here(user) else (allowed, reply('release_center_forbidden', 403))
 
 
@@ -598,7 +563,6 @@ def visual_catalog(request):
         pages.append(dict(id=key, label=page[0], fields=fields))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
                  environment=local_target(),
-                 access_target=local_target() if core_role(request.user) in ('owner', 'admin') else None,
                  production_admin=publisher(request.user, 'production'),
                  staging_admin=publisher(request.user, 'staging'))
 

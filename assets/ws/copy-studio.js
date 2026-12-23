@@ -26,10 +26,10 @@ function paint(doc, id, value) {
   doc.querySelectorAll('[data-visual-ref="' + id + '"]').forEach(el => {el.textContent = value;});
 }
 export async function mountCopyStudio(host, call) {
-  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224c"]')) {
+  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224d"]')) {
     const css = tag('link');
     css.rel = 'stylesheet';
-    css.href = '/assets/ws/copy-studio.css?v=20261224c';
+    css.href = '/assets/ws/copy-studio.css?v=20261224d';
     document.head.append(css);
   }
   const root = tag('section', null, 'gq-copy');
@@ -234,17 +234,17 @@ export async function mountCopyStudio(host, call) {
     present(dialog);
   }
   function publicationActions(caps){
-    for(const target of ['staging','production']){
-      const label=target==='production'?'Production':'Staging';
-      const event=change.history.find(h=>h.action==='published_'+target);
-      if(event){
-        inspector.append(tag('p','Published to '+label+' · v'+event.revision+' · '+event.actor__username+
-          ' · '+new Date(event.created_at).toLocaleString()+(event.evidence.verified?' · Readback verified':''),'note'));
-        continue;
-      }
+    const target=catalog.environment;
+    if(!target)return;
+    const label=target==='production'?'Production':'Staging';
+    const event=change.history.find(h=>h.action==='published_'+target);
+    if(event){
+      inspector.append(tag('p','Published to '+label+' · v'+event.revision+' · '+event.actor__username+
+        ' · '+new Date(event.created_at).toLocaleString()+(event.evidence.verified?' · Readback verified':''),'note'));
+    }else{
       const reviewed=['approved','released'].includes(change.state)&&change.approved_revision===change.revision;
       const direct=own()&&['draft','submitted'].includes(change.state)&&Object.keys(change.after).every(k=>spec(k)?.type==='text');
-      const reason=!catalog[target+'_admin']?'Publisher access unavailable in this environment':
+      const reason=!catalog[target+'_admin']?'Core Admin access required to publish.':
         target==='production'&&page.id==='support'?'Support is staging only':
         dirty?'Save the draft first':!reviewed&&!direct?'Review required':'';
       const btn=button('Publish to '+label,()=>publication(target),'primary');
@@ -509,32 +509,17 @@ export async function mountCopyStudio(host, call) {
     checks();
   }
   await refresh();
-  if(catalog.access_target)top.append(button('Publisher access',()=>{
-    const target=catalog.access_target, dialog=tag('section',null,'publish-dialog');
-    const username=tag('input');username.placeholder='Core username';username.autocomplete='off';
-    const result=tag('p');
-    function access(action){
-      return button(action==='grant'?'Grant access':'Revoke access',async()=>{
-        if(!username.value.trim())return username.focus();
-        try{
-          const reply=await call(api+'publisher-access/',{method:'POST',body:{username:username.value.trim(),action,target}});
-          result.textContent=reply.publisher?'Publisher access granted.':'Publisher access revoked.';
-        }catch(e){result.textContent=e.data?.error||e.message;}
-      });
-    }
-    dialog.append(tag('h2','Publisher access · '+target),username,result,access('grant'),access('revoke'),button('Close',()=>dismiss(dialog)));
-    present(dialog);
-  }));
-  top.querySelector('small').textContent+=' · '+(catalog.access_target?'Admin':catalog.staging_admin||catalog.production_admin?'Publisher':catalog.capabilities.review?'Reviewer':'Writer');
+  top.querySelector('small').textContent+=' · '+(catalog.staging_admin||catalog.production_admin?'Admin':catalog.capabilities.review?'Reviewer':'Writer');
   const transfer=new URLSearchParams(location.hash.slice(1)).get('transfer');
   if(transfer){
     history.replaceState(history.state,'',location.pathname);
-    if(!catalog.production_admin)throw Error('Production publisher permission required.');
+    if(!catalog.production_admin)throw Error('Core Admin access is required to publish to Production.');
     try{
       const data=await call(api+'promote/',{method:'POST',body:{transfer}});
       open(data.change.page,Object.keys(data.change.after)[0],data.change);
       tab='Review';inspect(false);
     }catch(error){
+      if(error.data?.error==='unsupported_copy_fields')throw Error('Production does not support these fields yet: '+(error.data.fields||[]).join(', '));
       if(error.data?.error!=='production_conflict')throw error;
       const {page:id,conflicts,proposed}=error.data;
       open(id,Object.keys(conflicts)[0]);

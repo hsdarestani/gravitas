@@ -4,6 +4,8 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from lxml import html
 
+from .models import WorkspaceMembership
+from .platform_runtime_v3 import ensure_platform_workspaces
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision
 from .visual_registry import PAGES, document, fields_for, validate_edits, values_for
 
@@ -58,6 +60,23 @@ class ReleaseCenterTest(TestCase):
     def test_every_registry_entry_matches_exactly_one_source_element(self):
         for page in PAGES:
             self.assertEqual(set(values_for(page)), set(fields_for(page)))
+
+    def test_core_admin_is_the_production_publisher_without_extra_grants(self):
+        owner = get_user_model().objects.create_user('owner@example.test')
+        core = ensure_platform_workspaces(owner)['core']
+        delegated = get_user_model().objects.create_user('coreadmin@example.test')
+        WorkspaceMembership.objects.create(workspace=core, user=delegated,
+                                           role=WorkspaceMembership.Role.ADMIN)
+        client = Client()
+        client.force_login(delegated)
+        catalog = client.get('/api/release-center/visual/').json()
+        self.assertTrue(catalog['production_admin'])
+        self.assertFalse(catalog['staging_admin'])
+        self.assertNotIn('access_target', catalog)
+        response = self.clients[self.author.pk].post(
+            '/api/release-center/publisher-access/', {'username':'ordinary@example.test', 'action':'grant'},
+            content_type='application/json')
+        self.assertEqual(response.status_code, 404)
 
     @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
                        GQ_PUBLISH_REVIEWED_COPY=True)
@@ -134,3 +153,19 @@ class ReleaseCenterTest(TestCase):
         self.step(item,self.author,'publish_production')
         self.assertEqual(Client().get('/api/release-center/copy/about/').json()['values'],{key:'QA example'})
         self.post(self.author,route,data,409)
+
+    @patch('requests.get')
+    def test_import_rejects_fields_missing_from_production_template(self, fetch):
+        page = 'about'
+        key = 'copy_unsupported_production_field'
+        response = fetch.return_value
+        response.status_code = 200
+        response.content = b'{}'
+        response.json.return_value = dict(ok=True, page=page, before={key:'Old'},
+                                          after={key:'New'}, change=102, revision=4)
+        response = self.clients[self.author.pk].post(
+            '/api/release-center/promote/', {'transfer':'test-transfer-reference'},
+            content_type='application/json')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json(), {'ok':False, 'error':'unsupported_copy_fields', 'fields':[key]})
+        self.assertEqual(ReleaseChange.objects.filter(page=page).count(), 0)
