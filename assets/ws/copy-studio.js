@@ -1,5 +1,5 @@
 const api = '/release-center/';
-const editor = '/workspace/core/visual-editor';
+
 const presets = {Desktop:1280, Tablet:768, Mobile:390};
 function tag(name, text, cls) {
   const el = document.createElement(name);
@@ -26,10 +26,10 @@ function paint(doc, id, value) {
   doc.querySelectorAll('[data-visual-ref="' + id + '"]').forEach(el => {el.textContent = value;});
 }
 export async function mountCopyStudio(host, call) {
-  if (!document.querySelector('link[href="/assets/ws/copy-studio.css"]')) {
+  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224"]')) {
     const css = tag('link');
     css.rel = 'stylesheet';
-    css.href = '/assets/ws/copy-studio.css';
+    css.href = '/assets/ws/copy-studio.css?v=20261224';
     document.head.append(css);
   }
   const root = tag('section', null, 'gq-copy');
@@ -40,6 +40,17 @@ export async function mountCopyStudio(host, call) {
   host.replaceChildren(root);
   let catalog, changes, mentions, change, page, active, width = 1280, compare = false;
   let edits = {}, dirty = false, busy = false, frame, inspector, before, version, search = '';
+  let browse=false, published=false, tab='Copy';
+  const params=new URLSearchParams(location.search);
+  const remember=()=>{
+    params.set('page',page.id);
+    params.set('field',active);
+    if(change)params.set('change',change.id);else params.delete('change');
+    history.replaceState(history.state,'','?'+params+location.hash);
+  };
+  window.addEventListener('beforeunload',event=>{
+    if(root.isConnected && dirty){event.preventDefault();event.returnValue='';}
+  });
   let undo = [], redo = [];
   const own = () => !change || change.author_id === catalog.user_id;
   const writable = () => catalog.capabilities.author && own() && !change?.restore_of &&
@@ -68,7 +79,10 @@ export async function mountCopyStudio(host, call) {
   }
   function open(p, id, item = null) {
     if (!confirmLeave()) return;
-    change = item;
+    if(item && item.kind!=='visual')throw Error('Choose a copy revision.');
+    if(!catalog.pages.some(x=>x.id===p))throw Error('Page unavailable');
+    if(page && page.id!==p)params.delete('section');
+    change = item; published=false; tab='Copy';
     page = catalog.pages.find(x => x.id === p);
     active = fields(page).find(x => x.id === id)?.id || 'heading';
     edits = {...item?.after};
@@ -108,11 +122,16 @@ export async function mountCopyStudio(host, call) {
       await refresh();
     } finally {busy = false; root.inert = false;}
   }
-  const home = button('Inspector', () => render());
-  const back = tag('a','Visual Editor'); back.href = editor;
+
+  const back = tag('a','Release Center'); back.href = '/workspace/core/releases';
   back.onclick = e => { if (!confirmLeave()) e.preventDefault(); };
-  top.append(tag('strong','Copy Studio'),home,button('Copy Bank',()=>bank(false)),
-    button('Review & drafts',()=>bank(true)),status,back);
+  const rail=tag('nav',null,'rail');
+  for(const [icon,label,fn] of [['⌖','Inspector',render],['▤','Copy Bank',()=>bank(false)],['☑','Review queue',()=>bank(true)]]){
+    const btn=button(icon,fn);btn.title=label;btn.setAttribute('aria-label',label);rail.append(btn);
+  }
+  top.append(tag('strong','◈  Copy Studio'),tag('small','GraviQuest · Editorial workspace'),status,
+    button('Undo',()=>replay(undo,redo)),button('Redo',()=>replay(redo,undo)),
+    button('Review changes',()=>{tab='Review';render();},'primary'),back);
   function bank(queue) {
     const body = tag('section',null,'bank'), input = tag('input'), list = tag('div',null,'bank');
     input.type = 'search'; input.placeholder = 'Search pages, text or content ID';
@@ -149,13 +168,15 @@ export async function mountCopyStudio(host, call) {
     }
     input.oninput = () => {search = input.value; populate();};
     body.append(tag('h2',queue?'Review & drafts':'Copy Bank'),input,list);
-    shell.replaceChildren(body); populate(); input.focus();
+    shell.replaceChildren(rail,body); populate(); input.focus();
   }
   function render() {
     status.textContent = dirty ? 'Unsaved edits' : change ? '#'+change.id+' · '+change.state+' · v'+change.revision : 'New draft';
     const side = tag('aside',null,'side'), middle = tag('div',null,'middle');
     inspector = tag('aside',null,'inspector');
-    side.append(tag('h2','Pages'));
+    const searchBox=tag('input');searchBox.placeholder='Find page or element…';
+    searchBox.oninput=()=>side.querySelectorAll('button').forEach(b=>b.hidden=!b.textContent.toLowerCase().includes(searchBox.value.toLowerCase()));
+    side.append(tag('h2','Pages'),searchBox);
     for (const p of catalog.pages) {
       const btn = button(p.label,()=>open(p.id,'heading'));
       btn.setAttribute('aria-pressed',String(p.id===page.id)); side.append(btn);
@@ -163,12 +184,18 @@ export async function mountCopyStudio(host, call) {
     side.append(tag('h3','Recent drafts'));
     for (const c of changes.filter(x=>x.page===page.id).slice(0,8))
       side.append(button('#'+c.id+' · '+c.title,()=>load(c.id)));
+    side.append(tag('h3',page.label+' · Elements'));
+    for(const f of page.fields)side.append(button(f.label,()=>{active=f.id;tab='Copy';inspect(true);}));
     const tools = tag('div',null,'tools'), frames = tag('div',null,'frames');
+    for(const mode of ['Inspect','Browse']){
+      const btn=button(mode,()=>{browse=mode==='Browse';render();});
+      btn.setAttribute('aria-pressed',String(browse===(mode==='Browse')));tools.append(btn);
+    }
     tools.append(select('Device',Object.entries(presets).map(([k,v])=>[v,k+' · '+v]),width,v=>{width=Number(v);render();}),
-      button(compare?'Single view':'Compare',()=>{compare=!compare;render();}),
-      button('Undo',()=>replay(undo,redo)),button('Redo',()=>replay(redo,undo)));
+      button(compare?'Single view':'Compare',()=>{published=false;compare=!compare;render();}),
+      select('View',[['draft','Draft'],['published','Published']],published?'published':'draft',v=>{published=v==='published';compare=false;version=null;render();}));
     middle.append(tools,frames);
-    shell.replaceChildren(side,middle,inspector);
+    shell.replaceChildren(rail,side,middle,inspector);
     function pane(readonly) {
       const wrap = tag('div',null,'pane'), el = tag('iframe');
       el.title = readonly?'Before':'Editable copy preview';
@@ -178,19 +205,30 @@ export async function mountCopyStudio(host, call) {
         if (!el.isConnected) return;
         const doc = el.contentDocument;
         if (!doc?.querySelector('[data-visual-field]')) {status.textContent='Preview unavailable';return;}
-        doc.documentElement.dataset.visualPreview = 'copy';
+        if(!browse)doc.documentElement.dataset.visualPreview = 'copy';
+        if(!readonly || version)
         for (const key of new Set([...Object.keys(edits),...Object.keys(change?.before || {})]))
           paint(doc,key,readonly?original(key):value(key));
         doc.addEventListener('submit',e=>e.preventDefault());
         doc.addEventListener('click',e=>{
           e.preventDefault();
+          if(browse){
+            const href=e.target.closest('a')?.getAttribute('href');
+            if(!href)return;
+            if(href.startsWith('#'))return doc.getElementById(href.slice(1))?.scrollIntoView();
+            const url=new URL(href,location.origin);
+            const dest=catalog.pages.find(p=>p.id===(url.pathname.slice(1).replace(/\.html$/,'')||'home'));
+            if(url.origin===location.origin && dest)open(dest.id,'heading');
+            return;
+          }
+          tab='Copy';
           const target=e.target.closest('[data-visual-field],[data-visual-ref]');
           const key=target?.dataset.visualField || target?.dataset.visualRef;
           if (spec(key)?.type==='text') {active=key; inspect(false);}
         });
         doc.addEventListener('dblclick',e=>{
           e.preventDefault();
-          if (readonly || !writable()) return;
+          if (browse || readonly || !writable()) return;
           const target=e.target.closest('[data-visual-field],[data-visual-ref]');
           if ((target?.dataset.visualField || target?.dataset.visualRef)!==active || target.dataset.visualAttribute) {
             inspector.querySelector('textarea')?.focus();return;
@@ -222,8 +260,8 @@ export async function mountCopyStudio(host, call) {
         selectTarget(el,true);
         if (!readonly) {checks();doc.fonts.ready.then(checks);}
       };
-      el.src='/api/release-center/visual/'+page.id+'/preview/?target=rehearsal';
-      if(compare)wrap.append(tag('small',readonly?(version?'Version '+version.number:'Before'):'After','caption'));
+      el.src='/api/release-center/visual/'+page.id+'/preview/?target='+(readonly&&!version?'published':'rehearsal');
+      wrap.append(tag('small',readonly?(version?'Version '+version.number:'Published'):'Draft · '+page.label,'caption'));
       wrap.append(el);frames.append(wrap);
       const fit=()=>{const scale=Math.min(1,wrap.clientWidth/width);if(scale){el.style.transform='scale('+scale+')';wrap.style.overflow='hidden';el.style.height=(wrap.clientHeight-(wrap.querySelector('.caption')?.offsetHeight||0))/scale+'px';}};
       const observer=new ResizeObserver(()=>{if(!wrap.isConnected)observer.disconnect();else fit();});
@@ -231,12 +269,12 @@ export async function mountCopyStudio(host, call) {
       return el;
     }
     before = compare ? pane(true) : null;
-    frame = pane(false);
+    frame = pane(published);
     inspect(false);
   }
   function selectTarget(el,reveal) {
     const doc=el?.contentDocument;
-    if(!doc)return;
+    if(!doc || browse)return;
     doc.querySelectorAll('[data-visual-selected]').forEach(n=>n.removeAttribute('data-visual-selected'));
     const target=doc.querySelector('[data-visual-field="'+active+'"]');
     if(!target)return;
@@ -247,6 +285,7 @@ export async function mountCopyStudio(host, call) {
     }
   }
   function update(key,text) {
+    if(published)return;
     undo.push({key,edits:{...edits}});redo=[];
     edits[key]=text; dirty=true;
     paint(frame.contentDocument,key,text);
@@ -281,20 +320,40 @@ export async function mountCopyStudio(host, call) {
     const diff=inspector.querySelector('.pair p:last-child'); if(diff)diff.textContent=s;
   }
   function inspect(reveal) {
-    const f=spec(active);
+    remember();const f=spec(active);
     selectTarget(frame,reveal);selectTarget(before,reveal);
-    inspector.replaceChildren(tag('h2','Inspector'),select('Field',fields(page).map(x=>[x.id,x.label]),active,id=>{active=id;inspect(true);}),
+    inspector.replaceChildren(tag('h2','Inspector'),select('Field',page.fields.map(x=>[x.id,x.label]),active,id=>{active=id;inspect(true);}),
       tag('small',f.content_id+(active.startsWith('shared_')?' · Shared across pages':'')));
+    const tabs=tag('div',null,'tabs');
+    for(const name of ['Copy','Comments','History','Review']){
+      const btn=button(name,()=>{tab=name;inspect(false);});
+      btn.setAttribute('aria-pressed',String(tab===name));tabs.append(btn);
+    }
+    inspector.append(tabs);
+    if(tab==='Review'){
+      inspector.append(tag('h3','Proposed changes · '+Object.keys(edits).length));
+      for(const [key,text] of Object.entries(edits))inspector.append(button(spec(key).label+'\n'+baseline(key)+' → '+text,()=>{active=key;tab='Copy';inspect(true);}));
+    }
+    if(!change && tab!=='Copy')inspector.append(tag('p','Save a draft to start review and record comments.'));
+    if(tab==='Copy' && !published){
     if(writable())inspector.append(tag('small','Double-click text in the preview to edit it. Press Enter to apply or Escape to cancel.'));
     const input=tag('textarea');input.value=value(active);input.readOnly=!writable();
     input.setAttribute('aria-label','Website copy');input.oninput=()=>update(active,input.value);
-    inspector.append(input,tag('p',null,'quality'));
-    if(writable())inspector.append(button('Save draft',()=>write('save'),'primary'));
+    if(f.type==='text')inspector.append(input);
+    else {
+      const opts=f.type==='link'?catalog.links:['standard','compact','roomy'];
+      const picker=select(f.label,opts.map(x=>[x,x]),value(active),v=>update(active,v));
+      picker.disabled=!writable();inspector.append(picker);
+    }
+    inspector.append(tag('p',null,'quality'));
+    }
+    if(writable() && !published)inspector.append(button('Save draft',()=>write('save'),'primary'));
     if(change){
       const caps=catalog.capabilities;
       const next={draft:'submit',submitted:'validate',awaiting_validation:'ready',ready_for_qa:'review',in_review:'approve',approved:'rehearse'}[change.state];
       const labels={submit:'Submit for review',validate:'Start validation',ready:'Ready for QA',review:'Start review',approve:'Approve',rehearse:'Publish to isolated preview'};
       const note=tag('textarea');note.placeholder='Comment, @username or review note';note.setAttribute('aria-label','Comment or review note');
+      if(tab==='Review'||tab==='Comments'){
       inspector.append(tag('h3','Review · '+change.state),note,button('Add comment',()=>write('comment',{field:active,note:note.value})));
       const review=!own() && caps.review;
       if(next && (next==='submit'?own()&&caps.author:next==='rehearse'?caps.rehearse:review))
@@ -312,16 +371,25 @@ export async function mountCopyStudio(host, call) {
       }
       for(const h of change.history.filter(x=>x.action==='comment'?x.evidence.field===active:x.evidence.note))
         inspector.append(tag('p',h.actor__username+' · v'+h.revision+' · '+h.action+'\n'+h.evidence.note,'note'));
+      }
+      if(tab==='History'){
+      for(const h of change.history)inspector.append(tag('p',h.actor__username+' · '+h.action+' · v'+h.revision));
       inspector.append(tag('h3','Version history'),select('Compare version',[['','Original'],...change.versions.map(v=>[v.number,'v'+v.number+' · '+v.author__username])],version?.number || '',n=>{
-        version=change.versions.find(v=>v.number===Number(n));compare=true;render();
+        published=false;version=change.versions.find(v=>v.number===Number(n));compare=true;render();
       }));
     }
+    }
+    if(tab!=='Copy'||published)return;
     const pair=tag('div',null,'pair');
     pair.append(tag('p',original(active)),tag('p',value(active)));
     inspector.append(tag('h3',(version?'v'+version.number:'Before')+' / After'),pair);
     checks();
   }
   await refresh();
-  const selected = new URLSearchParams(location.search).get('page');
-  open(catalog.pages.some(p => p.id === selected) ? selected : 'home', 'heading');root.inert = false;
+  top.querySelector('small').textContent+=' · '+(catalog.staging_admin?'Admin':catalog.capabilities.review?'Reviewer':'Writer');
+  if(params.has('change')){
+    if(!/^\d+$/.test(params.get('change')))throw Error('Invalid revision');
+    await load(params.get('change'),params.get('field'));
+  }else open(params.get('page')||'home',params.get('field')||'heading');
+  root.inert=false;
 }

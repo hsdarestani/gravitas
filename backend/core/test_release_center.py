@@ -301,3 +301,16 @@ class ReleaseCenterTest(TestCase):
         reverted = self.step(self.approve(restoration), self.manager, 'rehearse')
         self.step(reverted, self.manager, 'publish_production')
         self.assertEqual(Client().get(public).json()['values']['heading'], values_for('home')['heading'])
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_topic_context_is_scoped_to_published_topic(self):
+        from .models import ContentItem
+        item = ContentItem.objects.create(kind='topic', slug='qa-context', title='Original', status='published')
+        page = f'topic-{item.pk}'
+        client = self.clients[self.author.pk]
+        url = f'/api/release-center/visual/{page}/preview/?target=published'
+        self.assertContains(client.get(url), 'Original')
+        self.assertEqual(values_for(page), {'heading': 'Original'})
+        item.status = 'draft'
+        item.save()
+        self.assertEqual(client.get(url).status_code, 404)

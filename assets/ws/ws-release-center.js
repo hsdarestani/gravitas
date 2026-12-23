@@ -1,7 +1,7 @@
 import { call } from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 
 const CENTER = '/workspace/core/releases';
-const EDITOR = '/workspace/core/visual-editor';
+const EDITOR = '/workspace/core/copy-studio';
 const API = '/release-center/';
 const stylesheet = '/assets/ws/ws-release-center.css';
 const stateLabels = {
@@ -55,7 +55,7 @@ function shell(host, heading, description, target) {
   const header = node('header', null, {class: 'gq-release-header'});
   const headingGroup = node('div');
   headingGroup.append(node('h1', heading), node('p', description));
-  header.append(headingGroup, link(target === EDITOR ? 'Visual Editor' : 'Release Center', target));
+  header.append(headingGroup, link(target === EDITOR ? 'Copy Studio' : 'Release Center', target));
   main.append(header);
   host.replaceChildren(main);
   return main;
@@ -146,7 +146,7 @@ async function details(id, holder, capabilities, userId, refresh) {
     if (controls.children.length) holder.append(field('Review or validation note', note), controls, message);
     if (actorIsAuthor && capabilities.author && change.kind === 'visual' && !change.restore_of &&
         !['released', 'rolled_back', 'scheduled', 'releasing'].includes(change.state)) {
-      holder.append(link('Revise in Visual Editor', `${EDITOR}?change=${change.id}`));
+      holder.append(link('Revise in Copy Studio', `${EDITOR}?change=${change.id}`));
     }
     const history = node('details');
     history.append(node('summary', 'Review history and versions'));
@@ -250,183 +250,14 @@ export async function renderReleaseCenter(host) {
 }
 
 export async function renderVisualEditor(host) {
-  if (new URLSearchParams(location.search).get('copy') === '1') {
-    try {
-      const module = await import('./copy-studio.js?v=20261222');
-      await module.mountCopyStudio(host, call);
-    } catch (error) {
-      host.replaceChildren(status(error?.data?.error || error.message));
-    }
-    return;
-  }
-  const main = shell(host, 'Visual Editor', 'Select an element and prepare a versioned staging draft.', CENTER);
-  main.querySelector('header').append(link('Copy Studio', EDITOR + '?copy=1&page=' + encodeURIComponent(new URLSearchParams(location.search).get('page') || 'home')));
-  const message = status('Loading editable pages…');
-  main.append(message);
+  const url = new URL(location.href);
+  url.pathname = EDITOR;
+  url.searchParams.delete('copy');
+  history.replaceState(history.state, '', url);
   try {
-    const catalog = await call(API + 'visual/');
-    const params = new URLSearchParams(location.search);
-    const changeId = params.get('change');
-    const change = /^\d+$/.test(changeId || '') ? (await call(`${API}changes/${changeId}/`)).change : null;
-    if (change && change.kind !== 'visual') throw Error('Select a visual change.');
-    const pageSelect = selection(catalog.pages.map(page => [page.id, page.label]), change?.page || params.get('page') || 'home');
-    if (!pageSelect.value) pageSelect.value = 'home';
-    pageSelect.disabled = Boolean(change);
-    const widths = selection([['360','Mobile 360'],['390','Mobile 390'],['768','Tablet 768'],['1024','Desktop 1024'],['1440','Desktop 1440']], '1440');
-    const theme = selection([['dark','Dark'],['light','Light']], document.documentElement.dataset.theme || 'dark');
-    const toolbar = node('div', null, {class: 'gq-release-actions'});
-    toolbar.append(field('Page', pageSelect), field('Preview width', widths), field('Preview theme', theme));
-    const layout = node('div', null, {class: 'gq-visual-layout'});
-    const viewport = node('div', null, {class: 'gq-visual-viewport'});
-    const frame = node('iframe', null, {sandbox: 'allow-same-origin', title: 'Editable page preview'});
-    const panel = node('aside', null, {class: 'gq-release-panel'});
-    viewport.append(frame);
-    layout.append(viewport, panel);
-    main.append(toolbar, layout);
-    const title = node('input', null, {maxlength:'220'});
-    title.value = change?.title || '';
-    const description = node('textarea', null, {maxlength:'4000', rows:'3'});
-    description.value = change?.description || '';
-    let edits = {...(change?.after || {})}, undo = [], redo = [], active = '', originals = new Map();
-    const hierarchy = selection([]);
-    let loadedPage = pageSelect.value;
-    const property = node('div');
-    const history = node('div', null, {class:'gq-release-actions'});
-    history.append(button('Undo', () => replay(undo, redo)), button('Redo', () => replay(redo, undo)));
-    panel.append(node('h2', 'Inspector'), field('Element or property', hierarchy), property, history,
-      field('Change title', title), field('Description and acceptance context', description));
-
-    function replay(from, to) {
-      if (!from.length) return;
-      to.push(edits);
-      edits = from.pop();
-      draw();
-      inspect(active);
-    }
-
-    function draw() {
-      const doc = frame.contentDocument;
-      if (!doc) return;
-      for (const [id, baseline] of originals) {
-        const target = doc.querySelector(`[data-visual-field="${id}"]`);
-        if (!target) continue;
-        const attribute = target.dataset.visualAttribute;
-        if (attribute) target.setAttribute(attribute, edits[id] ?? baseline.value);
-        else if (id === 'description') target.content = edits[id] ?? baseline.value;
-        else if (id === 'cta_link') target.setAttribute('href', edits[id] ?? baseline.value);
-        else if (id === 'hero_spacing') target.dataset.visualSpacing = edits[id] ?? baseline.value;
-        else if (id in edits) target.textContent = edits[id];
-        else target.replaceChildren(...baseline.children.map(el => el.cloneNode(true)));
-      }
-      for (const reference of doc.querySelectorAll('[data-visual-ref]')) {
-        const id = reference.dataset.visualRef;
-        reference.textContent = edits[id] ?? originals.get(id)?.value ?? '';
-      }
-    }
-
-    function inspect(id, reveal = false, selectedTarget) {
-      const data = catalog.pages.find(page => page.id === pageSelect.value);
-      const spec = data?.fields.find(field => field.id === id);
-      if (!spec || !originals.has(id)) return;
-      active = id;
-      hierarchy.value = id;
-      const doc = frame.contentDocument;
-      doc.querySelectorAll('[data-visual-selected]').forEach(el => el.removeAttribute('data-visual-selected'));
-      const target = selectedTarget || doc.querySelector(`[data-visual-field="${id}"]`);
-      target?.setAttribute('data-visual-selected', '');
-      if (reveal && loadedPage === 'support') {
-        const details = target.closest('details');
-        if (details && !target.closest('summary')) details.open = true;
-        target.scrollIntoView({block: 'nearest'});
-      }
-      const baseline = originals.get(id).value;
-      const previous = change?.before?.[id] ?? baseline;
-      const options = spec.type === 'link' ? catalog.links : spec.type === 'spacing' ? ['standard','compact','roomy'] : null;
-      const input = options ? selection(options.map(value => [value, value]), edits[id] ?? baseline) :
-        node('textarea', null, {rows:'3', maxlength:String(spec.limit)});
-      if (!options) input.value = edits[id] ?? baseline;
-      input.disabled = !catalog.capabilities.author;
-      input.addEventListener('input', () => {
-        undo.push({...edits});
-        redo = [];
-        edits = {...edits, [id]:input.value};
-        if (input.value === baseline) delete edits[id];
-        draw();
-      });
-      property.replaceChildren(node('p', `Current value: ${previous}`), field('Proposed value', input));
-    }
-
-    function loadPage() {
-      loadedPage = pageSelect.value;
-      const page = catalog.pages.find(row => row.id === loadedPage);
-      originals = new Map();
-      hierarchy.disabled = true;
-      property.replaceChildren();
-      hierarchy.replaceChildren(...page.fields.map(spec => node('option', spec.label, {value:spec.id})));
-      active = page.fields.find(spec => spec.id === 'heading').id;
-      const url = `/api${API}visual/${page.id}/preview/?target=rehearsal`;
-      frame.src = url;
-      message.textContent = '';
-    }
-
-    frame.addEventListener('load', () => {
-      const doc = frame.contentDocument;
-      if (!doc?.querySelector('[data-visual-field]')) {
-        message.textContent = 'The page preview is unavailable.';
-        return;
-      }
-      originals = new Map([...doc.querySelectorAll('[data-visual-field]')].map(el => {
-        const id = el.dataset.visualField;
-        const attribute = el.dataset.visualAttribute;
-        const value = attribute ? el.getAttribute(attribute) : id === 'description' ? el.content : id === 'cta_link' ? el.getAttribute('href') :
-          id === 'hero_spacing' ? (el.dataset.visualSpacing || 'standard') : el.textContent.trim().replace(/\s+/g, ' ');
-        return [id, {value, children:[...el.childNodes].map(child => child.cloneNode(true))}];
-      }));
-      hierarchy.disabled = false;
-      doc.documentElement.dataset.theme = theme.value;
-      doc.documentElement.dataset.visualPreview = '';
-      doc.addEventListener('click', event => {
-        if (!event.target.closest('summary')) event.preventDefault();
-        const target = event.target.closest('[data-visual-field], [data-visual-ref]');
-        const id = target?.dataset.visualField || target?.dataset.visualRef;
-        if (id) inspect(id, false, target);
-        else message.textContent = 'This element needs a development change. Use Release Center to register the request.';
-      });
-      draw();
-      inspect(active);
-    });
-    const resize = () => { frame.style.width = widths.value + 'px'; };
-    resize();
-    widths.addEventListener('change', resize);
-    theme.addEventListener('change', () => { frame.contentDocument.documentElement.dataset.theme = theme.value; });
-    hierarchy.addEventListener('change', () => inspect(hierarchy.value, true));
-    pageSelect.addEventListener('change', () => {
-      if (Object.keys(edits).length && !window.confirm('Discard unsaved edits and open another page?')) {
-        pageSelect.value = loadedPage;
-        return;
-      }
-      edits = {}; undo = []; redo = [];
-      loadPage();
-    });
-    if (catalog.capabilities.author) {
-      for (const [label, submit] of [['Save draft', false], ['Save and submit', true]]) {
-        const control = button(label, () => perform(control, message, async () => {
-          const response = await call(change ? `${API}changes/${change.id}/` : API + 'changes/', {
-            method: change ? 'PATCH' : 'POST', body: {
-              kind:'visual', page:pageSelect.value, title:title.value, description:description.value,
-              edits, ...(change ? {sequence:change.sequence, acceptance:change.acceptance, risk:change.risk} : {}),
-            },
-          });
-          if (submit) await call(`${API}changes/${response.change.id}/`, {
-            method:'POST', body:{sequence:response.change.sequence, action:'submit'},
-          });
-          location.assign(`${CENTER}?change=${response.change.id}`);
-        }), submit);
-        panel.append(control);
-      }
-    }
-    loadPage();
+    const module = await import('./copy-studio.js?v=20261224');
+    await module.mountCopyStudio(host, call);
   } catch (error) {
-    message.textContent = error?.data?.error || error.message;
+    host.replaceChildren(status(error?.data?.error || error.message));
   }
 }

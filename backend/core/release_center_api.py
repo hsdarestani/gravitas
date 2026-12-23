@@ -17,7 +17,7 @@ from .platform_runtime_v3 import _canonical_workspace, core_access, core_role
 from .platform_models import WorkspaceProfile
 from .release_evidence import health, staging_metadata, verified_ci
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision, VisualRehearsalPage
-from .visual_registry import LINKS, PAGES, fields_for, preview, spec_for, validate_edits, values_for
+from .visual_registry import registered, staging_topics, LINKS, PAGES, fields_for, preview, spec_for, validate_edits, values_for
 
 
 State = ReleaseChange.State
@@ -206,7 +206,7 @@ def release_changes(request):
     try:
         data = data_from(request)
         kind, page = data.get('kind'), data.get('page', '')
-        if kind not in Kind.values or (kind == Kind.VISUAL and page not in PAGES):
+        if kind not in Kind.values or (kind == Kind.VISUAL and not registered(page)):
             raise ValueError('unsupported_release_kind')
         task_id = data.get('task')
         if task_id is not None and (type(task_id) is not int or not 0 < task_id <= 2147483647):
@@ -373,6 +373,13 @@ def visual_catalog(request):
             content_id = field if field.startswith('shared_') else f'{key}.{field}'
             fields.append(dict(id=field, content_id=content_id, label=label, type=kind, limit=limit, value=values[field]))
         pages.append(dict(id=key, label=page[0], fields=fields))
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        for topic in staging_topics():
+            key = f'topic-{topic.pk}'
+            value = copy_values(key).get('heading', topic.title)
+            pages.append(dict(id=key, slug=topic.slug, label='Topic · '+topic.title, fields=[
+                dict(id='heading', content_id=key+'.heading', label='Topic heading',
+                     type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
                  production_admin=bool(production_copy() and allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')),
                  staging_admin=bool(getattr(settings, 'GRAVIQUEST_STAGING', False) and
@@ -395,9 +402,11 @@ def visual_preview(request, page):
     allowed, denied = grants(request)
     if denied:
         return denied
-    if page not in PAGES:
+    if not registered(page):
         return reply('unknown_page', 404)
     overrides = {}
+    if request.GET.get('target') == 'published':
+        overrides = copy_values(page, live=True)
     if request.GET.get('target') == 'rehearsal':
         overrides = copy_values(page)
     if identifier := request.GET.get('change'):

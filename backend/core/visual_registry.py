@@ -72,7 +72,27 @@ def copy_specs(page):
     return specs
 
 
+def staging_topics():
+    from .models import ContentItem
+    return ContentItem.objects.filter(kind='topic', status='published')
+
+
+def topic_for(page):
+    if not getattr(settings, 'GRAVIQUEST_STAGING', False) or not isinstance(page, str):
+        return None
+    if not re.fullmatch(r'topic-[1-9][0-9]{0,17}', page):
+        return None
+    return staging_topics().filter(pk=int(page[6:])).first()
+
+
+def registered(page):
+    return page in PAGES or topic_for(page) is not None
+
+
 def fields_for(page):
+    if page.startswith('topic-'):
+        return ('heading',)
+
     defaults = ('title', 'description', 'heading')
     defaults += tuple(copy_specs(page))
     if page == 'home':
@@ -85,6 +105,8 @@ def fields_for(page):
 def spec_for(page, field):
     if page == 'support' and field in SUPPORT_FIELDS:
         return SUPPORT_FIELDS[field]
+    if field == 'heading':
+        return FIELDS[field]
     if field in copy_specs(page):
         return copy_specs(page)[field]
     return FIELDS[field]
@@ -97,6 +119,28 @@ def source(page):
 
 
 def document(page):
+    if page.startswith('topic-'):
+        item = topic_for(page)
+        if not item:
+            raise ValueError('unknown_page')
+        dedicated = item.slug == 'answer-that-looked-right'
+        template = 'topic-answer-that-looked-right.html' if dedicated else 'topic.html'
+        root = html.document_fromstring((Path(settings.BASE_DIR).parent / template).read_text())
+        if dedicated:
+            heading = root.xpath('//h1[@data-t1="title"]')[0]
+            for status in root.xpath('//*[@data-t1-status]'):
+                status.drop_tree()
+        else:
+            main = root.xpath('//*[@data-topic-shell]')[0]
+            for child in list(main):
+                main.remove(child)
+            section = etree.SubElement(main, 'section', {'class':'page-head'})
+            container = etree.SubElement(section, 'div', {'class':'g-container'})
+            heading = etree.SubElement(container, 'h1')
+            etree.SubElement(container, 'p', {'class':'g-lead'}).text = item.topic_data.get('hero_lead') or item.summary
+        heading.set('data-visual-field', 'heading')
+        heading.text = item.title
+        return root
     return html.document_fromstring(source(page).read_text(encoding='utf-8'))
 
 

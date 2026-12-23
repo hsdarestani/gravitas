@@ -107,7 +107,12 @@ def content_detail(request, slug):
     ).first()
     if item is None:
         return JsonResponse({'ok': False, 'error': 'not_found'}, status=404)
-    return JsonResponse({'ok': True, 'language': locale, 'item': _content_json(item, locale=locale, include_body=True)})
+    payload = _content_json(item, locale=locale, include_body=True)
+    if (getattr(settings, 'GRAVIQUEST_STAGING', False) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
+            and item.kind == 'topic' and payload['locale'] == 'en'):
+        from .release_center_api import copy_values
+        payload['title'] = copy_values(f'topic-{item.pk}', live=True).get('heading', payload['title'])
+    return JsonResponse({'ok': True, 'language': locale, 'item': payload})
 
 
 def _normalized_poll_options(raw):
