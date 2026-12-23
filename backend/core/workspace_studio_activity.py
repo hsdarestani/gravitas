@@ -114,7 +114,8 @@ def _visible(user, rows):
 
 def _scope(workspace, user, project_id, area_id):
     projects = _projects_for_workspace(workspace)
-    areas = OperatingProcess.objects.filter(workspace=workspace)
+    from . import studio_scope
+    areas = studio_scope.areas(workspace)
     if area_id:
         projects = projects.filter(studio_project__process_id=area_id)
         areas = areas.filter(pk=area_id)
@@ -122,9 +123,7 @@ def _scope(workspace, user, project_id, area_id):
         projects = projects.filter(pk=project_id)
     projects = _visible(user, projects)
     project_filter = Q(project_id__in=projects)
-    if not project_id and not area_id:
-        project_filter |= Q(project_id__isnull=True)
-    tasks = OperatingTask.objects.filter(project_filter, workspace=workspace).select_related(
+    tasks = studio_scope.tasks(workspace).filter(project_filter).select_related(
         'workspace', 'project__workspace', 'parent',
     )
     meetings = OperatingMeeting.objects.filter(workspace=workspace) if not project_id and not area_id else []

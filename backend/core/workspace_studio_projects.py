@@ -12,7 +12,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from . import nextcloud_bridge
+from . import nextcloud_bridge, studio_scope
 from .operating_models import OperatingMilestone
 from .canonical_projects import active, suppress
 from .canonical_studio_exports import queue_studio_export, studio_audit
@@ -385,7 +385,7 @@ def studio_project(request, workspace, project_id=None):
         return _create_project(request, workspace, data)
     if request.method != 'PATCH' or project_id is None:
         return error('invalid_project_action', 400)
-    project = _projects_for_workspace(workspace).select_for_update(
+    project = studio_scope.projects(workspace, archived=action == 'reopen').select_for_update(
         of=('self',), no_key=action in ('kpis', 'report', 'post_update', 'resolve_decision', 'move_area'),
     ).filter(pk=project_id).first()
     if action == 'access':
@@ -412,7 +412,7 @@ def studio_project(request, workspace, project_id=None):
             return error('project_owner_change_requires_native_transfer', 400)
         if 'process_id' in data:
             process_id = data['process_id']
-            if process_id is not None and (type(process_id) is not int or not OperatingProcess.objects.filter(
+            if (type(process_id) is not int or not studio_scope.areas(workspace).filter(
                 workspace=workspace, active=True, pk=process_id,
             ).exists()):
                 return error('invalid_work_area', 400)
@@ -569,7 +569,7 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         owner = WorkspaceMembership.objects.filter(workspace=workspace, user_id=owner_id, user__is_active=True).select_related('user').first()
         if not owner or not can_view(owner.user, project):
             return error('invalid_milestone_owner', 400)
-        tasks = list(OperatingTask.objects.filter(workspace=workspace, project=project, pk__in=task_ids)
+        tasks = list(studio_scope.tasks(workspace).filter( project=project, pk__in=task_ids)
                      .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project'))
         with access_batch(user, tasks):
             if {task.pk for task in tasks if can_view(user, task)} != set(task_ids):
@@ -608,7 +608,7 @@ def _create_project(request, workspace, data, private=False, *, workflow_snapsho
         return error('invalid_project_fields', 400)
     member = WorkspaceMembership.objects.filter(workspace=workspace, user_id=owner_id, user__is_active=True).select_related('user').first()
     process = OperatingProcess.objects.filter(workspace=workspace, pk=process_id, active=True).first()
-    if not member or (process_id and not process):
+    if not member or (not process and not private) or (process and is_trashed(workspace, 'area', process.pk)):
         return error('invalid_project_fields', 400)
     target = _canonical_workspace(WorkspaceProfile.Purpose.RESEARCH, workspace.organization)
     if not target:
@@ -754,7 +754,7 @@ def studio_notebook(request, workspace):
     task_ids = reference_ids([*blocks, *previous], 'task', 'task') | {
         task_id for _, task_id in candidates if task_id.isascii() and task_id.isdecimal() and len(task_id) <= 18
     }
-    tasks = exclude_trashed(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids), workspace, 'task')
+    tasks = exclude_trashed(studio_scope.tasks(workspace).filter( pk__in=task_ids), workspace, 'task')
     tasks = tasks.select_related('project', 'workspace')
     if project_id:
         tasks = tasks.filter(project_id=project_id)
@@ -1109,7 +1109,7 @@ def studio_review(request, workspace, project_id):
     project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
     if not project or not can_view(user, project):
         return error('project_not_found', 404)
-    rows = list(OperatingTask.objects.filter(workspace=workspace, project=project)
+    rows = list(studio_scope.tasks(workspace).filter( project=project)
                 .order_by('pk').select_for_update())
     Workspace.objects.select_for_update().get(pk=workspace.pk)
     layout = WorkspaceStudioCanvas.objects.select_for_update().filter(project=project).first()
@@ -1327,7 +1327,7 @@ def studio_template(request, workspace):
         return error('project_not_found', 404)
     if action is None and project.owner_id != user.pk and core_role(user, workspace) not in ('owner', 'admin'):
         return error('permission_denied', 403)
-    candidates = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace,project=project), workspace, 'task').exclude(
+    candidates = list(exclude_trashed(studio_scope.tasks(workspace).filter(project=project), workspace, 'task').exclude(
         status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
             'checklist_items',
         ).order_by('board_order','pk'))
@@ -1494,8 +1494,12 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
     meetings = (exclude_trashed(OperatingMeeting.objects.filter(workspace=workspace), workspace, 'meeting')
                 .exclude(studio_google_event__sync_error='google_event_not_shared')
                 .select_related('studio_details', 'studio_google_event'))
+    from .studio_scope import areas
+    active = set(areas(workspace).values_list('pk', flat=True))
     result = []
     for meeting in meetings:
+        if meeting.process_id and meeting.process_id not in active:
+            continue
         details = getattr(meeting, 'studio_details', None)
         external = getattr(meeting, 'studio_google_event', None)
         series_id = details.series_id if details and details.series_id in series_ids else None
@@ -1613,7 +1617,7 @@ def meeting_visible_reference(workspace, user, ref):
         return False
     kind, identity = match.groups()
     if kind == 'task':
-        item = exclude_trashed(OperatingTask.objects.filter(workspace=workspace,pk=identity), workspace, 'task').first()
+        item = exclude_trashed(studio_scope.tasks(workspace).filter(pk=identity), workspace, 'task').first()
         return bool(item and can_view(user,item) and (not item.project_id or can_view(user,item.project)))
     if kind == 'idea':
         idea = exclude_trashed(WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity),

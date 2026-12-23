@@ -467,10 +467,13 @@ def _create_board_task(request, workspace):
         return do_create()
 
 
-def _board_read_tasks(user, workspace):
+def _board_read_tasks(user, workspace, *, studio=False):
     from .workspace_studio_trash_models import exclude_retired_projects, exclude_trashed
 
     active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
+    if studio:
+        from .studio_scope import tasks as scoped_tasks
+        active = scoped_tasks(workspace)
     tasks = list(
         active.exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))
         .select_related(

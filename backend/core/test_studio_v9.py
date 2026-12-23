@@ -26,11 +26,12 @@ class StudioVersionNine(TestCase):
             self.assertEqual(self.client.get(base.STUDIO+path).status_code, 403)
 
     def test_board(self):
+        base.share_fixture(self)
         self.client.force_login(self.member)
         lane = 'custom-'+str(uuid4())
         columns = [{'status': 'blocked', 'label': 'Blocked'}, {'status': lane, 'label': 'Later'}]
         self.assertEqual(self.post('my-work/', dict(action='columns', columns=columns, expected=[])).status_code, 200)
-        task = OperatingTask.objects.create(workspace=self.workspace, owner=self.member, title='Work', status='ready')
+        task = OperatingTask.objects.create(workspace=self.workspace, owner=self.member, project=self.project, title='Work', status='ready')
         move = dict(action='move', id=task.pk, target=lane, expected_updated_at=task.updated_at.isoformat())
         response = self.post('my-work/', move)
         self.assertEqual(response.status_code, 200, response.content)
@@ -156,12 +157,15 @@ class StudioVersionNine(TestCase):
             response = self.patch(path, dict(action=action, revision=rev, body='Finished'))
             self.assertEqual(response.status_code,200,response.content)
             if action=='done':
-                self.assertEqual({row['status'] for row in self.state()['milestones']}, {'done'})
+                from .operating_models import OperatingMilestone
+                self.assertFalse(self.state()['milestones'])
+                self.assertEqual(set(OperatingMilestone.objects.filter(project=self.project).values_list('status', flat=True)), {'done'})
         rows = {r['id']:r['status'] for r in self.state()['milestones']}
         self.assertEqual(rows[first['id']], 'done')
         self.assertEqual(rows[second['id']], 'active')
 
     def test_private_excluded_from_admin_and_peer(self):
+        base.share_fixture(self)
         self.client.force_login(self.member)
         result = self.post('tasks/', dict(title='Only member',visibility='private',status='ready',
                                           client_create_id=str(uuid4())))

@@ -19,7 +19,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from django.utils import timezone
 from django.utils.text import slugify
 
-from . import operating_api
+from . import operating_api, studio_scope
 from .models import KnowledgeResource, ResearchProject, Workspace, WorkspaceMembership, WorkspaceStudioCanvas, WorkspaceStudioNotebook, WorkspaceStudioPreferences, WorkspaceStudioIdea, WorkspaceStudioTemplate
 from .operating_models import (
     OperatingMeeting, OperatingMilestone, OperatingProcess, OperatingTask, OperatingTaskPredecessor,
@@ -103,16 +103,12 @@ def _person(user, role='member'):
 
 
 def _projects_for_workspace(workspace, *, include_trashed=False):
-    research = _canonical_workspace(WorkspaceProfile.Purpose.RESEARCH, workspace.organization)
-    projects = ResearchProject.objects.filter(
-        workspace_id__in=[workspace.pk, research.pk] if research else [workspace.pk],
-    ).select_related('workspace', 'platform_profile', 'owner', 'studio_layout', 'studio_project')
-    return projects if include_trashed else exclude_trashed(projects, workspace, 'project')
+    return studio_scope.candidates(workspace) if include_trashed else studio_scope.projects(workspace)
 
 
 def _task_for(request, task_id, **kwargs):
     workspace, task = _board_task_for(request, task_id, **kwargs)
-    if task and is_trashed(workspace, 'task', task.pk):
+    if task and not studio_scope.tasks(workspace).filter(pk=task.pk).exists():
         task = None
     if task and task.project_id and is_trashed(workspace, 'project', task.project_id):
         task = None
@@ -152,12 +148,14 @@ def _studio_task_summary(user, row, board_task, board_can_edit, members):
 @studio_access
 def studio_state(request, workspace):
     user = request.user
+    if request.GET.get('view') == 'archive':
+        return JsonResponse({'ok': True, 'archive': studio_scope.archive(workspace, user)})
     # Reuse the board's canonical consolidation and task ACLs. Studio builds
     # its own navigation and does not need V1's choice lists or JSON response.
     trashed = defaultdict(set)
     for kind, object_id in WorkspaceStudioTrash.objects.filter(workspace=workspace).values_list('kind', 'object_id'):
         trashed[kind].add(int(object_id))
-    rows = [row for row in _board_read_tasks(user, workspace) if row.pk not in trashed['task']]
+    rows = _board_read_tasks(user, workspace, studio=True)
     board_can_edit = operating_api._editable(request, workspace)
     role = core_role(user, workspace)
     members = {
@@ -190,10 +188,9 @@ def studio_state(request, workspace):
     from .workspace_studio_workflow_review import workflow_review_summaries
 
     workflow_reviews = workflow_review_summaries(project_ids)
-    visible_ids = {row.pk for row in rows if row.project_id is None or row.project_id in project_ids}
+    visible_ids = {row.pk for row in rows if row.project_id in project_ids}
     prefetch_related_objects(rows, 'studio_contributors')
     tasks = []
-    by_project = defaultdict(set)
     with access_batch(user, rows):
         for row in rows:
             if row.pk not in visible_ids or not can_view(user, row):
@@ -201,8 +198,6 @@ def studio_state(request, workspace):
             task = _studio_task_summary(user, row, _task_json(row), board_can_edit, members)
             if row.parent_id in visible_ids:
                 task['parent_id'] = row.parent_id
-            if row.initiative_id and row.initiative_id not in trashed['initiative'] and (process_id := row.initiative.process_id):
-                by_project[row.project_id].add(process_id)
             tasks.append(task)
     from .operating_models import OperatingTaskChecklistItem
     checklists = defaultdict(list)
@@ -228,6 +223,12 @@ def studio_state(request, workspace):
         pk__in=trashed['idea'],
     ).order_by('-pk')
     ideas_by_project = {idea.project_id:idea for idea in ideas}
+    drafts = WorkspaceStudioIdea.objects.filter(workspace=workspace, promoted_at=None,
+        project__archived=False, project__studio_project__process=None).exclude(
+        pk__in=trashed['idea']).exclude(project_id__in=trashed['project']).select_related('project__workspace')
+    for draft in drafts:
+        if can_view(user, draft.project):
+            ideas_by_project[draft.project_id] = draft
     for project in projects:
         row = project_by_id[project['id']]
         project['workflow_review'] = workflow_reviews.get(row.pk, {'state': 'active', 'revision': 0, 'active': True})
@@ -244,7 +245,6 @@ def studio_state(request, workspace):
             {**version, 'canvas':visible_canvas(version['canvas'], ids_by_project[row.pk], allowed_projects)}
             for version in (layout.versions if layout else [])
         ] if project['can_edit'] else []
-        choices = by_project[project['id']]
         details = getattr(row, 'studio_project', None)
         if details:
             project.update(_project_json(row, details))
@@ -257,7 +257,7 @@ def studio_state(request, workspace):
                     'blocks': [block for block in details.notebook.get('blocks', [])
                                if not block.get('task') or block['task'] in ids_by_project[row.pk]],
                 }
-        project['process_id'] = details.process_id if details and details.process_id else next(iter(choices)) if len(choices) == 1 else None
+        project['process_id'] = details.process_id
 
     from .project_schedule_api import _parse as parse_schedule
     schedule_notes = list(KnowledgeResource.objects.filter(project_id__in=project_ids,
@@ -298,7 +298,7 @@ def studio_state(request, workspace):
     ]
     from .workspace_studio_google_calendar import calendar_status
 
-    areas = list(OperatingProcess.objects.filter(workspace=workspace, active=True)
+    areas = list(studio_scope.areas(workspace)
                  .values('id', 'key', 'name', 'owner_id', 'updated_at', 'studio_task_presets'))
     for area in areas:
         area['updated_at'] = area['updated_at'].isoformat()
@@ -324,9 +324,10 @@ def studio_state(request, workspace):
                       for entry in WorkspaceStudioNotebook.objects.filter(user=user).exclude(pk__in=trashed['notebook']).order_by('-date')[:730]],
         'showroom_colors': preferences[user.pk].showroom if user.pk in preferences else {},
         'showroom_view': preferences[user.pk].showroom_view if user.pk in preferences else {},
-        'my_work_placements': preferences[user.pk].placements if user.pk in preferences else {},
+        'my_work_placements': {key: value for key, value in preferences[user.pk].placements.items()
+                               if str(key).isdigit() and int(key) in visible_ids} if user.pk in preferences else {},
         'personal_checklist': preferences[user.pk].personal_checks if user.pk in preferences else [],
-        'my_reminders': preferences[user.pk].reminders if user.pk in preferences else [],
+        'my_reminders': list(studio_scope.reminders(workspace, user, preferences[user.pk].reminders)) if user.pk in preferences else [],
         'reminder_settings': preferences[user.pk].reminder_settings if user.pk in preferences else {},
         'content_bank': bank_state(workspace, ideas_by_project.values()),
         'my_work_columns': preferences[user.pk].my_work_columns if user.pk in preferences else [],
@@ -358,7 +359,7 @@ def studio_state(request, workspace):
                 'id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at',
             )}, **({'reminder_target': row['payload'].get('reminder_target'), 'reminder_type': row['payload'].get('reminder_type'), 'project_id': row['payload']['project_id'], 'body': row['body'], 'url': row['payload']['url']}
                     if row['payload'].get('studio') else {})}
-            for row in notifications if row['task_id'] in visible_ids or row['payload'].get('studio')
+            for row in notifications if row['task_id'] is None or row['task_id'] in visible_ids
         ],
     })
 
@@ -368,7 +369,7 @@ def _predecessors(workspace, rows):
     from .workspace_studio_trash_models import exclude_retired_projects
 
     primary = {task.dependency_id for task in rows if task.dependency_id}
-    active = exclude_retired_projects(exclude_trashed(OperatingTask.objects.filter(workspace=workspace), workspace, 'task'))
+    active = studio_scope.tasks(workspace)
     primary_states = dict(active.filter(pk__in=primary).values_list('pk', 'status'))
     result = defaultdict(dict)
     for row in rows:
@@ -527,6 +528,8 @@ def studio_task(request, workspace, task_id=None):
         if payload.get('status') not in (WorkStatus.DRAFT, WorkStatus.READY) or 'meeting_id' in payload:
             return error('invalid_task_create_status', 400)
         project_id = payload.get('project_id')
+        if project_id is None:
+            return error('project_required', 400)
         if project_id is not None:
             if type(project_id) is not int or project_id < 1:
                 return error('invalid_project', 400)
@@ -805,7 +808,7 @@ def _change_dependency(request, workspace, payload):
     _, target = _task_for(request, target_id, counts=False, lock=True)
     if not target or not _task_project_edit(request.user, target):
         return error('task_not_found', 404)
-    previous = OperatingTask.objects.filter(workspace=workspace, pk=previous_id).select_related('project').first()
+    previous = studio_scope.tasks(workspace).filter(pk=previous_id).select_related('project').first()
     if not previous or is_trashed(workspace, 'task', previous.pk) or not can_view(request.user, previous) or not _task_project_edit(request.user, previous):
         return error('task_not_found', 404)
     if not operating_api._editable(request, workspace) or not can_edit(request.user, target):

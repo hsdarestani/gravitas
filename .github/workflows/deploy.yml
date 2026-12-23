@@ -394,6 +394,12 @@ jobs:
             INITIAL_TOPIC_01_ESSAY_EVENTS=true
           fi
           echo "INITIAL_TOPIC_01_ESSAY_EVENTS=$INITIAL_TOPIC_01_ESSAY_EVENTS" >> "$GITHUB_ENV"
+          if ! git cat-file -e "$BASE:backend/core/studio_scope.py" 2>/dev/null && git cat-file -e "$GITHUB_SHA:backend/core/studio_scope.py"; then
+            echo "STUDIO_SCOPE_RELEASE=true" >> "$GITHUB_ENV"
+            if [ "$CODE_ONLY" = true ]; then
+              ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" 'sudo /usr/local/sbin/gravitas-backup && sudo find /var/backups/gravitas -maxdepth 1 -name "db-*.dump" -type f -printf "%T@ %p\n" | sort -nr | head -1'
+            fi
+          fi
           echo "STATIC_ONLY=$STATIC_ONLY" >> "$GITHUB_ENV"
           echo "CODE_ONLY=$CODE_ONLY" >> "$GITHUB_ENV"
           echo "Release scope=$RELEASE_SCOPE static=$STATIC_ONLY hot_reload=$CODE_ONLY"
@@ -869,6 +875,60 @@ jobs:
           set +a
           export PYTHONPATH="$1" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
           "$1/.venv/bin/python" "$2/ops/verify_topic_essay_release.py" nextcloud
+          REMOTE
+
+      - name: Verify Studio scope under existing Core roles
+        if: env.STUDIO_SCOPE_RELEASE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@${{ secrets.DEPLOY_HOST }}" \
+            sudo -u gravitas bash -s -- "$BACKEND_PATH" <<'REMOTE'
+          set -euo pipefail
+          cd "$1"
+          set -a
+          . /etc/gravitas/backend.env
+          set +a
+          export PYTHONPATH="$PWD" DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+          .venv/bin/python - <<'PY'
+          import django, json
+          django.setup()
+          from django.db import transaction, connection
+          from django.test import RequestFactory
+          from core import studio_scope
+          from core.models import Workspace, WorkspaceMembership
+          from core.operating_models import OperatingTask
+          from core.platform_runtime_v3 import core_role
+          from core.workspace_studio_api import studio_state, studio_task_details
+          from core.task_notifications import task_in_app_notifications
+          with transaction.atomic():
+              with connection.cursor() as c:
+                  c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+              w = Workspace.objects.get(pk=75)
+              areas = set(studio_scope.areas(w).values_list('pk',flat=True))
+              projects = set(studio_scope.projects(w).values_list('pk',flat=True))
+              tasks = set(studio_scope.tasks(w).values_list('pk',flat=True))
+              excluded = OperatingTask.objects.filter(workspace=w).exclude(pk__in=tasks)
+              print('Active areas, eligible projects/tasks, excluded projects/tasks',len(areas),len(projects),len(tasks),
+                    studio_scope.candidates(w).count()-len(projects),excluded.count())
+              members = WorkspaceMembership.objects.filter(workspace=w,user__is_active=True).select_related('user').order_by('pk')
+              for roles in [('admin','owner'),('member',)]:
+                  user = next(m.user for m in members if core_role(m.user,w) in roles)
+                  req = RequestFactory().get('/api/workspace-v2/state/',secure=True,HTTP_HOST='graviquest.com')
+                  req.user = user
+                  state = json.loads(studio_state(req).content)
+                  assert state['workspace']['id']==75 and {a['id'] for a in state['areas']}==areas
+                  visible = {p['id'] for p in state['projects']}
+                  assert visible <= projects and all(p['process_id'] in areas and not p['archived'] for p in state['projects'])
+                  ids = {t['id'] for t in state['tasks']}
+                  assert ids <= tasks and all(t['project_id'] in visible and set(t['predecessor_ids']) <= ids for t in state['tasks'])
+                  assert all((n['task_id'] is None or n['task_id'] in ids) and (not n.get('project_id') or int(n['project_id']) in visible) for n in state['notifications'])
+                  unread = sum(not n['read'] for n in state['notifications'])
+                  assert unread == json.loads(task_in_app_notifications(req).content)['unread_count']
+                  if excluded.exists():
+                      assert studio_task_details(req, excluded.first().pk).status_code == 404
+                  print(roles[0], 'Studio state, Inbox, unread count and direct exclusion passed')
+          PY
           REMOTE
 
       - name: Verify production

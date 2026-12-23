@@ -30,7 +30,8 @@ def studio_project_report_data(request, workspace, project_id):
     project = _projects_for_workspace(workspace).filter(pk=project_id).first()
     if not project or not can_view(user, project):
         return error('project_not_found', 404)
-    tasks = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace, project=project)
+    from . import studio_scope
+    tasks = list(exclude_trashed(studio_scope.tasks(workspace).filter(project=project)
                                 .exclude(status__in=['archived', 'draft']).exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id')),
                                 workspace, 'task').select_related('workspace', 'project__workspace'))
     with access_batch(user, tasks):
