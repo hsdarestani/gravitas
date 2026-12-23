@@ -31,9 +31,13 @@ class WorkspaceStudioTests(TestCase):
         self.workspace = spaces['core']
         WorkspaceMembership.objects.create(workspace=self.workspace, user=self.member)
         self.project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.admin, title='Integration')
+        from .operating_models import OperatingProcess
+        self.area = OperatingProcess.objects.create(workspace=self.workspace, key='qa', name='QA')
+        bind_project(self.project, self.area)
         self.client.force_login(self.admin)
 
     def task(self, title, **kwargs):
+        kwargs.setdefault('project', self.project)
         return OperatingTask.objects.create(
             workspace=self.workspace, title=title, owner=self.admin, status=WorkStatus.READY,
             definition_of_done='Reviewed', **kwargs,
@@ -45,6 +49,10 @@ class WorkspaceStudioTests(TestCase):
         return response.json()
 
     def post(self, suffix, payload):
+        if suffix == 'projects/':
+            payload = {'process_id': self.area.pk, **payload}
+        if suffix == 'tasks/':
+            payload = {'project_id': self.project.pk, **payload}
         return self.client.post(STUDIO + suffix, payload, content_type='application/json')
 
     def patch(self, task, payload):
@@ -86,7 +94,6 @@ class WorkspaceStudioTests(TestCase):
         from .models import ProjectMembership, WorkspaceStudioProject
         from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
         from .platform_access import content_type_for
-        WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy = policy_for(self.project, create=True, created_by=self.admin,
                             default_visibility=ObjectPolicy.Visibility.WORKSPACE)
@@ -140,7 +147,6 @@ class WorkspaceStudioTests(TestCase):
         from .platform_models import AccessGrant, ResearchProjectProfile, ProjectAuditEvent
         from .platform_access import content_type_for
 
-        WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy_for(self.project, create=True, created_by=self.admin,
                    default_visibility=ObjectPolicy.Visibility.WORKSPACE)
@@ -177,7 +183,6 @@ class WorkspaceStudioTests(TestCase):
         from .platform_access import effective_role
         admin = get_user_model().objects.create_user('studio-bulk-member@example.test')
         WorkspaceMembership.objects.create(workspace=self.workspace, user=admin, role='member')
-        WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy = policy_for(self.project, create=True, created_by=self.admin,
                             default_visibility=ObjectPolicy.Visibility.WORKSPACE)
@@ -292,6 +297,7 @@ class WorkspaceStudioTests(TestCase):
             self.assertEqual(milestone.status_code, 201, milestone.content)
             self.assertEqual(milestone.json()['canonical_sync'], 'pending')
             refresh.assert_not_called()
+        self.project.refresh_from_db()
         self.assertEqual(self.project.studio_project.process_id, area.pk)
         self.assertEqual(CanonicalStudioExport.objects.filter(object_type='ProjectAuditEvent').count(), 5)
 
@@ -310,7 +316,6 @@ class WorkspaceStudioTests(TestCase):
 
         core_admin = get_user_model().objects.create_user('studio-scope-admin@example.test')
         WorkspaceMembership.objects.create(workspace=self.workspace, user=core_admin, role='member')
-        WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
         task = self.task('Restricted project task', project=self.project)
@@ -358,7 +363,6 @@ class WorkspaceStudioTests(TestCase):
         from .models import ProjectMembership, WorkspaceStudioProject
         from .platform_models import AccessGrant, ResearchProjectProfile, ShareLink
         from .platform_access import can_view, effective_role, content_type_for
-        WorkspaceStudioProject.objects.create(project=self.project)
         ResearchProjectProfile.objects.create(project=self.project)
         policy = policy_for(self.project, create=True, default_visibility=ObjectPolicy.Visibility.WORKSPACE)
         ProjectMembership.objects.create(project=self.project, user=self.member, role='editor')
@@ -506,7 +510,7 @@ class WorkspaceStudioTests(TestCase):
 
         previous = self.task('Predecessor', project=self.project)
         task = self.task('Linked assignment', project=self.project, dependency=previous, studio_duration_days=3)
-        studio = WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        studio = bind_project(self.project, self.area, nextcloud_provision_at=timezone.now())
         with patch('core.cloud._request', side_effect=CloudError('Nextcloud unavailable')) as remote:
             for index in range(30):
                 if index == 15:
@@ -586,12 +590,11 @@ class WorkspaceStudioTests(TestCase):
         from .models import WorkspaceStudioProject
         from .studio_storage import provision_next_team_folder, queue_team_folder
 
-        WorkspaceStudioProject.objects.create(project=self.project)
         queue_team_folder(self.project.pk)
         next_project = ResearchProject.objects.create(
             workspace=self.project.workspace, owner=self.admin, title='Second queued project',
         )
-        WorkspaceStudioProject.objects.create(project=next_project)
+        bind_project(next_project, self.area)
         queue_team_folder(next_project.pk)
 
         def adopt(project, owner):
@@ -620,7 +623,7 @@ class WorkspaceStudioTests(TestCase):
         task = self.task('QA task', project=self.project, studio_duration_days=1)
         dependent = self.task('Dependent QA task', project=self.project, studio_duration_days=1)
         OperatingTaskPredecessor.objects.create(task=dependent, predecessor=task)
-        studio = WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        studio = bind_project(self.project, self.area, nextcloud_provision_at=timezone.now())
         structure = f'/api/platform/projects/{self.project.pk}/structure/'
         job = CanonicalTaskSyncOutbox.objects.filter(project=self.project, task_id=task.pk)
 
@@ -684,9 +687,9 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(OperatingTask.objects.filter(title='One task').count(), 1)
         csrf = Client(enforce_csrf_checks=True)
         csrf.force_login(self.admin)
-        self.assertEqual(csrf.post(STUDIO+'tasks/', payload, content_type='application/json').status_code, 403)
+        self.assertEqual(csrf.post(STUDIO+'tasks/', {**payload,'project_id':self.project.pk}, content_type='application/json').status_code, 403)
         token = csrf.get(STUDIO+'csrf/').json()['csrf_token']
-        self.assertEqual(csrf.post(STUDIO+'tasks/', payload, content_type='application/json', HTTP_X_CSRFTOKEN=token).status_code, 200)
+        self.assertEqual(csrf.post(STUDIO+'tasks/', {**payload,'project_id':self.project.pk}, content_type='application/json', HTTP_X_CSRFTOKEN=token).status_code, 200)
 
     def test_confirmed_task_edit_projection_and_stale_revision(self):
         created = self.post('tasks/', {
@@ -707,7 +710,7 @@ class WorkspaceStudioTests(TestCase):
         from .models import WorkspaceStudioCanvas
 
         predecessor = self.task('Predecessor', project=self.project)
-        outside = self.task('Outside this workflow')
+        outside = self.task('Outside this workflow', project=None)
         position = {'x': 176, 'y': 240}
         payload = {
             'title': 'Following task', 'definition_of_done': 'Reviewed', 'status': 'ready',
@@ -739,7 +742,7 @@ class WorkspaceStudioTests(TestCase):
         from .models import WorkspaceStudioProject
         from .studio_storage import provision_next_team_folder
 
-        WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        bind_project(self.project, self.area, nextcloud_provision_at=timezone.now())
         ids = []
         # Assert even an unavailable Nextcloud cannot enter the POST path,
         # whether a project's Team Folder is pending or already canonical.
@@ -821,6 +824,7 @@ class WorkspaceStudioTests(TestCase):
 
         research = ensure_platform_workspaces(self.admin)['research']
         project = ResearchProject.objects.create(workspace=research, owner=self.admin, title='Parallel workflow')
+        bind_project(project, self.area)
         first = self.task('Preprocess A', project=project)
         second = self.task('Preprocess B', project=project)
         writing = self.task('UX Writing', project=project)
@@ -890,6 +894,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.patch(target, {'status':'active'}).status_code, 200)
 
     def test_private_predecessor_is_redacted_without_disabling_gate(self):
+        share_fixture(self)
         hidden = self.task('Private prerequisite')
         policy_for(hidden, create=True, created_by=self.admin, default_visibility=ObjectPolicy.Visibility.PRIVATE)
         public = self.task('Visible follower', dependency=hidden)
@@ -944,6 +949,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.project.studio_layout.revision, 1)
 
     def test_only_assigned_reviewer_can_approve_through_either_workspace(self):
+        share_fixture(self)
         task = self.task('Assigned QA reviewer')
         suffix = f'tasks/{task.pk}/workflow/'
         initial = self.post(suffix, {'action':'install','workflow':{'template':'development'}}).json()['workflow']
@@ -1010,6 +1016,7 @@ class WorkspaceStudioTests(TestCase):
         from .operating_models import TaskInAppNotification
 
         from .platform_access import can_view
+        share_fixture(self)
         visible = self.task('Visible assignment')
         hidden = self.task('Hidden assignment')
         policy_for(hidden, create=True, created_by=self.admin, default_visibility=ObjectPolicy.Visibility.PRIVATE)
@@ -1204,7 +1211,7 @@ class WorkspaceStudioTests(TestCase):
         from .models import WorkspaceStudioProject
         from .operating_models import OperatingProcess
 
-        WorkspaceStudioProject.objects.create(project=self.project, nextcloud_provision_at=timezone.now())
+        bind_project(self.project, self.area, nextcloud_provision_at=timezone.now())
         created = self.post('areas/', {'action': 'area', 'title': 'Synthetic area', 'owner_id': None})
         self.assertEqual(created.status_code, 201, created.content)
         area_id = created.json()['id']
@@ -1359,8 +1366,11 @@ class WorkspaceStudioTests(TestCase):
     def test_studio_private_task_shares_with_only_selected_members(self):
         from .operating_models import TaskInAppNotification
 
+        share_fixture(self)
         third = get_user_model().objects.create_user('studio-third@example.test')
         WorkspaceMembership.objects.create(workspace=self.workspace, user=third)
+        from .models import ProjectMembership
+        ProjectMembership.objects.create(project=self.project, user=third, role='viewer')
         created = self.post('tasks/', {
             'title':'Private QA','definition_of_done':'Reviewed','status':'ready',
             'visibility':'private','allowed_members':[self.member.pk], 'client_create_id':str(uuid.uuid4()),
@@ -1432,8 +1442,7 @@ class WorkspaceStudioTests(TestCase):
         self.client.force_login(self.member)
         legacy = {'id': 'existing', 'label': 'Coverage', 'target': '100%'}
         queued_at = timezone.now()
-        studio = WorkspaceStudioProject.objects.create(
-            project=self.project, kpis=[legacy], nextcloud_provision_at=queued_at,
+        studio = bind_project(self.project, self.area, kpis=[legacy], nextcloud_provision_at=queued_at,
         )
         kpi = {'id': 'video-design', 'label': 'video design manners', 'target': '80',
                'result': '20', 'direction': '', 'measuredAt': '2026-12-01T11:00:00.000Z'}
@@ -1480,7 +1489,7 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(self.patch_studio(route, {'action':'done','revision':0}).status_code, 409)
         self.assertEqual(self.patch_studio(route, {'action':'report','revision':0,'body':'Accepted'}).status_code, 200)
         self.assertEqual(self.patch_studio(route, {'action':'done','revision':1}).status_code, 200)
-        archived = next(row for row in self.state()['projects'] if row['id']==project_id)
+        archived = next(row for row in self.client.get(STUDIO+'state/?view=archive').json()['archive'] if row['id']==project_id)
         self.assertTrue(archived['archived'])
         self.assertEqual(archived['completions'][0]['body'],'Accepted')
         self.assertEqual(self.patch_studio(route, {'action':'reopen','revision':2}).status_code, 200)
@@ -1594,6 +1603,7 @@ class WorkspaceStudioTests(TestCase):
 
     def test_nested_project_and_review_loop_gate_real_task_status(self):
         child = ResearchProject.objects.create(workspace=self.project.workspace, owner=self.admin, title='Child project')
+        bind_project(child, self.area)
         review = self.task('Review delivery', project=self.project, studio_duration_days=2)
         node_id = 'project-link-review'
         canvas = {'positions':{},'frames':[],'groups':[],'arrows':[],'start_date':'',
@@ -1694,7 +1704,9 @@ class WorkspaceStudioTests(TestCase):
 
     def test_meeting_editor_preserves_links_appended_after_opening(self):
         def project(title):
-            return ResearchProject.objects.create(title=title, owner=self.admin, workspace=self.project.workspace)
+            item = ResearchProject.objects.create(title=title, owner=self.admin, workspace=self.project.workspace)
+            bind_project(item, self.area)
+            return item
         previous = project('Remove from discussion')
         concurrent = project('Added in another session')
         selected = project('Added in this editor')
@@ -1803,3 +1815,13 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(response.status_code, 200, response.content)
         item = next(row for row in response.json()['tasks'] if row['id'] == task.pk)
         self.assertIsNone(item['initiative'])
+
+
+def bind_project(project, area, **fields):
+    from .models import WorkspaceStudioProject
+    return WorkspaceStudioProject.objects.update_or_create(project=project, defaults={'process':area, **fields})[0]
+
+
+def share_fixture(case):
+    from .models import ProjectMembership
+    ProjectMembership.objects.create(project=case.project, user=case.member, role='editor')

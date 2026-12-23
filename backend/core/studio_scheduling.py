@@ -117,7 +117,8 @@ def save_task_date_batch(request, workspace, updates):
     except ValidationError as exc:
         return error(exc.messages[0], 400)
 
-    candidates = OperatingTask.objects.filter(workspace=workspace, pk__in=changes)
+    from . import studio_scope
+    candidates = studio_scope.tasks(workspace).filter(pk__in=changes)
     rows = list(exclude_trashed(candidates, workspace, 'task')
                 .exclude(status=WorkStatus.ARCHIVED)
                 .exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id'))

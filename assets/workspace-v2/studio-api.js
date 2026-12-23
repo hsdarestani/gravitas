@@ -178,6 +178,7 @@ export const workspaceApi = {
   myWorkMember: id => request(studio+'my-work/'+Number(id)+'/'),
   contentBank:fields=>request(studio+'content-bank/','POST',fields),
   reminders: fields => request(studio+'reminders/','POST',fields),
+  archive: () => request(studio + 'state/?view=archive'),
   load: timeoutMs => request(studio + 'state/', 'GET', undefined, {timeoutMs}),
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),

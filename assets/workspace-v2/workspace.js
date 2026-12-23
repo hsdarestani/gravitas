@@ -280,6 +280,22 @@ function projectNavigation(flow,active) {
       ${signals.map(signal=>`<span class="project-signal ${signal}">${symbol(projectSignalInfo[signal][0])}</span>`).join('')}
     </span></button>`;
 }
+let archiveSource;
+function archiveHierarchy() {
+  if (archiveSource?.data !== data) {
+    const source = archiveSource = {data};
+    workspaceApi.archive().then(response => { source.rows=response.archive; })
+      .catch(() => { source.failed=true; })
+      .finally(() => { if (archiveSource===source && ui.page==='archive') render(); });
+  }
+  if (archiveSource.failed) return '<p role="alert">Could not load archived work. Reopen Archive to retry.</p>';
+  if (!archiveSource.rows) return '<p role="status">Loading archived work…</p>';
+  const tasksOnly=ui.archiveView==='tasks';
+  return archiveSource.rows.filter(p=>tasksOnly?p.tasks.length:p.archived).map(p=>{
+    const tasks=p.tasks.map(t=>`<li>${esc(t.title)} <small>#${esc(t.id)}${t.parent?' · subtask of #'+esc(t.parent):''}</small></li>`).join('');
+    return `<details class="panel" ${tasksOnly?'open':''}><summary>${esc(p.area)} / <strong>${esc(p.title)}</strong> · ${p.tasks.length} tasks</summary><p>${esc(p.description)}</p><ul>${tasks}</ul></details>`;
+  }).join('');
+}
 function archivePage() {
   const archived=data.projects.filter(isArchivedProject).sort((a,b)=>(b.completions.at(-1)?.closedAt||'').localeCompare(a.completions.at(-1)?.closedAt||''));
   const areas=[ideaArea,...data.areas].filter(group=>archived.some(flow=>flow.area===group.id));
@@ -291,6 +307,8 @@ function archivePage() {
   const heading=hero('Team workspace','Archive','')+tabs;
   if (ui.archiveView==='trash') return heading+'<section class="panel admin-index" data-studio-data-management="trash"></section>';
   if (ui.archiveView==='meetings') return heading+meetingsPanel(true);
+  const hierarchy=archiveHierarchy();
+  if (hierarchy) return heading+hierarchy;
   if (ui.archiveView==='tasks') return heading+taskTable(data.tasks.filter(item=>item.archived),true);
   return heading+
     `<div class="archive-filters">
@@ -3083,6 +3101,7 @@ function boardNavigation(){
 }
 function render() {
   if (!stateLoaded) return;
+  if (ui.page!=='archive') archiveSource=undefined;
   guardBuilderDrafts();
   refreshDerivedSchedule();
   hideBlockerTip();

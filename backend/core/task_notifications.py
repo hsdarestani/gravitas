@@ -181,7 +181,8 @@ def _preference(user):
 
 
 def _enqueue_for_user(user, task, event_key, event_type, subject, body, payload, *, reminder=False, actor=None):
-    if not user or not user.is_active:
+    from .studio_scope import eligible_notice
+    if not user or not user.is_active or (task and not eligible_notice(task)):
         return 0
     pref = _preference(user)
     if reminder:
@@ -478,7 +479,11 @@ def deliver_pending(limit=100):
         if not row:
             continue
         try:
-            result = _send_email(row) if row.channel == TaskNotificationOutbox.Channel.EMAIL else _send_telegram(row)
+            from .studio_scope import eligible_notice
+            if row.task_id and not eligible_notice(row.task):
+                result = 'excluded'
+            else:
+                result = _send_email(row) if row.channel == TaskNotificationOutbox.Channel.EMAIL else _send_telegram(row)
             row.status = TaskNotificationOutbox.Status.SENT
             row.sent_at = timezone.now()
             row.last_error = '' if result == 'sent' else 'skipped_by_current_preference'
@@ -544,12 +549,14 @@ def _in_app_json(row):
 
 @require_http_methods(['GET', 'PATCH'])
 def task_in_app_notifications(request):
-    from .workspace_studio_mentions import studio_notification_access, studio_scoped_filter
+    from .workspace_studio_mentions import studio_notification_access
 
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
 
-    qs = TaskInAppNotification.objects.filter(recipient=request.user).select_related('actor', 'task')
+    qs = TaskInAppNotification.objects.filter(recipient=request.user).select_related(
+        'actor', 'task__workspace', 'task__project__workspace')
+    scope_access = studio_notification_access(request.user)
     if request.method == 'PATCH':
         try:
             payload = json.loads(request.body or '{}')
@@ -567,13 +574,16 @@ def task_in_app_notifications(request):
             target = target.filter(pk__in=clean)
         elif not payload.get('all'):
             return JsonResponse({'ok': False, 'error': 'ids_or_all_required'}, status=400)
-        target.update(read_at=timezone.now())
-
-    scope_access = studio_notification_access(request.user)
+        visible = [row.pk for row in target.iterator() if scope_access(row) is not None]
+        target.filter(pk__in=visible).update(read_at=timezone.now())
     notifications = []
+    unread_count = 0
     for row in qs.iterator(chunk_size=50):
         scope = scope_access(row)
         if scope is None:
+            continue
+        unread_count += int(row.read_at is None)
+        if len(notifications) >= 50 and row.read_at is not None:
             continue
         item = _in_app_json(row)
         if scope:
@@ -581,15 +591,9 @@ def task_in_app_notifications(request):
             item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
             item['payload'].update({k: row.payload[k] for k in ('reminder_target', 'reminder_type') if k in row.payload})
         notifications.append(item)
-        if len(notifications) == 50:
-            break
-    unread = qs.filter(read_at__isnull=True)
-    scoped = studio_scoped_filter()
     return JsonResponse({
         'ok': True,
-        'unread_count': unread.exclude(scoped).count() + sum(
-            scope_access(row) is not None for row in unread.filter(scoped).iterator(chunk_size=50)
-        ),
+        'unread_count': unread_count,
         'notifications': notifications,
     })
 

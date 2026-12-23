@@ -132,6 +132,9 @@ def _meeting_scope(workspace, identity):
         meeting = OperatingMeeting.objects.filter(workspace=workspace, pk=pk).exclude(
             studio_google_event__sync_error='google_event_not_shared',
         ).select_related('workspace', 'studio_details').first()
+        from .studio_scope import areas
+        if meeting and meeting.process_id and not areas(workspace).filter(pk=meeting.process_id).exists():
+            return None
         if not meeting or is_trashed(workspace, 'meeting', pk):
             return None
         details = getattr(meeting, 'studio_details', None)
@@ -214,7 +217,8 @@ def resolve_context(workspace, kind, identity='', anchor=0):
             subject=project, extra_boundary=other, anchor=int(anchor),
         )
     if kind in ('task', 'checklist') and pk:
-        tasks = OperatingTask.objects.filter(workspace=workspace).select_related(
+        from . import studio_scope
+        tasks = studio_scope.tasks(workspace).select_related(
             'workspace', 'project__workspace', 'project__studio_project', 'initiative',
         )
         if kind == 'task':
@@ -240,7 +244,7 @@ def resolve_context(workspace, kind, identity='', anchor=0):
         row = OperatingMilestone.objects.filter(workspace=workspace, pk=pk).select_related(
             'workspace', 'initiative', 'project__workspace', 'project__studio_project',
         ).first()
-        if row:
+        if row and (not row.project_id or _project(workspace, row.project_id)):
             fields = {'title': row.title, 'subject': row, 'owner_ids': (row.owner_id,), 'area_id': row.initiative.process_id}
             if row.project:
                 return _project_scope(workspace, kind, identity, row.project, **fields)
