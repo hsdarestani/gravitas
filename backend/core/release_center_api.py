@@ -46,6 +46,72 @@ def production_copy():
             and settings.PUBLIC_BASE_URL.rstrip('/') == 'https://graviquest.com')
 
 
+def publisher(user, target):
+    if target == 'staging':
+        enabled = getattr(settings, 'GRAVIQUEST_STAGING', False)
+    else:
+        enabled = target == 'production' and production_copy()
+    return bool(enabled and (core_role(user) in ('owner', 'admin')
+                             or user.has_perm(f'core.publish_{target}_copy')))
+
+
+def can_publish_here(user):
+    return publisher(user, 'staging') or publisher(user, 'production')
+
+
+def publish_copy(change, user, target, data):
+    if not publisher(user, target):
+        return reply('publisher_permission_required', 403)
+    if change.kind != Kind.VISUAL or not registered(change.page):
+        return reply('visual_revision_required', 409)
+    if target == 'production' and change.page == 'support':
+        return reply('production_support_unavailable', 403)
+    event = 'published_' + target
+    if change.events.filter(action=event, revision=change.revision).exists():
+        return reply('already_published', 409)
+    rev = change.revisions.get(number=change.revision).payload
+    before, after = rev['before'], rev['after']
+    reviewed = (change.state in (State.APPROVED, State.RELEASED)
+                and change.approved_revision == change.revision and change.reviewer_id
+                and change.reviewer_id != change.author_id)
+    direct = (user.pk == change.author_id and change.state in (State.DRAFT, State.SUBMITTED)
+              and all(spec_for(change.page, key)[1] == 'text' for key in after))
+    if not (reviewed or direct):
+        return reply('review_required', 409)
+    if (data.get('confirm') != target or type(data.get('revision')) is not int
+            or data['revision'] != change.revision or data.get('after') != after
+            or data.get('before') != before
+            or (target == 'production' and data.get('live') is not True)):
+        return reply('confirmation_required', 400)
+    if set(before) != set(after) or validate_edits(change.page, after) != after:
+        return reply('invalid_copy_revision', 409)
+    defaults = values_for(change.page)
+    preview_values = {**defaults, **copy_values(change.page, lock=True)}
+    current = {**defaults, **copy_values(change.page, live=True, lock=True)}
+    conflicts = {k: current[k] for k in after if current[k] != before[k]}
+    if conflicts:
+        return reply('visual_base_conflict', 409, conflicts=conflicts)
+    if change.state != State.RELEASED:
+        if any(preview_values[k] != before[k] for k in after):
+            return reply('rehearsal_conflict', 409)
+        write_copy(change.page, after)
+        change.state = State.RELEASED
+        audited(change, user, 'rehearsal_published', {'before': before, 'after': after, 'target': 'isolated-preview'})
+    elif any(preview_values[k] != after[k] for k in after):
+        return reply('rehearsal_conflict', 409)
+    write_copy(change.page, after, live=True)
+    saved = copy_values(change.page, live=True)
+    if any(saved.get(k) != v for k, v in after.items()):
+        raise ValueError('publication_readback_failed')
+    audited(change, user, event, {
+        'method': 'reviewed' if reviewed else 'direct', 'author': change.author_id,
+        'publisher': user.pk, 'reviewer': change.reviewer_id, 'confirmed': True,
+        'live_confirmation': target == 'production', 'target': target,
+        'before': before, 'after': after, 'verified': True, 'fields': sorted(after),
+    })
+    return None
+
+
 def grants(request):
     if not getattr(settings, 'RELEASE_CENTER_ENABLED', False):
         return {}, reply('release_center_disabled', 404)
@@ -59,7 +125,7 @@ def grants(request):
     # Release Center changes are versioned staging proposals and rehearsal only.
     # Independent reviewer checks and protected production deployment remain.
     allowed = {name: core_admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
-    return (allowed, None) if any(allowed.values()) else (allowed, reply('release_center_forbidden', 403))
+    return (allowed, None) if any(allowed.values()) or can_publish_here(user) else (allowed, reply('release_center_forbidden', 403))
 
 
 def data_from(request):
@@ -79,7 +145,7 @@ def text_value(data, key, limit, required=False):
 
 
 def visible(user, change, allowed):
-    return (change.author_id == user.pk or allowed['review'] or allowed['rehearse']) and (
+    return (change.author_id == user.pk or allowed['review'] or allowed['rehearse'] or (change.kind == Kind.VISUAL and can_publish_here(user) and change.state in (State.APPROVED, State.RELEASED))) and (
         not change.task_id or can_view(user, change.task)
     )
 
@@ -99,6 +165,10 @@ def serialize(change, *, history=False):
         'approved_revision': change.approved_revision, 'created_at': change.created_at.isoformat(),
         'updated_at': change.updated_at.isoformat(), **rev.payload,
     }
+    if change.kind == Kind.VISUAL and change.state in (State.RELEASED, State.ROLLED_BACK):
+        data['publications'] = list(change.events.filter(
+            revision=change.revision, action__in=('published_staging', 'published_production')
+        ).values('action', 'created_at', 'actor__username', 'revision'))
     if history:
         data['history'] = list(change.events.order_by('id').values('action', 'revision', 'actor__username', 'evidence', 'created_at'))
         data['versions'] = list(change.revisions.order_by('-number').values(
@@ -191,7 +261,11 @@ def release_changes(request):
     if request.method == 'GET':
         changes = ReleaseChange.objects.select_related('author', 'task', 'reviewer').order_by('-updated_at', '-id')
         if not (allowed['review'] or allowed['rehearse']):
-            changes = changes.filter(author=request.user)
+            from django.db.models import Q
+            scope = Q(author=request.user)
+            if can_publish_here(request.user):
+                scope |= Q(kind=Kind.VISUAL, state__in=(State.APPROVED, State.RELEASED))
+            changes = changes.filter(scope)
         mentions = []
         events = ReleaseEvent.objects.filter(action='comment', change__in=changes).select_related('change__task')
         for event in events.order_by('-id').iterator(chunk_size=100):
@@ -285,26 +359,9 @@ def release_change(request, change_id):
             elif action == 'comment':
                 copy_comment(request, change, data)
             elif action in ('publish_staging', 'publish_production'):
-                production = action == 'publish_production'
-                event = 'published_production' if production else 'published_staging'
-                if production and not production_copy():
-                    return reply('production_copy_disabled', 403)
-                if production and request.user.pk == change.author_id:
-                    return reply('independent_publisher_required', 403)
-                if (not production and not getattr(settings, 'GRAVIQUEST_STAGING', False)) or not allowed['rehearse'] or core_role(request.user) not in ('owner', 'admin'):
-                    return reply('production_admin_required' if production else 'staging_admin_required', 403)
-                if (change.kind != Kind.VISUAL or (production and change.page == 'support')
-                        or change.state != State.RELEASED
-                        or change.approved_revision != change.revision or not change.reviewer_id
-                        or change.reviewer_id == change.author_id or change.events.filter(action__in=('published_staging', 'published_production')).exists()):
-                    return reply('rehearsed_revision_required', 409)
-                rev = change.revisions.get(number=change.revision).payload
-                preview_values = copy_values(change.page, lock=True)
-                current = {**values_for(change.page), **copy_values(change.page, live=True, lock=True)}
-                if any(preview_values.get(k) != v or current[k] != rev['before'][k] for k,v in rev['after'].items()):
-                    return reply('visual_base_conflict', 409)
-                write_copy(change.page, rev['after'], live=True)
-                audited(change, request.user, event, {'target': 'production' if production else 'staging', 'fields': sorted(rev['after'])})
+                result = publish_copy(change, request.user, action.removeprefix('publish_'), data)
+                if result is not None:
+                    return result
             elif action == 'rehearse':
                 if not allowed['rehearse']:
                     return reply('release_manager_required', 403)
@@ -381,9 +438,8 @@ def visual_catalog(request):
                 dict(id='heading', content_id=key+'.heading', label='Topic heading',
                      type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
-                 production_admin=bool(production_copy() and allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')),
-                 staging_admin=bool(getattr(settings, 'GRAVIQUEST_STAGING', False) and
-                                    allowed['rehearse'] and core_role(request.user) in ('owner', 'admin')))
+                 production_admin=publisher(request.user, 'production'),
+                 staging_admin=publisher(request.user, 'staging'))
 
 
 @never_cache

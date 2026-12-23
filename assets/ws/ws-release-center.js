@@ -107,12 +107,16 @@ function compare(change, section) {
   }
 }
 
+function publicationLabel(item) {
+  return item.publications?.map(e=>'Published to '+(e.action==='published_staging'?'Staging':'Production')).join(' · ') || stateLabels[item.state] || item.state;
+}
+
 async function details(id, holder, capabilities, userId, refresh) {
   holder.replaceChildren(status('Loading change…'));
   try {
     const {change} = await call(`${API}changes/${id}/`);
     const heading = node('h2', change.title);
-    const label = stateLabels[change.state] || change.state;
+    const label = publicationLabel(change);
     holder.replaceChildren(heading, node('p', `Change #${change.id} · Revision ${change.revision} · ${label} · ${change.author}`));
     if (change.description) holder.append(node('p', change.description));
     if (change.task) holder.append(node('p', `Development task #${change.task}`));
@@ -219,7 +223,7 @@ export async function renderReleaseCenter(host) {
       for (const item of data.changes) {
         const option = button(`#${item.id} · ${item.title}`, () => details(item.id, inspector, data.capabilities, data.user_id, refresh));
         const row = node('li');
-        row.append(option, node('small', stateLabels[item.state] || item.state));
+        row.append(option, node('small', publicationLabel(item)));
         table.append(row);
       }
       changes.replaceChildren(table);
@@ -255,7 +259,7 @@ export async function renderVisualEditor(host) {
   url.searchParams.delete('copy');
   history.replaceState(history.state, '', url);
   try {
-    const module = await import('./copy-studio.js?v=20261224');
+    const module = await import('./copy-studio.js?v=20261224b');
     await module.mountCopyStudio(host, call);
   } catch (error) {
     host.replaceChildren(status(error?.data?.error || error.message));

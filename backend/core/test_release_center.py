@@ -42,6 +42,9 @@ class ReleaseCenterTest(TestCase):
     def step(self, change, actor, action, code=200):
         response = self.post(actor, f"{BASE}{change['id']}/", {
             'action': action, 'sequence': change['sequence'], 'note':'Synthetic QA evidence',
+            **({'confirm': action.removeprefix('publish_'), 'revision': change['revision'],
+                'before': change['before'], 'after': change['after'], 'live': action == 'publish_production'}
+               if action.startswith('publish_') else {}),
         }, code)
         return response.get('change', response)
 
@@ -288,7 +291,10 @@ class ReleaseCenterTest(TestCase):
         self.step(first, self.manager, 'publish_production', 409)
         released = self.step(self.approve(first), self.manager, 'rehearse')
         self.assertEqual(Client().get(public).json()['values'], {})
-        self.step(released, self.author, 'publish_production', 403)
+        self.post(self.author, f"{BASE}{released['id']}/", {
+            'action':'publish_production', 'sequence':released['sequence'], 'confirm':'production',
+            'revision':released['revision'], 'before':released['before'], 'after':released['after'],
+        }, 400)
         self.step(released, self.manager, 'publish_staging', 403)
         with self.settings(GRAVIQUEST_STAGING=True):
             self.step(released, self.manager, 'publish_production', 403)
@@ -314,3 +320,56 @@ class ReleaseCenterTest(TestCase):
         item.status = 'draft'
         item.save()
         self.assertEqual(client.get(url).status_code, 404)
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_direct_submitted_copy_confirmation_conflict_and_restore(self):
+        public = '/api/release-center/copy/home/'
+        draft = self.create()
+        competing = self.create({'heading':'Other heading'})
+        submitted = self.step(draft, self.author, 'submit')
+        url = f"{BASE}{draft['id']}/"
+        payload = {'action':'publish_staging', 'sequence':submitted['sequence']}
+        self.post(self.author, url, payload, 400)
+        self.post(self.author, url, dict(payload, confirm='staging', revision=1,
+                  before=submitted['before'], after={'heading':'Changed after review'}), 400)
+        self.step(submitted, self.manager, 'publish_staging', 409)
+        self.assertEqual(Client().get(public).json()['values'], {})
+        published = self.step(submitted, self.author, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'], draft['after'])
+        self.assertEqual(published['history'][-1]['evidence']['method'], 'direct')
+        self.assertEqual(self.clients[self.author.pk].get(url).json()['change']['publications'][0]['revision'], 1)
+        self.step(competing, self.author, 'publish_staging', 409)
+        restore = self.step(published, self.author, 'restore', 201)
+        self.step(restore, self.author, 'publish_staging')
+        self.assertEqual(Client().get(public).json()['values'], draft['before'])
+
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    def test_direct_production_requires_live_confirmation_and_text_only(self):
+        draft = self.create()
+        self.step(self.create({'cta_link':'/lab'}), self.author, 'publish_production', 409)
+        self.step(draft, self.author, 'publish_staging', 403)
+        self.post(self.author, f"{BASE}{draft['id']}/", {
+            'action':'publish_production', 'sequence':draft['sequence'], 'confirm':'production',
+            'revision':draft['revision'], 'before':draft['before'], 'after':draft['after'], 'live':False,
+        }, 400)
+        self.step(draft, self.author, 'publish_production')
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'], draft['after'])
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_writer_requires_separate_staging_grant(self):
+        from django.contrib.auth.models import Permission
+        from .models import WorkspaceMembership
+        from .platform_runtime_v3 import ensure_platform_workspaces
+        spaces = ensure_platform_workspaces(self.author)
+        WorkspaceMembership.objects.create(workspace=spaces['core'],user=self.member,role='member')
+        self.clients[self.member.pk] = self.members
+        def grant(code):
+            self.member.user_permissions.add(Permission.objects.get(content_type__app_label='core', codename=code))
+        grant('author_release_change')
+        grant('publish_production_copy')
+        draft = self.post(self.member, BASE, {'kind':'visual','page':'home','title':'Copy',
+                          'edits':{'heading':'Independent grant'}}, 201)['change']
+        self.step(draft, self.member, 'publish_staging', 403)
+        grant('publish_staging_copy')
+        self.step(draft, self.member, 'publish_staging')

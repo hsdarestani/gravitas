@@ -26,10 +26,10 @@ function paint(doc, id, value) {
   doc.querySelectorAll('[data-visual-ref="' + id + '"]').forEach(el => {el.textContent = value;});
 }
 export async function mountCopyStudio(host, call) {
-  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224"]')) {
+  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224b"]')) {
     const css = tag('link');
     css.rel = 'stylesheet';
-    css.href = '/assets/ws/copy-studio.css?v=20261224';
+    css.href = '/assets/ws/copy-studio.css?v=20261224b';
     document.head.append(css);
   }
   const root = tag('section', null, 'gq-copy');
@@ -61,7 +61,22 @@ export async function mountCopyStudio(host, call) {
   const value = id => edits[id] ?? baseline(id);
   const original = id => version?.payload.after[id] ?? baseline(id);
   const confirmLeave = () => !dirty || confirm('Discard unsaved edits?');
-  const report = error => { status.textContent = error?.data?.error || error.message; };
+  const report = error => {
+    const code=error?.data?.error;
+    status.textContent=code==='visual_base_conflict'?'Publication stopped. Review current text below.':
+      code==='rehearsal_conflict'?'A different revision is in preview. Resolve that revision first.':
+      code==='stale_change_sequence'?'This change was updated. Reopen it before continuing.':code||error.message;
+    if(error?.data?.conflicts){
+      const proposed={...change.after};
+      for(const [key,current] of Object.entries(error.data.conflicts))
+        inspector.append(tag('p',spec(key).label+' · Current: '+current+' · Proposed: '+proposed[key],'note'));
+      if(catalog.capabilities.author)inspector.append(button('Compare as a new draft',async()=>{
+        await refresh();open(page.id,active);
+        for(const [k,v] of Object.entries(proposed))update(k,v);
+        tab='Review';render();
+      }));
+    }
+  };
   function button(label, fn, cls) {
     const el = tag('button',label,cls);
     el.type = 'button';
@@ -118,11 +133,69 @@ export async function mountCopyStudio(host, call) {
       const saved = result.change;
       changes = [saved,...changes.filter(c=>c.id!==saved.id)];
       open(saved.page, active, saved);
-      status.textContent = 'Saved · revision '+saved.revision;
+      tab='Review';inspect(false);
+      status.textContent=action.startsWith('publish_')?'Published to '+action.slice(8)+' · v'+saved.revision:'Saved · revision '+saved.revision;
       await refresh();
+      page=catalog.pages.find(p=>p.id===saved.page);
     } finally {busy = false; root.inert = false;}
   }
 
+  function displayStatus(c){
+    return c.publications?.length?c.publications.map(e=>'Published to '+(e.action==='published_staging'?'Staging':'Production')).join(' · '):
+      c.state.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
+  }
+  function publication(target){
+    if(dirty)throw Error('Save your draft before publishing.');
+    const live=target==='production', destination=live?'Production · graviquest.com':'Staging · staging.graviquest.com';
+    const keys=Object.keys(change.after);
+    const affected=catalog.pages.filter(p=>p.id===page.id ||
+      keys.some(k=>k.startsWith('shared_') && p.fields.some(f=>f.id===k)));
+    const dialog=tag('dialog',null,'publish-dialog');
+    const cancel=button('Cancel',()=>dialog.close());
+    const check=tag('input');check.type='checkbox';
+    const confirmButton=button(live?'Publish to Production':'Publish to Staging',async()=>{
+      if(live&&!check.checked)return;
+      dialog.close();
+      await write('publish_'+target,{confirm:target,revision:change.revision,
+        before:change.before,after:change.after,live:live&&check.checked});
+    },'primary');
+    dialog.append(tag('h2',destination),tag('p',live?'This changes the public website immediately.':'Only staging visitors will see this change.'),
+      tag('h3',affected.map(p=>p.label).join(' · ')),tag('small','Revision '+change.revision+' · '+keys.length+' changed elements'));
+    for(const k of keys){
+      const pair=tag('div',null,'pair');
+      pair.append(tag('p','Previous\n'+change.before[k]),tag('p','Proposed\n'+change.after[k]));
+      dialog.append(tag('h3',spec(k).label),pair);
+    }
+    if(live){
+      const label=tag('label');label.append(check,' I confirm publication on the live public website.');
+      dialog.append(label);confirmButton.disabled=true;check.onchange=()=>confirmButton.disabled=!check.checked;
+    }
+    cancel.autofocus=true;
+    dialog.append(cancel,confirmButton);
+    dialog.onclose=()=>dialog.remove();
+    root.append(dialog);dialog.showModal();
+  }
+  function publicationActions(caps){
+    for(const target of ['staging','production']){
+      const label=target==='production'?'Production':'Staging';
+      const event=change.history.find(h=>h.action==='published_'+target);
+      if(event){
+        inspector.append(tag('p','Published to '+label+' · v'+event.revision+' · '+event.actor__username+
+          ' · '+new Date(event.created_at).toLocaleString()+(event.evidence.verified?' · Readback verified':''),'note'));
+        continue;
+      }
+      const reviewed=['approved','released'].includes(change.state)&&change.approved_revision===change.revision;
+      const direct=own()&&['draft','submitted'].includes(change.state)&&Object.keys(change.after).every(k=>spec(k)?.type==='text');
+      const reason=!catalog[target+'_admin']?'Publisher access unavailable in this environment':
+        target==='production'&&page.id==='support'?'Support is staging only':
+        dirty?'Save the draft first':!reviewed&&!direct?'Review required':'';
+      const btn=button('Publish to '+label,()=>publication(target),'primary');
+      btn.disabled=!!reason;inspector.append(btn);
+      if(reason)inspector.append(tag('small',reason));
+    }
+    if(change.state==='released'&&caps.author)
+      inspector.append(button('Restore previous version',()=>write('restore')),tag('small','Creates a restoration draft for confirmation.'));
+  }
   const back = tag('a','Release Center'); back.href = '/workspace/core/releases';
   back.onclick = e => { if (!confirmLeave()) e.preventDefault(); };
   const rail=tag('nav',null,'rail');
@@ -145,7 +218,7 @@ export async function mountCopyStudio(host, call) {
           if(matches(item.note)) list.append(button('Mention · #'+item.change_id+' · '+item.note,()=>load(item.change_id,item.field)));
         }
         for (const c of changes) {
-          const label = '#'+c.id+' · '+c.state+' · '+c.title+' · '+c.author+' · v'+c.revision;
+          const label = '#'+c.id+' · '+displayStatus(c)+' · '+c.title+' · '+c.author+' · v'+c.revision;
           if (matches(label+' '+Object.values(c.after).join(' '))) list.append(button(label,()=>load(c.id)));
         }
       } else {
@@ -171,7 +244,7 @@ export async function mountCopyStudio(host, call) {
     shell.replaceChildren(rail,body); populate(); input.focus();
   }
   function render() {
-    status.textContent = dirty ? 'Unsaved edits' : change ? '#'+change.id+' · '+change.state+' · v'+change.revision : 'New draft';
+    status.textContent = dirty ? 'Unsaved edits' : change ? '#'+change.id+' · '+displayStatus(change)+' · v'+change.revision : 'New draft';
     const side = tag('aside',null,'side'), middle = tag('div',null,'middle');
     inspector = tag('aside',null,'inspector');
     const searchBox=tag('input');searchBox.placeholder='Find page or element…';
@@ -350,25 +423,16 @@ export async function mountCopyStudio(host, call) {
     if(writable() && !published)inspector.append(button('Save draft',()=>write('save'),'primary'));
     if(change){
       const caps=catalog.capabilities;
-      const next={draft:'submit',submitted:'validate',awaiting_validation:'ready',ready_for_qa:'review',in_review:'approve',approved:'rehearse'}[change.state];
+      const next={draft:'submit',submitted:'validate',awaiting_validation:'ready',ready_for_qa:'review',in_review:'approve'}[change.state];
       const labels={submit:'Submit for review',validate:'Start validation',ready:'Ready for QA',review:'Start review',approve:'Approve',rehearse:'Publish to isolated preview'};
       const note=tag('textarea');note.placeholder='Comment, @username or review note';note.setAttribute('aria-label','Comment or review note');
       if(tab==='Review'||tab==='Comments'){
-      inspector.append(tag('h3','Review · '+change.state),note,button('Add comment',()=>write('comment',{field:active,note:note.value})));
+      inspector.append(tag('h3',displayStatus(change)),tag('small','Author · '+change.author+' · Reviewer · '+(change.reviewer||'Unassigned')),note,button('Add comment',()=>write('comment',{field:active,note:note.value})));
       const review=!own() && caps.review;
       if(next && (next==='submit'?own()&&caps.author:next==='rehearse'?caps.rehearse:review))
         inspector.append(button(labels[next],()=>write(next,{note:note.value}),'primary'));
       if(review && next==='approve')inspector.append(button('Request changes',()=>write('corrections',{note:note.value})));
-      if(change.state==='released'){
-        if(catalog.production_admin && catalog.user_id!==change.author_id && page.id!=='support' &&
-            !change.history.some(h=>h.action==='published_production'))
-          inspector.append(button('Publish on graviquest.com',()=>{
-            if(confirm('Publish this reviewed revision on graviquest.com?')) return write('publish_production');
-          },'primary'));
-        if(catalog.staging_admin && !change.history.some(h=>h.action==='published_staging'))
-          inspector.append(button('Publish on staging',()=>write('publish_staging'),'primary'));
-        if(caps.author)inspector.append(button('Draft restoration',()=>write('restore')));
-      }
+      if(tab==='Review')publicationActions(caps);
       for(const h of change.history.filter(x=>x.action==='comment'?x.evidence.field===active:x.evidence.note))
         inspector.append(tag('p',h.actor__username+' · v'+h.revision+' · '+h.action+'\n'+h.evidence.note,'note'));
       }

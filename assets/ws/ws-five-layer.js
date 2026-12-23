@@ -1,4 +1,4 @@
-import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224';
+import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224b';
 import { renderWorkReports } from './ws-work-reports.js?v=20261016-task1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {
