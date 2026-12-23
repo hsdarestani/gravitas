@@ -35,8 +35,12 @@ class WorkspaceMeetingImportTests(TestCase):
         return self.client.post(self.url, payload)
 
     def test_preview_commit_retry_and_decisions(self):
-        task = OperatingTask.objects.create(workspace=self.workspace, title='Follow up', owner=self.owner)
+        from .models import ResearchProject
+        from .test_workspace_studio import bind_project
+        project = ResearchProject.objects.create(workspace=self.workspace, owner=self.owner, title='Follow up')
+        task = OperatingTask.objects.create(workspace=self.workspace, project=project, title='Follow up', owner=self.owner)
         area = OperatingProcess.objects.create(workspace=self.workspace, name='Import area', key='import-test')
+        bind_project(project, area)
         row = {'Subject': 'Imported meeting', 'start': '2026-03-20T08:30:00Z', 'duration': 45,
                'participants': [self.member.email, 'unknown@example.test'], 'area': area.pk,
                'agenda': ['Discuss results'], 'decisions': 'Publish review', 'actions': [str(task.pk), 'Draft summary'],

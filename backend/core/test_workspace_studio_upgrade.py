@@ -37,6 +37,16 @@ class WorkspaceUpgradeTests(TestCase):
         return self.client.patch(self.root+url, fields, content_type='application/json')
 
     def task(self, title, **fields):
+        if 'project' not in fields and not fields.get('initiative'):
+            from .models import ProjectMembership
+            if not hasattr(self, 'shared_project'):
+                self.shared_project = ResearchProject.objects.create(workspace=self.workspace, owner=self.owner, title='Shared')
+                ProjectMembership.objects.create(project=self.shared_project, user=self.member, role='editor')
+            fields['project'] = self.shared_project
+        if fields.get('project') and not fields.get('initiative'):
+            from .test_workspace_studio import bind_project
+            area, _ = OperatingProcess.objects.get_or_create(workspace=self.workspace, key='qa', defaults={'name':'QA'})
+            bind_project(fields['project'], area)
         return OperatingTask.objects.create(workspace=self.workspace, title=title, owner=self.owner,
                                             definition_of_done='Confirmed', **fields)
 
