@@ -47,7 +47,7 @@
 .gq-copy .side,.gq-copy .tools{font-size:13px;gap:4px}
 @media(max-width:820px){.gq-copy .rail{flex-direction:row}}
 .gq-copy .publish-dialog{width:min(640px,95vw);max-height:85vh;overflow:auto;background:white;color:#003049;border:1px solid var(--line);border-radius:16px;padding:24px}
-.gq-copy .publish-dialog::backdrop{background:#00304988}
+.gq-copy .publication-overlay{position:absolute;inset:0;display:grid;place-items:center;z-index:10;background:#00304988}
 .gq-copy .publish-dialog label{display:block;color:#933620;font-size:15px;margin-top:16px}
 .gq-copy .publish-dialog button{margin:18px 8px 0 0}
 .gq-copy .publish-dialog .pair p:last-child{background:#e5f6ef}

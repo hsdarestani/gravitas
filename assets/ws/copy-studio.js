@@ -145,18 +145,41 @@ export async function mountCopyStudio(host, call) {
     return c.publications?.length?c.publications.map(e=>'Published to '+(e.action==='published_staging'?'Staging':'Production')).join(' · '):
       c.state.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
   }
+  function dismiss(dialog){
+    dialog.parentElement.remove();
+    top.inert=shell.inert=false;
+    dialog.trigger?.focus();
+  }
+  function present(dialog){
+    const overlay=tag('div',null,'publication-overlay');
+    dialog.trigger=document.activeElement;
+    dialog.setAttribute('role','dialog');
+    dialog.setAttribute('aria-modal','true');
+    dialog.setAttribute('aria-label',dialog.querySelector('h2').textContent);
+    top.inert=shell.inert=true;
+    overlay.append(dialog);root.append(overlay);
+    dialog.onkeydown=e=>{
+      if(e.key==='Escape'){e.stopPropagation();dismiss(dialog);return;}
+      if(e.key!=='Tab')return;
+      const items=dialog.querySelectorAll('input,button:enabled');
+      const first=items[0],last=items[items.length-1];
+      if(e.shiftKey && e.target===first){e.preventDefault();last.focus();}
+      if(!e.shiftKey && e.target===last){e.preventDefault();first.focus();}
+    };
+    dialog.querySelector('input,button').focus();
+  }
   function publication(target){
     if(dirty)throw Error('Save your draft before publishing.');
     const live=target==='production', destination=live?'Production · graviquest.com':'Staging · staging.graviquest.com';
     const keys=Object.keys(change.after);
     const affected=catalog.pages.filter(p=>p.id===page.id ||
       keys.some(k=>k.startsWith('shared_') && p.fields.some(f=>f.id===k)));
-    const dialog=tag('dialog',null,'publish-dialog');
-    const cancel=button('Cancel',()=>dialog.close());
+    const dialog=tag('section',null,'publish-dialog');
+    const cancel=button('Cancel',()=>dismiss(dialog));
     const check=tag('input');check.type='checkbox';
     const confirmButton=button(live?'Publish to Production':'Publish to Staging',async()=>{
       if(live&&!check.checked)return;
-      dialog.close();
+      dismiss(dialog);
       await write('publish_'+target,{confirm:target,revision:change.revision,
         before:change.before,after:change.after,live:live&&check.checked});
     },'primary');
@@ -173,8 +196,8 @@ export async function mountCopyStudio(host, call) {
     }
     cancel.autofocus=true;
     dialog.append(cancel,confirmButton);
-    dialog.onclose=()=>dialog.remove();
-    root.append(dialog);dialog.showModal();
+
+    present(dialog);
   }
   function publicationActions(caps){
     for(const target of ['staging','production']){
@@ -452,7 +475,7 @@ export async function mountCopyStudio(host, call) {
   }
   await refresh();
   if(catalog.access_target)top.append(button('Publisher access',()=>{
-    const target=catalog.access_target, dialog=tag('dialog',null,'publish-dialog');
+    const target=catalog.access_target, dialog=tag('section',null,'publish-dialog');
     const username=tag('input');username.placeholder='Core username';username.autocomplete='off';
     const result=tag('p');
     function access(action){
@@ -464,8 +487,8 @@ export async function mountCopyStudio(host, call) {
         }catch(e){result.textContent=e.data?.error||e.message;}
       });
     }
-    dialog.append(tag('h2','Publisher access · '+target),username,result,access('grant'),access('revoke'),button('Close',()=>dialog.close()));
-    dialog.onclose=()=>dialog.remove();root.append(dialog);dialog.showModal();
+    dialog.append(tag('h2','Publisher access · '+target),username,result,access('grant'),access('revoke'),button('Close',()=>dismiss(dialog)));
+    present(dialog);
   }));
   top.querySelector('small').textContent+=' · '+(catalog.staging_admin?'Admin':catalog.capabilities.review?'Reviewer':'Writer');
   if(params.has('change')){
