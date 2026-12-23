@@ -141,6 +141,7 @@ export async function mountCopyStudio(host, call) {
   }
 
   function displayStatus(c){
+    if(c.state==='rolled_back')return 'Restored';
     return c.publications?.length?c.publications.map(e=>'Published to '+(e.action==='published_staging'?'Staging':'Production')).join(' · '):
       c.state.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
   }
@@ -428,7 +429,7 @@ export async function mountCopyStudio(host, call) {
       const note=tag('textarea');note.placeholder='Comment, @username or review note';note.setAttribute('aria-label','Comment or review note');
       if(tab==='Review'||tab==='Comments'){
       inspector.append(tag('h3',displayStatus(change)),tag('small','Author · '+change.author+' · Reviewer · '+(change.reviewer||'Unassigned')),note,button('Add comment',()=>write('comment',{field:active,note:note.value})));
-      const review=!own() && caps.review;
+      const review=!own() && caps.review && (!change.reviewer_id||change.reviewer_id===catalog.user_id);
       if(next && (next==='submit'?own()&&caps.author:next==='rehearse'?caps.rehearse:review))
         inspector.append(button(labels[next],()=>write(next,{note:note.value}),'primary'));
       if(review && next==='approve')inspector.append(button('Request changes',()=>write('corrections',{note:note.value})));
@@ -450,6 +451,22 @@ export async function mountCopyStudio(host, call) {
     checks();
   }
   await refresh();
+  if(catalog.access_target)top.append(button('Publisher access',()=>{
+    const target=catalog.access_target, dialog=tag('dialog',null,'publish-dialog');
+    const username=tag('input');username.placeholder='Core username';username.autocomplete='off';
+    const result=tag('p');
+    function access(action){
+      return button(action==='grant'?'Grant access':'Revoke access',async()=>{
+        if(!username.value.trim())return username.focus();
+        try{
+          const reply=await call(api+'publisher-access/',{method:'POST',body:{username:username.value.trim(),action,target}});
+          result.textContent=reply.publisher?'Publisher access granted.':'Publisher access revoked.';
+        }catch(e){result.textContent=e.data?.error||e.message;}
+      });
+    }
+    dialog.append(tag('h2','Publisher access · '+target),username,result,access('grant'),access('revoke'),button('Close',()=>dialog.close()));
+    dialog.onclose=()=>dialog.remove();root.append(dialog);dialog.showModal();
+  }));
   top.querySelector('small').textContent+=' · '+(catalog.staging_admin?'Admin':catalog.capabilities.review?'Reviewer':'Writer');
   if(params.has('change')){
     if(!/^\d+$/.test(params.get('change')))throw Error('Invalid revision');

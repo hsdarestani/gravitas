@@ -108,6 +108,7 @@ function compare(change, section) {
 }
 
 function publicationLabel(item) {
+  if(item.state==='rolled_back')return 'Restored';
   return item.publications?.map(e=>'Published to '+(e.action==='published_staging'?'Staging':'Production')).join(' · ') || stateLabels[item.state] || item.state;
 }
 

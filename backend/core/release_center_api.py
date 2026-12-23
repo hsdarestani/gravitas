@@ -46,13 +46,67 @@ def production_copy():
             and settings.PUBLIC_BASE_URL.rstrip('/') == 'https://graviquest.com')
 
 
+PUBLISH_GROUPS = {
+    'staging': 'GraviQuest / Copy Studio / Staging publishers',
+    'production': 'GraviQuest / Copy Studio / Production publishers',
+}
+
+
+def local_target():
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return 'staging'
+    return 'production' if production_copy() else None
+
+
+@never_cache
+@require_http_methods(['POST'])
+@transaction.atomic
+def publisher_access(request):
+    from django.contrib.admin.models import CHANGE, LogEntry
+    from django.contrib.auth.models import Group
+    from django.contrib.contenttypes.models import ContentType
+
+    _, denied = grants(request)
+    if denied:
+        return denied
+    if core_role(request.user) not in ('owner', 'admin'):
+        return reply('core_admin_required', 403)
+    try:
+        data = data_from(request)
+        username = text_value(data, 'username', 150, required=True)
+    except (ValueError, TypeError):
+        return reply('invalid_request', 400)
+    target = local_target()
+    if not target or data.get('target') != target:
+        return reply('wrong_environment', 403)
+    user = get_user_model().objects.select_for_update().filter(username=username, is_active=True).first()
+    if not user or not core_access(user):
+        return reply('active_core_member_required', 404)
+    if core_role(user) in ('owner', 'admin'):
+        return reply('inherited_admin_access', 409)
+    action = data.get('action')
+    if action not in ('grant', 'revoke'):
+        return reply('invalid_action', 400)
+    group, _ = Group.objects.select_for_update().get_or_create(name=PUBLISH_GROUPS[target])
+    if group.permissions.exists():
+        return reply('publisher_group_has_other_permissions', 409)
+    if action == 'grant':
+        user.groups.add(group)
+    else:
+        user.groups.remove(group)
+    LogEntry.objects.create(user=request.user, content_type=ContentType.objects.get_for_model(user),
+                            object_id=str(user.pk), object_repr=user.get_username()[:200],
+                            action_flag=CHANGE, change_message=f'{action} {target} copy publication')
+    return reply(publisher=publisher(user, target))
+
+
 def publisher(user, target):
     if target == 'staging':
         enabled = getattr(settings, 'GRAVIQUEST_STAGING', False)
     else:
         enabled = target == 'production' and production_copy()
     return bool(enabled and (core_role(user) in ('owner', 'admin')
-                             or user.has_perm(f'core.publish_{target}_copy')))
+                             or user.groups.filter(name=PUBLISH_GROUPS[target]).exists()))
 
 
 def can_publish_here(user):
@@ -103,6 +157,13 @@ def publish_copy(change, user, target, data):
     saved = copy_values(change.page, live=True)
     if any(saved.get(k) != v for k, v in after.items()):
         raise ValueError('publication_readback_failed')
+    if rev.get('restore_of'):
+        original = ReleaseChange.objects.select_for_update().get(pk=rev['restore_of'])
+        if original.state != State.ROLLED_BACK:
+            original.state = State.ROLLED_BACK
+            original.sequence += 1
+            original.save(update_fields=['state','sequence','updated_at'])
+        audited(original, user, 'copy_restored', {'target':target, 'restoration_change':change.pk})
     audited(change, user, event, {
         'method': 'reviewed' if reviewed else 'direct', 'author': change.author_id,
         'publisher': user.pk, 'reviewer': change.reviewer_id, 'confirmed': True,
@@ -438,6 +499,7 @@ def visual_catalog(request):
                 dict(id='heading', content_id=key+'.heading', label='Topic heading',
                      type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
+                 access_target=local_target() if core_role(request.user) in ('owner', 'admin') else None,
                  production_admin=publisher(request.user, 'production'),
                  staging_admin=publisher(request.user, 'staging'))
 

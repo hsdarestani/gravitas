@@ -367,9 +367,14 @@ class ReleaseCenterTest(TestCase):
         def grant(code):
             self.member.user_permissions.add(Permission.objects.get(content_type__app_label='core', codename=code))
         grant('author_release_change')
-        grant('publish_production_copy')
+        access = '/api/release-center/publisher-access/'
+        data = {'target':'staging', 'action':'grant', 'username':self.member.username}
+        self.post(self.member, access, data, 403)
+        self.post(self.manager, access, dict(data, target='production'), 403)
         draft = self.post(self.member, BASE, {'kind':'visual','page':'home','title':'Copy',
                           'edits':{'heading':'Independent grant'}}, 201)['change']
         self.step(draft, self.member, 'publish_staging', 403)
-        grant('publish_staging_copy')
+        self.assertTrue(self.post(self.manager, access, data)['publisher'])
         self.step(draft, self.member, 'publish_staging')
+
+        self.assertFalse(self.post(self.manager, access, dict(data, action='revoke'))['publisher'])

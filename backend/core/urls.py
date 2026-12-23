@@ -1,4 +1,4 @@
-from core.release_center_api import published_copy, release_change, release_changes, release_status, visual_catalog, visual_preview
+from core.release_center_api import publisher_access, published_copy, release_change, release_changes, release_status, visual_catalog, visual_preview
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
@@ -385,6 +385,7 @@ urlpatterns = [
     path('release-center/status/', release_status),
     path('release-center/changes/', release_changes),
     path('release-center/changes/<int:change_id>/', release_change),
+    path('release-center/publisher-access/', publisher_access),
     path('release-center/visual/', visual_catalog),
     path('release-center/visual/<slug:page>/preview/', visual_preview),
     path('platform/team/', core_team),
