@@ -850,6 +850,10 @@ class CanonicalProjectTests(TestCase):
         from .platform_access import policy_for
         from .platform_models import ObjectPolicy
         from .canonical_task_outbox import process_task_sync_outbox
+        from .operating_models import OperatingProcess
+        from .test_workspace_studio import bind_project
+        core = ensure_platform_workspaces(self.owner)['core']
+        bind_project(self.project, OperatingProcess.objects.create(workspace=core, key='qa', name='QA'))
         self.adopt()
         previous = dict(self.dav.files)
         payload = {'title': 'QA private task', 'description': 'Synthetic content',

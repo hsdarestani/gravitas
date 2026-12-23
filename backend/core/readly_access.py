@@ -56,7 +56,7 @@ def studio_scope(user):
                 visible[project.pk] = dict(id=project.pk, title=project.title, role=role, tasks=[], members=people)
     if visible:
         removed = set(WorkspaceStudioTrash.objects.filter(workspace=core, kind='task').values_list('object_id',flat=True))
-        for task in _board_read_tasks(user, core):
+        for task in _board_read_tasks(user, core, studio=True):
             if task.project_id in visible and str(task.pk) not in removed:
                 visible[task.project_id]['tasks'].append(dict(id=task.pk,title=task.title))
     return list(visible.values())

@@ -325,7 +325,11 @@ class NextcloudOIDCSSOTests(TestCase):
         spaces = ensure_platform_workspaces(self.user)
         peer = User.objects.create_user(username='readly-peer@example.test')
         core = spaces['core']
+        from .operating_models import OperatingProcess
+        from .test_workspace_studio import bind_project
         project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.user, title='Reading')
+        self.assertEqual(studio_scope(self.user), [])
+        bind_project(project, OperatingProcess.objects.create(workspace=core, key='qa', name='QA'))
         task = OperatingTask.objects.create(workspace=core, project=project, owner=self.user,
                                             title='Read', status=WorkStatus.READY, definition_of_done='Discuss')
         ResearchProject.objects.create(workspace=spaces['research'], owner=peer, title='Unrelated')
