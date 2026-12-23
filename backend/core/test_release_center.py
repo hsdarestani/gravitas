@@ -378,3 +378,40 @@ class ReleaseCenterTest(TestCase):
         self.step(draft, self.member, 'publish_staging')
 
         self.assertFalse(self.post(self.manager, access, dict(data, action='revoke'))['publisher'])
+
+    def restore_fields(self, source, fields, target='staging', code=201):
+        return self.post(self.author, f"{BASE}{source['id']}/", {
+            'action':'restore_publication', 'sequence':source['sequence'], 'revision':source['revision'],
+            'fields':fields, 'confirm':target, 'live':target=='production',
+            'before':{k:source['after'][k] for k in fields},
+            'after':{k:source['before'][k] for k in fields},
+        }, code)
+
+    @override_settings(GRAVIQUEST_STAGING=True)
+    def test_scoped_restoration_and_transfer(self):
+        item = self.step(self.create({'heading':'One', 'title':'Two'}), self.author, 'publish_staging')
+        url = f"{BASE}{item['id']}/"
+        transfer = self.post(self.author, url, {'action':'prepare_promotion','sequence':item['sequence']})['transfer']
+        source = '/api/release-center/promotion-source/'
+        self.assertEqual(Client().get(source).status_code,403)
+        self.assertEqual(Client().get(source, HTTP_X_COPY_TRANSFER=transfer).json()['after'], item['after'])
+        new = self.restore_fields(item, ['heading'])['change']
+        self.assertNotEqual(item['id'],new['id'])
+        self.assertEqual(new['after'],{'heading':item['before']['heading']})
+        self.assertEqual(Client().get(source, HTTP_X_COPY_TRANSFER=transfer).status_code,409)
+        item = self.clients[self.author.pk].get(url).json()['change']
+        self.assertEqual(item['state'],'released')
+        self.restore_fields(item, ['heading','title'], code=409)
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values']['title'],'Two')
+        self.restore_fields(item, ['title'])
+        history = self.clients[self.author.pk].get('/api/release-center/history/home/').json()
+        self.assertEqual(len(history['publications']),3)
+        self.assertEqual(self.clients[self.author.pk].get(url).json()['change']['state'],'rolled_back')
+
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    def test_restore_production_set(self):
+        item = self.step(self.create({'heading':'One', 'title':'Two'}), self.author, 'publish_production')
+        self.restore_fields(item, ['heading','title'], 'staging',403)
+        self.restore_fields(item, ['heading','title'], 'production')
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],item['before'])

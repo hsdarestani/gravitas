@@ -113,6 +113,100 @@ def can_publish_here(user):
     return publisher(user, 'staging') or publisher(user, 'production')
 
 
+def subsequent_edits(change, event, fields):
+    keys = set(fields)
+    later = ReleaseEvent.objects.filter(action=event.action, pk__gt=event.pk).select_related('change')
+    for row in later.iterator():
+        touched = row.evidence.get('fields', [])
+        if any(k in keys and (row.change.page == change.page or k.startswith('shared_')) for k in touched):
+            return True
+    return False
+
+
+def restore_publication(source, actor, data):
+    target = local_target()
+    if not target or not publisher(actor, target) or data.get('confirm') != target:
+        return reply('publisher_permission_required', 403)
+    if target == 'production' and data.get('live') is not True:
+        return reply('live_confirmation_required', 400)
+    if source.kind != Kind.VISUAL or source.state != State.RELEASED or data.get('revision') != source.revision:
+        return reply('published_revision_required', 409)
+    event = source.events.filter(action='published_'+target, revision=source.revision).first()
+    if not event:
+        return reply('publication_not_found', 409)
+    rev = source.revisions.get(number=source.revision).payload
+    fields = data.get('fields')
+    if not isinstance(fields, list) or not fields or not set(fields) <= rev['after'].keys():
+        return reply('invalid_restoration_fields', 400)
+    before = {k:rev['after'][k] for k in fields}
+    after = {k:rev['before'][k] for k in fields}
+    if data.get('before') != before or data.get('after') != after:
+        return reply('confirmation_required', 400)
+    copy_values(source.page, lock=True)
+    copy_values(source.page, live=True, lock=True)
+    if subsequent_edits(source, event, fields):
+        return reply('newer_publication_exists', 409)
+    change = ReleaseChange.objects.create(author=actor, task=source.task, kind=Kind.VISUAL, page=source.page)
+    payload = {**rev, 'title':'Restore '+rev['title'][:200], 'before':before, 'after':after,
+               'restore_of':source.pk, 'source_revision':source.revision}
+    payload.pop('promotion', None)
+    ReleaseRevision.objects.create(change=change, author=actor, number=1, payload=payload)
+    audited(change, actor, 'restoration_created', {'restores_change':source.pk,'fields':fields})
+    result = publish_copy(change, actor, target, {**data,'revision':1})
+    if result is not None:
+        transaction.set_rollback(True)
+        return result
+    change.sequence += 1
+    change.save()
+    return reply(status=201, change=serialize(change, history=True))
+
+
+@never_cache
+@require_http_methods(['GET'])
+def publication_history(request, page):
+    allowed, denied = grants(request)
+    if denied:
+        return denied
+    if not registered(page) or not local_target():
+        return reply('unknown_page', 404)
+    rows = ReleaseEvent.objects.filter(action='published_'+local_target(), change__page=page).select_related(
+        'change__author', 'change__task', 'actor').order_by('-pk')
+    if cursor := request.GET.get('before'):
+        if not re.fullmatch('[0-9]{1,18}', cursor):
+            return reply('invalid_cursor', 400)
+        rows = rows.filter(pk__lt=int(cursor))
+    result = []
+    for row in rows.iterator(chunk_size=50):
+        if visible(request.user, row.change, allowed):
+            result.append(dict(id=row.pk, change=row.change_id, revision=row.revision,
+                               author=row.change.author.get_username(), publisher=row.actor.get_username(),
+                               timestamp=row.created_at, title=row.change.revisions.get(number=row.revision).payload['title']))
+            if len(result) == 25:
+                break
+    return reply(publications=result)
+
+
+@never_cache
+@require_http_methods(['GET'])
+def promotion_source(request):
+    from django.core import signing
+    if local_target() != 'staging' or not getattr(settings, 'RELEASE_CENTER_ENABLED', False):
+        return reply('unavailable', 404)
+    try:
+        pk, number = signing.loads(request.headers.get('X-Copy-Transfer', ''), salt='copy-transfer-v1', max_age=300)
+    except (signing.BadSignature, ValueError, TypeError):
+        return reply('invalid_transfer', 403)
+    change = ReleaseChange.objects.filter(pk=pk, revision=number, kind=Kind.VISUAL,
+                                          state=State.RELEASED, page__in=PAGES).first()
+    if not change or not change.events.filter(action='published_staging', revision=number).exists():
+        return reply('not_published', 409)
+    revision = change.revisions.get(number=number).payload
+    live = copy_values(change.page, live=True)
+    if any(live.get(k) != v or spec_for(change.page, k)[1] != 'text' for k,v in revision['after'].items()):
+        return reply('superseded_publication', 409)
+    return reply(page=change.page, change=pk, revision=number, before=revision['before'], after=revision['after'])
+
+
 def publish_copy(change, user, target, data):
     if not publisher(user, target):
         return reply('publisher_permission_required', 403)
@@ -159,13 +253,17 @@ def publish_copy(change, user, target, data):
         raise ValueError('publication_readback_failed')
     if rev.get('restore_of'):
         original = ReleaseChange.objects.select_for_update().get(pk=rev['restore_of'])
-        if original.state != State.ROLLED_BACK:
+        restored = set(after)
+        for previous in original.events.filter(action='copy_restored', evidence__target=target):
+            restored.update(previous.evidence.get('fields', []))
+        source_fields = original.revisions.get(number=original.revision).payload['after']
+        if original.state != State.ROLLED_BACK and restored >= set(source_fields):
             original.state = State.ROLLED_BACK
             original.sequence += 1
             original.save(update_fields=['state','sequence','updated_at'])
-        audited(original, user, 'copy_restored', {'target':target, 'restoration_change':change.pk})
+        audited(original, user, 'copy_restored', {'target':target, 'restoration_change':change.pk, 'fields':sorted(after)})
     audited(change, user, event, {
-        'method': 'reviewed' if reviewed else 'direct', 'author': change.author_id,
+        'method': 'restoration' if rev.get('restore_of') else 'reviewed' if reviewed else 'direct', 'author': change.author_id,
         'publisher': user.pk, 'reviewer': change.reviewer_id, 'confirmed': True,
         'live_confirmation': target == 'production', 'target': target,
         'before': before, 'after': after, 'verified': True, 'fields': sorted(after),
@@ -206,7 +304,7 @@ def text_value(data, key, limit, required=False):
 
 
 def visible(user, change, allowed):
-    return (change.author_id == user.pk or allowed['review'] or allowed['rehearse'] or (change.kind == Kind.VISUAL and can_publish_here(user) and change.state in (State.APPROVED, State.RELEASED))) and (
+    return (change.author_id == user.pk or allowed['review'] or allowed['rehearse'] or (change.kind == Kind.VISUAL and can_publish_here(user) and change.state in (State.APPROVED, State.RELEASED, State.ROLLED_BACK))) and (
         not change.task_id or can_view(user, change.task)
     )
 
@@ -428,6 +526,16 @@ def release_change(request, change_id):
                     return reply('release_manager_required', 403)
                 if result := rehearse(change, request.user):
                     return result
+            elif action == 'restore_publication':
+                return restore_publication(change, request.user, data)
+            elif action == 'prepare_promotion':
+                from django.core import signing
+                if local_target() != 'staging' or not (own or publisher(request.user,'staging')):
+                    return reply('promotion_forbidden', 403)
+                if (change.kind != Kind.VISUAL or change.state != State.RELEASED or change.page not in PAGES
+                        or not change.events.filter(action='published_staging', revision=change.revision).exists()):
+                    return reply('published_revision_required', 409)
+                return reply(transfer=signing.dumps([change.pk, change.revision], salt='copy-transfer-v1'))
             elif action == 'restore':
                 if not allowed['author']:
                     return reply('release_author_required', 403)
@@ -499,6 +607,7 @@ def visual_catalog(request):
                 dict(id='heading', content_id=key+'.heading', label='Topic heading',
                      type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
+                 environment=local_target(),
                  access_target=local_target() if core_role(request.user) in ('owner', 'admin') else None,
                  production_admin=publisher(request.user, 'production'),
                  staging_admin=publisher(request.user, 'staging'))

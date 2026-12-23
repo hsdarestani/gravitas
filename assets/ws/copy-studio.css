@@ -51,3 +51,4 @@
 .gq-copy .publish-dialog label{display:block;color:#933620;font-size:15px;margin-top:16px}
 .gq-copy .publish-dialog button{margin:18px 8px 0 0}
 .gq-copy .publish-dialog .pair p:last-child{background:#e5f6ef}
+.gq-copy .publication-list{display:grid;gap:7px}.gq-copy .publication-list button{text-align:left}
