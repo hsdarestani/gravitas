@@ -1867,7 +1867,7 @@ jobs:
           django.setup()
           from django.db import transaction, connection
           from core.models import Workspace, WorkspaceStudioProject
-          from core.operating_models import OperatingProcess, OperatingTask
+          from core.operating_models import OperatingProcess, OperatingTask, OperatingTaskConsolidation
           from core.workspace_studio_api import _projects_for_workspace
           from core.workspace_studio_trash_models import exclude_trashed
           with transaction.atomic():
@@ -1882,7 +1882,18 @@ jobs:
               eligible=exclude_trashed(tasks.filter(project__in=live),w,'task').exclude(status='archived')
               print('Active area IDs and eligible project IDs',json.dumps({i:sorted(live.filter(studio_project__process_id=i).values_list('pk',flat=True)) for i in sorted(ids)}))
               print('Eligible and excluded projects/tasks',live.count(),projects.count()-live.count(),eligible.count(),tasks.count()-eligible.count())
-              area=areas.get(name__iexact='Gravitas Core')
+              import unicodedata
+              def normalized(value):
+                  return ''.join(x for x in unicodedata.normalize('NFKC',value).casefold() if x.isalnum())
+              matches=[a for a in areas if normalized(a.name)=='gravitascore']
+              print('Workspace label matches Gravitas Core', normalized(w.name)=='gravitascore')
+              print('Matching area IDs',sorted(a.pk for a in matches),'total area rows',areas.count())
+              print('No explicit process: projects, tasks; no project: tasks',projects.filter(studio_project__process=None).count(),tasks.filter(project__isnull=False,project__studio_project__process=None).count(),tasks.filter(project=None).count())
+              print('Eligible after consolidation',eligible.exclude(pk__in=OperatingTaskConsolidation.objects.values('source_id')).count())
+              if len(matches)!=1:
+                  print('No unique area target. No archive permitted.')
+                  raise SystemExit(0)
+              area=matches[0]
               p=sorted(WorkspaceStudioProject.objects.filter(process=area).values_list('project_id',flat=True))
               t=OperatingTask.objects.filter(project_id__in=p)
               print('Core area ID, active, project IDs, roots, subtasks, foreign tasks, external children',area.pk,area.pk in ids,p,t.filter(parent=None).count(),t.exclude(parent=None).count(),t.exclude(workspace=w).count(),OperatingTask.objects.filter(parent__in=t).exclude(pk__in=t).count())
