@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[studio75-scope]') && !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    if: ${{ !contains(github.event.head_commit.message, '[okr75]') && !contains(github.event.head_commit.message, '[studio75-scope]') && !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -1898,5 +1898,139 @@ jobs:
               t=OperatingTask.objects.filter(project_id__in=p)
               print('Core area ID, active, project IDs, roots, subtasks, foreign tasks, external children',area.pk,area.pk in ids,p,t.filter(parent=None).count(),t.exclude(parent=None).count(),t.exclude(workspace=w).count(),OperatingTask.objects.filter(parent__in=t).exclude(pk__in=t).count())
               print('Hierarchy SHA256',hashlib.sha256(json.dumps([area.pk,area.active,sorted(projects.filter(pk__in=p).values_list('pk','archived')),sorted(t.values_list('pk','project_id','parent_id','status'))]).encode()).hexdigest())
+          PY
+          STUDIO
+
+  okr75:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[okr75]')
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    concurrency: gravitas-production
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - name: Compare current staging and production OKRs read-only
+        env:
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID" <<'STUDIO'
+          set -euo pipefail
+          umask 077
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          python3 -I -u - "$1" <<'PY'
+          import os,sys,hashlib,json,subprocess,re
+          from pathlib import Path
+          assert os.geteuid()==0 and sys.argv[1].isdigit()
+          root=Path('/var/backups/gravitas-studio-rehearsal-50332849420')
+          assert root.resolve()==root and root.stat().st_uid==0 and not root.stat().st_mode&0o077
+          assert (root/'core75-50925962224.committed').read_text().strip()=='50928393422'
+          plan=root/'plan-50928393422'
+          def read(name,digest):
+              p=plan/name
+              assert p.resolve()==p and p.stat().st_uid==0
+              data=p.read_bytes()
+              assert hashlib.sha256(data).hexdigest()==digest
+              return json.loads(data)
+          rows=read('verified-projection-input.json','fa0a229204eecf56a711b6230ef088b7d9f989621d82ef58048c18650c18c515')
+          files=read('refreshed-files.json','978e77a481f9017c6150e0ef7ec1723eb2d6e75cc56942f8b868fe891334ab87')
+          assert len(rows)==1916 and len(files)==152
+          index={(t,i):x['id'] for t,i,x in rows}
+          assert len(index)==1916
+          projects={i:x['id'] for t,i,x in rows if t=='researchproject' and x['workspace_id']==75}
+          assert len(projects)==15 and not set(projects)&{1,2,3,4,5,6,7,8,9,10,11,14,20,22,26,27,29,30}
+          stage='gravitas-workspace-staging'
+          def prop(k):
+              return subprocess.check_output(['systemctl','show',stage,'-p',k,'--value'],text=True).strip()
+          wd=Path(prop('WorkingDirectory')).resolve()
+          assert str(wd).startswith('/opt/'+stage+'/') and wd.name=='backend'
+          user=prop('User')
+          assert user and user not in ('root','0') and re.fullmatch('[a-z][a-z0-9_-]+',user)
+          envs=re.findall(r'(/etc/gravitas-workspace-staging/[A-Za-z0-9_.-]+)',prop('EnvironmentFiles'))
+          assert envs and all(Path(e).is_file() and not Path(e).is_symlink() for e in envs)
+          python=next((str(p) for p in (Path('/opt')/stage/'.venv/bin/python',Path('/opt')/stage/'venv/bin/python',wd/'.venv/bin/python',Path(prop('ExecStart').split('path=')[1].split(' ')[0]).parent/'python') if p.is_file()),None)
+          assert python
+          review=root/'private-review.json'
+          assert hashlib.sha256(review.read_bytes()).hexdigest()=='d59a7e596a2ab8fd0ef9c3f77822d9d19af8d048a1a3d5994ca1a6eaf08a6ebc'
+          users=json.loads(review.read_text())['identity_candidates']
+          prod=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native']
+          from collections import Counter
+          reader=r'''
+          import os,sys,json,django,hashlib
+          os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
+          django.setup()
+          from django.db import transaction,connection
+          from core.platform_models import WorkspaceProfile
+          from core.operating_models import StrategicObjective as O,KeyResult as K,KeyResultMilestone as M,OperatingProcess as A
+          from core.models import WorkspaceStudioResultLink as L,WorkspaceStudioCheckIn as C, WorkspaceMembership
+          from core.workspace_studio_trash_models import WorkspaceStudioTrash
+          from core.roadmap_models import RoadmapOKRSyncState
+          def export(w):
+              assert WorkspaceProfile.objects.get(purpose='core').workspace_id==w
+              o=O.objects.filter(workspace_id=w)
+              k=K.objects.filter(objective__in=o)
+              def rows(q):
+                  return list(q.order_by('pk').values())
+              return dict(o=rows(o),k=rows(k),m=rows(M.objects.filter(result__in=k)),l=rows(L.objects.filter(result__in=k)),
+                  trash=list(WorkspaceStudioTrash.objects.filter(workspace_id=w,kind__in=['objective','result']).order_by('pk').values_list('kind','object_id')),
+                  members={str(x.user_id):hashlib.sha256(x.user.email.strip().lower().encode()).hexdigest() for x in WorkspaceMembership.objects.filter(workspace_id=w,user__is_active=True).select_related('user')},
+                  areas={str(x.pk):x.key for x in A.objects.filter(workspace_id=w,active=True)},
+                  checks=list(C.objects.filter(result__in=k).order_by('pk').values_list('result_id','created_at')),
+                  bindings=[sorted((r.bindings.get('objectives') or {}).values(),key=str) for r in RoadmapOKRSyncState.objects.filter(workspace_id=w)])
+          '''
+          read=reader+'''
+          with transaction.atomic():
+              with connection.cursor() as c:c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+              print(json.dumps(export(int(sys.argv[1])),default=str,sort_keys=True))
+          '''
+          cmd=['systemd-run','--quiet','--wait','--pipe','--collect','--uid='+user,'--working-directory='+str(wd),*['-p'+'EnvironmentFile='+e for e in envs],python,'-c',read,'2']
+          def run(argv,payload=None):
+              r=subprocess.run(argv,input=payload,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)
+              if r.returncode:
+                  print('Protected read failed')
+                  raise RuntimeError('protected operation failed')
+              return json.loads(r.stdout.splitlines()[-1])
+          s=run(cmd)
+          p=run(prod+[read,'75'])
+          def active(d):
+              o={r['id']:r for r in d['o'] if r['status']!='archived' and ['objective',str(r['id'])] not in d['trash']}
+              k={r['id']:r for r in d['k'] if r['objective_id'] in o and r['status']!='archived' and ['result',str(r['id'])] not in d['trash']}
+              return o,k
+          def digest(d):
+              return hashlib.sha256(json.dumps(d,sort_keys=True).encode()).hexdigest()
+          for d in (s,p):
+              o,k=active(d)
+              print('Stage' if d is s else 'Production','active objectives/results, totals O/K/M/L, checks, trashed',len(o),len(k),*[len(d[t]) for t in ('o','k','m','l','checks','trash')])
+              print('Uncoded totals',sum(not r['code'] for r in o.values()),sum(not r['code'] for r in k.values()))
+          for typ,model in [('o','strategicobjective'),('k','keyresult'),('m','keyresultmilestone'),('l','workspacestudioresultlink')]:
+              migrated={i:r for t,i,r in rows if t==model}
+              current={x['id']:x for x in p[typ]}
+              print(typ,'migration counts, present, stage mapped',len(migrated),sum(x['id'] in current for x in migrated.values()),sum(x['id'] in migrated for x in s[typ]))
+          for typ in ('o','k'):
+              ps=active(p)[int(typ=='k')]
+              ss=active(s)[int(typ=='k')]
+              ids={x['id'] for t,i,x in rows if t=={'o':'strategicobjective','k':'keyresult'}[typ] and i in ss}
+              print(typ,'extra active, roadmap-bound, newer, coded matches',len(set(ps)-ids),sum(i in sum(p['bindings'],[]) for i in set(ps)-ids) if typ=='o' else 0,sum(ps[i]['updated_at'][:10]>='2026-12-19' for i in set(ps)-ids),sum(bool(x['code']) and any(x['code']==y['code'] for y in ps.values()) for x in ss.values()))
+          print('Owner mapping verified',all(not x['owner_id'] or s['members'].get(str(x['owner_id'])) is not None and s['members'][str(x['owner_id'])]==p['members'].get(str(users.get(str(x['owner_id'])))) for x in s['o']+s['k']))
           PY
           STUDIO
