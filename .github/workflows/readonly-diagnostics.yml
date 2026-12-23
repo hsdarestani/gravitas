@@ -1910,7 +1910,7 @@ jobs:
       contents: read
     timeout-minutes: 60
     steps:
-      - name: Compare current staging and production OKRs read-only
+      - name: Synchronize current OKRs with a private snapshot and transactional verification
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -1975,6 +1975,7 @@ jobs:
           users=json.loads(review.read_text())['identity_candidates']
           prod=['runuser','-u','gravitas','--','bash','-c','set -ea; . /etc/gravitas/backend.env; cd /opt/gravitas-backend; export PYTHONPATH=$PWD; exec .venv/bin/python -c "$1"','native']
           from collections import Counter
+          prod[-2]=prod[-2].replace('python -c "$1"','python -c "$1" "${2:-75}"')
           reader=r'''
           import os,sys,json,django,hashlib
           os.environ.setdefault('DJANGO_SETTINGS_MODULE','gravitas_backend.settings')
@@ -1996,20 +1997,29 @@ jobs:
                   members={str(x.user_id):hashlib.sha256(x.user.email.strip().lower().encode()).hexdigest() for x in WorkspaceMembership.objects.filter(workspace_id=w,user__is_active=True).select_related('user')},
                   areas={str(x.pk):x.key for x in A.objects.filter(workspace_id=w,active=True)},
                   checks=list(C.objects.filter(result__in=k).order_by('pk').values_list('result_id','created_at')),
+                  roadmap=rows(RoadmapOKRSyncState.objects.filter(workspace_id=w)),
                   bindings=[sorted((r.bindings.get('objectives') or {}).values(),key=str) for r in RoadmapOKRSyncState.objects.filter(workspace_id=w)])
           '''
           read=reader+'''
           with transaction.atomic():
               with connection.cursor() as c:c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-              print(json.dumps(export(int(sys.argv[1])),default=str,sort_keys=True))
+              # Both database readers are private child processes. This stream is a server-local snapshot file.
+              json.dump(export(int(sys.argv[1])),sys.stdout,default=str,sort_keys=True)
           '''
           cmd=['systemd-run','--quiet','--wait','--pipe','--collect','--uid='+user,'--working-directory='+str(wd),*['-p'+'EnvironmentFile='+e for e in envs],python,'-c',read,'2']
           def run(argv,payload=None):
-              r=subprocess.run(argv,input=payload,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)
+              from tempfile import TemporaryFile
+              with TemporaryFile(dir=root) as snapshot:
+                  r=subprocess.run(argv,input=payload,stdout=snapshot,stderr=subprocess.PIPE,timeout=120)
+                  if r.returncode==0:
+                      snapshot.seek(0)
+                      return json.load(snapshot)
               if r.returncode:
-                  print('Protected read failed')
+                  print('Protected step failed',re.findall(rb'([A-Za-z]+(?:Error|Exception)):',r.stderr)[-2:],re.findall(rb'File "<string>", line ([0-9]+)',r.stderr)[-3:])
+                  for code in ('drift','missing_mapped_row','ambiguous','duplicate','trashed','checkin_conflict','history','inactive','field_diff','visibility','milestone_diff','link_diff','role_view','owner','acl','idempotence'):
+                      if ('AssertionError: '+code).encode() in r.stderr:print('Guard:',code)
                   raise RuntimeError('protected operation failed')
-              return json.loads(r.stdout.splitlines()[-1])
+
           s=run(cmd)
           p=run(prod+[read,'75'])
           def active(d):
@@ -2032,5 +2042,200 @@ jobs:
               ids={x['id'] for t,i,x in rows if t=={'o':'strategicobjective','k':'keyresult'}[typ] and i in ss}
               print(typ,'extra active, roadmap-bound, newer, coded matches',len(set(ps)-ids),sum(i in sum(p['bindings'],[]) for i in set(ps)-ids) if typ=='o' else 0,sum(ps[i]['updated_at'][:10]>='2026-12-19' for i in set(ps)-ids),sum(bool(x['code']) and any(x['code']==y['code'] for y in ps.values()) for x in ss.values()))
           print('Owner mapping verified',all(not x['owner_id'] or s['members'].get(str(x['owner_id'])) is not None and s['members'][str(x['owner_id'])]==p['members'].get(str(users.get(str(x['owner_id'])))) for x in s['o']+s['k']))
+          def verified_owner(i):
+              if i is None:return None
+              h=s['members'][str(i)]
+              assert h!=hashlib.sha256(b'').hexdigest()
+              found=[int(k) for k,v in p['members'].items() if v==h]
+              assert len(found)==1 and users.get(str(i),found[0])==found[0]
+              return found[0]
+          so,sk=active(s)
+          assert so and sk and all(any(r['objective_id']==o for r in sk.values()) for o in so)
+          def fields(row):
+              return {k:v for k,v in row.items() if k not in ('id','workspace_id','updated_at','created_at')}
+          desired={}
+          for key,records in [('o',so),('k',sk)]:
+              desired[key]={i:dict(fields(x),owner_id=verified_owner(x['owner_id'])) for i,x in records.items()}
+          desired['m']={x['id']:fields(x) for x in s['m'] if x['result_id'] in sk}
+          desired['l']={}
+          for x in s['l']:
+              if x['result_id'] not in sk:continue
+              item=fields(x)
+              for k,t in [('area_id','operatingprocess'),('project_id','researchproject'),('task_id','operatingtask'),('milestone_id','operatingmilestone')]:
+                  if not x[k]:continue
+                  if k=='area_id' and (t,x[k]) not in index:
+                      key=s['areas'][str(x[k])]
+                      assert key in ('content','operations','research','technology','commercial')
+                      matches=[int(i) for i,v in p['areas'].items() if v==key]
+                      assert len(matches)==1
+                      item[k]=matches[0]
+                  else:
+                      item[k]=index[t,x[k]]
+              desired['l'][x['id']]=item
+          maps={k:{i:r['id'] for t,i,r in rows if t==model} for k,model in [('o','strategicobjective'),('k','keyresult'),('m','keyresultmilestone'),('l','workspacestudioresultlink')]}
+          def persist(name,data):
+              f=folder/name
+              with f.open('xb') as out:
+                  out.write(json.dumps(data,sort_keys=True).encode())
+                  out.flush()
+                  os.fsync(out.fileno())
+              assert json.loads(f.read_text())==json.loads(json.dumps(data))
+              fd=os.open(folder,os.O_DIRECTORY)
+              try:os.fsync(fd)
+              finally:os.close(fd)
+          folder=root/('okr75-'+sys.argv[1])
+          folder.mkdir(mode=0o700)
+          persist('before.json',p)
+          persist('source.json',s)
+          persist('verified.json',dict(desired=desired,maps=maps))
+          writer=r'''
+          from core import studio_scope
+          from core.models import Workspace
+          from core.operating_models import OperatingMilestone
+          from core.workspace_studio_okrs import studio_okr_state
+          from core.workspace_studio_trash_models import exclude_trashed
+          from core.roadmap_okr import ROADMAP_PERIOD
+          from django.utils import timezone
+          from collections import defaultdict, Counter
+          from django.test import RequestFactory
+          from core.platform_runtime_v3 import core_role
+          from core.workspace_studio_api import studio_state
+          cfg=json.load(sys.stdin)
+          def clean(d):
+              return json.loads(json.dumps(d,default=str))
+          def active_rows(data):
+              a={r['id'] for r in data['o'] if r['status']!='archived' and ['objective',str(r['id'])] not in data['trash']}
+              b={r['id'] for r in data['k'] if r['objective_id'] in a and r['status']!='archived' and ['result',str(r['id'])] not in data['trash']}
+              return a,b
+          def execute():
+              w=Workspace.objects.select_for_update().get(pk=75)
+              data=clean(export(75))
+              assert data==cfg['before'], 'drift'
+              ao,ak=active_rows(data)
+              desired=cfg['desired']
+              maps=cfg['maps']
+              out={k:{} for k in desired}
+              stats=Counter()
+              valid={'area_id':set(studio_scope.areas(w).values_list('pk',flat=True)),
+                     'task_id':set(studio_scope.tasks(w).values_list('pk',flat=True)),
+                     'project_id':set(studio_scope.projects(w).values_list('pk',flat=True))}
+              milestones=dict(exclude_trashed(OperatingMilestone.objects.filter(workspace=w).exclude(status='archived'),w,'milestone').values_list('pk','project_id'))
+              for key,model in [('o',O),('k',K),('m',M),('l',L)]:
+                  existing={x['id']:x for x in data[key]}
+                  for i,src in desired[key].items():
+                      v=src.copy()
+                      if key=='o':v['workspace_id']=75
+                      if key=='k':v['objective_id']=out['o'][str(v['objective_id'])]
+                      if key in ('m','l'):v['result_id']=out['k'][str(v['result_id'])]
+                      if key=='l' and (any(v[f] and v[f] not in good for f,good in valid.items()) or (v['milestone_id'] and milestones.get(v['milestone_id'])!=v['project_id'])):
+                          stats['excluded_links']+=1
+                          continue
+                      pk=maps[key].get(i)
+                      if pk:assert pk in existing,'missing_mapped_row'
+                      def same(r):
+                          if key in ('o','k'):
+                              return (key=='o' or r['objective_id']==v['objective_id']) and (r['code']==v['code'] if v['code'] else not r['code'] and r['title'].strip().casefold()==v['title'].strip().casefold())
+                          if key=='m':return r['result_id']==v['result_id'] and r['month']==v['month'] and r['sort_order']==v['sort_order']
+                          return all(r[f]==value for f,value in v.items())
+                      if not pk:
+                          candidates=[n for n,r in existing.items() if same(r)]
+                          assert len(candidates)<=1,'ambiguous'
+                          pk=next(iter(candidates),None)
+                      if pk:
+                          assert pk not in out[key].values(),'duplicate'
+                          row=existing[pk]
+                          if key in ('o','k'):
+                              assert [('objective' if key=='o' else 'result'),str(pk)] not in data['trash'],'trashed'
+                          changes={f:value for f,value in v.items() if row[f]!=value}
+                          if changes:
+                              if key=='k' and 'current_value' in changes and any(j==pk for j,_ in data['checks']):
+                                  raise AssertionError('checkin_conflict')
+                              if key in ('o','k'):changes['updated_at']=timezone.now()
+                              assert model.objects.filter(pk=pk).update(**changes)==1
+                              stats[key+'_updated']+=1
+                          else:stats[key+'_preserved']+=1
+                      else:
+                          pk=model.objects.create(**v).pk
+                          stats[key+'_created']+=1
+                      out[key][i]=pk
+              state,_=RoadmapOKRSyncState.objects.select_for_update().get_or_create(workspace=w)
+              bound={int(i) for i in state.bindings.get('objectives',{}).values() if str(i).isdigit()}
+              bound_kr={int(i) for i in state.bindings.get('key_results',{}).values() if str(i).isdigit()}
+              obsolete=set()
+              for x in data['o']:
+                  if x['id'] not in ao-set(out['o'].values()):continue
+                  children=[r for r in data['k'] if r['objective_id']==x['id'] and r['id'] in ak]
+                  legacy=(not x['code'] and not x['source_locked'] and x['created_at'][:10]<'2026-12-19' and
+                          (x['id'] in bound or x['quarter']==ROADMAP_PERIOD) and
+                          all(not r['code'] and not r['source_locked'] and r['created_at'][:10]<'2026-12-19'
+                              and (r['id'] in bound_kr or r['metric_name'] in ('Roadmap target','Roadmap outcome')) for r in children))
+                  if legacy:
+                      obsolete.add(x['id'])
+              old={x['id'] for x in data['k'] if x['objective_id'] in obsolete and x['id'] in ak} - set(out['k'].values())
+              stats['k_archived']=K.objects.filter(pk__in=old).update(status='archived',updated_at=timezone.now())
+              stats['o_archived']=O.objects.filter(pk__in=obsolete).update(status='archived',updated_at=timezone.now())
+              if not state.bindings.get('operational_okrs'):
+                  state.bindings={**state.bindings,'operational_okrs':True}
+                  state.save(update_fields=['bindings','updated_at'])
+              after=clean(export(75))
+              assert data['checks']==after['checks'] and data['trash']==after['trash'],'history'
+              a,b=active_rows(after)
+              for k,ids in [('o',a),('k',b)]:
+                  assert set(out[k].values())<=ids,'inactive'
+                  stats[k+'_extra_preserved']=len(ids-set(out[k].values()))
+              for key in out:
+                  byid={r['id']:r for r in after[key]}
+                  for i,pk in out[key].items():
+                      v=desired[key][i].copy()
+                      if key=='k':v['objective_id']=out['o'][str(v['objective_id'])]
+                      if key in ('m','l'):v['result_id']=out['k'][str(v['result_id'])]
+                      assert all(byid[pk][f]==value for f,value in v.items()),'field_diff'
+              trashed=defaultdict(set)
+              for kind,i in after['trash']:trashed[kind].add(int(i))
+              view=studio_okr_state(w,trashed,valid['project_id'],set(milestones),valid['task_id'],valid['area_id'])
+              visible={kr['id']:kr for o in view for kr in o['results']}
+              assert {o['id'] for o in view}==a and set(visible)==b,'visibility'
+              for i,pk in out['k'].items():
+                  kr=visible[pk]
+                  monthly=sorted([(r['sort_order'],int(j),r) for j,r in desired['m'].items() if str(r['result_id'])==i])
+                  def progress(r):
+                      return r['progress_percent'] if r['progress_percent'] is not None else (100 if r['completed'] else 0)
+                  assert [progress(r) for r in kr['monthly_milestones']]==[progress(r) for _,_,r in monthly],'milestone_diff'
+                  assert len(kr['links'])==sum(str(desired['l'][j]['result_id'])==i for j in out['l']),'link_diff'
+              members=WorkspaceMembership.objects.filter(workspace=w,user__is_active=True).select_related('user').order_by('pk')
+              for roles in [('admin','owner'),('member',)]:
+                  user=next(m.user for m in members if core_role(m.user,w) in roles)
+                  req=RequestFactory().get('/api/workspace-v2/state/',secure=True,HTTP_HOST='graviquest.com')
+                  req.user=user
+                  page=json.loads(studio_state(req).content)
+                  assert [o['id'] for o in page['objectives']]==[o['id'] for o in view],'role_view'
+                  for o in page['objectives']:
+                      for r in o['results']:
+                          assert r['id'] in visible and r['owner_id']==visible[r['id']]['owner_id'],'owner'
+                          assert all(link in visible[r['id']]['links'] for link in r['links']),'acl'
+              return dict(stats=stats,out=out,after=after)
+          with transaction.atomic():
+              with connection.cursor() as c:
+                  c.execute('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+                  c.execute("SET LOCAL lock_timeout='5s'")
+              result=execute()
+              cfg['before']=result['after']
+              cfg['maps']=result['out']
+              replay=execute()
+              assert replay['after']==result['after'] and replay['out']==result['out'],'idempotence'
+          print(json.dumps({key:int(value) for key,value in result['stats'].items()}))
+          '''
+
+          assert run(cmd)==s
+          result=run(prod+[reader+writer,'75'],json.dumps(dict(before=p,maps=maps,desired=desired)).encode())
+          after=run(prod+[read,'75'])
+          persist('verified-after.json',after)
+          assert after['checks']==p['checks'] and after['trash']==p['trash']
+          assert all(type(count)==int for count in result.values())
+          assert run(cmd)==s
+          print('Production committed, source stable, history and replay verified. Admin and member Studio projections passed.')
+          for key in ('o','k','m','l'):
+              print(key,'created updated archived matched extra-preserved',*[result.get(key+'_'+field,0) for field in ('created','updated','archived','preserved','extra_preserved')])
+          print('Excluded links',result.get('excluded_links',0))
           PY
           STUDIO
