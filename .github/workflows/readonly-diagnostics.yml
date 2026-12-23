@@ -1910,7 +1910,7 @@ jobs:
       contents: read
     timeout-minutes: 60
     steps:
-      - name: Synchronize current OKRs with a private snapshot and transactional verification
+      - name: Verify active OKR ownership and reconcile the remaining legacy pair
         env:
           ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
           ADMIN_USER: ${{ secrets.DEPLOY_USER }}
@@ -2016,7 +2016,7 @@ jobs:
                       return json.load(snapshot)
               if r.returncode:
                   print('Protected step failed',re.findall(rb'([A-Za-z]+(?:Error|Exception)):',r.stderr)[-2:],re.findall(rb'File "<string>", line ([0-9]+)',r.stderr)[-3:])
-                  for code in ('drift','missing_mapped_row','ambiguous','duplicate','trashed','checkin_conflict','history','inactive','field_diff','visibility','milestone_diff','link_diff','role_view','owner','acl','idempotence'):
+                  for code in ('drift','missing_mapped_row','ambiguous','duplicate','trashed','checkin_conflict','history','inactive','field_diff','visibility','milestone_diff','link_diff','role_view','order','owner','acl','idempotence'):
                       if ('AssertionError: '+code).encode() in r.stderr:print('Guard:',code)
                   raise RuntimeError('protected operation failed')
 
@@ -2028,20 +2028,10 @@ jobs:
               return o,k
           def digest(d):
               return hashlib.sha256(json.dumps(d,sort_keys=True).encode()).hexdigest()
-          for d in (s,p):
-              o,k=active(d)
-              print('Stage' if d is s else 'Production','active objectives/results, totals O/K/M/L, checks, trashed',len(o),len(k),*[len(d[t]) for t in ('o','k','m','l','checks','trash')])
-              print('Uncoded totals',sum(not r['code'] for r in o.values()),sum(not r['code'] for r in k.values()))
-          for typ,model in [('o','strategicobjective'),('k','keyresult'),('m','keyresultmilestone'),('l','workspacestudioresultlink')]:
-              migrated={i:r for t,i,r in rows if t==model}
-              current={x['id']:x for x in p[typ]}
-              print(typ,'migration counts, present, stage mapped',len(migrated),sum(x['id'] in current for x in migrated.values()),sum(x['id'] in migrated for x in s[typ]))
-          for typ in ('o','k'):
-              ps=active(p)[int(typ=='k')]
-              ss=active(s)[int(typ=='k')]
-              ids={x['id'] for t,i,x in rows if t=={'o':'strategicobjective','k':'keyresult'}[typ] and i in ss}
-              print(typ,'extra active, roadmap-bound, newer, coded matches',len(set(ps)-ids),sum(i in sum(p['bindings'],[]) for i in set(ps)-ids) if typ=='o' else 0,sum(ps[i]['updated_at'][:10]>='2026-12-19' for i in set(ps)-ids),sum(bool(x['code']) and any(x['code']==y['code'] for y in ps.values()) for x in ss.values()))
-          print('Owner mapping verified',all(not x['owner_id'] or s['members'].get(str(x['owner_id'])) is not None and s['members'][str(x['owner_id'])]==p['members'].get(str(users.get(str(x['owner_id'])))) for x in s['o']+s['k']))
+          previous=root/'okr75-51388829462'
+          prior=json.loads((previous/'verified-after.json').read_text())
+          for part in ('o','k','m','l','trash','checks'):
+              assert prior[part]==p[part]
           def verified_owner(i):
               if i is None:return None
               h=s['members'][str(i)]
@@ -2083,7 +2073,10 @@ jobs:
               fd=os.open(folder,os.O_DIRECTORY)
               try:os.fsync(fd)
               finally:os.close(fd)
-          folder=root/('okr75-'+sys.argv[1])
+          assert (len(so),len(sk),len(desired['m']),len(desired['l']))==(6,33,76,2)
+          assert all(set(values)<=maps[key].keys() for key,values in desired.items())
+          print('All active owner identities verified against current membership')
+          folder=root/('okr75-'+sys.argv[1]+'-'+os.environ.get('OKR_ATTEMPT','1'))
           folder.mkdir(mode=0o700)
           persist('before.json',p)
           persist('source.json',s)
@@ -2120,63 +2113,33 @@ jobs:
                      'task_id':set(studio_scope.tasks(w).values_list('pk',flat=True)),
                      'project_id':set(studio_scope.projects(w).values_list('pk',flat=True))}
               milestones=dict(exclude_trashed(OperatingMilestone.objects.filter(workspace=w).exclude(status='archived'),w,'milestone').values_list('pk','project_id'))
-              for key,model in [('o',O),('k',K),('m',M),('l',L)]:
-                  existing={x['id']:x for x in data[key]}
-                  for i,src in desired[key].items():
-                      v=src.copy()
-                      if key=='o':v['workspace_id']=75
-                      if key=='k':v['objective_id']=out['o'][str(v['objective_id'])]
-                      if key in ('m','l'):v['result_id']=out['k'][str(v['result_id'])]
-                      if key=='l' and (any(v[f] and v[f] not in good for f,good in valid.items()) or (v['milestone_id'] and milestones.get(v['milestone_id'])!=v['project_id'])):
-                          stats['excluded_links']+=1
-                          continue
-                      pk=maps[key].get(i)
-                      if pk:assert pk in existing,'missing_mapped_row'
-                      def same(r):
-                          if key in ('o','k'):
-                              return (key=='o' or r['objective_id']==v['objective_id']) and (r['code']==v['code'] if v['code'] else not r['code'] and r['title'].strip().casefold()==v['title'].strip().casefold())
-                          if key=='m':return r['result_id']==v['result_id'] and r['month']==v['month'] and r['sort_order']==v['sort_order']
-                          return all(r[f]==value for f,value in v.items())
-                      if not pk:
-                          candidates=[n for n,r in existing.items() if same(r)]
-                          assert len(candidates)<=1,'ambiguous'
-                          pk=next(iter(candidates),None)
-                      if pk:
-                          assert pk not in out[key].values(),'duplicate'
-                          row=existing[pk]
-                          if key in ('o','k'):
-                              assert [('objective' if key=='o' else 'result'),str(pk)] not in data['trash'],'trashed'
-                          changes={f:value for f,value in v.items() if row[f]!=value}
-                          if changes:
-                              if key=='k' and 'current_value' in changes and any(j==pk for j,_ in data['checks']):
-                                  raise AssertionError('checkin_conflict')
-                              if key in ('o','k'):changes['updated_at']=timezone.now()
-                              assert model.objects.filter(pk=pk).update(**changes)==1
-                              stats[key+'_updated']+=1
-                          else:stats[key+'_preserved']+=1
-                      else:
-                          pk=model.objects.create(**v).pk
-                          stats[key+'_created']+=1
-                      out[key][i]=pk
-              state,_=RoadmapOKRSyncState.objects.select_for_update().get_or_create(workspace=w)
-              bound={int(i) for i in state.bindings.get('objectives',{}).values() if str(i).isdigit()}
-              bound_kr={int(i) for i in state.bindings.get('key_results',{}).values() if str(i).isdigit()}
-              obsolete=set()
-              for x in data['o']:
-                  if x['id'] not in ao-set(out['o'].values()):continue
-                  children=[r for r in data['k'] if r['objective_id']==x['id'] and r['id'] in ak]
-                  legacy=(not x['code'] and not x['source_locked'] and x['created_at'][:10]<'2026-12-19' and
-                          (x['id'] in bound or x['quarter']==ROADMAP_PERIOD) and
-                          all(not r['code'] and not r['source_locked'] and r['created_at'][:10]<'2026-12-19'
-                              and (r['id'] in bound_kr or r['metric_name'] in ('Roadmap target','Roadmap outcome')) for r in children))
-                  if legacy:
-                      obsolete.add(x['id'])
-              old={x['id'] for x in data['k'] if x['objective_id'] in obsolete and x['id'] in ak} - set(out['k'].values())
-              stats['k_archived']=K.objects.filter(pk__in=old).update(status='archived',updated_at=timezone.now())
-              stats['o_archived']=O.objects.filter(pk__in=obsolete).update(status='archived',updated_at=timezone.now())
-              if not state.bindings.get('operational_okrs'):
-                  state.bindings={**state.bindings,'operational_okrs':True}
-                  state.save(update_fields=['bindings','updated_at'])
+              from core.models import WorkspaceStudioContextNote
+              from core.operating_models import Initiative
+              from django.db.models import Q
+              out={key:{i:maps[key][i] for i in desired[key]} for key in desired}
+              for key,ids in out.items():
+                  assert len(set(ids.values()))==len(ids)
+                  stats[key+'_preserved']=len(ids)
+              extra_o=ao-set(out['o'].values())
+              extra_k=ak-set(out['k'].values())
+              assert (len(extra_o),len(extra_k)) in ((1,1),(0,0)), 'drift'
+              if extra_o:
+                  obj=O.objects.select_for_update().get(workspace=w,pk=next(iter(extra_o)))
+                  kr=K.objects.select_for_update().get(objective=obj,pk=next(iter(extra_k)))
+                  assert all(not x.code and x.created_at.date().isoformat()<'2026-12-19' and x.updated_at.date().isoformat()<'2026-12-19' for x in (obj,kr)), 'drift'
+                  cutoff=timezone.datetime(2026,12,19,tzinfo=timezone.get_default_timezone())
+                  protected=(
+                      obj.source_locked or kr.source_locked or
+                      C.objects.filter(result=kr,created_at__gte=cutoff).exists() or
+                      L.objects.filter(result=kr).exists() or M.objects.filter(result=kr).exists() or
+                      WorkspaceStudioContextNote.objects.filter(Q(context_type='objective',context_id=str(obj.pk))|Q(context_type='result',context_id=str(kr.pk)),workspace=w,updated_at__gte=cutoff).exists() or
+                      Initiative.objects.filter(key_result=kr,created_at__gte=cutoff).exists())
+                  if protected:
+                      stats['protected_pair']=1
+                  else:
+                      now=timezone.now()
+                      stats['k_archived']=K.objects.filter(pk=kr.pk,objective=obj).update(status='archived',updated_at=now)
+                      stats['o_archived']=O.objects.filter(pk=obj.pk,workspace=w).update(status='archived',updated_at=now)
               after=clean(export(75))
               assert data['checks']==after['checks'] and data['trash']==after['trash'],'history'
               a,b=active_rows(after)
@@ -2193,6 +2156,13 @@ jobs:
               trashed=defaultdict(set)
               for kind,i in after['trash']:trashed[kind].add(int(i))
               view=studio_okr_state(w,trashed,valid['project_id'],set(milestones),valid['task_id'],valid['area_id'])
+              def ordered(key,records):
+                  return [out[key][i] for i,r in sorted(records,key=lambda item:(item[1]['sort_order'],int(item[0])))]
+              assert [o['id'] for o in view if o['id'] in out['o'].values()]==ordered('o',desired['o'].items()),'order'
+              for i,pk in out['o'].items():
+                  obj=next(o for o in view if o['id']==pk)
+                  assert obj['owner_id']==desired['o'][i]['owner_id']
+                  assert [r['id'] for r in obj['results']]==ordered('k',[(j,r) for j,r in desired['k'].items() if str(r['objective_id'])==i]),'order'
               visible={kr['id']:kr for o in view for kr in o['results']}
               assert {o['id'] for o in view}==a and set(visible)==b,'visibility'
               for i,pk in out['k'].items():
@@ -2201,6 +2171,9 @@ jobs:
                   def progress(r):
                       return r['progress_percent'] if r['progress_percent'] is not None else (100 if r['completed'] else 0)
                   assert [progress(r) for r in kr['monthly_milestones']]==[progress(r) for _,_,r in monthly],'milestone_diff'
+                  expected=[progress(r) for _,_,r in monthly[:3]]
+                  actual=[progress(r) for r in kr['monthly_milestones'][:3]]
+                  assert (sum(actual)/len(actual) if actual else None)==(sum(expected)/len(expected) if expected else None)
                   assert len(kr['links'])==sum(str(desired['l'][j]['result_id'])==i for j in out['l']),'link_diff'
               members=WorkspaceMembership.objects.filter(workspace=w,user__is_active=True).select_related('user').order_by('pk')
               for roles in [('admin','owner'),('member',)]:
@@ -2236,6 +2209,7 @@ jobs:
           print('Production committed, source stable, history and replay verified. Admin and member Studio projections passed.')
           for key in ('o','k','m','l'):
               print(key,'created updated archived matched extra-preserved',*[result.get(key+'_'+field,0) for field in ('created','updated','archived','preserved','extra_preserved')])
-          print('Excluded links',result.get('excluded_links',0))
+          print('Pairs protected due to locks, links or recent activity',result.get('protected_pair',0))
+          print('Final active counts',*[len(group) for group in active(after)])
           PY
           STUDIO
