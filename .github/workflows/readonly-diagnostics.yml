@@ -25,7 +25,9 @@ permissions:
 
 jobs:
   collect:
-    if: ${{ !contains(github.event.head_commit.message, '[okr75]') && !contains(github.event.head_commit.message, '[studio75-scope]') && !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))) }}
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (!contains(github.event.head_commit.message, '[okr75]') && !contains(github.event.head_commit.message, '[studio75-scope]') && !contains(github.event.head_commit.message, '[studio75-files]') && github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-layout-trial]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]')) && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]'))))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -136,10 +138,7 @@ jobs:
   studio-targeted-diagnostic:
     name: Studio protected targeted migration diagnostic
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      contains(github.event.head_commit.message, '[studio-targeted-diagnostic]') &&
-      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      github.event.before == '74229f5ff79a3401c32b90c78d51c85413c7b77c'
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-targeted-diagnostic]') && github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 && github.event.before == '74229f5ff79a3401c32b90c78d51c85413c7b77c')
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -244,9 +243,7 @@ jobs:
   studio-resolution:
     name: Studio protected resolution from existing diagnostic reports
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      (contains(github.event.head_commit.message, '[studio-resolution]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]') || contains(github.event.head_commit.message, '[studio-owner-report]')) &&
-      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && (contains(github.event.head_commit.message, '[studio-resolution]') || contains(github.event.head_commit.message, '[studio-final-rehearsal]') || contains(github.event.head_commit.message, '[studio-owner-report]')) && github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1)
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -344,9 +341,7 @@ jobs:
     name: Studio owner decision report from existing resolution files
     needs: studio-resolution
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      contains(github.event.head_commit.message, '[studio-owner-report]') &&
-      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[studio-owner-report]') && github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1)
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -438,9 +433,11 @@ jobs:
           if-no-files-found: error
 
   php-hotfix-apply:
+    environment: workspace-production
     name: Patch production Nextcloud PHP with verified backup
     needs: collect
-    if: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[apply-php-security-hotfix]') && needs.collect.result == 'success' }}
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && contains(github.event.head_commit.message, '[apply-php-security-hotfix]') && needs.collect.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
@@ -648,11 +645,7 @@ jobs:
     name: Studio isolated final migration rehearsal (offline only)
     needs: studio-resolution
     if: >-
-      always() &&
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 &&
-      ((contains(github.event.head_commit.message, '[studio-final-rehearsal]') && needs.studio-resolution.result == 'success') ||
-       (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') && needs.studio-resolution.result == 'skipped'))
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && github.run_attempt == 1 && ((contains(github.event.head_commit.message, '[studio-final-rehearsal]') && needs.studio-resolution.result == 'success') || (contains(github.event.head_commit.message, '[studio-rehearsal-retry]') && needs.studio-resolution.result == 'skipped')))
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency:
@@ -1560,7 +1553,8 @@ jobs:
           STUDIO
 
   studio75-files:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-files]')
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-files]'))
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production
@@ -1828,7 +1822,8 @@ jobs:
           STUDIO
 
   studio75-scope:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-scope]')
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[studio75-scope]'))
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production
@@ -1902,7 +1897,8 @@ jobs:
           STUDIO
 
   okr75:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[okr75]')
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.head_commit.message, '[okr75]'))
     environment: workspace-production
     runs-on: ubuntu-latest
     concurrency: gravitas-production

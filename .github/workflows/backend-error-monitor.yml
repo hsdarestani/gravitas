@@ -14,6 +14,9 @@ permissions:
 
 jobs:
   errors:
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
@@ -30,3 +33,10 @@ jobs:
           ssh-keyscan -p "$PORT" -H "$HOST" >> ~/.ssh/known_hosts
           ssh -i ~/.ssh/key -p "$PORT" -o BatchMode=yes "$USER@$HOST" \
             "sudo systemctl is-active --quiet gravitas-backend.service && ! sudo journalctl -u gravitas-backend.service --since '70 minutes ago' --no-pager -o cat | grep -Eqi 'Traceback \\(most recent call last\\):|Internal Server Error:|Worker failed to boot|Unhandled exception|CRITICAL'"
+  public-health:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check public health (host-local timers perform privileged checks)
+        run: curl -fsS --retry 2 --max-time 10 https://graviquest.com/api/health/ | jq -e '.status == "ok" and .database == "ok"' >/dev/null
