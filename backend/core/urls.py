@@ -4,7 +4,7 @@ from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
-from core.release_center_api import (copy_access, import_staging_publication, production_transfer,
+from core.release_center_api import (destination_compatibility, production_compatibility, copy_access, import_staging_publication, production_transfer,
     publication_history, promotion_source, remote_history, remote_history_detail,
     remote_publication_detail, remote_publication_history, remote_restore, remote_restoration,
     staging_publication)
@@ -395,6 +395,8 @@ urlpatterns = [
     path('release-center/visual/<slug:page>/preview/', visual_preview),
     path('release-center/production-transfer/', production_transfer),
     path('release-center/staging-publication/', staging_publication),
+    path('release-center/compatibility/<slug:page>/', destination_compatibility),
+    path('release-center/remote/compatibility/<slug:page>/', production_compatibility),
     path('release-center/remote/history/<slug:page>/', remote_publication_history),
     path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
     path('release-center/remote/restore/', remote_restoration),
