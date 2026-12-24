@@ -8,22 +8,31 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 A, B, W = "a"*40, "b"*40, "c"*40
 R = "123"
+D = "d"*40
+E = "e"*40
+F = "f"*40
+P = {p: W for p in gate.PROTECTED}
 
 
 def evidence():
     return {
+        f"git/commits/{B}": {"tree": {"sha": A}},
+        f"git/trees/{A}": {"truncated": False, "tree": [{"path": ".github", "sha": W}, {"path": "ops", "sha": W}, {"path": "backend", "sha": D, "type": "tree"}, {"path": "scripts", "sha": E, "type": "tree"}]},
+        f"git/trees/{D}": {"truncated": False, "tree": [{"path": "requirements.txt", "sha": W}, {"path": "gravitas_backend", "sha": F, "type": "tree"}]},
+        f"git/trees/{E}": {"truncated": False, "tree": [{"path": "test-prelaunch-public-browser.cjs", "sha": W}]},
+        f"git/trees/{F}": {"truncated": False, "tree": [{"path": "workspace_staging_settings.py", "sha": W}]},
         "git/ref/heads/release%2Fconsolidated-staging": {"object": {"sha": B}},
         "rules/branches/release%2Fconsolidated-staging": [
             {"type": "deletion"}, {"type": "non_fast_forward"},
             {"type": "pull_request", "parameters": {
-                "required_approving_review_count": 1, "dismiss_stale_reviews_on_push": True,
-                "require_code_owner_review": True, "require_last_push_approval": True}},
+                "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": True,
+                "require_code_owner_review": False, "require_last_push_approval": False}},
             {"type": "required_status_checks", "parameters": {
                 "strict_required_status_checks_policy": True,
                 "required_status_checks": [{"context": "validate"}, {"context": "public-browser (chromium)"}]}}],
         f"compare/{A}...{B}": {"status": "ahead", "merge_base_commit": {"sha": A}},
         f"actions/runs/{R}": {"head_sha": B, "head_branch": gate.BRANCH, "event": "push",
-            "status": "in_progress", "path": gate.WORKFLOW, "repository": {"full_name": gate.REPO},
+            "status": "in_progress", "actor": {"login": "kiaa-raad"}, "triggering_actor": {"login": "kiaa-raad"}, "path": gate.WORKFLOW, "repository": {"full_name": gate.REPO},
             "head_repository": {"full_name": gate.REPO}},
         f"contents/{gate.WORKFLOW}?ref={B}": {"sha": W},
         f"actions/runs/{R}/jobs?per_page=100": {"total_count": 1, "jobs": [
@@ -34,7 +43,7 @@ def evidence():
 
 class GateTests(unittest.TestCase):
     def allow(self, data):
-        gate.verify(B, A, R, W, get=data.__getitem__)
+        gate.verify(B, A, R, W, P, get=data.__getitem__)
 
     def test_exact_reviewed_release(self):
         self.allow(evidence())
@@ -49,10 +58,30 @@ class GateTests(unittest.TestCase):
         data[f"compare/{A}...{B}"]["status"] = "diverged"
         with self.assertRaisesRegex(ValueError, "overwrite"): self.allow(data)
 
-    def test_reject_missing_review(self):
+    def test_reject_missing_pr_rule(self):
         data = evidence()
-        data["rules/branches/release%2Fconsolidated-staging"][2]["parameters"]["required_approving_review_count"] = 0
-        with self.assertRaisesRegex(ValueError, "independent"): self.allow(data)
+        data["rules/branches/release%2Fconsolidated-staging"].pop(2)
+        with self.assertRaisesRegex(ValueError, "protected merge"): self.allow(data)
+
+    def test_reject_protected_tree_change(self):
+        data = evidence()
+        data[f"git/trees/{A}"]["tree"][0]["sha"] = D
+        with self.assertRaisesRegex(ValueError, "protected infrastructure"): self.allow(data)
+
+    def test_reject_new_infrastructure_path(self):
+        data = evidence()
+        data[f"git/trees/{A}"]["tree"][1]["sha"] = E
+        with self.assertRaisesRegex(ValueError, "protected infrastructure"): self.allow(data)
+
+    def test_reject_unknown_actor(self):
+        data = evidence()
+        data[f"actions/runs/{R}"]["actor"]["login"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "unauthorized integration actor"): self.allow(data)
+
+    def test_reject_unknown_rerun_actor(self):
+        data = evidence()
+        data[f"actions/runs/{R}"]["triggering_actor"]["login"] = "unknown"
+        with self.assertRaisesRegex(ValueError, "unauthorized integration actor"): self.allow(data)
 
     def test_reject_failed_checks(self):
         data = evidence()

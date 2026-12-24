@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   integration-checks:
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging'
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging' && (github.actor == 'hsdarestani' || github.actor == 'kiaa-raad') && (github.triggering_actor == 'hsdarestani' || github.triggering_actor == 'kiaa-raad')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -63,7 +63,7 @@ jobs:
     concurrency:
       group: gravitas-production
       queue: max
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging'
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging' && (github.actor == 'hsdarestani' || github.actor == 'kiaa-raad') && (github.triggering_actor == 'hsdarestani' || github.triggering_actor == 'kiaa-raad')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment:

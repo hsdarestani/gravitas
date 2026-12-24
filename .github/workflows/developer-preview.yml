@@ -28,6 +28,8 @@ jobs:
           "$RUNNER_TEMP/preview-tests/bin/python" -m django makemigrations core --check --dry-run
           node --check assets/cms-live.js
           node --check assets/hero.js
+          python3 -m unittest discover -s ops/staging/self-service -p 'test_*.py'
+          bash -n ops/staging/self-service/install.sh ops/staging/self-service/ssh-command
   public-preview:
     needs: preview-checks
     runs-on: ubuntu-24.04

@@ -12,6 +12,10 @@ WORKFLOW = ".github/workflows/staging-self-service.yml"
 API = "https://api.github.com/repos/" + REPO + "/"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
+ACTORS = {"hsdarestani", "kiaa-raad"}
+PROTECTED = (".github", "ops", "backend/requirements.txt",
+             "backend/gravitas_backend/workspace_staging_settings.py",
+             "scripts/test-prelaunch-public-browser.cjs")
 
 
 def require(ok, message):
@@ -26,7 +30,30 @@ def api(path):
         return json.load(result)
 
 
-def verify(revision, expected, run_id, workflow_blob, get=api):
+def verify_protected_tree(revision, approved, get):
+    """Compare Git object IDs to root-enrolled trust boundaries, not PR code."""
+    require(set(approved) == set(PROTECTED) and all(SHA.fullmatch(x) for x in approved.values()),
+            "invalid protected-tree registration")
+    root = get("git/commits/" + revision)["tree"]["sha"]
+    cache = {}
+
+    def entry(tree, path):
+        if tree not in cache:
+            result = get("git/trees/" + tree)
+            require(result.get("truncated") is False, "incomplete protected-tree evidence")
+            cache[tree] = {node["path"]: node for node in result["tree"]}
+        node = cache[tree][path[0]]
+        if len(path) == 1:
+            return node["sha"]
+        require(node["type"] == "tree", "invalid protected path")
+        return entry(node["sha"], path[1:])
+
+    for path, digest in approved.items():
+        require(entry(root, path.split("/")) == digest,
+                "protected infrastructure changed: " + path)
+
+
+def verify(revision, expected, run_id, workflow_blob, approved, get=api):
     require(all(SHA.fullmatch(x) for x in (revision, expected, workflow_blob)) and RUN.fullmatch(run_id), "invalid immutable evidence")
     require(revision != expected, "candidate already active")
     quoted = urllib.parse.quote(BRANCH, safe="")
@@ -35,10 +62,8 @@ def verify(revision, expected, run_id, workflow_blob, get=api):
     branch_rules = get("rules/branches/" + quoted)
     rules = {r["type"]: r.get("parameters", {}) for r in branch_rules}
     require({"deletion", "non_fast_forward", "pull_request", "required_status_checks"} <= rules.keys(), "integration branch lacks protected merge/check rules")
-    pr = rules["pull_request"]
-    require(pr.get("required_approving_review_count", 0) >= 1 and pr.get("dismiss_stale_reviews_on_push") is True
-            and pr.get("require_code_owner_review") is True and pr.get("require_last_push_approval") is True,
-            "integration branch requires independent and code-owner review")
+    # Ordinary PRs require no human approval. Root-pinned infrastructure remains owner-controlled.
+    verify_protected_tree(revision, approved, get)
     required = {c.get("context") for c in rules["required_status_checks"].get("required_status_checks", [])}
     require("validate" in required and "public-browser (chromium)" in required and
             rules["required_status_checks"].get("strict_required_status_checks_policy") is True,
@@ -52,6 +77,9 @@ def verify(revision, expected, run_id, workflow_blob, get=api):
             run.get("path", "").split("@")[0] == WORKFLOW and
             run.get("repository", {}).get("full_name") == REPO and
             run.get("head_repository", {}).get("full_name") == REPO, "untrusted integration run")
+    require(run.get("actor", {}).get("login") in ACTORS and
+            run.get("triggering_actor", {}).get("login") in ACTORS,
+            "unauthorized integration actor")
     file = get("contents/" + WORKFLOW + "?ref=" + revision)
     require(file.get("sha") == workflow_blob, "workflow differs from root-reviewed version")
     jobs = get("actions/runs/" + run_id + "/jobs?per_page=100")
@@ -77,7 +105,10 @@ def main():
             and not (config / "qa-release").exists() and not (config / "qa-release").is_symlink(),
             "a QA hold or manual release window is active")
     require((config / "deployments" / (expected + ".json")).is_file(), "missing rollback receipt for active revision")
-    verify(revision, expected, run_id, marker.read_text().strip())
+    manifest = config / "integration-protected-tree.json"
+    require(not manifest.is_symlink() and manifest.stat().st_uid == 0 and
+            manifest.stat().st_mode & 0o777 == 0o600, "missing root-reviewed infrastructure registration")
+    verify(revision, expected, run_id, marker.read_text().strip(), json.loads(manifest.read_text()))
     print(f"staging_integration_authorized={revision}")
 
 

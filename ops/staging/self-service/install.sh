@@ -12,6 +12,7 @@ destination=/usr/local/lib/gravitas-staging
 config=/etc/gravitas-workspace-staging
 identity=gq-stage-integrate
 home_dir=/var/lib/gravitas-staging-integrate
+test -z "$(git -C "$root" status --porcelain --untracked-files=all)"
 test "$(cat "$config/created-by")" = gravitas-workspace-staging
 test "$(systemctl show gravitas-workspace-staging.service -p FragmentPath --value)" = "/etc/systemd/system/gravitas-workspace-staging.service"
 test "$(systemctl show gravitas-workspace-staging.service -p User --value)" = gq-workspace-stage
@@ -39,6 +40,17 @@ bash -n "$temp/integration-release.sh"
 test -f "$root/.github/workflows/staging-self-service.yml"
 git hash-object "$root/.github/workflows/staging-self-service.yml" > "$temp/workflow-blob"
 [[ "$(cat "$temp/workflow-blob")" =~ ^[0-9a-f]{40}$ ]]
+# Register immutable objects for the whole workflow and operations directories.
+python3 -I - "$root" > "$temp/protected-tree.json" <<'PY'
+import json, subprocess, sys
+root = sys.argv[1]
+paths = (".github", "ops", "backend/requirements.txt",
+         "backend/gravitas_backend/workspace_staging_settings.py",
+         "scripts/test-prelaunch-public-browser.cjs")
+print(json.dumps({path: subprocess.check_output(
+    ["git", "-C", root, "rev-parse", "HEAD:" + path], text=True).strip()
+    for path in paths}))
+PY
 printf '%s ALL=(root) NOPASSWD: %s/integration-release.sh\n' "$identity" "$destination" > "$temp/sudoers"
 /usr/sbin/visudo -cf "$temp/sudoers" >/dev/null
 if ! getent passwd "$identity" >/dev/null; then
@@ -52,6 +64,7 @@ install -m 0755 -o root -g root "$temp/integration-release.sh" "$destination/int
 install -m 0755 -o root -g root "$src/ssh-command" "$destination/integration-ssh-command"
 install -m 0644 -o root -g root "$src/gate.py" "$destination/integration-gate.py"
 install -m 0600 -o root -g root "$temp/workflow-blob" "$config/integration-workflow-blob"
+install -m 0600 -o root -g root "$temp/protected-tree.json" "$config/integration-protected-tree.json"
 install -m 0440 -o root -g root "$temp/sudoers" /etc/sudoers.d/gq-stage-integrate
 printf 'restrict,command="%s/integration-ssh-command" %s\n' "$destination" "$public_key" > "$temp/authorized_keys"
 install -m 0644 -o root -g root "$temp/authorized_keys" "$home_dir/.ssh/authorized_keys"
