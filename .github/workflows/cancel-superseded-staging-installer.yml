@@ -1,0 +1,31 @@
+name: Cancel superseded one-time staging installer
+on:
+  push:
+    branches: [ops/cancel-superseded-staging-install-51595897218]
+    paths: ['.github/workflows/cancel-superseded-staging-installer.yml']
+permissions:
+  actions: write
+  contents: read
+jobs:
+  cancel-obsolete:
+    if: github.repository == 'hsdarestani/gravitas' && github.actor == 'hsdarestani' && github.ref == 'refs/heads/ops/cancel-superseded-staging-install-51595897218'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify and cancel only the obsolete waiting install run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/51595897218"
+          gh api "$api" > old.json
+          jq -e '.id == 51595897218 and .head_branch == "ops/staging-release-control" and .head_sha == "3839f917876a215c6ade089ab8a96e07e83326e2" and .path == ".github/workflows/install-staging-self-service-once.yml"' old.json >/dev/null
+          if jq -e '.status == "completed"' old.json >/dev/null; then
+            echo "Obsolete installation already completed or canceled."
+          elif jq -e '.status == "waiting"' old.json >/dev/null; then
+            gh api --method POST "$api/cancel" --silent
+            echo "Requested cancellation of obsolete installation only."
+          else
+            echo "::error::Unexpected status; not canceling an active server maintenance operation."
+            exit 1
+          fi
