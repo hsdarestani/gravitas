@@ -341,3 +341,5 @@ GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.getenv('GRAVITAS_ANNOTATION_FORUM_
 
 OPENEDX_OIDC_CLIENT_SECRET = os.getenv('OPENEDX_OIDC_CLIENT_SECRET', '')
 READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
+COPY_STAGING_URL = os.environ.get('COPY_STAGING_URL', 'https://staging.graviquest.com').rstrip('/')
+COPY_PRODUCTION_URL = os.environ.get('COPY_PRODUCTION_URL', 'https://graviquest.com').rstrip('/')
