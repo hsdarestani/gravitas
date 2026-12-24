@@ -222,21 +222,48 @@ async function testMobile(browser) {
   await page.goBack();
   await assertAnchor(page, "essay-2-second-section-2");
 
-  if (engine === "chromium") {
-    await page.goto(origin);
-    const hit = page.locator("#lp-orbit-hit");
-    await hit.scrollIntoViewIfNeeded();
-    const box = await hit.boundingBox();
-    const session = await context.newCDPSession(page);
+  await context.close();
+}
+
+// Touch is driven over CDP, so Chromium only. Motion stays on: under reduced
+// motion the figures stand still and the hold is off.
+async function testHeroTouch(browser) {
+  if (engine !== "chromium") return;
+  const context = await browser.newContext({ ...devices["Pixel 7"], reducedMotion: "no-preference" });
+  await fixtures(context);
+  const page = await context.newPage();
+  // Every hero figure: a swipe scrolls the page, a held finger plays instead.
+  const session = await context.newCDPSession(page);
+  const drag = async (box, holdMs) => {
     const x = Math.round(box.x + box.width / 2);
     const y = Math.round(box.y + box.height / 2);
-    const before = await page.evaluate(() => scrollY);
     await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await page.waitForTimeout(holdMs);
     for (let offset = 16; offset <= 160; offset += 16) {
       await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - offset }] });
     }
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await page.waitForFunction(before => scrollY > before + 50, before);
+  };
+  for (const pathname of ["/", "/topics", "/learn", "/lab", "/community"]) {
+    await page.goto(origin + pathname);
+    const hit = page.locator(".lp-orbit__hit");
+    await hit.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.evaluate(() => {
+      window.heroTouch = { moves: 0, cancels: 0 };
+      const hero = document.getElementById("top");
+      hero.addEventListener("pointermove", () => { window.heroTouch.moves += 1; });
+      hero.addEventListener("pointercancel", () => { window.heroTouch.cancels += 1; });
+    });
+    const before = await page.evaluate(() => scrollY);
+    await drag(await hit.boundingBox(), 350);
+    await page.waitForTimeout(150);
+    const held = await page.evaluate(() => ({ y: scrollY, ...window.heroTouch }));
+    assert.equal(held.y, before, pathname + ": a held drag must not scroll");
+    assert.equal(held.cancels, 0, pathname + ": a held drag must stay with the figure");
+    assert.ok(held.moves >= 5, pathname + ": the figure must receive the held drag");
+    await drag(await hit.boundingBox(), 0);
+    await page.waitForFunction(before => scrollY > before + 50, before, { timeout: 5000 })
+      .catch(() => assert.fail(pathname + ": a swipe on the hero figure must scroll the page"));
   }
   await context.close();
 }
@@ -261,6 +288,67 @@ async function testTopicsAndReel(browser) {
   assert.equal((await count.innerText()).trim(), "01 / 0" + last);
   await page.locator(".trail__rail").press("ArrowLeft");
   assert.equal((await count.innerText()).trim(), "0" + last + " / 0" + last);
+  await context.close();
+}
+
+async function testTopicShelf(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  await fixtures(context);
+  const poster = "/api/content/media/test-poster.svg/";
+  const still = "/api/content/media/test-still.svg/";
+  const missing = "/api/content/media/missing.svg/";
+  const media = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#003049"/></svg>';
+  await context.route(origin + "/api/content/media/**", route => {
+    const pathname = new URL(route.request().url()).pathname;
+    return pathname === missing ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/svg+xml", body: media });
+  });
+  const published = { slug: "test-card", title: "Test research topic", summary: "Test summary", updated_at: "2026-12-17T00:00:00Z",
+    topic_data: { page_url: "/topic-answer-that-looked-right", essay_source: "publication", timeline: [{}], sources: [{}],
+      videos: [{ title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: poster },
+        { title: "Planned video", source_type: "none" }], stills: [{ image_url: still }] } };
+  const broken = { ...published, slug: "broken", title: "Fallback topic", topic_data: { videos: [
+    { title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: missing }], stills: [{ image_url: still }] } };
+  const empty = { ...published, slug: "empty", title: "No image topic", topic_data: { videos: [
+    { title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: missing }], stills: [{ image_url: "//external.invalid/image.png" }] } };
+  await context.route(/^https:\/\/graviquest\.test\/api\/content\/\?kind=topic&limit=50$/, route => route.fulfill({ json: { items: [published, broken, empty] } }));
+  const page = await context.newPage();
+  await page.goto(origin + "/topics#all");
+  const cards = page.locator("a.tp-card");
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 3);
+  assert.equal(await cards.first().getAttribute("href"), "/topic-answer-that-looked-right");
+  assert.match(await cards.first().innerText(), /Test summary/);
+  assert.match(await cards.first().innerText(), /\+1 video in the works/);
+  assert.match(await cards.first().innerText(), /Essay/);
+  assert.match(await cards.first().innerText(), /Updated 17 Dec 2026/);
+  assert.equal(await page.locator("div.tp-card").count(), 1);
+  assert.equal(await page.locator("div.tp-card a").getAttribute("href"), "/community");
+  for (const [index, expected] of [[0, poster], [1, still]]) {
+    const img = cards.nth(index).locator("img");
+    await img.scrollIntoViewIfNeeded();
+    await page.waitForFunction(({ index, expected }) => {
+      const img = document.querySelectorAll("a.tp-card")[index].querySelector("img");
+      return img && img.getAttribute("src") === expected && img.complete && img.naturalWidth > 0;
+    }, { index, expected });
+  }
+  await cards.nth(2).scrollIntoViewIfNeeded();
+  await cards.nth(2).locator("img").waitFor({ state: "detached" });
+  assert.equal(await cards.nth(2).locator(".g-well").count(), 1);
+  assert.equal(await page.locator("[data-topic-shelf-fallback]").isVisible(), false);
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    // WebKit can acknowledge a resize before the viewport media queries settle.
+    await page.waitForFunction(({ width, columns }) => {
+      const shelf = document.querySelector(".tp-shelf");
+      return Math.abs(innerWidth - width) <= 1 && shelf && getComputedStyle(shelf).gridTemplateColumns.split(" ").length === columns;
+    }, { width, columns: width === 1440 ? 3 : 1 });
+    const dimensions = await page.locator(".tp-shelf").evaluate(el => ({
+      columns: getComputedStyle(el).gridTemplateColumns.split(" ").length,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+    }));
+    assert.equal(dimensions.columns, width === 1440 ? 3 : 1);
+    assert.ok(dimensions.overflow <= 1, JSON.stringify(dimensions));
+  }
   await context.close();
 }
 
@@ -301,7 +389,7 @@ async function testPublicLayout(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicLayout]) {
+    for (const test of [testDesktop, testMobile, testHeroTouch, testTopicsAndReel, testTopicShelf, testPublicLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);

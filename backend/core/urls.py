@@ -5,6 +5,10 @@ from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
+from core.release_center_api import (destination_compatibility, production_compatibility, copy_access, import_staging_publication, production_transfer,
+    publication_history, promotion_source, remote_history, remote_history_detail,
+    remote_publication_detail, remote_publication_history, remote_restore, remote_restoration,
+    staging_publication)
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
@@ -384,12 +388,26 @@ urlpatterns = [
     path('platform/admin/labs/<int:lab_id>/revisions/', admin_lab_revisions),
     path('platform/admin/labs/<int:lab_id>/preview/', preview_lab_file),
     path('platform/admin/labs/<int:lab_id>/preview/<path:file_path>', preview_lab_file),
+    path('release-center/history/<slug:page>/', publication_history),
+    path('release-center/promotion-source/', promotion_source),
     path('release-center/copy/<slug:page>/', published_copy),
     path('release-center/status/', release_status),
     path('release-center/changes/', release_changes),
     path('release-center/changes/<int:change_id>/', release_change),
     path('release-center/visual/', visual_catalog),
     path('release-center/visual/<slug:page>/preview/', visual_preview),
+    path('release-center/production-transfer/', production_transfer),
+    path('release-center/staging-publication/', staging_publication),
+    path('release-center/compatibility/<slug:page>/', destination_compatibility),
+    path('release-center/remote/compatibility/<slug:page>/', production_compatibility),
+    path('release-center/remote/history/<slug:page>/', remote_publication_history),
+    path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
+    path('release-center/remote/restore/', remote_restoration),
+    path('release-center/production-history/<slug:page>/', remote_history),
+    path('release-center/production-history/<slug:page>/<int:change_id>/<int:revision>/', remote_history_detail),
+    path('release-center/production-restore/', remote_restore),
+    path('release-center/promote/', import_staging_publication),
+    path('release-center/access/', copy_access),
     path('platform/team/', core_team),
     path('platform/team/storage/', team_storage),
     path('platform/team/<int:user_id>/', core_team_member),
