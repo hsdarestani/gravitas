@@ -76,11 +76,16 @@ def element(root, field):
     return matches[0]
 
 
-def values_for(page):
+def values_for(page, *, available_only=False):
     root = document(page)
     result = {}
     for field in fields_for(page):
-        node = element(root, field)
+        try:
+            node = element(root, field)
+        except ValueError:
+            if available_only:
+                continue
+            raise
         if field == 'description':
             value = node.get('content')
         elif field == 'cta_link':
@@ -91,6 +96,8 @@ def values_for(page):
             value = node.get(node.get('data-visual-attribute'))
         else:
             value = ' '.join(node.text_content().split())
+        if available_only and not isinstance(value, str):
+            continue
         result[field] = value
     return result
 

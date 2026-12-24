@@ -26,10 +26,10 @@ function paint(doc, id, value) {
   doc.querySelectorAll('[data-visual-ref="' + id + '"]').forEach(el => {el.textContent = value;});
 }
 export async function mountCopyStudio(host, call) {
-  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224e"]')) {
+  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224f"]')) {
     const css = tag('link');
     css.rel = 'stylesheet';
-    css.href = '/assets/ws/copy-studio.css?v=20261224e';
+    css.href = '/assets/ws/copy-studio.css?v=20261224f';
     document.head.append(css);
   }
   const root = tag('section', null, 'gq-copy');
@@ -53,12 +53,44 @@ export async function mountCopyStudio(host, call) {
   });
   let undo = [], redo = [];
   const own = () => !change || change.author_id === catalog.user_id;
-  const writable = () => catalog.capabilities.author && own() && !change?.restore_of && !change?.promotion &&
-    (!change || ['draft','changes_requested'].includes(change.state));
+  const editableDraft = item => item && item.author_id === catalog.user_id &&
+    !item.restore_of && !item.promotion && !item.publications?.length &&
+    ['draft','changes_requested'].includes(item.state);
+  const immutable = () => !!change && !editableDraft(change);
+  const writable = () => catalog.capabilities.author && !published && !version &&
+    (!change || editableDraft(change));
+  const canEdit = () => catalog.capabilities.author && !published && !version;
+  const destination = new Map();
+  let draftRequest = null;
+  let compatibilityPending = null;
+  const productionBaseline = keys => Object.fromEntries(keys.map(k =>
+    [k,change.production_before?.[k] ?? change.before[k]]));
+  function destinationReason(keys=[]){
+    const c=destination.get(page.id);
+    if(!c || c.pending)return 'Checking Production availability…';
+    if(c.error==='unsupported_destination')return 'This page is not available on Production.';
+    if(c.error==='production_admin_required'||c.error==='production_account_not_found')
+      return 'Core Admin access on Production is required.';
+    if(c.error)return 'Production compatibility is temporarily unavailable. Try again.';
+    const missing=keys.filter(k=>!c.fields.includes(k));
+    return missing.length?'Production does not support these fields yet: '+missing.map(k=>spec(k)?.label||k).join(', '):'';
+  }
+  async function checkDestination(p=page){
+    if(!p||!catalog.production_admin)return;
+    const id=p.id;
+    destination.set(id,{pending:true});
+    const pending=call(api+'compatibility/'+encodeURIComponent(id)+'/');
+    compatibilityPending=pending;
+    try{
+      const data=await pending;
+      destination.set(id,data);
+    }catch(error){destination.set(id,{error:error.data?.error||'production_unavailable'});}
+    if(compatibilityPending===pending)compatibilityPending=null;
+    if(page?.id===id && tab==='Review')inspect(false);
+  }
   const spec = id => page.fields.find(f => f.id === id);
   const fields = p => p.fields.filter(f => f.type === 'text');
-  const productionPage = p => p.id !== 'support' && !p.id.startsWith('topic-');
-  const baseline = id => change?.before[id] ?? spec(id).value;
+  const baseline = id => (!immutable()?change?.before[id]:undefined) ?? spec(id).value;
   const value = id => edits[id] ?? baseline(id);
   const original = id => version?.payload.after[id] ?? baseline(id);
   const confirmLeave = () => !dirty || confirm('Discard unsaved edits?');
@@ -68,15 +100,18 @@ export async function mountCopyStudio(host, call) {
       code==='review_required'?'This revision needs independent approval or must be your saved draft to publish.':
       code==='already_published'?'This revision is already published to production.':
       code==='production_conflict'?'Production has changed. Review current and proposed text below.':
+      code==='unsupported_destination'?'This page is not available on Production.':
+      ['production_unavailable','invalid_production_response','destination_registry_unavailable'].includes(code)?'Production is temporarily unavailable. Try again.':
       code==='unsupported_copy_fields'?'Production does not support these fields yet: '+((error.data.fields||[]).join(', ')):
       code==='rehearsal_conflict'?'A different revision is in preview. Resolve that revision first.':
+      code==='stale_copy_baseline'?'The published text has changed. Reopen this page before saving.':
       code==='stale_change_sequence'?'This change was updated. Reopen it before continuing.':code||error.message;
     if(error?.data?.conflicts){
-      const proposed={...change.after};
+      const proposed={...change?.after};
       for(const [key,current] of Object.entries(error.data.conflicts))
         inspector.append(tag('p',spec(key).label+' · Current: '+current+' · Proposed: '+proposed[key],'note'));
       if(catalog.capabilities.author)inspector.append(button('Compare as a new draft',async()=>{
-        await refresh();open(page.id,active);
+        await refresh();open(page.id,active,null,true);
         for(const [k,v] of Object.entries(proposed))update(k,v);
         tab='Review';render();
       }));
@@ -97,16 +132,41 @@ export async function mountCopyStudio(host, call) {
     mentions = list.mentions;
     changes = list.changes.filter(x => x.kind === 'visual');
   }
-  function open(p, id, item = null) {
+  function open(p, id, item = null, forceNew = false) {
     if (!confirmLeave()) return;
     if(item && item.kind!=='visual')throw Error('Choose a copy revision.');
     if(!catalog.pages.some(x=>x.id===p))throw Error('Page unavailable');
     if(page && page.id!==p)params.delete('section');
+    if(!item&&!forceNew){
+      const existing=changes.find(c=>c.page===p && editableDraft(c));
+      if(existing)item={...existing,history:existing.history||[],versions:existing.versions||[]};
+    }
     change = item; published=false; tab='Copy'; productionEvent=null;
     page = catalog.pages.find(x => x.id === p);
     active = fields(page).find(x => x.id === id)?.id || 'heading';
-    edits = {...item?.after};
-    dirty = false; undo = []; redo = []; version = null;
+    edits = editableDraft(item)?{...item.after}:{};
+    dirty = false; undo = []; redo = []; version = null; draftRequest=null;
+    render();
+    void checkDestination();
+  }
+  function startEditing(){
+    if(!canEdit())return false;
+    if(!immutable())return true;
+    const existing=changes.find(c=>c.page===page.id && editableDraft(c));
+    if(existing){
+      if(!confirm('You already have an editable draft for this page. Resume it and apply this edit?'))return false;
+      // Preserve every existing field and the sequence; server rejects stale edits.
+      change={...existing,history:existing.history||[],versions:existing.versions||[]};
+      edits={...existing.after};
+    }else{
+      change=null;edits={};
+    }
+    version=null;published=false;productionEvent=null;undo=[];redo=[];
+    remember();
+    return true;
+  }
+  function returnToEditing(){
+    published=false;version=null;compare=false;tab='Copy';
     render();
   }
   async function load(id, field) {
@@ -123,14 +183,23 @@ export async function mountCopyStudio(host, call) {
     const path = api+'changes/'+(change ? change.id+'/' : '');
     const saving = action === 'save';
     if (saving && !Object.keys(edits).length) throw Error('Choose a field and make an edit first.');
+    busy = true; root.inert = true;
+    if(saving && compatibilityPending){
+      try{await compatibilityPending;}catch{/* Staging remains editable offline. */}
+    }
+    if(saving && !draftRequest)draftRequest=globalThis.crypto?.randomUUID?.();
+    const available=destination.get(page.id)?.values||{};
+    const production_before=Object.fromEntries(Object.keys(edits)
+      .filter(k=>typeof available[k]==='string')
+      .map(k=>[k,available[k]]));
     const body = saving ? {
       title: change?.title || page.label+' · '+spec(active).label,
       description: change?.description || '', acceptance: change?.acceptance || '',
       risk: change?.risk || 'low', affected: change?.affected || '',
-      kind:'visual',page:page.id,edits
+      kind:'visual',page:page.id,edits,production_before,draft_request:draftRequest,
+      staging_before:Object.fromEntries(Object.keys(edits).map(k=>[k,baseline(k)]))
     } : {action,...args};
     if (change) body.sequence = change.sequence;
-    busy = true; root.inert = true;
     status.textContent = 'Saving…';
     try {
       const result = await call(path, {method: saving && change ? 'PATCH' : 'POST',body});
@@ -142,6 +211,7 @@ export async function mountCopyStudio(host, call) {
       status.textContent=action==='restore_publication'?'Restored · new change #'+saved.id:action.startsWith('publish_')?'Published to '+action.slice(8)+' · v'+saved.revision:'Saved · revision '+saved.revision;
       await refresh();
       page=catalog.pages.find(p=>p.id===saved.page);
+      render();
     } finally {busy = false; root.inert = false;}
   }
 
@@ -200,9 +270,19 @@ export async function mountCopyStudio(host, call) {
         const pair=tag('div',null,'pair');
         pair.append(tag('p',published.before[k]),tag('p',published.after[k]));
         inspector.append(tag('h3',label),pair);
-        if(canRestore)inspector.append(button('Restore this element',()=>restoreProduction(published,[k])));
+        if(canRestore){
+          const restore=button('Restore this element',()=>restoreProduction(published,[k]));
+          restore.disabled=!!destinationReason([k]);
+          inspector.append(restore);
+        }
       }
-      if(canRestore)inspector.append(button('Restore entire change set',()=>restoreProduction(published,keys),'primary'));
+      if(canRestore){
+        const restore=button('Restore entire change set',()=>restoreProduction(published,keys),'primary');
+        const reason=destinationReason(keys);
+        restore.disabled=!!reason;
+        inspector.append(restore);
+        if(reason)inspector.append(tag('small',reason),button('Recheck Production',async()=>{await checkDestination();inspect(false);}));
+      }
     }
     const list=tag('div',null,'publication-list'),selectedPage=page.id;
     inspector.append(tag('h3','Publication history · '+page.label),list);
@@ -219,7 +299,7 @@ export async function mountCopyStudio(host, call) {
       if(!list.childElementCount)list.append(tag('small','No publications yet.'));
     }
     more().catch(report);
-    if(catalog.environment==='staging' && catalog.production_admin && productionPage(page)){
+    if(catalog.environment==='staging' && catalog.production_admin){
       const liveList=tag('div',null,'publication-list');
       inspector.append(tag('h3','Production history · '+page.label),liveList);
       async function liveMore(cursor=''){
@@ -237,7 +317,7 @@ export async function mountCopyStudio(host, call) {
         if(data.publications.length===25)liveList.append(button('Earlier publications',()=>liveMore(data.publications.at(-1).id),'older'));
         if(!liveList.childElementCount)liveList.append(tag('small','No production publications yet.'));
       }
-      liveMore().catch(report);
+      liveMore().catch(error=>{if(liveList.isConnected)liveList.append(tag('small',destinationReason()||'Production history is temporarily unavailable.'));});
     }
   }
   async function remoteRestore(published,fields){
@@ -280,11 +360,23 @@ export async function mountCopyStudio(host, call) {
     dialog.append(cancel,confirmButton);
     present(dialog);
   }
-  function publication(target,restoreFields=null){
+  async function publication(target,restoreFields=null){
     if(dirty)throw Error('Save your draft before publishing.');
     const live=target==='production', destination=live?'Production · graviquest.com':'Staging · staging.graviquest.com';
     const keys=restoreFields||Object.keys(change.after);
-    const before=Object.fromEntries(keys.map(k=>[k,restoreFields?change.after[k]:change.before[k]]));
+    if(live&&!restoreFields){
+      await checkDestination();
+      const reason=destinationReason(keys);
+      if(reason)throw Error(reason);
+      const current=destination.get(page.id).values;
+      const expected=productionBaseline(keys);
+      const conflicts=keys.filter(k=>current[k]!==expected[k]);
+      if(conflicts.length){
+        report({data:{error:'production_conflict',conflicts:Object.fromEntries(conflicts.map(k=>[k,current[k]]))}});
+        return;
+      }
+    }
+    const before=live&&!restoreFields?productionBaseline(keys):Object.fromEntries(keys.map(k=>[k,restoreFields?change.after[k]:change.before[k]]));
     const after=Object.fromEntries(keys.map(k=>[k,restoreFields?change.before[k]:change.after[k]]));
     const affected=catalog.pages.filter(p=>p.id===page.id ||
       keys.some(k=>k.startsWith('shared_') && p.fields.some(f=>f.id===k)));
@@ -327,12 +419,13 @@ export async function mountCopyStudio(host, call) {
       const direct=own()&&['draft','submitted'].includes(change.state)&&Object.keys(change.after).every(k=>spec(k)?.type==='text');
       const staged=change.state==='released'&&change.history.some(h=>h.action==='published_staging'&&h.revision===change.revision);
       const reason=!catalog[target+'_admin']?'Core Admin access required to publish.':
-        target==='production'&&!productionPage(page)?'Staging only':
+        target==='production'&&destinationReason(Object.keys(change.after))?destinationReason(Object.keys(change.after)):
         !(staged||reviewed||direct)?'Review required':
         dirty?'Save the draft first':'';
       const btn=button('Publish to '+label,()=>publication(target),'primary');
       btn.disabled=!!reason;inspector.append(btn);
       if(reason)inspector.append(tag('small',reason));
+      if(target==='production'&&reason)inspector.append(button('Recheck Production',()=>checkDestination()));
     }
     if(change.publications?.length)inspector.append(button('History and restoration',()=>{tab='History';inspect(false);}));
   }
@@ -394,7 +487,7 @@ export async function mountCopyStudio(host, call) {
       const btn = button(p.label,()=>open(p.id,'heading'));
       btn.setAttribute('aria-pressed',String(p.id===page.id)); side.append(btn);
     }
-    side.append(tag('h3','Recent drafts'));
+    side.append(tag('h3','Recent revisions'));
     for (const c of changes.filter(x=>x.page===page.id).slice(0,8))
       side.append(button('#'+c.id+' · '+c.title,()=>load(c.id)));
     side.append(tag('h3',page.label+' · Elements'));
@@ -406,7 +499,7 @@ export async function mountCopyStudio(host, call) {
     }
     tools.append(select('Device',Object.entries(presets).map(([k,v])=>[v,k+' · '+v]),width,v=>{width=Number(v);render();}),
       button(compare?'Single view':'Compare',()=>{published=false;compare=!compare;render();}),
-      select('View',[['draft','Draft'],['published','Published']],published?'published':'draft',v=>{published=v==='published';compare=false;version=null;render();}));
+      select('View',[['draft','Edit current copy'],['published','Published preview (read-only)']],published?'published':'draft',v=>{published=v==='published';compare=false;version=null;render();}));
     middle.append(tools,frames);
     shell.replaceChildren(rail,side,middle,inspector);
     function pane(readonly) {
@@ -441,7 +534,7 @@ export async function mountCopyStudio(host, call) {
         });
         doc.addEventListener('dblclick',e=>{
           e.preventDefault();
-          if (browse || readonly || !writable()) return;
+          if (browse || readonly || !canEdit()) return;
           const target=e.target.closest('[data-visual-field],[data-visual-ref]');
           if ((target?.dataset.visualField || target?.dataset.visualRef)!==active || target.dataset.visualAttribute) {
             inspector.querySelector('textarea')?.focus();return;
@@ -473,7 +566,7 @@ export async function mountCopyStudio(host, call) {
         selectTarget(el,true);
         if (!readonly) {checks();doc.fonts.ready.then(checks);}
       };
-      el.src='/api/release-center/visual/'+page.id+'/preview/?target='+(readonly&&!version?'published':'rehearsal');
+      el.src='/api/release-center/visual/'+page.id+'/preview/?target=published';
       wrap.append(tag('small',readonly?(version?'Version '+version.number:'Published'):'Draft · '+page.label,'caption'));
       wrap.append(el);frames.append(wrap);
       const fit=()=>{const scale=Math.min(1,wrap.clientWidth/width);if(scale){el.style.transform='scale('+scale+')';wrap.style.overflow='hidden';el.style.height=(wrap.clientHeight-(wrap.querySelector('.caption')?.offsetHeight||0))/scale+'px';}};
@@ -498,11 +591,12 @@ export async function mountCopyStudio(host, call) {
     }
   }
   function update(key,text) {
-    if(published)return;
+    if(!startEditing())return false;
     undo.push({key,edits:{...edits}});redo=[];
     edits[key]=text; dirty=true;
-    paint(frame.contentDocument,key,text);
+    if(frame?.contentDocument)paint(frame.contentDocument,key,text);
     status.textContent='Unsaved edits';checks();
+    return true;
   }
   function replay(from,to) {
     if(!writable()||!from.length)return;
@@ -544,25 +638,31 @@ export async function mountCopyStudio(host, call) {
     }
     inspector.append(tabs);
     if(tab==='Review'){
+      const proposed=immutable()?change.after:edits;
       if(change?.promotion)inspector.append(tag('p','Staging #'+change.promotion.change+' · v'+change.promotion.revision+' → Production','note'));
-      inspector.append(tag('h3','Proposed changes · '+Object.keys(edits).length));
-      for(const [key,text] of Object.entries(edits))inspector.append(button(spec(key).label+'\n'+baseline(key)+' → '+text,()=>{active=key;tab='Copy';inspect(true);}));
+      inspector.append(tag('h3','Proposed changes · '+Object.keys(proposed).length));
+      for(const [key,text] of Object.entries(proposed))inspector.append(button(spec(key).label+'\n'+(immutable()?change.before[key]:baseline(key))+' → '+text,()=>{active=key;tab='Copy';inspect(true);}));
     }
     if(tab==='History')historyPanel();
     if(!change && tab!=='Copy' && tab!=='History')inspector.append(tag('p','Save a draft to start review and record comments.'));
-    if(tab==='Copy' && !published){
-    if(writable())inspector.append(tag('small','Double-click text in the preview to edit it. Press Enter to apply or Escape to cancel.'));
-    const input=tag('textarea');input.value=value(active);input.readOnly=!writable();
-    input.setAttribute('aria-label','Website copy');input.oninput=()=>update(active,input.value);
+    if(tab==='Copy' && (published||version)){
+      inspector.append(tag('p','Historical preview · read-only'));
+      if(catalog.capabilities.author)inspector.append(button('Edit current copy',returnToEditing,'primary'));
+    }
+    if(tab==='Copy' && !published && !version){
+    if(immutable() && canEdit())inspector.append(tag('small','Editing starts a new draft. Published revisions remain unchanged.'));
+    if(canEdit())inspector.append(tag('small','Double-click text in the preview to edit it. Press Enter to apply or Escape to cancel.'));
+    const input=tag('textarea');input.value=value(active);input.readOnly=!canEdit();
+    input.setAttribute('aria-label','Website copy');input.oninput=()=>{if(!update(active,input.value))input.value=value(active);};
     if(f.type==='text')inspector.append(input);
     else {
       const opts=f.type==='link'?catalog.links:['standard','compact','roomy'];
       const picker=select(f.label,opts.map(x=>[x,x]),value(active),v=>update(active,v));
-      picker.disabled=!writable();inspector.append(picker);
+      picker.disabled=!canEdit();inspector.append(picker);
     }
     inspector.append(tag('p',null,'quality'));
     }
-    if(writable() && !published)inspector.append(button('Save draft',()=>write('save'),'primary'));
+    if(canEdit())inspector.append(button('Save draft',()=>{if(!writable())throw Error('Make an edit first.');return write('save');},'primary'));
     if(change){
       const caps=catalog.capabilities;
       const next={draft:'submit',submitted:'validate',awaiting_validation:'ready',ready_for_qa:'review',in_review:'approve'}[change.state];
@@ -579,13 +679,14 @@ export async function mountCopyStudio(host, call) {
         inspector.append(tag('p',h.actor__username+' · v'+h.revision+' · '+h.action+'\n'+h.evidence.note,'note'));
       }
       if(tab==='History'){
+      if(catalog.capabilities.author)inspector.append(button('Edit current copy',returnToEditing,'primary'));
       for(const h of change.history)inspector.append(tag('p',h.actor__username+' · '+h.action+' · v'+h.revision));
       inspector.append(tag('h3','Version history'),select('Compare version',[['','Original'],...change.versions.map(v=>[v.number,'v'+v.number+' · '+v.author__username])],version?.number || '',n=>{
         published=false;version=change.versions.find(v=>v.number===Number(n));compare=true;render();
       }));
     }
     }
-    if(tab!=='Copy'||published)return;
+    if(tab!=='Copy'||published||version)return;
     const pair=tag('div',null,'pair');
     pair.append(tag('p',original(active)),tag('p',value(active)));
     inspector.append(tag('h3',(version?'v'+version.number:'Before')+' / After'),pair);
@@ -593,29 +694,7 @@ export async function mountCopyStudio(host, call) {
   }
   await refresh();
   top.querySelector('small').textContent+=' · '+(catalog.staging_admin||catalog.production_admin?'Admin':catalog.capabilities.review?'Reviewer':'Writer');
-  const transfer=new URLSearchParams(location.hash.slice(1)).get('transfer');
-  if(transfer){
-    history.replaceState(history.state,'',location.pathname);
-    if(!catalog.production_admin)throw Error('Core Admin access is required to publish to Production.');
-    try{
-      const data=await call(api+'promote/',{method:'POST',body:{transfer}});
-      open(data.change.page,Object.keys(data.change.after)[0],data.change);
-      tab='Review';inspect(false);
-    }catch(error){
-      if(error.data?.error==='unsupported_copy_fields')throw Error('Production does not support these fields yet: '+(error.data.fields||[]).join(', '));
-      if(error.data?.error!=='production_conflict')throw error;
-      const {page:id,conflicts,proposed}=error.data;
-      open(id,Object.keys(conflicts)[0]);
-      status.textContent='Production has changed. Compare current and proposed text before starting a new draft.';
-      for(const [key,current] of Object.entries(conflicts)){
-        inspector.append(tag('p',spec(key).label+' · Live: '+current+' · Staging: '+proposed[key],'note'));
-      }
-      if(catalog.capabilities.author)inspector.append(button('Review as new draft',()=>{
-        for(const [k,v] of Object.entries(proposed))update(k,v);
-        tab='Review';render();
-      }));
-    }
-  }else if(params.has('change')){
+  if(params.has('change')){
     if(!/^\d+$/.test(params.get('change')))throw Error('Invalid revision');
     await load(params.get('change'),params.get('field'));
   }else open(params.get('page')||'home',params.get('field')||'heading');
