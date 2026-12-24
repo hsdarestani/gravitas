@@ -10,9 +10,11 @@ permissions:
 
 jobs:
   accept-selected-project:
+    environment: workspace-production
     # This is a destructive/offline one-off checkpoint, never run on routine deploys.
     # Explicitly opt in with [run-selected-acceptance] in the triggering commit.
-    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.workflow_run.head_commit.message, '[run-selected-acceptance]')
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.repository == 'hsdarestani/gravitas' && contains(github.event.workflow_run.head_commit.message, '[run-selected-acceptance]'))
     # A skipped workflow must not replace a queued production deployment.
     # Only an explicitly eligible native acceptance job acquires this lease.
     concurrency:
