@@ -81,7 +81,7 @@ jobs:
             flock -n 9
           fi
           append_key() {
-            local user=$1 key=$2 home file group
+            local user=$1 key=$2 home file group backup
             home=$(getent passwd "$user" | cut -d: -f6)
             group=$(id -gn "$user")
             [[ "$home" = /* && "$home" != / ]]
@@ -89,7 +89,8 @@ jobs:
             test -f "$file" && test ! -L "$file" && test ! -L "$home/.ssh"
             grep -Fq "$3" "$file"
             if grep -Fq "$(awk '{print $2}' <<<"$key")" "$file"; then exit 1; fi
-            cp -a -- "$file" "$file.gq-before-rotation-$(date +%s)"
+            backup=$(mktemp "$file.gq-before-rotation.XXXXXXXX")
+            cp -a -- "$file" "$backup"
             printf '%s %s\n' "$key" gq-credential-rotation >> "$file"
             chown "$user:$group" "$file"
             chmod 600 "$file"
@@ -98,7 +99,12 @@ jobs:
           append_key "$2" "$5" "$3"
           # Preserve the existing scheduled backup integrity and journal checks
           # locally without granting GitHub collaborators host access.
+          test ! -L /usr/local/lib/gravitas-monitoring
           install -d -m 0755 -o root -g root /usr/local/lib/gravitas-monitoring
+          for n in backup-integrity backend-errors; do
+            test ! -e "/usr/local/lib/gravitas-monitoring/$n" && test ! -L "/usr/local/lib/gravitas-monitoring/$n"
+            test ! -e "/etc/systemd/system/gravitas-credential-$n.service" && test ! -e "/etc/systemd/system/gravitas-credential-$n.timer"
+          done
           cat >/usr/local/lib/gravitas-monitoring/backup-integrity <<'BACKUP'
           #!/usr/bin/env bash
           set -euo pipefail
@@ -123,7 +129,7 @@ jobs:
           chmod 750 /usr/local/lib/gravitas-monitoring/{backup-integrity,backend-errors}
           for n in backup-integrity backend-errors; do
             bash -n "/usr/local/lib/gravitas-monitoring/$n"
-            cat >"/etc/systemd/system/gravitas-$n.service" <<UNIT
+            cat >"/etc/systemd/system/gravitas-credential-$n.service" <<UNIT
           [Unit]
           Description=GraviQuest local $n check
           [Service]
@@ -133,7 +139,7 @@ jobs:
           TimeoutStartSec=480
           UNIT
             if [[ "$n" = backup-integrity ]]; then schedule='*-*-* 05:25:00 UTC'; else schedule='*-*-* *:31:00 UTC'; fi
-            cat >"/etc/systemd/system/gravitas-$n.timer" <<UNIT
+            cat >"/etc/systemd/system/gravitas-credential-$n.timer" <<UNIT
           [Unit]
           Description=GraviQuest scheduled $n
           [Timer]
@@ -144,10 +150,10 @@ jobs:
           UNIT
           done
           systemctl daemon-reload
-          systemctl enable --now gravitas-backup-integrity.timer gravitas-backend-errors.timer
-          systemctl is-active --quiet gravitas-backup-integrity.timer gravitas-backend-errors.timer gravitas-backend-health-watch.timer
-          systemctl start gravitas-backup-integrity.service
-          systemctl start gravitas-backend-errors.service
+          systemctl enable --now gravitas-credential-backup-integrity.timer gravitas-credential-backend-errors.timer
+          for t in gravitas-credential-backup-integrity.timer gravitas-credential-backend-errors.timer gravitas-backend-health-watch.timer; do systemctl is-active --quiet "$t"; done
+          systemctl start gravitas-credential-backup-integrity.service
+          systemctl start gravitas-credential-backend-errors.service
           echo 'Existing watchdog and replacement scheduled checks verified; no application deployment or restart.'
           REMOTE
           ssh "${opts[@]}" -i "$d/production" "$PROD_USER@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
