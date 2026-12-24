@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 15
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Check the script

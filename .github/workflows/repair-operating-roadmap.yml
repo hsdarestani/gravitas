@@ -65,6 +65,9 @@ jobs:
           grep -q "from './ws-five-layer.js" assets/ws/ws-app.js
 
   production:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     # Automatic roadmap execution repair is disabled. Planning is manager-driven now.
     if: >-

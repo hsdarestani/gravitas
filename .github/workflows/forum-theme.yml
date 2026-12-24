@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 25
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Assemble theme and install browser dependencies

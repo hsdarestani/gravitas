@@ -35,7 +35,7 @@ permissions:
 
 concurrency:
   group: gravitas-production
-  cancel-in-progress: false
+  queue: max
 
 env:
   DOMAIN: graviquest.com

@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 25
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}

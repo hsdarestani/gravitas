@@ -14,7 +14,7 @@ permissions:
 
 concurrency:
   group: gravitas-production
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   verify-protection:

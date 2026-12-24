@@ -47,6 +47,9 @@ jobs:
           path: qa-artifacts/pulsar-conversations.json
           retention-days: 30
   release-preflight:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     # Live acceptance is deferred to the owner for this production release.
     # Keep the budgeted evaluator available only through an explicit opt-in.
@@ -104,6 +107,9 @@ jobs:
           path: qa-artifacts/pulsar-preflight.json
           retention-days: 30
   production-public-guide:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     needs: release-preflight
     if: >-

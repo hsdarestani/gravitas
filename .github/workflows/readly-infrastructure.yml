@@ -70,7 +70,7 @@ jobs:
     environment: workspace-production
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
