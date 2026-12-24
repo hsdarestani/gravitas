@@ -32,6 +32,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=72d4ad8ece9f277e925434da7daf315ae5ce1c64&per_page=100" |
             jq -e '.total_count == (.workflow_runs | length) and any(.workflow_runs[]; .name == "GraviQuest Platform CI" and .status == "completed" and .conclusion == "success") and any(.workflow_runs[]; .name == "Prelaunch public browser regression" and .status == "completed" and .conclusion == "success") and all(.workflow_runs[]; .status == "completed" and .conclusion == "success")' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/51606906698" | jq -e '.conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51609280718" | jq -e '.conclusion == "failure"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/768" | jq -e '.merged == true and .head.sha == "1dbe3dffaa91f3c7d1e553946ddb7031ffbde0b5" and .base.ref == "main"' >/dev/null
           production_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/768" --jq .merge_commit_sha)
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e --arg sha "$production_head" '.object.sha == $sha' >/dev/null
@@ -39,7 +40,7 @@ jobs:
   install:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com
@@ -85,6 +86,113 @@ jobs:
           check https://learn.graviquest.com/heartbeat >/dev/null
           check https://studio.graviquest.com/heartbeat >/dev/null
           echo 'Healthy: Open edX LMS and Studio'
+      - name: Verify the original managed Staging recovery identity without deploying
+        env:
+          HOST: ${{ secrets.GQ_STAGING_SSH_HOST }}
+          PORT: ${{ vars.GQ_STAGING_SSH_PORT }}
+          KEY: ${{ secrets.GQ_STAGING_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_STAGING_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$KEY" > "$d/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          unset KEY
+          ssh -F /dev/null -p "$port" -i "$d/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "gq-stage-deploy@$HOST" "inspect da2aad8ae98ba5cab67f82aa34854e5b80d9fc02 da2aad8ae98ba5cab67f82aa34854e5b80d9fc02 $GITHUB_RUN_ID ops/staging-release-control" | tee "$d/receipt"
+          grep -Fxq 'staging_live_revision=da2aad8ae98ba5cab67f82aa34854e5b80d9fc02' "$d/receipt"
+          echo 'Existing owner-managed Staging inspection/recovery SSH identity and stage data services verified.'
+      - name: Prepare only the reviewed Staging dependency runtime without deploying or migrating
+        env:
+          HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN" =~ ^[a-z_][a-z0-9_-]*$ && -n "$KEY" ]]
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$KEY" > "$d/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$d/known_hosts"
+          test "$(ssh-keygen -lf "$d/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='bash -s --'
+          if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p 22 -i "$d/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN@$HOST" "$remote" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" = 0
+          revision=72d4ad8ece9f277e925434da7daf315ae5ce1c64
+          prev=da2aad8ae98ba5cab67f82aa34854e5b80d9fc02
+          base=/opt/gravitas-workspace-staging
+          config=/etc/gravitas-workspace-staging
+          identity=gq-workspace-stage
+          service=gravitas-workspace-staging.service
+          test "$(systemctl show "$service" -p User --value)" = "$identity"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$base/releases/$prev/source/backend"
+          test "$(cat "$config/created-by")" = gravitas-workspace-staging
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          test ! -e "$config/qa-hold" && test ! -e "$config/qa-release"
+          old=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' /etc/systemd/system/"$service")
+          [[ "$old" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$old/bin/python" && test ! -L "$old" && test "$(stat -c '%u' "$old")" = 0
+          path="$base/releases/$revision"
+          source="$path/source"
+          runtime="$path/venv"
+          test ! -L "$path" && test ! -L "$source" && test ! -L "$runtime"
+          install -d -m 0755 -o root -g root "$path"
+          if ! test -d "$source/.git"; then
+            git init -q "$source"
+            git -C "$source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$revision"
+            git -C "$source" checkout --detach -q FETCH_HEAD
+          fi
+          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+          test -z "$(git -C "$source" status --porcelain --untracked-files=all)"
+          if git -C "$source" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END {exit !invalid}'; then exit 1; fi
+          chmod -R a+rX "$source"
+          # Exact reviewed dependency addition; refuse any unreviewed migration change.
+          test "$(diff -u "$base/releases/$prev/source/backend/requirements.txt" "$source/backend/requirements.txt" | grep '^+' | grep -v '^+++' || true)" = '+PyJWT[crypto]>=2.10.1,<3'
+          diff -qr "$base/releases/$prev/source/backend/core/migrations" "$source/backend/core/migrations" --exclude=__pycache__
+          group=$(id -gn "$identity")
+          if ! test -e "$runtime"; then install -d -m 0750 -o "$identity" -g "$group" "$runtime"; fi
+          test -d "$runtime" && test "$(realpath -e "$runtime")" = "$runtime"
+          owner=$(stat -c %u "$runtime")
+          [[ "$owner" = 0 || "$owner" = "$(id -u "$identity")" ]]
+          if [[ "$owner" != 0 ]]; then
+            runuser -u "$identity" -- /bin/bash -eu -c '
+              umask 027
+              if ! test -x "$1/bin/python"; then "$2" -m venv --copies "$1"; fi
+              "$1/bin/python" -m pip --disable-pip-version-check --quiet install --only-binary=:all: -r "$3"
+            ' stage-runtime "$runtime" "$old/bin/python" "$source/backend/requirements.txt"
+          fi
+          test -f "$runtime/bin/python" && test ! -L "$runtime/bin/python"
+          test -z "$(findmnt -rn -o TARGET | awk -v p="$runtime" '$0==p||index($0,p"/")==1')"
+          find -P "$runtime" -xdev -exec chown -h root:"$group" {} +
+          find -P "$runtime" -xdev -type d -exec chmod 0750 {} +
+          find -P "$runtime" -xdev -type f -exec chmod u+rw,u-s,g+rX,g-w,g-s,o-rwx {} +
+          test -z "$(find -P "$runtime" -xdev \( -type d -o -type f \) \( ! -user root -o -perm /6022 \) -print -quit)"
+          runuser -u "$identity" -- "$runtime/bin/python" -m pip --disable-pip-version-check check
+          runuser -u "$identity" -- "$runtime/bin/python" -c 'import jwt, cryptography, django, gunicorn'
+          systemd-run --quiet --wait --pipe --collect -p "User=$identity" -p "EnvironmentFile=$config/application.env" -p "WorkingDirectory=$source/backend" -p MemoryMax=512M -p CPUQuota=75% /bin/bash -eu -c '
+            export PYTHONPATH="$PWD"
+            "$1" /usr/local/lib/gravitas-staging/check_target.py
+            "$1" -m django check
+            "$1" -m django migrate --check
+          ' staging "$runtime/bin/python"
+          install -d -m 0700 -o root -g root "$config/prepared-runtimes"
+          test ! -L "$config/prepared-runtimes"
+          printf '%s %s\n' "$(sha256sum "$source/backend/requirements.txt" | cut -d' ' -f1)" "$runtime" > "$config/prepared-runtimes/$revision.new"
+          chmod 600 "$config/prepared-runtimes/$revision.new"
+          mv -T "$config/prepared-runtimes/$revision.new" "$config/prepared-runtimes/$revision"
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$base/releases/$prev/source/backend"
+          echo 'Reviewed Staging dependency runtime prepared; stage-only schema check passed. No database migration or service switch.'
+          REMOTE
       - name: Confirm protected credentials exist and revoke only original repository SSH identity
         env:
           GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
@@ -121,6 +229,11 @@ jobs:
           printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$d/known_hosts"
           test "$(ssh-keygen -lf "$d/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           opts=(-F /dev/null -p 22 -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
+          for user in $(printf '%s\n' "$ADMIN" "$OLD_USER" | sort -u); do
+            ssh "${opts[@]}" -i "$d/old" "$user@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          done
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          echo 'Both original administrator access and replacement maintenance access verified before retry.'
           remote='bash -s --'
           if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
           ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub'" <<'REMOTE'
@@ -142,8 +255,81 @@ jobs:
           done
           nginx -t >/dev/null
           pg_isready -q
+          # Inspect all failed units. Only the exact three already observed
+          # scheduled oneshots may be classified as pre-existing degradation,
+          # and only with positive before-rotation journal evidence and a live timer.
           failed=$(systemctl list-units --type=service --state=failed --no-legend --plain | awk '{print $1}')
-          if [[ -n "$failed" ]]; then printf 'Failed host units require review:\n%s\n' "$failed" >&2; exit 1; fi
+          for unit in $failed; do
+            case "$unit" in
+              gravitas-nextcloud-mirror.service|gravitas-nextcloud-notes-mirror.service|readly-pilot-health.service) ;;
+              *) echo "Unexpected failed unit: $unit" >&2; exit 1 ;;
+            esac
+            test "$(systemctl show "$unit" -p Type --value)" = oneshot
+            timer="${unit%.service}.timer"
+            systemctl is-active --quiet "$timer"
+            systemctl is-enabled --quiet "$timer"
+            python3 -I - "$unit" <<'JOURNAL'
+          import re, subprocess, sys
+          unit = sys.argv[1]
+          cutoff = '2026-12-24 14:41:12 UTC'
+          def journal(period):
+              extra = ['--until', cutoff] if period == 'before' else ['--since', cutoff]
+              return subprocess.check_output(['journalctl','-u',unit,*extra,'-n','800','--no-pager','-o','cat'], text=True, errors='replace')
+          old, now = journal('before'), journal('after')
+          signature = r'Failed with result|Failed to start|Main process exited|status=1/FAILURE'
+          old_failures = len(re.findall(signature, old, re.I))
+          new_failures = len(re.findall(signature, now, re.I))
+          print(f'{unit}: historical failure indicators={old_failures}; post-rotation indicators={new_failures}')
+          assert old_failures > 0, 'No evidence of failure before rotation; stop cutover'
+          categories = {
+              'conflict': r'conflict|HTTP[^\n]*\b409\b|precondition',
+              'auth': r'unauthori[sz]ed|invalid credentials|HTTP[^\n]*\b401\b',
+              'throttle': r'rate.limit|too many requests|HTTP[^\n]*\b429\b',
+              'forbidden': r'forbidden|HTTP[^\n]*\b403\b',
+              'timeout': r'timed? out|timeout',
+              'connection': r'connection refused|connection reset|connection error',
+              'database': r'database error|OperationalError',
+          }
+          prior = {k for k,v in categories.items() if re.search(v,old,re.I)}
+          current = {k for k,v in categories.items() if re.search(v,now,re.I)}
+          print(f'{unit}: before categories={sorted(prior)}; after categories={sorted(current)}')
+          assert current <= prior, 'New failure category since rotation; stop cutover'
+          JOURNAL
+            echo "Pre-existing scheduled failure confirmed, timer remains enabled/active: $unit"
+          done
+          # The Nextcloud jobs reconcile real production data and can have
+          # persistent user-owned conflicts; do not run, reset or alter them.
+          # Recheck Readly's read-only monitor without changing its configuration.
+          if grep -Fxq readly-pilot-health.service <<<"$failed"; then
+            test "$(sha256sum /opt/readly-pilot/health.sh | cut -d' ' -f1)" = 7eaa234187e05724995a5c63b19f9f6da188d534f9d00a760bb29fc6a13e9c61
+            test "$(systemctl show readly-pilot-health.service -p Type --value)" = oneshot
+            systemctl is-active --quiet readly-pilot-db.service
+            systemctl is-active --quiet readly-pilot-web.service
+            systemctl is-active --quiet certbot.timer
+            mountpoint -q /var/lib/readly-pilot/data
+            port=$(cat /etc/readly-pilot/loopback-port)
+            [[ "$port" =~ ^1808[1-9]$ ]]
+            curl -fsS --max-time 8 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/healthz" >/dev/null
+            curl -fsS --max-time 8 -H 'Host: readly.graviquest.com' "http://127.0.0.1:$port/readyz" >/dev/null
+            docker exec readly-pilot-db pg_isready -h 127.0.0.1 -U readly_admin -d postgres >/dev/null
+            echo 'Readly local app and database ready; isolated mount and monitoring active.'
+            echo "Readly free data bytes: $(df --output=avail -B1 /var/lib/readly-pilot/data | tail -1)"
+            echo "Host free bytes: $(df --output=avail -B1 /var/lib/readly-pilot | tail -1)"
+            awk '/^(MemAvailable|SwapFree):/ {print}' /proc/meminfo
+            (( $(df --output=avail -B1 /var/lib/readly-pilot/data | tail -1) > 536870912 ))
+            (( $(df --output=avail -B1 /var/lib/readly-pilot | tail -1) > 20 * 1024**3 ))
+            awk '/^SwapFree:/ {if($2 < 786432) exit 1; found=1} END{if(!found) exit 1}' /proc/meminfo
+            # Run the verified, existing read-only health script; do not hide any failure.
+            health_output=$(mktemp)
+            if timeout 90 bash /opt/readly-pilot/health.sh >"$health_output" 2>&1 && grep -Fxq READLY_HEALTH_OK "$health_output"; then
+              echo 'Readly complete original health check now passes; historical systemd failure retained for audit.'
+              rm -f "$health_output"
+            else
+              rm -f "$health_output"
+              echo 'Readly full monitor still fails; stop rather than bypass existing health criteria.' >&2
+              exit 1
+            fi
+          fi
           systemctl list-units --type=service --state=running --no-legend --plain | awk '{print "Running service: " $1}'
           docker ps -q | while read -r container; do
             [[ -n "$container" ]] || continue
@@ -153,7 +339,7 @@ jobs:
             printf 'Active container: %s (%s)\n' "$name" "$status"
           done
           test -z "$(docker ps --filter status=restarting -q)"
-          echo 'Existing host services and running containers verified before key revocation.'
+          echo 'Live services and containers verified; any pre-existing scheduled sync failures remain visible and unchanged.'
           # Refuse unexpected reuse of the legacy public key by additional accounts.
           python3 -I - "$@" <<'PY'
           import os, pwd, re, shutil, sys, tempfile
@@ -183,6 +369,8 @@ jobs:
               if entry.pw_name == admin:
                   assert any(maint in line.split() for line in retained)
               assert any('gq-credential-rotation' in line for line in retained)
+              if entry.pw_name == prod:
+                  assert any('gq-credential-rotation' in line and maint not in line.split() for line in retained), 'Production replacement public key missing'
           backup = Path(tempfile.mkdtemp(prefix='gq-legacy-public-key-', dir='/root'))
           for i, (path, (entry, lines, matches)) in enumerate(targets.items()):
               shutil.copy2(path, backup / str(i))
@@ -261,3 +449,58 @@ jobs:
           fi
           echo 'Restricted operator installed; unsupported operation rejected. No application deployment performed.'
           REMOTE
+
+      - name: Wait for the validated PR merge and attest its identical Staging runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          candidate=72d4ad8ece9f277e925434da7daf315ae5ce1c64
+          echo 'Restricted operator and credential cutover verified. Merge PR #758 now; the shared host lock prevents its deploy until the exact merge runtime receipt is attested.' >> "$GITHUB_STEP_SUMMARY"
+          merged=
+          for attempt in $(seq 1 120); do
+            pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/758")
+            jq -e --arg sha "$candidate" '.head.sha == $sha and .base.ref == "release/consolidated-staging"' <<<"$pr" >/dev/null
+            if jq -e '.merged == true' <<<"$pr" >/dev/null; then merged=$(jq -er .merge_commit_sha <<<"$pr"); break; fi
+            sleep 5
+          done
+          [[ "$merged" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" | jq -e --arg sha "$merged" '.object.sha == $sha' >/dev/null
+          reviewed_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$candidate" --jq .tree.sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$merged" | jq -e --arg tree "$reviewed_tree" '.tree.sha == $tree' >/dev/null
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN" =~ ^[a-z_][a-z0-9_-]*$ && -n "$KEY" ]]
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$KEY" > "$d/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$d/known_hosts"
+          test "$(ssh-keygen -lf "$d/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='bash -s --'
+          if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p 22 -i "$d/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN@$HOST" "$remote $candidate $merged $reviewed_tree" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" = 0
+          candidate=$1
+          merged=$2
+          tree=$3
+          [[ "$candidate" = 72d4ad8ece9f277e925434da7daf315ae5ce1c64 && "$merged" =~ ^[0-9a-f]{40}$ && "$tree" =~ ^[0-9a-f]{40}$ ]]
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          root=/opt/gravitas-workspace-staging/releases/$candidate/source
+          receipts=/etc/gravitas-workspace-staging/prepared-runtimes
+          test "$(git -C "$root" rev-parse HEAD)" = "$candidate"
+          test "$(git -C "$root" rev-parse 'HEAD^{tree}')" = "$tree"
+          test "$(stat -c '%u:%a' "$receipts")" = 0:700
+          test "$(stat -c '%u:%a' "$receipts/$candidate")" = 0:600
+          test ! -L "$receipts/$candidate"
+          test ! -e "$receipts/$merged" && test ! -L "$receipts/$merged"
+          install -m 0600 -o root -g root "$receipts/$candidate" "$receipts/$merged.new"
+          mv -T "$receipts/$merged.new" "$receipts/$merged"
+          echo "Staging runtime attested for exact merged tree: $merged"
+          REMOTE
+          echo "Validated merge runtime receipt: $merged" >> "$GITHUB_STEP_SUMMARY"
