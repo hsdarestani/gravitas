@@ -37,7 +37,7 @@ REVIEWED_STAGING_FILES = {
 # Owner-only control branch, exact copy-only migration workflow. Any edit must
 # be re-reviewed rather than accepted by the legacy credential baseline.
 CREDENTIAL_PREPARATION = '.github/workflows/prepare-credential-scopes-once.yml'
-CREDENTIAL_PREPARATION_SHA256 = '9e5f6c94e960d1556fa6258d9e7c8bc9e9070926f8478989e769e62f57118a66'
+CREDENTIAL_PREPARATION_SHA256 = '57cfaa2fcbdb163555d7c55a4ae92e4b8eeb3f91652572b5e60f22c9162ff457'
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'
