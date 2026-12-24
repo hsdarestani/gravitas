@@ -1,0 +1,50 @@
+name: Copy Studio editorial regression
+on:
+  pull_request:
+    paths:
+      - 'backend/core/release_center_api.py'
+      - 'backend/core/test_copy_publication.py'
+      - 'backend/core/test_release_center.py'
+      - 'backend/core/visual_registry.py'
+      - 'backend/core/urls.py'
+      - 'backend/core/test_workspace_runtime_performance_asset.py'
+      - 'assets/ws/copy-*.js'
+      - 'assets/ws/ws-release-center.js'
+      - 'assets/ws/ws-five-layer.js'
+      - 'assets/ws/ws-app.js'
+      - 'workspace.html'
+      - 'ops/bootstrap-production.sh'
+      - 'tests/copy-studio-editor.test.cjs'
+      - '.github/workflows/copy-studio-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  editorial:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Django publication and permissions regression
+        env:
+          PYTHONPATH: backend
+          DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/copy-tests"
+          "$RUNNER_TEMP/copy-tests/bin/pip" install --disable-pip-version-check -q -r backend/requirements.txt
+          suite=core.test_copy_publication
+          if [[ -f backend/core/test_release_center.py ]]; then suite=core.test_release_center; fi
+          "$RUNNER_TEMP/copy-tests/bin/python" -m django test "$suite" core.test_workspace_runtime_performance_asset --noinput
+      - name: JavaScript syntax and browser regression (synthetic fixtures only)
+        run: |
+          set -euo pipefail
+          for file in assets/ws/copy-studio.js assets/ws/copy-published.js assets/ws/ws-release-center.js assets/ws/ws-app.js assets/ws/ws-five-layer.js; do
+            node --input-type=module --check < "$file"
+          done
+          npm install --prefix "$RUNNER_TEMP/copy-browser" --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/copy-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/copy-browser/node_modules" node --test tests/copy-studio-editor.test.cjs
