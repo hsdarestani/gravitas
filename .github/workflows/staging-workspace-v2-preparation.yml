@@ -115,10 +115,10 @@ jobs:
           needs.validate.outputs.expected == '5db27cf80ee95c6776cac9fdf5e75749cc6f6b4e' &&
           needs.validate.outputs.revision == '7dd7b95f0b5c02961324d457b935610287c1e483'
         env:
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
           umask 077
@@ -246,10 +246,10 @@ jobs:
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
           REVISION: ${{ needs.validate.outputs.revision }}
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
           [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
