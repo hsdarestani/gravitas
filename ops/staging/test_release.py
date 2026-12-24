@@ -79,7 +79,13 @@ class StagingPublicRoutes(unittest.TestCase):
                 '    location / { return 404; }\n}\n')
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'support.html').touch()
+            previews = Path(folder) / 'assets/staging-previews'
+            previews.mkdir(parents=True)
+            for name in ('about', 'support'):
+                (previews / (name + '.html')).touch()
             deployed = render(stub, '/previous', folder)
+            self.assertNotIn('alias ', deployed)
+            self.assertIn('location = /about { try_files /.staging-public/about.html =404; }', deployed)
             self.assertIn('location = /support {\n        proxy_set_header Host $host;', deployed)
             self.assertIn('location = /support/ { return 308 /support; }', deployed)
             self.assertNotIn('location = /support.html', deployed)

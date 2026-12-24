@@ -1,4 +1,4 @@
-import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261220a';
+import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224c';
 import { renderWorkReports } from './ws-work-reports.js?v=20261016-task1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {
@@ -79,7 +79,7 @@ const ADMIN_INDEX = [
   ['Deck', '/workspace/core/admin/deck', 'board', 'Core tasks as Nextcloud boards'],
   ...(globalThis.location?.hostname === 'staging.graviquest.com' ? [
     ['Release Center', '/workspace/core/releases', 'activity', 'Review and track staging changes'],
-    ['Visual Editor', '/workspace/core/visual-editor', 'topic', 'Prepare a page revision'],
+    ['Copy Studio', '/workspace/core/copy-studio', 'topic', 'Prepare a page revision'],
   ] : []),
   ['Core', '/workspace/core', 'space-core', 'Return to the Core workspace'],
 ];
@@ -121,8 +121,8 @@ function pathKind(path = location.pathname) {
     return { kind: 'research-project', id: match[1], tab };
   }
 
-  if (/^\/workspace\/core\/(releases|visual-editor)\/?$/.test(path)) {
-    return { kind: 'release-tools', page: path.includes('visual-editor') ? 'visual' : 'center' };
+  if (/^\/workspace\/core\/(releases|visual-editor|copy-studio)\/?$/.test(path)) {
+    return { kind: 'release-tools', page: !path.includes('releases') ? 'visual' : 'center' };
   }
   if (path === '/workspace/core/admin' || path === '/workspace/core/admin/') return { kind: 'admin', page: 'overview' };
   if (/^\/workspace\/core\/admin\/pulsar\/?$/.test(path)) return { kind: 'admin', page: 'pulsar' };
@@ -543,10 +543,10 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     }
     const items = P.isCoreAdmin()
       ? ADMIN_INDEX.filter(([title]) => title !== 'Pulsar' || P.platform.boot?.access?.pulsar_control)
-      : ADMIN_INDEX.filter(([, path]) => ['/workspace/core/releases', '/workspace/core/visual-editor', '/workspace/core'].includes(path));
+      : ADMIN_INDEX.filter(([, path]) => ['/workspace/core/releases', '/workspace/core/copy-studio', '/workspace/core'].includes(path));
     renderIndex('Platform Admin', items);
     setCrumbs([{label:'Core', path:'/workspace/core'}, {label:'Platform Admin', path:'/workspace/core/admin'},
-      {label:route.page === 'visual' ? 'Visual Editor' : 'Release Center'}]);
+      {label:route.page === 'visual' ? 'Copy Studio' : 'Release Center'}]);
     if (route.page === 'visual') await renderVisualEditor(host);
     else await renderReleaseCenter(host);
     return true;

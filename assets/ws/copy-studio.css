@@ -32,3 +32,23 @@
 .gq-copy .bank button{white-space:pre-wrap}
 @media(max-width:820px){.gq-copy .shell{display:flex;flex-direction:column;overflow:auto}.gq-copy .side{max-height:200px;flex:none}.gq-copy .middle{height:65vh;flex:none}.gq-copy .inspector{flex:none}.gq-copy .bank{margin:0}}
 .gq-copy .caption{display:block;padding:6px 12px;color:var(--ink);font-weight:600;background:#f4f7f9}
+.gq-copy .shell{grid-template-columns:52px clamp(175px,16vw,240px) minmax(0,1fr) clamp(315px,24vw,390px)}
+.gq-copy .rail{background:#003049;display:flex;flex-direction:column;gap:12px;padding:8px}
+.gq-copy .rail button{background:transparent;color:white;font-size:19px;border:none;padding:6px}
+.gq-copy .rail button:hover{background:#176c99}
+.gq-copy .top{background:white;color:#003049}
+.gq-copy .top :is(button,a){color:#003049;border-color:#dce1e4}
+.gq-copy .top .primary,.gq-copy .top :is(button,a):hover{color:white;background:#003049}
+.gq-copy .bank:not(.bank .bank){grid-column:2/-1}
+.gq-copy .side button:not([aria-pressed=true]){border-color:transparent}
+.gq-copy .tabs{display:flex;font-size:12px}
+.gq-copy .tabs button{padding:7px;flex:1}
+.gq-copy .inspector button{white-space:pre-wrap}
+.gq-copy .side,.gq-copy .tools{font-size:13px;gap:4px}
+@media(max-width:820px){.gq-copy .rail{flex-direction:row}}
+.gq-copy .publish-dialog{width:min(640px,95vw);max-height:85vh;overflow:auto;background:white;color:#003049;border:1px solid var(--line);border-radius:16px;padding:24px}
+.gq-copy .publication-overlay{position:absolute;inset:0;display:grid;place-items:center;z-index:10;background:#00304988}
+.gq-copy .publish-dialog label{display:block;color:#933620;font-size:15px;margin-top:16px}
+.gq-copy .publish-dialog button{margin:18px 8px 0 0}
+.gq-copy .publish-dialog .pair p:last-child{background:#e5f6ef}
+.gq-copy .publication-list{display:grid;gap:7px}.gq-copy .publication-list button{text-align:left}

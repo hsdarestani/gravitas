@@ -5,6 +5,7 @@ from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
+from core.release_center_api import publication_history, promotion_source, publisher_access
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
@@ -384,10 +385,13 @@ urlpatterns = [
     path('platform/admin/labs/<int:lab_id>/revisions/', admin_lab_revisions),
     path('platform/admin/labs/<int:lab_id>/preview/', preview_lab_file),
     path('platform/admin/labs/<int:lab_id>/preview/<path:file_path>', preview_lab_file),
+    path('release-center/history/<slug:page>/', publication_history),
+    path('release-center/promotion-source/', promotion_source),
     path('release-center/copy/<slug:page>/', published_copy),
     path('release-center/status/', release_status),
     path('release-center/changes/', release_changes),
     path('release-center/changes/<int:change_id>/', release_change),
+    path('release-center/publisher-access/', publisher_access),
     path('release-center/visual/', visual_catalog),
     path('release-center/visual/<slug:page>/preview/', visual_preview),
     path('platform/team/', core_team),
