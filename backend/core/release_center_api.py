@@ -146,6 +146,22 @@ def staging_publication_event(page, change_id, revision):
     return None
 
 
+def staging_publication_mode(change, actor):
+    rev = change.revisions.get(number=change.revision).payload
+    if (change.state == State.RELEASED
+            and change.events.filter(action='published_staging', revision=change.revision).exists()):
+        return 'staged'
+    if (change.state in (State.APPROVED, State.RELEASED)
+            and change.approved_revision == change.revision and change.reviewer_id
+            and change.reviewer_id != change.author_id):
+        return 'reviewed'
+    if (actor and actor.pk == change.author_id and change.state in (State.DRAFT, State.SUBMITTED)
+            and (rev.get('restore_of') or all(
+                spec_for(change.page, key)[1] == 'text' for key in rev['after']))):
+        return 'direct'
+    return None
+
+
 @never_cache
 @require_http_methods(['GET'])
 def production_transfer(request):
@@ -167,20 +183,23 @@ def production_transfer(request):
                 return reply('confirmation_required', 400)
             change = ReleaseChange.objects.filter(
                 pk=transfer_int(claims.get('change')), revision=transfer_int(claims.get('revision')),
-                kind=Kind.VISUAL, state=State.RELEASED).first()
-            if (change is None or not registered(change.page)
-                    or not change.events.filter(action='published_staging', revision=change.revision).exists()):
+                kind=Kind.VISUAL).first()
+            if change is None or not registered(change.page):
                 return reply('published_revision_required', 409)
+            mode = staging_publication_mode(change, actor)
+            if mode is None:
+                return reply('review_required', 409)
             rev = change.revisions.get(number=change.revision).payload
             fields = transfer_fields(claims.get('fields'), rev['after'])
             before = {k: rev['before'][k] for k in fields}
             after = {k: rev['after'][k] for k in fields}
-            live = copy_values(change.page, live=True)
-            if any(live.get(k) != v for k, v in after.items()):
-                return reply('superseded_publication', 409)
+            if mode == 'staged':
+                live = copy_values(change.page, live=True)
+                if any(live.get(k) != v for k, v in after.items()):
+                    return reply('superseded_publication', 409)
             return reply(**identity, purpose='publish', change=change.pk, revision=change.revision,
                          page=change.page, title=rev.get('title', ''), fields=fields,
-                         before=before, after=after, confirm='production', live=True)
+                         before=before, after=after, confirm='production', live=True, mode=mode)
         if purpose == 'restore':
             if claims.get('confirm') != 'production' or claims.get('live') is not True:
                 return reply('confirmation_required', 400)
@@ -210,9 +229,9 @@ def publish_to_production(change, user, data):
         return reply('staging_admin_required', 403)
     if change.kind != Kind.VISUAL or not registered(change.page):
         return reply('visual_revision_required', 409)
-    if (change.state != State.RELEASED
-            or not change.events.filter(action='published_staging', revision=change.revision).exists()):
-        return reply('staging_publication_required', 409)
+    mode = staging_publication_mode(change, user)
+    if mode is None:
+        return reply('review_required', 409)
     if change.events.filter(action='published_production', revision=change.revision).exists():
         return reply('already_published', 409)
     rev = change.revisions.get(number=change.revision).payload
@@ -225,7 +244,7 @@ def publish_to_production(change, user, data):
         return reply('invalid_copy_revision', 409)
     claims = {'purpose': 'publish', 'actor': user.pk, 'change': change.pk,
               'revision': change.revision, 'page': change.page, 'title': rev.get('title', ''),
-              'fields': sorted(after), 'confirm': 'production', 'live': True}
+              'fields': sorted(after), 'confirm': 'production', 'live': True, 'mode': mode}
     token = copy_remote.sign_transfer(claims)
     try:
         payload, status = copy_remote.call_production('/api/release-center/staging-publication/', token)
@@ -235,7 +254,7 @@ def publish_to_production(change, user, data):
         return JsonResponse(payload, status=status)
     remote = payload.get('change') or {}
     audited(change, user, 'published_production', {
-        'method': 'staging_publication', 'target': 'production', 'fields': sorted(after),
+        'method': 'staging_publication', 'mode': mode, 'target': 'production', 'fields': sorted(after),
         'confirmed': True, 'live_confirmation': True, 'verified': True,
         'staging_change': change.pk, 'staging_revision': change.revision,
         'production_change': remote.get('id'), 'production_revision': remote.get('revision'),
@@ -255,6 +274,9 @@ def staging_publication(request):
     verified, actor = verified_actor
     if verified.get('confirm') != 'production' or verified.get('live') is not True:
         return reply('confirmation_required', 400)
+    mode = verified.get('mode', 'staged')
+    if mode not in ('staged', 'direct', 'reviewed'):
+        return reply('invalid_transfer', 400)
     page = verified.get('page')
     if not isinstance(page, str) or page not in PAGES:
         return reply('unsupported_destination', 409)
@@ -298,21 +320,24 @@ def staging_publication(request):
         change = ReleaseChange.objects.create(
             author=actor, kind=Kind.VISUAL, page=page, state=State.RELEASED)
         payload = {
-            'title': f"Staging #{source_change} · {title}".strip()[:220],
+            'title': (f"Staging #{source_change} · {title}".strip()
+                      if mode == 'staged' else title.strip())[:220] or 'Production publication',
             'description': '', 'acceptance': '', 'affected': '', 'risk': 'low',
             'before': before, 'after': after,
-            'promotion': {'change': source_change, 'revision': source_revision, 'source': 'staging'},
         }
+        if mode == 'staged':
+            payload['promotion'] = {
+                'change': source_change, 'revision': source_revision, 'source': 'staging'}
         ReleaseRevision.objects.create(change=change, author=actor, number=1, payload=payload)
         audited(change, actor, 'staging_import', {
-            'change': source_change, 'revision': source_revision})
+            'change': source_change, 'revision': source_revision, 'mode': mode})
         write_copy(page, after)
         write_copy(page, after, live=True)
         saved = copy_values(page, live=True)
         if any(saved.get(key) != value for key, value in after.items()):
             raise ValueError('publication_readback_failed')
         audited(change, actor, 'published_production', {
-            'method': 'staging_publication', 'target': 'production', 'fields': sorted(after),
+            'method': 'staging_publication', 'mode': mode, 'target': 'production', 'fields': sorted(after),
             'confirmed': True, 'live_confirmation': True, 'verified': True,
             'staging_change': source_change, 'staging_revision': source_revision,
             'author': change.author_id, 'publisher': actor.pk, 'reviewer': None,
@@ -729,7 +754,7 @@ def serialize(change, *, history=False):
         'approved_revision': change.approved_revision, 'created_at': change.created_at.isoformat(),
         'updated_at': change.updated_at.isoformat(), **rev.payload,
     }
-    if change.kind == Kind.VISUAL and change.state in (State.RELEASED, State.ROLLED_BACK):
+    if change.kind == Kind.VISUAL:
         data['publications'] = list(change.events.filter(
             revision=change.revision, action__in=('published_staging', 'published_production')
         ).values('action', 'created_at', 'actor__username', 'revision'))

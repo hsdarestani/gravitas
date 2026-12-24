@@ -103,8 +103,6 @@ class ReleaseCenterTest(TestCase):
             'revision':released['revision'], 'before':released['before'], 'after':released['after'],
         }, 400)
         self.step(released, self.manager, 'publish_staging', 403)
-        with self.settings(GRAVIQUEST_STAGING=True):
-            self.step(released, self.manager, 'publish_production', 409)
         with self.settings(GQ_PUBLISH_REVIEWED_COPY=False):
             self.step(released, self.manager, 'publish_production', 404)
         published = self.step(released, self.manager, 'publish_production')
@@ -216,6 +214,29 @@ class ReleaseCenterTest(TestCase):
             action='published_production', evidence__staging_change=901).count(), 1)
 
     @patch('core.copy_remote.requests.get')
+    def test_staging_publication_endpoint_accepts_direct_mode_without_promotion_metadata(self, fetch):
+        before = {'heading': values_for('home')['heading']}
+        after = {'heading': 'Direct production heading'}
+        verified = self.verified_publish(before=before, after=after, change=902)
+        verified.update(mode='direct', title='Direct homepage improvement')
+        fetch.return_value = FakeResponse(200, verified)
+        url = '/api/release-center/staging-publication/'
+        response = Client().post(url, data='{}', content_type='application/json',
+                                 HTTP_X_COPY_TRANSFER='signed-staging-reference')
+        self.assertEqual(response.status_code, 201, response.content)
+        change = response.json()['change']
+        self.assertEqual(change['title'], 'Direct homepage improvement')
+        self.assertNotIn('promotion', change)
+        event = ReleaseEvent.objects.get(change_id=change['id'], action='published_production')
+        self.assertEqual(event.evidence['mode'], 'direct')
+        again = Client().post(url, data='{}', content_type='application/json',
+                              HTTP_X_COPY_TRANSFER='signed-staging-reference')
+        self.assertEqual(again.status_code, 200, again.content)
+        self.assertTrue(again.json()['already_published'])
+        self.assertEqual(ReleaseEvent.objects.filter(
+            action='published_production', evidence__staging_change=902).count(), 1)
+
+    @patch('core.copy_remote.requests.get')
     def test_staging_publication_requires_production_admin_and_supported_fields(self, fetch):
         page, key = 'about', 'copy_unsupported_production_field'
         before, after = {'heading': values_for('home')['heading']}, {'heading': 'Remote'}
@@ -259,9 +280,11 @@ class ReleaseCenterTest(TestCase):
             self.assertEqual(path, '/api/release-center/staging-publication/')
             claims = copy_remote.load_transfer(token)
             self.assertEqual(claims['purpose'], 'publish')
+            self.assertEqual(claims['mode'], 'staged')
             self.assertEqual(claims['actor'], self.author.pk)
             self.assertEqual(claims['fields'], sorted(item['after']))
             event = next(h for h in result['change']['history'] if h['action'] == 'published_production')
+            self.assertEqual(event['evidence']['mode'], 'staged')
             self.assertEqual(event['evidence']['production_change'], 777)
             self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values']['heading'],
                              item['after']['heading'])
@@ -282,6 +305,36 @@ class ReleaseCenterTest(TestCase):
             item = self.clients[self.author.pk].get(f"{BASE}{item['id']}/").json()['change']
             self.assertFalse(any(e['action'] == 'published_production' for e in item['history']))
 
+    @patch('core.copy_remote.call_production')
+    def test_staging_direct_draft_publishes_to_production_without_staging_publication(self, send):
+        with self.settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com'):
+            item = self.create({'heading':'Direct from staging'})
+            self.assertEqual(item['state'], 'draft')
+            payload = {
+                'action':'publish_production', 'sequence':item['sequence'], 'confirm':'production',
+                'revision':item['revision'], 'before':item['before'], 'after':item['after'], 'live':True}
+            self.post(self.manager, f"{BASE}{item['id']}/", payload, 409)
+            send.assert_not_called()
+            send.return_value = ({'ok':True, 'change':{'id':888, 'revision':1, 'page':'home'}}, 201)
+            result = self.post(self.author, f"{BASE}{item['id']}/", payload)
+            path, token = send.call_args.args
+            self.assertEqual(path, '/api/release-center/staging-publication/')
+            claims = copy_remote.load_transfer(token)
+            self.assertEqual(claims['mode'], 'direct')
+            self.assertEqual(claims['fields'], ['heading'])
+            events = [h for h in result['change']['history'] if h['action'] == 'published_production']
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0]['evidence']['mode'], 'direct')
+            self.assertEqual(events[0]['evidence']['production_change'], 888)
+            self.assertEqual(result['change']['state'], 'draft')
+            self.assertFalse(any(h['action'] == 'published_staging' for h in result['change']['history']))
+            self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'], {})
+            fresh = self.clients[self.author.pk].get(f"{BASE}{item['id']}/").json()['change']
+            self.assertEqual(fresh['state'], 'draft')
+            self.assertTrue(any(p['action'] == 'published_production' for p in fresh['publications']))
+            self.post(self.author, f"{BASE}{item['id']}/", payload, 409)
+            self.assertEqual(send.call_count, 1)
+
     def test_production_transfer_resolves_only_active_staging_admin_and_current_revision(self):
         with self.settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com'):
             item = self.step(self.create(), self.author, 'publish_staging')
@@ -293,6 +346,7 @@ class ReleaseCenterTest(TestCase):
             self.assertEqual(response.status_code, 200, response.content)
             data = response.json()
             self.assertEqual(data['actor_username'], self.author.get_username())
+            self.assertEqual(data['mode'], 'staged')
             self.assertEqual(data['after'], item['after'])
             claims['actor'] = self.member.pk
             response = Client().get('/api/release-center/production-transfer/',
@@ -305,6 +359,30 @@ class ReleaseCenterTest(TestCase):
                                     HTTP_X_COPY_TRANSFER=copy_remote.sign_transfer(claims))
             self.assertEqual(response.status_code, 409, response.content)
             self.assertEqual(response.json()['error'], 'superseded_publication')
+
+    def test_production_transfer_accepts_direct_and_reviewed_modes_but_not_other_authors_drafts(self):
+        with self.settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com'):
+            item = self.create({'heading':'Direct transfer'})
+            claims = {'purpose':'publish', 'actor':self.author.pk, 'change':item['id'],
+                      'revision':item['revision'], 'page':'home', 'title':item['title'],
+                      'fields':sorted(item['after']), 'confirm':'production', 'live':True}
+            response = Client().get('/api/release-center/production-transfer/',
+                                    HTTP_X_COPY_TRANSFER=copy_remote.sign_transfer(claims))
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()['mode'], 'direct')
+            self.assertEqual(response.json()['after'], item['after'])
+            claims['actor'] = self.manager.pk
+            response = Client().get('/api/release-center/production-transfer/',
+                                    HTTP_X_COPY_TRANSFER=copy_remote.sign_transfer(claims))
+            self.assertEqual(response.status_code, 409, response.content)
+            self.assertEqual(response.json()['error'], 'review_required')
+            approved = self.approve(self.create({'heading':'Reviewed transfer'}))
+            claims.update(actor=self.manager.pk, change=approved['id'], revision=approved['revision'],
+                          title=approved['title'], fields=sorted(approved['after']))
+            response = Client().get('/api/release-center/production-transfer/',
+                                    HTTP_X_COPY_TRANSFER=copy_remote.sign_transfer(claims))
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()['mode'], 'reviewed')
 
     @patch('core.copy_remote.requests.get')
     def test_remote_restoration_restores_selected_production_fields(self, fetch):
@@ -411,6 +489,78 @@ class ReleaseCenterTest(TestCase):
                        if entry['title'].startswith('Staging #')]
             self.assertEqual(len(entries), 1)
             self.assertEqual(entries[0]['title'], f"Staging #{item['id']} · {item['title']}")
+            detail = self.clients[self.author.pk].get(
+                f"/api/release-center/production-history/home/{entries[0]['change']}/{entries[0]['revision']}/")
+            self.assertEqual(detail.status_code, 200, detail.content)
+            self.assertEqual(detail.json()['after'], item['after'])
+            restored = self.clients[self.author.pk].post(
+                '/api/release-center/production-restore/', {
+                    'page':'home', 'change':entries[0]['change'], 'revision':entries[0]['revision'],
+                    'fields':['heading'], 'confirm':'production', 'live':True},
+                content_type='application/json')
+            self.assertEqual(restored.status_code, 201, restored.content)
+            with self.settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                               GQ_PUBLISH_REVIEWED_COPY=True):
+                values = Client().get('/api/release-center/copy/home/').json()['values']
+                self.assertEqual(values['heading'], item['before']['heading'])
+
+    @patch('core.copy_remote.call_production')
+    def test_staging_direct_draft_flow_publishes_and_restores_real_production_records(self, send):
+        def route(path, token, method='POST'):
+            claims = copy_remote.load_transfer(token)
+            actor = get_user_model().objects.get(pk=claims['actor'])
+            if claims['purpose'] == 'publish':
+                source = ReleaseChange.objects.get(pk=claims['change'])
+                revision = source.revisions.get(number=claims['revision']).payload
+                fields = claims['fields']
+                verified = {
+                    'ok':True, 'purpose':'publish', 'actor_username':actor.get_username(),
+                    'actor_email':actor.email, 'change':source.pk, 'revision':claims['revision'],
+                    'page':source.page, 'title':revision['title'], 'fields':fields,
+                    'before':{key:revision['before'][key] for key in fields},
+                    'after':{key:revision['after'][key] for key in fields},
+                    'confirm':'production', 'live':True, 'mode':claims.get('mode', 'staged'),
+                }
+                row, _ = VisualRehearsalPage.objects.get_or_create(page='site:' + source.page)
+                row.values = {**row.values, **verified['before']}
+                row.save()
+            else:
+                verified = {'ok':True, 'purpose':claims['purpose'],
+                            'actor_username':actor.get_username(), 'actor_email':actor.email, **claims}
+            production = self.settings(
+                GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                GQ_PUBLISH_REVIEWED_COPY=True)
+            with production, patch('core.copy_remote.verify_on_staging', return_value=verified):
+                client = Client()
+                if method == 'GET':
+                    response = client.get(path, HTTP_X_COPY_TRANSFER=token)
+                else:
+                    response = client.post(
+                        path, data='{}', content_type='application/json', HTTP_X_COPY_TRANSFER=token)
+            return response.json(), response.status_code
+
+        with self.settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com'):
+            send.side_effect = route
+            item = self.create({'heading':'Direct production headline'})
+            self.assertEqual(item['state'], 'draft')
+            published = self.post(self.author, f"{BASE}{item['id']}/", {
+                'action':'publish_production', 'sequence':item['sequence'], 'confirm':'production',
+                'revision':item['revision'], 'before':item['before'], 'after':item['after'], 'live':True})
+            self.assertEqual(published['change']['state'], 'draft')
+            self.assertTrue(any(h['action'] == 'published_production' for h in published['change']['history']))
+            self.assertFalse(any(h['action'] == 'published_staging' for h in published['change']['history']))
+            ReleaseEvent.objects.filter(
+                change_id=item['id'], action='published_production').delete()
+            with self.settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                               GQ_PUBLISH_REVIEWED_COPY=True):
+                values = Client().get('/api/release-center/copy/home/').json()['values']
+                self.assertEqual(values['heading'], 'Direct production headline')
+            history = self.clients[self.author.pk].get('/api/release-center/production-history/home/')
+            self.assertEqual(history.status_code, 200, history.content)
+            entries = [entry for entry in history.json()['publications']
+                       if entry['title'] == item['title'] and entry['change'] != item['id']]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]['method'], 'staging_publication')
             detail = self.clients[self.author.pk].get(
                 f"/api/release-center/production-history/home/{entries[0]['change']}/{entries[0]['revision']}/")
             self.assertEqual(detail.status_code, 200, detail.content)

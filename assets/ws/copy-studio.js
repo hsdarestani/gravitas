@@ -57,6 +57,7 @@ export async function mountCopyStudio(host, call) {
     (!change || ['draft','changes_requested'].includes(change.state));
   const spec = id => page.fields.find(f => f.id === id);
   const fields = p => p.fields.filter(f => f.type === 'text');
+  const productionPage = p => p.id !== 'support' && !p.id.startsWith('topic-');
   const baseline = id => change?.before[id] ?? spec(id).value;
   const value = id => edits[id] ?? baseline(id);
   const original = id => version?.payload.after[id] ?? baseline(id);
@@ -64,6 +65,8 @@ export async function mountCopyStudio(host, call) {
   const report = error => {
     const code=error?.data?.error;
     status.textContent=code==='newer_publication_exists'?'A newer publication changed this text. Open the latest version in History.':code==='visual_base_conflict'?'Publication stopped. Review current text below.':
+      code==='review_required'?'This revision needs independent approval or must be your saved draft to publish.':
+      code==='already_published'?'This revision is already published to production.':
       code==='production_conflict'?'Production has changed. Review current and proposed text below.':
       code==='unsupported_copy_fields'?'Production does not support these fields yet: '+((error.data.fields||[]).join(', ')):
       code==='rehearsal_conflict'?'A different revision is in preview. Resolve that revision first.':
@@ -216,7 +219,7 @@ export async function mountCopyStudio(host, call) {
       if(!list.childElementCount)list.append(tag('small','No publications yet.'));
     }
     more().catch(report);
-    if(catalog.environment==='staging' && catalog.production_admin){
+    if(catalog.environment==='staging' && catalog.production_admin && productionPage(page)){
       const liveList=tag('div',null,'publication-list');
       inspector.append(tag('h3','Production history · '+page.label),liveList);
       async function liveMore(cursor=''){
@@ -322,12 +325,11 @@ export async function mountCopyStudio(host, call) {
       }
       const reviewed=['approved','released'].includes(change.state)&&change.approved_revision===change.revision;
       const direct=own()&&['draft','submitted'].includes(change.state)&&Object.keys(change.after).every(k=>spec(k)?.type==='text');
-      const remote=target==='production'&&catalog.environment==='staging';
       const staged=change.state==='released'&&change.history.some(h=>h.action==='published_staging'&&h.revision===change.revision);
       const reason=!catalog[target+'_admin']?'Core Admin access required to publish.':
-        target==='production'&&page.id==='support'?'Support is staging only':
-        remote&&!staged?'Publish to Staging first':
-        dirty?'Save the draft first':!remote&&!reviewed&&!direct?'Review required':'';
+        target==='production'&&!productionPage(page)?'Staging only':
+        !(staged||reviewed||direct)?'Review required':
+        dirty?'Save the draft first':'';
       const btn=button('Publish to '+label,()=>publication(target),'primary');
       btn.disabled=!!reason;inspector.append(btn);
       if(reason)inspector.append(tag('small',reason));
