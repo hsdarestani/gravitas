@@ -1,0 +1,98 @@
+name: One-time restricted staging integration installation
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths:
+      - '.github/workflows/install-staging-self-service-once.yml'
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm protected owner-only maintenance channel and immutable candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" |
+            jq -e '.can_admins_bypass == false and any(.protection_rules[]; .type == "required_reviewers" and [.reviewers[].reviewer.login] == ["hsdarestani"] and .prevent_self_review == false)' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" |
+            jq -e 'any(.branch_policies[]; .name == "ops/staging-release-control" and .type == "branch")' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
+            jq -e '.state == "open" and .head.sha == "199f16b98f1cef9c249518464ca421d406fecac0" and .base.ref == "release/consolidated-staging"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/rulesets/30425060" |
+            jq -e '.enforcement == "active" and any(.rules[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and ([.parameters.required_status_checks[].context] | index("validate") != null and index("public-browser (chromium)") != null))' >/dev/null
+          echo 'Owner: approve only after privileged credential isolation, host exclusion verification, and new key enrollment. Use comment: Staging integration prerequisites verified.' >> "$GITHUB_STEP_SUMMARY"
+  install:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com
+    concurrency:
+      group: gravitas-production
+      queue: max
+    steps:
+      - name: Confirm one-time owner maintenance authorization
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and .comment == "Staging integration prerequisites verified" and any(.environments[]; .name == "workspace-staging"))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
+            jq -e '.state == "open" and .head.sha == "199f16b98f1cef9c249518464ca421d406fecac0"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" |
+            jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+      - name: Install only the root-reviewed restricted staging operator
+        env:
+          # These must exist only in the owner-reviewed workspace-staging environment.
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+          PUBLIC_KEY: ${{ vars.GQ_INTEGRATION_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && -n "$ADMIN_KEY" ]]
+          [[ "$PUBLIC_KEY" =~ ^ssh-ed25519[[:blank:]][A-Za-z0-9+/=]+$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p 22 -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$remote_command 199f16b98f1cef9c249518464ca421d406fecac0 '$PUBLIC_KEY'" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" -eq 0
+          revision=$1
+          test "$revision" = "199f16b98f1cef9c249518464ca421d406fecac0"
+          test "$(systemctl show gravitas-workspace-staging.service -p User --value)" = gq-workspace-stage
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "$2" > "$temp/integration.pub"
+          git init -q "$temp/source"
+          git -C "$temp/source" fetch --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$revision"
+          git -C "$temp/source" checkout --detach -q FETCH_HEAD
+          test "$(git -C "$temp/source" rev-parse HEAD)" = "$revision"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$temp/source/ops/staging/self-service" -p 'test_*.py'
+          bash "$temp/source/ops/staging/self-service/install.sh" "$temp/integration.pub"
+          if runuser -u gq-stage-integrate -- env SSH_ORIGINAL_COMMAND='inspect invalid 1' /usr/local/lib/gravitas-staging/integration-ssh-command; then
+            echo "Unexpected authorization of unsupported operation" >&2; exit 1
+          fi
+          echo 'Restricted operator installed; unsupported operation rejected. No application deployment performed.'
+          REMOTE
