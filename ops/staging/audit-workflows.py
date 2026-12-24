@@ -41,7 +41,7 @@ CREDENTIAL_PREPARATION_SHA256 = '57cfaa2fcbdb163555d7c55a4ae92e4b8eeb3f91652572b
 ROTATION_WORKFLOW = '.github/workflows/rotate-privileged-identities-once.yml'
 ROTATION_SHA256 = 'b08d19d1621644107c401f550f89bb964226ea7ea44106d066493a6aa1b12150'
 FINAL_CUTOVER = '.github/workflows/install-staging-self-service-once.yml'
-FINAL_CUTOVER_SHA256 = '646df8df6525ee1e909231eb20254757f3a2e84ba3274f57108a4d6d3743963b'
+FINAL_CUTOVER_SHA256 = '1f2a0ad8eef55a32bc91d1589f336f367e9f135f506f6dd504773acd22c30d02'
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'

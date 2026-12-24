@@ -45,7 +45,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/768" | jq -e '.merged == true and .head.sha == "1dbe3dffaa91f3c7d1e553946ddb7031ffbde0b5" and .base.ref == "main"' >/dev/null
           production_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/768" --jq .merge_commit_sha)
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e --arg sha "$production_head" '.object.sha == $sha' >/dev/null
-          echo 'Owner: approve one-time legacy SSH revocation, protected secret cutover, and restricted Staging operator installation. Use comment: Staging integration prerequisites verified.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Owner: approve one-time distinct root recovery identity enrollment and verification, legacy SSH revocation, protected secret cutover, and restricted Staging operator installation. Use comment: Staging integration prerequisites verified; authorize verified root recovery rotation.' >> "$GITHUB_STEP_SUMMARY"
   install:
     needs: verify
     runs-on: ubuntu-latest
@@ -65,7 +65,7 @@ jobs:
           trap 'rc=$?; printf "Protected maintenance check failed at script line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
           test "$GITHUB_RUN_ATTEMPT" = 1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and .comment == "Staging integration prerequisites verified" and any(.environments[]; .name == "workspace-staging"))' >/dev/null
+            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and .comment == "Staging integration prerequisites verified; authorize verified root recovery rotation" and any(.environments[]; .name == "workspace-staging"))' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
             jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
@@ -184,7 +184,7 @@ jobs:
       - name: Confirm protected credentials exist and revoke only original repository SSH identity
         env:
           GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
-          GH_REVIEW_TOKEN: ${{ github.token }}
+          ROOT_RECOVERY_KEY: ${{ secrets.GQ_ROOT_RECOVERY_SSH_KEY }}
           HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
           ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           MAINT_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
@@ -230,13 +230,13 @@ jobs:
           echo 'Both original administrator access and replacement maintenance access verified before retry.'
           remote='bash -s --'
           if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
-          # Inspect unexpected legacy-key accounts before any removal. Only account
-          # names and counts are returned; neither keys nor authorized_keys text is logged.
+          # The owner has specifically authorized the observed root-only extra account.
+          # Recheck the complete inventory, with no new account allowed.
           extra=$(ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub'" <<'INVENTORY'
           set -Eeuo pipefail
           test "$(id -u)" = 0
           python3 -I - "$1" "$2" "$3" <<'PY'
-          import pwd, re, sys
+          import pwd, sys
           from pathlib import Path
           admin, prod, old = sys.argv[1:]
           extra = []
@@ -250,35 +250,130 @@ jobs:
               lines = path.read_text().splitlines()
               def matches(line):
                   return old in line.split() and not line.lstrip().startswith('#')
-              if not any(matches(line) for line in lines) or entry.pw_name in {admin, prod}:
+              if not any(matches(line) for line in lines):
                   continue
-              assert re.fullmatch(r'[a-z_][a-z0-9_-]*', entry.pw_name), 'Unexpected account name format'
               assert not path.is_symlink() and not path.parent.is_symlink() and not home.is_symlink()
               retained = [line for line in lines if line.strip() and not line.lstrip().startswith('#') and not matches(line)]
-              print(f'Additional legacy-key account: {entry.pw_name}; other noncomment entries={len(retained)}', file=sys.stderr)
-              assert retained, 'Unexpected account has no remaining authorized-key entry; independent recovery must be established before cutover'
+              if entry.pw_name in {admin, prod}:
+                  assert retained, 'Expected administrative replacement missing'
+                  continue
+              assert entry.pw_name == 'root' and entry.pw_uid == 0 and home == Path('/root'), 'New unexpected account; stop before changes'
+              print(f'Observed root legacy-key account; other noncomment entries={len(retained)}', file=sys.stderr)
               extra.append(entry.pw_name)
           print(','.join(sorted(set(extra))))
           PY
           INVENTORY
           )
-          if [[ -n "$extra" ]]; then
-            [[ "$extra" =~ ^[a-z_][a-z0-9_-]*(,[a-z_][a-z0-9_-]*)*$ ]]
-            approval="Approve legacy-key removal for run $GITHUB_RUN_ID: $extra; independent recovery verified"
-            echo "Owner: inspect extra account(s) above and confirm independently tested recovery access before posting this exact PR #758 comment: $approval"
-            printf 'Unexpected legacy-key account(s): %s\n\nOwner confirmation required on PR #758: `%s`\n' "$extra" "$approval" >> "$GITHUB_STEP_SUMMARY"
-            approved=0
-            for attempt in $(seq 1 120); do
-              if GH_TOKEN="$GH_REVIEW_TOKEN" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/758/comments?per_page=100" --jq '.[] | select(.user.login == "hsdarestani") | .body' | grep -Fx "$approval" >/dev/null; then
-                approved=1
-                break
-              fi
-              sleep 5
-            done
-            test "$approved" = 1
-            echo 'Exact additional-account scope approved by owner; independent recovery attested.'
+          test "$extra" = root
+          # Preserve any existing root key options (including cloud-image forced
+          # commands). Direct root login is not required: the distinct recovery
+          # identity must independently authenticate to the existing sudo administrator.
+          test "$ADMIN" != root
+          direct_before=0
+          if response=$(ssh "${opts[@]}" -T -i "$d/old" "root@$HOST" 'test "$(id -u)" = 0 && printf "GQ_ROOT_DIRECT_OK\n"' 2>/dev/null) && [[ "$response" = GQ_ROOT_DIRECT_OK ]]; then direct_before=1; fi
+          # The recovery key is encrypted only in the existing owner-reviewed
+          # maintenance environment, never in repository/global or Staging operator secrets.
+          for e in workspace-production workspace-staging-bootstrap workspace-staging-self-service; do
+            if grep -Fxq GQ_ROOT_RECOVERY_SSH_KEY "$d/$e"; then echo 'Unexpected root recovery secret outside owner gate' >&2; exit 1; fi
+          done
+          if grep -Fxq GQ_ROOT_RECOVERY_SSH_KEY "$d/workspace-staging"; then
+            test -n "$ROOT_RECOVERY_KEY"
+            printf '%s\n' "$ROOT_RECOVERY_KEY" > "$d/root"
+          else
+            test -z "$ROOT_RECOVERY_KEY"
+            ssh-keygen -q -t ed25519 -N '' -C gq-root-recovery -f "$d/root"
+            gh secret set GQ_ROOT_RECOVERY_SSH_KEY --repo "$GITHUB_REPOSITORY" --env workspace-staging < "$d/root"
           fi
-          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub' '$INTEGRATION_PUB' '$extra'" <<'REMOTE'
+          unset ROOT_RECOVERY_KEY
+          rootpub=$(ssh-keygen -y -f "$d/root" | awk '$1 == "ssh-ed25519" {print $2}')
+          [[ "$rootpub" =~ ^[A-Za-z0-9+/=]+$ ]]
+          test "$rootpub" != "$oldpub"
+          test "$rootpub" != "$maintpub"
+          test "$rootpub" != "$integrationpub"
+          gh secret list --repo "$GITHUB_REPOSITORY" --env workspace-staging --json name --jq '.[].name' | grep -Fx GQ_ROOT_RECOVERY_SSH_KEY >/dev/null
+          # BEGIN ROOT RECOVERY INSTALL (additive, no private key sent to host)
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$oldpub' '$rootpub' '$ADMIN' '$maintpub'" <<'ROOT_RECOVERY'
+          set -Eeuo pipefail
+          umask 077
+          test "$(id -u)" = 0
+          python3 -I - "$1" "$2" "$3" "$4" <<'PY'
+          import os, pwd, re, shutil, tempfile, sys
+          from pathlib import Path
+          old, new, admin, maint = sys.argv[1:]
+          assert old != new and new != maint and re.fullmatch(r'[A-Za-z0-9+/=]+', new)
+          assert admin != 'root'
+          def has_key(line, key):
+              return key in line.split() and not line.lstrip().startswith('#')
+          def root_options(lines):
+              options = set()
+              for line in lines:
+                  if not has_key(line, old):
+                      continue
+                  line = line.strip()
+                  match = re.search(r'(?<!\S)(?:ssh-|ecdsa-|sk-)[^\s]+[ \t]+' + re.escape(old) + r'(?=[ \t]|$)', line)
+                  assert match, 'Cannot parse existing root key restrictions'
+                  options.add(line[:match.start()].strip())
+              assert len(options) == 1, 'Root legacy key absent or has conflicting options'
+              return options.pop()
+          def inspect(user):
+              entry = pwd.getpwnam(user)
+              home = Path(entry.pw_dir)
+              assert home.is_absolute() and home != Path('/')
+              if user == 'root':
+                  assert entry.pw_uid == 0 and entry.pw_gid == 0 and home == Path('/root')
+              path = home / '.ssh/authorized_keys'
+              for item in (home, path.parent, path):
+                  assert not item.is_symlink() and item.stat().st_uid in {0, entry.pw_uid} and item.stat().st_mode & 0o022 == 0
+              assert path.is_file()
+              lines = path.read_text().splitlines(keepends=True)
+              assert any(has_key(line, old) for line in lines), 'Legacy access changed; stop'
+              if user == admin:
+                  assert any(has_key(line, maint) and 'gq-credential-rotation' in line for line in lines), 'Verified administrator replacement missing'
+                  prefix = 'restrict'
+              else:
+                  previous = root_options(lines)
+                  prefix = 'restrict,' + previous if previous else 'restrict'
+              desired = f'{prefix} ssh-ed25519 {new} gq-root-recovery'
+              matching = [line.strip() for line in lines if has_key(line, new)]
+              markers = [line.strip() for line in lines if 'gq-root-recovery' in line.split() and not line.lstrip().startswith('#')]
+              if matching or markers:
+                  assert matching == markers == [desired], 'Unexpected recovery key or restrictions; stop'
+              return entry, path, lines, desired, bool(matching)
+          targets = [inspect('root'), inspect(admin)]
+          assert targets[0][1] != targets[1][1], 'Ambiguous root and administrator key files'
+          # Validate both paths before any modification; all existing lines are preserved.
+          for entry, path, lines, desired, exists in targets:
+              if exists:
+                  continue
+              backup = Path(tempfile.mkdtemp(prefix='gq-root-before-recovery-', dir='/root'))
+              shutil.copy2(path, backup / 'authorized_keys')
+              fd, tmp = tempfile.mkstemp(prefix='.gq-root-keys-', dir=path.parent)
+              with os.fdopen(fd, 'w') as f:
+                  f.writelines(lines)
+                  if lines and not lines[-1].endswith('\n'):
+                      f.write('\n')
+                  f.write(desired + '\n')
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.chown(tmp, entry.pw_uid, entry.pw_gid)
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, path)
+          print('Root recovery key enrolled; original root key preserved.')
+          PY
+          ROOT_RECOVERY
+          # END ROOT RECOVERY INSTALL
+          recovery_check() {
+            local receipt
+            receipt=$(ssh "${opts[@]}" -T -i "$d/root" "$ADMIN@$HOST" 'test "$(sudo -n id -u)" = 0 && printf "GQ_ADMIN_RECOVERY_OK\n"')
+            test "$receipt" = GQ_ADMIN_RECOVERY_OK
+            if (( direct_before )); then
+              receipt=$(ssh "${opts[@]}" -T -i "$d/root" "root@$HOST" 'test "$(id -u)" = 0 && printf "GQ_ROOT_DIRECT_OK\n"')
+              test "$receipt" = GQ_ROOT_DIRECT_OK
+            fi
+          }
+          recovery_check
+          echo 'Independent restricted root recovery authenticated using the new owner-only identity via the existing sudo administrator; existing direct root route verified if applicable; legacy root key still present.'
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub' '$INTEGRATION_PUB' '$extra' '$rootpub'" <<'REMOTE'
           set -Eeuo pipefail
           trap 'rc=$?; printf "Protected maintenance check failed at script line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
           umask 077
@@ -541,11 +636,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$root/ops/staging/self-service" -p 'test_*.py'
           echo 'Staging operator patch, sudoers syntax, recovery receipt, key separation and gate tests verified nonmutating.'
           # Refuse unexpected reuse of the legacy public key by additional accounts.
-          python3 -I - "$1" "$2" "$3" "$4" "$6" <<'PY'
+          python3 -I - "$1" "$2" "$3" "$4" "$6" "$7" <<'PY'
           import os, pwd, re, shutil, sys, tempfile
           from pathlib import Path
-          admin, prod, old, maint, approved_extra = sys.argv[1:]
+          admin, prod, old, maint, approved_extra, root_recovery = sys.argv[1:]
           extra = set(filter(None, approved_extra.split(",")))
+          assert extra == {"root"} and root_recovery not in {old, maint}, "Invalid root recovery scope"
           allowed = {admin, prod} | extra
           observed_extra = set()
           targets = {}
@@ -564,11 +660,26 @@ jobs:
               assert entry.pw_name in allowed, 'Legacy key on unexpected account; owner review required'
               assert not path.is_symlink() and not path.parent.is_symlink() and not home.is_symlink()
               if entry.pw_name in extra:
+                  assert entry.pw_uid == 0 and entry.pw_gid == 0 and home == Path('/root'), 'Root account changed'
                   observed_extra.add(entry.pw_name)
               retained = [line for line in lines if not matches(line)]
               assert any(line.strip() and not line.lstrip().startswith('#') for line in retained)
+              if entry.pw_name == 'root':
+                  options = set()
+                  for line in lines:
+                      if not matches(line):
+                          continue
+                      line = line.strip()
+                      match = re.search(r'(?<!\S)(?:ssh-|ecdsa-|sk-)[^\s]+[ \t]+' + re.escape(old) + r'(?=[ \t]|$)', line)
+                      assert match, 'Cannot parse existing root key restrictions'
+                      options.add(line[:match.start()].strip())
+                  assert len(options) == 1
+                  previous = options.pop()
+                  prefix = 'restrict,' + previous if previous else 'restrict'
+                  assert any(line.strip() == f'{prefix} ssh-ed25519 {root_recovery} gq-root-recovery' for line in retained), 'Verified root recovery entry missing'
               if entry.pw_name == admin:
                   assert any(maint in line.split() for line in retained)
+                  assert any(line.strip() == f'restrict ssh-ed25519 {root_recovery} gq-root-recovery' for line in retained), 'Verified independent administrator recovery missing'
               if entry.pw_name in {admin, prod}:
                   assert any('gq-credential-rotation' in line for line in retained)
               if entry.pw_name == prod:
@@ -600,7 +711,8 @@ jobs:
             test "$status" = 255
             grep -qi 'permission denied' "$d/denial"
           done
-          echo 'Replacement maintenance access verified; original administrative key rejected.'
+          recovery_check
+          echo 'Replacement maintenance access verified; original administrative key rejected. Independent root recovery reverified after revocation.'
           # Repeat public checks before removing the legacy copies.
           for site in https://graviquest.com https://staging.graviquest.com; do
             curl -fsS --retry 2 --max-time 25 "$site/api/health/" | jq -e '.status == "ok" and .database == "ok"' >/dev/null

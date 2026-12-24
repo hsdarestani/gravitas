@@ -145,7 +145,7 @@ sleep() { :; }
             root = Path(d)
             homes = []
             for name, lines in [
-                ("admin", "ssh-ed25519 OLD old\nssh-ed25519 MAINT gq-credential-rotation\nssh-ed25519 OTHER retained\n"),
+                ("admin", "ssh-ed25519 OLD old\nssh-ed25519 MAINT gq-credential-rotation\nssh-ed25519 OTHER retained\nrestrict ssh-ed25519 ROOTNEW gq-root-recovery\n"),
                 ("prod", "ssh-ed25519 OLD old\nssh-ed25519 PROD gq-credential-rotation\n"),
             ]:
                 p = root / name / ".ssh/authorized_keys"
@@ -154,34 +154,92 @@ sleep() { :; }
                     lines = "ssh-ed25519 OLD old\nssh-ed25519 OTHER retained\n"
                 p.write_text(lines)
                 homes.append(SimpleNamespace(pw_name=name, pw_dir=str(p.parent.parent), pw_uid=os.getuid(), pw_gid=os.getgid()))
-            if scenario in ("unexpected", "approved_extra", "approved_extra_no_recovery"):
+            if scenario != "stale_approval":
+                p = root / "root" / ".ssh/authorized_keys"
+                p.parent.mkdir(parents=True)
+                root_key = "restrict ssh-ed25519 ROOTNEW gq-root-recovery\n"
+                if scenario == "approved_extra_no_recovery":
+                    root_key = ""
+                elif scenario == "wrong_root_key":
+                    root_key = "restrict ssh-ed25519 WRONG gq-root-recovery\n"
+                p.write_text("ssh-ed25519 OLD old\n" + root_key)
+                homes.append(SimpleNamespace(pw_name="root", pw_dir=str(p.parent.parent), pw_uid=0, pw_gid=0))
+            if scenario == "unexpected":
                 p = root / "third" / ".ssh/authorized_keys"
                 p.parent.mkdir(parents=True)
-                p.write_text("ssh-ed25519 OLD old\n" + ("ssh-ed25519 OTHER retained\n" if scenario == "approved_extra" else ""))
+                p.write_text("ssh-ed25519 OLD old\nssh-ed25519 OTHER retained\n")
                 homes.append(SimpleNamespace(pw_name="third", pw_dir=str(p.parent.parent), pw_uid=os.getuid(), pw_gid=os.getgid()))
             before = {p: p.read_bytes() for p in root.glob("*/.ssh/authorized_keys")}
             make_temp = tempfile.mkdtemp
-            with patch.object(pwd, "getpwall", return_value=homes), patch.object(sys, "argv", ["test", "admin", "prod", "OLD", "MAINT", "third" if scenario in ("approved_extra", "approved_extra_no_recovery", "stale_approval") else ""]), patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: make_temp(prefix=kw["prefix"], dir=d)), patch.object(os, "chown"):
-                if scenario in ("valid", "approved_extra"):
-                    exec(compile(self.revocation, "revocation-fixture.py", "exec"), {})
+            script = self.revocation.replace("Path('/root')", f"Path({str(root / 'root')!r})")
+            with patch.object(pwd, "getpwall", return_value=homes), patch.object(sys, "argv", ["test", "admin", "prod", "OLD", "MAINT", "root", "ROOTNEW"]), patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: make_temp(prefix=kw["prefix"], dir=d)), patch.object(os, "chown"):
+                if scenario == "valid":
+                    exec(compile(script, "revocation-fixture.py", "exec"), {})
                     for p in before:
                         self.assertNotIn(" OLD ", p.read_text())
                     self.assertIn(" MAINT ", (root / "admin/.ssh/authorized_keys").read_text())
                     self.assertIn(" PROD ", (root / "prod/.ssh/authorized_keys").read_text())
                     self.assertIn(" OTHER ", (root / "admin/.ssh/authorized_keys").read_text())
+                    self.assertIn("restrict ssh-ed25519 ROOTNEW gq-root-recovery", (root / "root/.ssh/authorized_keys").read_text())
                 else:
                     with self.assertRaises(AssertionError):
-                        exec(compile(self.revocation, "revocation-fixture.py", "exec"), {})
+                        exec(compile(script, "revocation-fixture.py", "exec"), {})
                     self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_revocation_removes_only_original_key(self):
         self.key_fixture("valid")
-        self.key_fixture("approved_extra")
 
     def test_revocation_preserves_all_files_when_replacement_missing_or_unknown_account(self):
-        for scenario in ("missing_replacement", "unexpected", "approved_extra_no_recovery", "stale_approval"):
+        for scenario in ("missing_replacement", "unexpected", "approved_extra_no_recovery", "wrong_root_key", "stale_approval"):
             with self.subTest(scenario=scenario):
                 self.key_fixture(scenario)
+
+    def test_root_recovery_install_is_additive_idempotent_and_rejects_conflict(self):
+        start = self.workflow.index("          # BEGIN ROOT RECOVERY INSTALL")
+        start = self.workflow.index("\n", self.workflow.index("<<'PY'", start)) + 1
+        end = self.workflow.index("\n          PY\n", start)
+        source = textwrap.dedent(self.workflow[start:end])
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as d:
+                home = Path(d) / "root"
+                ahome = Path(d) / "admin"
+                path = home / ".ssh/authorized_keys"
+                apath = ahome / ".ssh/authorized_keys"
+                for p in (path, apath):
+                    p.parent.mkdir(parents=True, mode=0o700)
+                    p.parent.parent.chmod(0o700)
+                original = 'command="echo restricted" ssh-ed25519 OLD legacy\n'
+                admin_original = "ssh-ed25519 OLD legacy\nssh-ed25519 MAINT gq-credential-rotation\n"
+                if conflict:
+                    original += "restrict ssh-ed25519 WRONG gq-root-recovery\n"
+                path.write_text(original)
+                apath.write_text(admin_original)
+                path.chmod(0o600)
+                apath.chmod(0o600)
+                entries = {"root": SimpleNamespace(pw_uid=0, pw_gid=0, pw_dir=str(home)),
+                           "admin": SimpleNamespace(pw_uid=0, pw_gid=0, pw_dir=str(ahome))}
+                script = source.replace("'/root'", repr(str(home)))
+                original_stat = Path.stat
+                def root_stat(p, *args, **kwargs):
+                    result = original_stat(p, *args, **kwargs)
+                    fields = list(result)
+                    fields[4] = 0
+                    return os.stat_result(fields)
+                with patch.object(pwd, "getpwnam", side_effect=lambda n: entries[n]), patch.object(sys, "argv", ["test", "OLD", "ROOTNEW", "admin", "MAINT"]), patch.object(Path, "stat", root_stat), patch.object(os, "chown"):
+                    if conflict:
+                        with self.assertRaises(AssertionError):
+                            exec(compile(script, "root-fixture.py", "exec"), {})
+                        self.assertEqual(path.read_text(), original)
+                        self.assertEqual(apath.read_text(), admin_original)
+                    else:
+                        exec(compile(script, "root-fixture.py", "exec"), {})
+                        expected = original + 'restrict,command="echo restricted" ssh-ed25519 ROOTNEW gq-root-recovery\n'
+                        expected_admin = admin_original + "restrict ssh-ed25519 ROOTNEW gq-root-recovery\n"
+                        self.assertEqual(path.read_text(), expected)
+                        self.assertEqual(apath.read_text(), expected_admin)
+                        exec(compile(script, "root-fixture.py", "exec"), {})
+                        self.assertEqual(path.read_text(), expected)
+                        self.assertEqual(apath.read_text(), expected_admin)
 
     def test_cutover_order_and_shared_exclusion(self):
         s = self.workflow
@@ -191,6 +249,8 @@ sleep() { :; }
             "Verify the already prepared reviewed Staging runtime",
             'cmp "$d/expected" "$d/global"',
             "Both original administrator access and replacement maintenance access verified",
+            "Root recovery key enrolled; original root key preserved.",
+            "Independent restricted root recovery authenticated",
             "BEGIN READLY NONMUTATING CHECKS",
             "Staging operator patch, sudoers syntax, recovery receipt, key separation",
             "backup = Path(tempfile.mkdtemp",
