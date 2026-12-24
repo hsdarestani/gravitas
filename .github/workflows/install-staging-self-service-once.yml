@@ -57,9 +57,10 @@ jobs:
             jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
       - name: Install only the root-reviewed restricted staging operator
         env:
-          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
-          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
-          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          # These must exist only in the owner-reviewed workspace-staging environment.
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
           PUBLIC_KEY: ${{ vars.GQ_INTEGRATION_PUBLIC_KEY }}
         run: |
           set -euo pipefail
