@@ -26,16 +26,20 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" |
             jq -e 'any(.branch_policies[]; .name == "ops/staging-release-control" and .type == "branch")' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
-            jq -e '.state == "open" and .head.sha == "a58d20350e4abcd84a29690d79c86de3c227870c" and .base.ref == "release/consolidated-staging"' >/dev/null
+            jq -e '.state == "open" and .head.sha == "72d4ad8ece9f277e925434da7daf315ae5ce1c64" and .base.ref == "release/consolidated-staging"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/30425060" |
             jq -e '.enforcement == "active" and any(.rules[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and ([.parameters.required_status_checks[].context] | index("validate") != null and index("public-browser (chromium)") != null))' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=a58d20350e4abcd84a29690d79c86de3c227870c&per_page=100" |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=72d4ad8ece9f277e925434da7daf315ae5ce1c64&per_page=100" |
             jq -e '.total_count == (.workflow_runs | length) and any(.workflow_runs[]; .name == "GraviQuest Platform CI" and .status == "completed" and .conclusion == "success") and any(.workflow_runs[]; .name == "Prelaunch public browser regression" and .status == "completed" and .conclusion == "success") and all(.workflow_runs[]; .status == "completed" and .conclusion == "success")' >/dev/null
-          echo 'Owner: approve only after privileged credential isolation, host exclusion verification, and new key enrollment. Use comment: Staging integration prerequisites verified.' >> "$GITHUB_STEP_SUMMARY"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51606906698" | jq -e '.conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/pulls/768" | jq -e '.merged == true and .head.sha == "1dbe3dffaa91f3c7d1e553946ddb7031ffbde0b5" and .base.ref == "main"' >/dev/null
+          production_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/768" --jq .merge_commit_sha)
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e --arg sha "$production_head" '.object.sha == $sha' >/dev/null
+          echo 'Owner: approve one-time legacy SSH revocation, protected secret cutover, and restricted Staging operator installation. Use comment: Staging integration prerequisites verified.' >> "$GITHUB_STEP_SUMMARY"
   install:
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com
@@ -54,7 +58,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
             jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
-            jq -e '.state == "open" and .head.sha == "a58d20350e4abcd84a29690d79c86de3c227870c"' >/dev/null
+            jq -e '.state == "open" and .head.sha == "72d4ad8ece9f277e925434da7daf315ae5ce1c64"' >/dev/null
           # Verify the existing Production environment, never request deployment to it.
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" |
             jq -e '.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type == "required_reviewers" and [.reviewers[].reviewer.login] == ["hsdarestani"])' >/dev/null
@@ -63,6 +67,159 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" |
             jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+      - name: Verify live public service endpoints before credential cutover
+        run: |
+          set -euo pipefail
+          check() { curl --fail --silent --show-error --retry 2 --retry-delay 2 --max-time 25 "$1"; }
+          for site in https://graviquest.com https://staging.graviquest.com; do
+            check "$site/api/health/" | jq -e '.status == "ok" and .database == "ok"' >/dev/null
+            echo "Healthy: $site (application and database)"
+          done
+          check https://forum.graviquest.com/srv/status >/dev/null
+          check https://graviquest.com/api/forum/feed/ >/dev/null
+          echo 'Healthy: Forum and application feed'
+          check https://readly.graviquest.com/healthz | jq -e '.status == "ok"' >/dev/null
+          echo 'Healthy: Readly'
+          check https://cloud.graviquest.com/status.php | jq -e '.installed == true and .maintenance == false' >/dev/null
+          echo 'Healthy: Nextcloud'
+          check https://learn.graviquest.com/heartbeat >/dev/null
+          check https://studio.graviquest.com/heartbeat >/dev/null
+          echo 'Healthy: Open edX LMS and Studio'
+      - name: Confirm protected credentials exist and revoke only original repository SSH identity
+        env:
+          GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
+          HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          MAINT_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+          OLD_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          OLD_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN" && test -n "$MAINT_KEY" && test -n "$OLD_KEY"
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN" =~ ^[a-z_][a-z0-9_-]*$ && "$OLD_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          expected=(CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_AI_API_TOKEN DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_USER GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET GRAVITAS_TELEGRAM_BOT_TOKEN GRAVITAS_TELEGRAM_BOT_USERNAME OLD_HOST OLD_PASS SMTP_PASSWORD STRIPE_API_KEY)
+          printf '%s\n' "${expected[@]}" | sort > "$d/expected"
+          gh secret list --repo "$GITHUB_REPOSITORY" --json name --jq '.[].name' | sort > "$d/global"
+          cmp "$d/expected" "$d/global"
+          for e in workspace-production workspace-staging workspace-staging-bootstrap workspace-staging-self-service; do
+            gh secret list --repo "$GITHUB_REPOSITORY" --env "$e" --json name --jq '.[].name' | sort > "$d/$e"
+          done
+          for name in "${expected[@]}"; do grep -Fxq "$name" "$d/workspace-production"; done
+          for name in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_USER; do grep -Fxq "$name" "$d/workspace-staging-bootstrap"; done
+          for name in GQ_STAGING_MAINTENANCE_HOST GQ_STAGING_MAINTENANCE_USER GQ_STAGING_MAINTENANCE_KEY GQ_CREDENTIAL_MIGRATION_TOKEN; do grep -Fxq "$name" "$d/workspace-staging"; done
+          printf '%s\n' GQ_INTEGRATION_KNOWN_HOSTS GQ_INTEGRATION_SSH_HOST GQ_INTEGRATION_SSH_KEY | sort > "$d/integration-expected"
+          cmp "$d/integration-expected" "$d/workspace-staging-self-service"
+          printf '%s\n' "$MAINT_KEY" > "$d/maintenance"
+          printf '%s\n' "$OLD_KEY" > "$d/old"
+          unset MAINT_KEY OLD_KEY
+          oldpub=$(ssh-keygen -y -f "$d/old" | awk '{print $2}')
+          maintpub=$(ssh-keygen -y -f "$d/maintenance" | awk '{print $2}')
+          test "$oldpub" != "$maintpub"
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$d/known_hosts"
+          test "$(ssh-keygen -lf "$d/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          opts=(-F /dev/null -p 22 -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 -o PreferredAuthentications=publickey)
+          remote='bash -s --'
+          if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub'" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" = 0
+          for t in gravitas-credential-backup-integrity.timer gravitas-credential-backend-errors.timer gravitas-backend-health-watch.timer; do
+            systemctl is-active --quiet "$t"
+            systemctl is-enabled --quiet "$t"
+          done
+          if test -f /var/backups/gravitas-canonical/operation.lock; then
+            exec 9</var/backups/gravitas-canonical/operation.lock
+            flock -n 9
+          fi
+          # Read-only validation of the live host and all currently running containers.
+          for unit in nginx.service postgresql.service docker.service gravitas-backend.service gravitas-workspace-staging.service; do
+            systemctl is-active --quiet "$unit"
+            echo "Active: $unit"
+          done
+          nginx -t >/dev/null
+          pg_isready -q
+          failed=$(systemctl list-units --type=service --state=failed --no-legend --plain | awk '{print $1}')
+          if [[ -n "$failed" ]]; then printf 'Failed host units require review:\n%s\n' "$failed" >&2; exit 1; fi
+          systemctl list-units --type=service --state=running --no-legend --plain | awk '{print "Running service: " $1}'
+          docker ps -q | while read -r container; do
+            [[ -n "$container" ]] || continue
+            status=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")
+            name=$(docker inspect --format '{{.Name}}' "$container")
+            [[ "$status" = 'running healthy' || "$status" = 'running none' ]]
+            printf 'Active container: %s (%s)\n' "$name" "$status"
+          done
+          test -z "$(docker ps --filter status=restarting -q)"
+          echo 'Existing host services and running containers verified before key revocation.'
+          # Refuse unexpected reuse of the legacy public key by additional accounts.
+          python3 -I - "$@" <<'PY'
+          import os, pwd, re, shutil, sys, tempfile
+          from pathlib import Path
+          admin, prod, old, maint = sys.argv[1:]
+          allowed = {admin, prod}
+          targets = {}
+          for entry in pwd.getpwall():
+              home = Path(entry.pw_dir)
+              if not home.is_absolute() or home == Path('/'):
+                  continue
+              path = home / '.ssh/authorized_keys'
+              if not path.is_file():
+                  continue
+              lines = path.read_text().splitlines(keepends=True)
+              def matches(line):
+                  return old in line.split() and not line.lstrip().startswith('#')
+              if not any(matches(line) for line in lines):
+                  continue
+              assert entry.pw_name in allowed, 'Legacy key on unexpected account; owner review required'
+              assert not path.is_symlink() and not path.parent.is_symlink()
+              targets[path] = (entry, lines, matches)
+          assert targets, 'No original keys found; refuse ambiguous cutover'
+          for path, (entry, lines, matches) in targets.items():
+              retained = [line for line in lines if not matches(line)]
+              assert any(line.strip() and not line.lstrip().startswith('#') for line in retained)
+              if entry.pw_name == admin:
+                  assert any(maint in line.split() for line in retained)
+              assert any('gq-credential-rotation' in line for line in retained)
+          backup = Path(tempfile.mkdtemp(prefix='gq-legacy-public-key-', dir='/root'))
+          for i, (path, (entry, lines, matches)) in enumerate(targets.items()):
+              shutil.copy2(path, backup / str(i))
+              fd, tmp = tempfile.mkstemp(prefix='.gq-keys-', dir=path.parent)
+              with os.fdopen(fd, 'w') as f:
+                  f.writelines(line for line in lines if not matches(line))
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.chown(tmp, entry.pw_uid, entry.pw_gid)
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, path)
+          print('Removed only the original public key from verified accounts; root-only public-key backups retained.')
+          PY
+          REMOTE
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          for user in $(printf '%s\n' "$ADMIN" "$OLD_USER" | sort -u); do
+            status=0
+            ssh "${opts[@]}" -i "$d/old" "$user@$HOST" true > "$d/denial" 2>&1 || status=$?
+            test "$status" = 255
+            grep -qi 'permission denied' "$d/denial"
+          done
+          echo 'Replacement maintenance access verified; original administrative key rejected.'
+          # Repeat public checks before removing the legacy copies.
+          for site in https://graviquest.com https://staging.graviquest.com; do
+            curl -fsS --retry 2 --max-time 25 "$site/api/health/" | jq -e '.status == "ok" and .database == "ok"' >/dev/null
+          done
+          curl -fsS --max-time 25 https://forum.graviquest.com/srv/status >/dev/null
+          curl -fsS --max-time 25 https://graviquest.com/api/forum/feed/ >/dev/null
+          curl -fsS --max-time 25 https://readly.graviquest.com/healthz | jq -e '.status == "ok"' >/dev/null
+          curl -fsS --max-time 25 https://cloud.graviquest.com/status.php | jq -e '.installed == true and .maintenance == false' >/dev/null
+          curl -fsS --max-time 25 https://learn.graviquest.com/heartbeat >/dev/null
+          curl -fsS --max-time 25 https://studio.graviquest.com/heartbeat >/dev/null
+          # Delete only the previously inventoried repository copies, never the protected copies.
+          for name in "${expected[@]}"; do gh secret delete "$name" --repo "$GITHUB_REPOSITORY"; done
+          gh secret list --repo "$GITHUB_REPOSITORY" --json name --jq '.[].name' > "$d/remaining"
+          test ! -s "$d/remaining"
+          echo 'All 13 repository-wide legacy secret copies removed; protected copies verified.' >> "$GITHUB_STEP_SUMMARY"
       - name: Install only the root-reviewed restricted staging operator
         env:
           # These must exist only in the owner-reviewed workspace-staging environment.
@@ -83,12 +240,12 @@ jobs:
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p 22 -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$remote_command a58d20350e4abcd84a29690d79c86de3c227870c '$PUBLIC_KEY'" <<'REMOTE'
+          ssh -F /dev/null -p 22 -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$remote_command 72d4ad8ece9f277e925434da7daf315ae5ce1c64 '$PUBLIC_KEY'" <<'REMOTE'
           set -euo pipefail
           umask 077
           test "$(id -u)" -eq 0
           revision=$1
-          test "$revision" = "a58d20350e4abcd84a29690d79c86de3c227870c"
+          test "$revision" = "72d4ad8ece9f277e925434da7daf315ae5ce1c64"
           test "$(systemctl show gravitas-workspace-staging.service -p User --value)" = gq-workspace-stage
           temp=$(mktemp -d)
           trap 'rm -rf -- "$temp"' EXIT
