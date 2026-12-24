@@ -296,10 +296,20 @@ class NextcloudOIDCSSOTests(TestCase):
         authorize = '/api/oidc/authorize/'
         for change in ({'code_challenge':''}, {'nonce':''}, {'redirect_uri':'https://readly-staging.graviquest.com/login/oidc/callback'}):
             self.assertEqual(self.client.get(authorize, {**query,**change}).status_code,400)
+        from .email_verification import mark_email_verified
+        self.assertEqual(self.client.get(authorize,query).status_code,403)
+        mark_email_verified(self.user)
+        with override_settings(READLY_ALLOWED_CORE_IDS=frozenset()):
+            self.assertEqual(self.client.get(authorize,query).status_code,403)
+        allow = override_settings(READLY_ALLOWED_CORE_IDS={str(self.user.pk)})
+        allow.enable()
+        self.addCleanup(allow.disable)
         url = self.client.get(authorize,query)['Location']
         code = parse_qs(urlparse(url).query)['code'][0]
         body = dict(client_id=query['client_id'], client_secret='r'*48, redirect_uri=query['redirect_uri'],
                     grant_type='authorization_code',code=code,code_verifier=verifier)
+        with override_settings(READLY_ALLOWED_CORE_IDS=frozenset()):
+            self.assertEqual(self.client.post('/api/oidc/token/',body).status_code,400)
         token = self.client.post('/api/oidc/token/',body)
         self.assertEqual(token.status_code,200)
         self.assertEqual(self.client.post('/api/oidc/token/',body).status_code,400)
@@ -312,6 +322,8 @@ class NextcloudOIDCSSOTests(TestCase):
         def status():
             return self.client.post(endpoint,data,HTTP_AUTHORIZATION='Bearer '+'r'*48).json()
         self.assertTrue(status()['active'])
+        with override_settings(READLY_ALLOWED_CORE_IDS=frozenset()):
+            self.assertFalse(status()['active'])
         self.client.logout()
         self.assertFalse(status()['active'])
 

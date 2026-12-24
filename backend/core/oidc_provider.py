@@ -19,7 +19,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from . import cloud, nextcloud_bridge, openedx_sso, staging_client
 from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
-from .readly_access import registration
+from .readly_access import registration, eligible as readly_eligible
 
 
 def _b64url(raw):
@@ -190,6 +190,8 @@ def oidc_authorize(request):
 
     if not request.user.is_authenticated:
         return _continue_after_login(request)
+    if readly and not readly_eligible(request.user):
+        return _oauth_error('access_denied', 'Verified pilot membership required', 403)
     if not request.user.is_active or ((edx or staging) and not openedx_sso.eligible(request.user)):
         return _oauth_error('access_denied', 'A verified, active account is required', 403)
     try:
@@ -266,6 +268,8 @@ def oidc_token(request):
             return _oauth_error('invalid_grant', 'Authorization code is invalid or expired')
         if code.client_id != supplied_id or code.redirect_uri != redirect_uri:
             return _oauth_error('invalid_grant', 'Authorization code does not match this request')
+        if readly and not readly_eligible(code.user):
+            return _oauth_error('invalid_grant', 'Account no longer eligible')
         if (edx or staging) and not openedx_sso.eligible(code.user):
             return _oauth_error('invalid_grant', 'Account no longer eligible')
         if (readly or edx or staging) and (redirect_uri != client[1] or not code.code_challenge or
@@ -348,7 +352,7 @@ def oidc_userinfo(request):
     if lms and token.client_id == lms[0] and openedx_sso.eligible(token.user):
         return _no_store(JsonResponse(openedx_sso.claims(token.user)))
     readly = registration()
-    if token.client_id != _client_id() and not (readly and token.client_id == readly[0]):
+    if token.client_id != _client_id() and not (readly and token.client_id == readly[0] and readly_eligible(token.user)):
         return _oauth_error('invalid_token', 'Unknown or disabled client', 401)
     if token.client_id != _client_id():
         return _no_store(JsonResponse({'sub': f'gravitas:{token.user_id}'}))
