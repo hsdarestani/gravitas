@@ -79,6 +79,9 @@ jobs:
           echo "Only after the QA owner releases the slot, approve workspace-staging with review comment \`QA released ${current:0:7}\`. Otherwise keep the hold." >> "$GITHUB_STEP_SUMMARY"
           printf 'Requested staging %s from `%s` to `%s`. Platform CI run `%s`.\n' "$action" "$current" "$revision" "$ci" >> "$GITHUB_STEP_SUMMARY"
   staging:
+    concurrency:
+      group: gravitas-production
+      queue: max
     needs: validate
     if: needs.validate.outputs.operation != ''
     runs-on: ubuntu-latest

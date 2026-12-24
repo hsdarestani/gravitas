@@ -97,6 +97,9 @@ jobs:
     uses: ./.github/workflows/staging-workspace-v2-preparation.yml
     secrets: inherit
   staging:
+    concurrency:
+      group: gravitas-production
+      queue: max
     needs: validate
     if: needs.validate.outputs.operation != '' && needs.validate.outputs.window == 'manual'
     runs-on: ubuntu-latest
