@@ -87,7 +87,11 @@ jobs:
           printf '%s\n' "$KEY" > "$credentials/key"
           printf '%s\n' "$KNOWN_HOSTS" > "$credentials/known_hosts"
           unset KEY
-          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$credentials/known_hosts" -o ConnectTimeout=10 "gq-stage-integrate@$HOST" "deploy $GITHUB_SHA $GITHUB_RUN_ID" | tee release.log
+          stage_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$credentials/known_hosts" -o ConnectTimeout=10 "gq-stage-integrate@$HOST")
+          denied=0
+          "${stage_ssh[@]}" "inspect $GITHUB_SHA $GITHUB_RUN_ID" || denied=$?
+          test "$denied" -eq 1 || { echo "::error::Restricted staging operator did not reject unsupported command as expected"; exit 1; }
+          "${stage_ssh[@]}" "deploy $GITHUB_SHA $GITHUB_RUN_ID" | tee release.log
           grep -Fxq "staging_live_revision=$GITHUB_SHA" release.log
           curl -fsS --max-time 15 https://staging.graviquest.com/api/health/ | jq -e '.status == "ok" and .database == "ok"' >/dev/null
           printf 'Verified Staging revision: `%s`\n\n[Staging](https://staging.graviquest.com/) · [Topics](https://staging.graviquest.com/topics)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

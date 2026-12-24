@@ -3,5 +3,4 @@
 /.github/CODEOWNERS @hsdarestani
 /.github/workflows/ @hsdarestani
 /ops/staging/ @hsdarestani
-/ops/preview/ @hsdarestani
 /backend/gravitas_backend/workspace_staging_settings.py @hsdarestani

@@ -10,7 +10,7 @@
 4. Merge the reviewed workflow on the integration branch and validate a non-production candidate. The integration workflow runs backend and multi-engine public browser checks without environment secrets, checks its restricted environment, then requests the stage-only deploy. Verify the receipt/current revision and the public URL on the resulting Actions run. Changes to the protected Git objects require updating the root-approved manifest through the same protected installer. The gate validates these objects before the candidate is prepared, and again before switching. Keep the existing owner-controlled path for QA hold, rollback, migrations, runtime preparation and emergency maintenance.
 5. The shared host currently has separate production and staging release mechanisms. The gate checks for active Production at authorization and just before switching; **do not activate self-service until a shared host release exclusion/coordination mechanism is validated**. The production workflow should remain explicit-dispatch only; no developer branch/staging push may trigger it. Do not remove the currently required production approval.
 
-This implementation intentionally fails closed if GitHub API evidence cannot be retrieved. No production service or database operation is performed by the new operator. A downloadable preview bundle is independent of Staging; a persistent live preview URL needs dedicated isolated hosting and a separate environment, not this shared host.
+This implementation intentionally fails closed if GitHub API evidence cannot be retrieved. No production service or database operation is performed by the new operator. No separate developer preview environment or hosting is required.
 
 ## Administrative security prerequisite
 
