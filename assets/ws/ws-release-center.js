@@ -217,7 +217,7 @@ export async function renderVisualEditor(host) {
   url.searchParams.delete('copy');
   history.replaceState(history.state, '', url);
   try {
-    const module = await import('./copy-studio.js?v=20261224d');
+    const module = await import('./copy-studio.js?v=20261224e');
     await module.mountCopyStudio(host, call);
   } catch (error) {
     host.replaceChildren(status(error?.data?.error || error.message));

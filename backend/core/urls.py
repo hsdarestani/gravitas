@@ -1,5 +1,8 @@
 from core.release_center_api import (copy_access, publication_history, import_staging_publication,
-                                     published_copy, release_change, release_changes, visual_catalog, visual_preview)
+                                     published_copy, release_change, release_changes, visual_catalog, visual_preview,
+                                     production_transfer, staging_publication, remote_publication_history,
+                                     remote_publication_detail, remote_restoration, remote_history,
+                                     remote_history_detail, remote_restore)
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.topic_essay_events_api import nextcloud_essay_event
@@ -291,6 +294,14 @@ urlpatterns = [
     path('release-center/changes/<int:change_id>/', release_change),
     path('release-center/visual/', visual_catalog),
     path('release-center/visual/<slug:page>/preview/', visual_preview),
+    path('release-center/production-transfer/', production_transfer),
+    path('release-center/staging-publication/', staging_publication),
+    path('release-center/remote/history/<slug:page>/', remote_publication_history),
+    path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
+    path('release-center/remote/restore/', remote_restoration),
+    path('release-center/production-history/<slug:page>/', remote_history),
+    path('release-center/production-history/<slug:page>/<int:change_id>/<int:revision>/', remote_history_detail),
+    path('release-center/production-restore/', remote_restore),
     path('release-center/promote/', import_staging_publication),
     path('release-center/access/', copy_access),
     path('content/', content_list),

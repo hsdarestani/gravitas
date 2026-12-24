@@ -355,5 +355,7 @@ READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
 STAGING_RP_SECRET = os.getenv('STAGING_RP_SECRET', '')
 
 # Local, copy-only projection. No application deployment authority.
+COPY_STAGING_URL = os.environ.get('COPY_STAGING_URL', 'https://staging.graviquest.com').rstrip('/')
+COPY_PRODUCTION_URL = os.environ.get('COPY_PRODUCTION_URL', 'https://graviquest.com').rstrip('/')
 RELEASE_CENTER_ENABLED = os.environ.get('GQ_COPY_STUDIO_ENABLED', '1') == '1'
 GQ_PUBLISH_REVIEWED_COPY = os.environ.get('GQ_PUBLISH_REVIEWED_COPY', '1') == '1'

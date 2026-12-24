@@ -26,10 +26,10 @@ function paint(doc, id, value) {
   doc.querySelectorAll('[data-visual-ref="' + id + '"]').forEach(el => {el.textContent = value;});
 }
 export async function mountCopyStudio(host, call) {
-  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224d"]')) {
+  if (!document.querySelector('link[href="/assets/ws/copy-studio.css?v=20261224e"]')) {
     const css = tag('link');
     css.rel = 'stylesheet';
-    css.href = '/assets/ws/copy-studio.css?v=20261224d';
+    css.href = '/assets/ws/copy-studio.css?v=20261224e';
     document.head.append(css);
   }
   const root = tag('section', null, 'gq-copy');
@@ -40,7 +40,7 @@ export async function mountCopyStudio(host, call) {
   host.replaceChildren(root);
   let catalog, changes, mentions, change, page, active, width = 1280, compare = false;
   let edits = {}, dirty = false, busy = false, frame, inspector, before, version, search = '';
-  let browse=false, published=false, tab='Copy';
+  let browse=false, published=false, tab='Copy', productionEvent=null;
   const params=new URLSearchParams(location.search);
   const remember=()=>{
     params.set('page',page.id);
@@ -64,6 +64,8 @@ export async function mountCopyStudio(host, call) {
   const report = error => {
     const code=error?.data?.error;
     status.textContent=code==='newer_publication_exists'?'A newer publication changed this text. Open the latest version in History.':code==='visual_base_conflict'?'Publication stopped. Review current text below.':
+      code==='production_conflict'?'Production has changed. Review current and proposed text below.':
+      code==='unsupported_copy_fields'?'Production does not support these fields yet: '+((error.data.fields||[]).join(', ')):
       code==='rehearsal_conflict'?'A different revision is in preview. Resolve that revision first.':
       code==='stale_change_sequence'?'This change was updated. Reopen it before continuing.':code||error.message;
     if(error?.data?.conflicts){
@@ -97,7 +99,7 @@ export async function mountCopyStudio(host, call) {
     if(item && item.kind!=='visual')throw Error('Choose a copy revision.');
     if(!catalog.pages.some(x=>x.id===p))throw Error('Page unavailable');
     if(page && page.id!==p)params.delete('section');
-    change = item; published=false; tab='Copy';
+    change = item; published=false; tab='Copy'; productionEvent=null;
     page = catalog.pages.find(x => x.id === p);
     active = fields(page).find(x => x.id === id)?.id || 'heading';
     edits = {...item?.after};
@@ -184,6 +186,21 @@ export async function mountCopyStudio(host, call) {
       }
       if(canRestore)inspector.append(button('Restore entire change set',()=>publication(target,keys),'primary'));
     }
+    if(productionEvent && productionEvent.page===page.id){
+      const published=productionEvent;
+      inspector.append(tag('h3','Published to Production · v'+published.revision),
+        tag('small',new Date(published.timestamp).toLocaleString()+' · Author '+published.author+' · Publisher '+published.publisher));
+      const canRestore=catalog.production_admin && published.state==='released';
+      const keys=Object.keys(published.after);
+      for(const k of keys){
+        const label=spec(k)?.label || k;
+        const pair=tag('div',null,'pair');
+        pair.append(tag('p',published.before[k]),tag('p',published.after[k]));
+        inspector.append(tag('h3',label),pair);
+        if(canRestore)inspector.append(button('Restore this element',()=>restoreProduction(published,[k])));
+      }
+      if(canRestore)inspector.append(button('Restore entire change set',()=>restoreProduction(published,keys),'primary'));
+    }
     const list=tag('div',null,'publication-list'),selectedPage=page.id;
     inspector.append(tag('h3','Publication history · '+page.label),list);
     async function more(cursor=''){
@@ -199,6 +216,66 @@ export async function mountCopyStudio(host, call) {
       if(!list.childElementCount)list.append(tag('small','No publications yet.'));
     }
     more().catch(report);
+    if(catalog.environment==='staging' && catalog.production_admin){
+      const liveList=tag('div',null,'publication-list');
+      inspector.append(tag('h3','Production history · '+page.label),liveList);
+      async function liveMore(cursor=''){
+        const data=await call(api+'production-history/'+selectedPage+'/'+(cursor?'?before='+cursor:''));
+        if(!liveList.isConnected)return;
+        liveList.querySelector('.older')?.remove();
+        for(const entry of data.publications){
+          liveList.append(button('#'+entry.change+' · '+(entry.title||'Production publication')+' · v'+entry.revision+'\n'+
+            new Date(entry.timestamp).toLocaleString()+'\nAuthor '+entry.author+' · Publisher '+entry.publisher,
+            async()=>{
+              productionEvent=await call(api+'production-history/'+selectedPage+'/'+entry.change+'/'+entry.revision+'/');
+              tab='History';inspect(false);
+            }));
+        }
+        if(data.publications.length===25)liveList.append(button('Earlier publications',()=>liveMore(data.publications.at(-1).id),'older'));
+        if(!liveList.childElementCount)liveList.append(tag('small','No production publications yet.'));
+      }
+      liveMore().catch(report);
+    }
+  }
+  async function remoteRestore(published,fields){
+    if(busy)return;
+    const pageId=page.id;
+    busy=true;root.inert=true;
+    status.textContent='Restoring Production…';
+    try{
+      const result=await call(api+'production-restore/',{method:'POST',body:{
+        page:pageId,change:published.change,revision:published.revision,fields,confirm:'production',live:true}});
+      productionEvent=null;
+      await refresh();
+      page=catalog.pages.find(p=>p.id===pageId);
+      status.textContent='Restored Production · new change #'+result.change.id;
+      tab='History';inspect(false);
+    } finally {busy=false;root.inert=false;}
+  }
+  function restoreProduction(published,fields){
+    if(dirty)throw Error('Save your draft before restoring.');
+    const dialog=tag('section',null,'publish-dialog');
+    const cancel=button('Cancel',()=>dismiss(dialog));
+    const check=tag('input');check.type='checkbox';
+    const confirmButton=button('Confirm restoration to Production',async()=>{
+      if(!check.checked)return;
+      dismiss(dialog);
+      await remoteRestore(published,fields);
+    },'primary');
+    dialog.append(tag('h2','Restore · Production · graviquest.com'),
+      tag('p','This changes the public website immediately.'),
+      tag('h3',page.label),tag('small','Published revision '+published.revision+' · '+fields.length+' changed elements'));
+    for(const k of fields){
+      const label=spec(k)?.label || k;
+      const pair=tag('div',null,'pair');
+      pair.append(tag('p','Current\n'+published.after[k]),tag('p','Restored\n'+published.before[k]));
+      dialog.append(tag('h3',label),pair);
+    }
+    const label=tag('label');label.append(check,' I confirm restoration on the live public website.');
+    dialog.append(label);confirmButton.disabled=true;check.onchange=()=>confirmButton.disabled=!check.checked;
+    cancel.autofocus=true;
+    dialog.append(cancel,confirmButton);
+    present(dialog);
   }
   function publication(target,restoreFields=null){
     if(dirty)throw Error('Save your draft before publishing.');
@@ -234,19 +311,23 @@ export async function mountCopyStudio(host, call) {
     present(dialog);
   }
   function publicationActions(caps){
-    const target=catalog.environment;
-    if(!target)return;
-    const label=target==='production'?'Production':'Staging';
-    const event=change.history.find(h=>h.action==='published_'+target);
-    if(event){
-      inspector.append(tag('p','Published to '+label+' · v'+event.revision+' · '+event.actor__username+
-        ' · '+new Date(event.created_at).toLocaleString()+(event.evidence.verified?' · Readback verified':''),'note'));
-    }else{
+    const targets=catalog.environment==='staging'?['staging','production']:catalog.environment?[catalog.environment]:[];
+    for(const target of targets){
+      const label=target==='production'?'Production':'Staging';
+      const event=change.history.find(h=>h.action==='published_'+target && h.revision===change.revision);
+      if(event){
+        inspector.append(tag('p','Published to '+label+' · v'+event.revision+' · '+event.actor__username+
+          ' · '+new Date(event.created_at).toLocaleString()+(event.evidence.verified?' · Readback verified':''),'note'));
+        continue;
+      }
       const reviewed=['approved','released'].includes(change.state)&&change.approved_revision===change.revision;
       const direct=own()&&['draft','submitted'].includes(change.state)&&Object.keys(change.after).every(k=>spec(k)?.type==='text');
+      const remote=target==='production'&&catalog.environment==='staging';
+      const staged=change.state==='released'&&change.history.some(h=>h.action==='published_staging'&&h.revision===change.revision);
       const reason=!catalog[target+'_admin']?'Core Admin access required to publish.':
         target==='production'&&page.id==='support'?'Support is staging only':
-        dirty?'Save the draft first':!reviewed&&!direct?'Review required':'';
+        remote&&!staged?'Publish to Staging first':
+        dirty?'Save the draft first':!remote&&!reviewed&&!direct?'Review required':'';
       const btn=button('Publish to '+label,()=>publication(target),'primary');
       btn.disabled=!!reason;inspector.append(btn);
       if(reason)inspector.append(tag('small',reason));
