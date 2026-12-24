@@ -73,6 +73,8 @@ class ReleaseCenterTest(TestCase):
         for page in PAGES:
             self.assertEqual(set(values_for(page)), set(fields_for(page)))
 
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
     def test_core_admin_is_the_production_publisher_without_extra_grants(self):
         owner = get_user_model().objects.create_user('owner@example.test')
         core = ensure_platform_workspaces(owner)['core']
@@ -81,37 +83,32 @@ class ReleaseCenterTest(TestCase):
                                            role=WorkspaceMembership.Role.ADMIN)
         client = Client()
         client.force_login(delegated)
-        catalog = client.get('/api/release-center/visual/').json()
-        self.assertTrue(catalog['production_admin'])
-        self.assertFalse(catalog['staging_admin'])
-        self.assertNotIn('access_target', catalog)
-        response = self.clients[self.author.pk].post(
-            '/api/release-center/publisher-access/', {'username':'ordinary@example.test', 'action':'grant'},
-            content_type='application/json')
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(client.get('/api/release-center/visual/').status_code, 404)
+        verified = self.verified_publish(actor=delegated,
+            before={'heading':values_for('home')['heading']}, after={'heading':'Admin copy'})
+        with patch('core.copy_remote.verify_on_staging', return_value=verified):
+            response = Client().post('/api/release-center/staging-publication/', {},
+                                     content_type='application/json', HTTP_X_COPY_TRANSFER='signed')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'], {'heading':'Admin copy'})
+        self.assertEqual(client.post('/api/release-center/publisher-access/', {}).status_code, 404)
 
-    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
-                       GQ_PUBLISH_REVIEWED_COPY=True)
-    def test_production_publication_requires_exact_independently_reviewed_revision(self):
-        public = '/api/release-center/copy/home/'
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com')
+    @patch('core.copy_remote.call_production')
+    def test_production_publication_requires_exact_independently_reviewed_revision(self, send):
         first = self.create()
         self.step(first, self.manager, 'publish_production', 409)
         released = self.step(self.approve(first), self.manager, 'rehearse')
-        self.assertEqual(Client().get(public).json()['values'], {})
         self.post(self.author, f"{BASE}{released['id']}/", {
             'action':'publish_production', 'sequence':released['sequence'], 'confirm':'production',
             'revision':released['revision'], 'before':released['before'], 'after':released['after'],
         }, 400)
-        self.step(released, self.manager, 'publish_staging', 403)
-        with self.settings(GQ_PUBLISH_REVIEWED_COPY=False):
-            self.step(released, self.manager, 'publish_production', 404)
+        send.assert_not_called()
+        send.return_value = ({'ok':True, 'change':{'id':888,'revision':1}}, 201)
         published = self.step(released, self.manager, 'publish_production')
-        self.assertEqual(Client().get(public).json()['values'], {'heading': 'A changed hero'})
+        self.assertEqual(published['history'][-1]['evidence']['mode'], 'reviewed')
         self.step(published, self.manager, 'publish_production', 409)
-        restoration = self.step(published, self.author, 'restore', 201)
-        reverted = self.step(self.approve(restoration), self.manager, 'rehearse')
-        self.step(reverted, self.manager, 'publish_production')
-        self.assertEqual(Client().get(public).json()['values']['heading'], values_for('home')['heading'])
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'], {})
 
     def restore_fields(self, source, fields, target='staging', code=201):
         return self.post(self.author, f"{BASE}{source['id']}/", {
@@ -121,64 +118,70 @@ class ReleaseCenterTest(TestCase):
             'after':{k:source['before'][k] for k in fields},
         }, code)
 
-    def test_restore_production_set(self):
-        item = self.step(self.create({'heading':'One', 'title':'Two'}), self.author, 'publish_production')
-        self.restore_fields(item, ['heading','title'], 'staging',403)
-        self.restore_fields(item, ['heading','title'], 'production')
-        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],item['before'])
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    @patch('core.copy_remote.verify_on_staging')
+    def test_restore_production_set(self, verify):
+        before = {k:values_for('home')[k] for k in ('heading','title')}
+        after = {'heading':'One', 'title':'Two'}
+        verified = self.verified_publish(before=before, after=after)
+        verify.return_value = verified
+        response = Client().post('/api/release-center/staging-publication/', {}, content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        item = response.json()['change']
+        verify.return_value = {**verified, 'purpose':'restore', 'change':item['id'], 'revision':item['revision'],
+                               'fields':sorted(after), 'confirm':'production','live':True}
+        response = Client().post('/api/release-center/remote/restore/', {}, content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'], before)
 
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com')
     def test_direct_and_scoped_restore(self):
         item = self.create({'heading':'One', 'title':'Two'})
         url = f"{BASE}{item['id']}/"
-        self.post(self.author, url, {'action':'publish_production','sequence':item['sequence']},400)
-        self.step(item, self.manager, 'publish_production',409)
+        self.post(self.author, url, {'action':'publish_staging','sequence':item['sequence']},400)
+        self.step(item, self.manager, 'publish_staging',409)
         self.assertEqual(self.members.get(BASE).status_code,403)
         self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],{})
-        published = self.step(item,self.author,'publish_production')
-        self.restore_fields(published,['heading'],'production')
+        published = self.step(item,self.author,'publish_staging')
+        self.restore_fields(published,['heading'],'staging')
         fresh = self.clients[self.author.pk].get(url).json()['change']
-        self.restore_fields(fresh,['heading','title'],'production',409)
+        self.restore_fields(fresh,['heading','title'],'staging',409)
         self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values']['title'],'Two')
-        self.restore_fields(fresh,['title'],'production')
+        self.restore_fields(fresh,['title'],'staging')
         self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],item['before'])
 
-    @patch('requests.get')
-    def test_verified_import_requires_separate_production_confirmation(self, fetch):
-        page = 'about'
-        key = 'copy_lead_developer'
-        before = {key:values_for(page)[key]}
-        response = fetch.return_value
-        response.status_code = 200
-        response.content = b'{}'
-        response.json.return_value = dict(ok=True, page=page, before=before, after={key:'QA example'},
-                                          change=101, revision=3)
-        data = {'transfer':'test-transfer-reference'}
-        route = '/api/release-center/promote/'
-        self.post(self.author, route, {},400)
-        self.assertEqual(self.members.post(route,data,content_type='application/json').status_code,403)
-        fetch.assert_not_called()
-        item = self.post(self.author,route,data,201)['change']
-        self.assertEqual(item['promotion'],{'change':101,'revision':3})
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    @patch('core.copy_remote.verify_on_staging')
+    def test_verified_import_requires_separate_production_confirmation(self, verify):
+        page, key = 'about', 'copy_lead_developer'
+        before={key:values_for(page)[key]}
+        after={key:'QA example'}
+        self.post(self.author, '/api/release-center/promote/', {'transfer':'obsolete'},404)
+        verify.return_value = self.verified_publish(page=page,before=before,after=after)
+        verify.return_value['live']=False
+        request = lambda: Client().post('/api/release-center/staging-publication/', {},content_type='application/json')
+        self.assertEqual(request().status_code,400)
         self.assertEqual(Client().get('/api/release-center/copy/about/').json()['values'],{})
-        self.step(item,self.author,'publish_production')
-        self.assertEqual(Client().get('/api/release-center/copy/about/').json()['values'],{key:'QA example'})
-        self.post(self.author,route,data,409)
+        verify.return_value['live']=True
+        self.assertEqual(request().status_code,201)
+        self.assertEqual(Client().get('/api/release-center/copy/about/').json()['values'],after)
 
-    @patch('requests.get')
-    def test_import_rejects_fields_missing_from_production_template(self, fetch):
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    @patch('core.copy_remote.verify_on_staging')
+    def test_import_rejects_fields_missing_from_production_template(self, verify):
         page = 'about'
         key = 'copy_unsupported_production_field'
-        response = fetch.return_value
-        response.status_code = 200
-        response.content = b'{}'
-        response.json.return_value = dict(ok=True, page=page, before={key:'Old'},
-                                          after={key:'New'}, change=102, revision=4)
-        response = self.clients[self.author.pk].post(
-            '/api/release-center/promote/', {'transfer':'test-transfer-reference'},
-            content_type='application/json')
-        self.assertEqual(response.status_code, 409, response.content)
-        self.assertEqual(response.json(), {'ok':False, 'error':'unsupported_copy_fields', 'fields':[key]})
-        self.assertEqual(ReleaseChange.objects.filter(page=page).count(), 0)
+        before = {'heading':values_for(page)['heading'],key:'Old'}
+        after = {'heading':'New headline',key:'New'}
+        verify.return_value=self.verified_publish(page=page,before=before,after=after)
+        response = Client().post('/api/release-center/staging-publication/', {},content_type='application/json')
+        self.assertEqual(response.status_code,409,response.content)
+        self.assertEqual(response.json(), {'ok':False,'error':'unsupported_copy_fields','fields':[key]})
+        self.assertFalse(ReleaseChange.objects.filter(page=page).exists())
+        self.assertEqual(Client().get('/api/release-center/copy/about/').json()['values'],{})
 
     def verified_publish(self, page='home', before=None, after=None, actor=None, change=901, revision=3):
         actor = actor or self.manager
@@ -575,3 +578,83 @@ class ReleaseCenterTest(TestCase):
                                GQ_PUBLISH_REVIEWED_COPY=True):
                 values = Client().get('/api/release-center/copy/home/').json()['values']
                 self.assertEqual(values['heading'], item['before']['heading'])
+
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com')
+    def test_new_draft_from_published_copy_is_editable_without_overwriting_history(self):
+        first = self.step(self.create(), self.author, 'publish_staging')
+        original = ReleaseRevision.objects.get(change_id=first['id'], number=1).payload
+        client = self.clients[self.author.pk]
+        draft_payload = {
+            'kind':'visual', 'page':'home','title':'Second correction',
+            'edits':{'heading':'Second headline'}, 'staging_before':first['after'],
+            'production_before':{'heading':'Different production headline'},
+            'draft_request':'9ed7d9e3-7d13-49b2-8d85-407ee762d5c6',
+        }
+        second = self.post(self.author,BASE,draft_payload,201)['change']
+        retry = self.post(self.author,BASE,draft_payload,200)['change']
+        self.assertEqual(second['id'],retry['id'])
+        self.assertNotEqual(second['id'],first['id'])
+        self.assertEqual(second['before'],first['after'])
+        self.assertEqual(second['production_before'],draft_payload['production_before'])
+        response = client.patch(f"{BASE}{first['id']}/", {**draft_payload,'sequence':first['sequence']},
+                                content_type='application/json')
+        self.assertEqual(response.status_code,409)
+        self.assertEqual(ReleaseRevision.objects.get(change_id=first['id'],number=1).payload,original)
+        response = client.patch(f"{BASE}{second['id']}/", {**draft_payload,'sequence':second['sequence'],
+                                'edits':{'heading':'Third headline'},
+                                'production_before':{'heading':'Newer production text'}},content_type='application/json')
+        self.assertEqual(response.status_code,200,response.content)
+        third=response.json()['change']
+        self.assertEqual(third['production_before'],second['production_before'])
+        self.assertEqual(third['after'],{'heading':'Third headline'})
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],first['after'])
+        with patch('core.copy_remote.call_production',return_value=({'ok':True,'change':{'id':900,'revision':1}},201)):
+            production=self.post(self.author,f"{BASE}{third['id']}/",{
+                'action':'publish_production','sequence':third['sequence'],'confirm':'production','live':True,
+                'revision':third['revision'],'before':third['production_before'],'after':third['after']},200)['change']
+        self.assertTrue(production['publications'])
+        response=client.patch(f"{BASE}{third['id']}/", {**draft_payload,'sequence':production['sequence']},
+                              content_type='application/json')
+        self.assertEqual(response.status_code,409)
+        self.assertEqual(Client().get('/api/release-center/copy/home/').json()['values'],first['after'])
+
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com')
+    @patch('core.copy_remote.call_production')
+    def test_compatibility_proxy_distinguishes_unsupported_and_unavailable(self, send):
+        client=self.clients[self.author.pk]
+        route='/api/release-center/compatibility/home/'
+        send.return_value=({'ok':True,'page':'home','fields':['heading'],'values':{'heading':'Production'}},200)
+        self.assertEqual(client.get(route).json()['fields'],['heading'])
+        claims=copy_remote.load_transfer(send.call_args.args[1])
+        self.assertEqual(claims['purpose'],'compatibility')
+        self.assertEqual(claims['page'],'home')
+        send.return_value=({'ok':False,'error':'unsupported_destination'},409)
+        self.assertEqual(client.get(route).json()['error'],'unsupported_destination')
+        send.side_effect=copy_remote.TransferError('production_unavailable')
+        self.assertEqual(client.get(route).status_code,502)
+        self.assertEqual(client.get(route).json()['error'],'production_unavailable')
+        self.assertEqual(self.members.get(route).status_code,403)
+        self.assertEqual(client.get('/api/release-center/visual/').status_code,200)
+
+    @override_settings(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+                       GQ_PUBLISH_REVIEWED_COPY=True)
+    @patch('core.copy_remote.verify_on_staging')
+    def test_production_receiver_discovers_actual_registry_and_blocks_editor(self, verify):
+        client=self.clients[self.author.pk]
+        for endpoint in ('visual/','visual/home/preview/','access/','history/home/',
+                         'production-history/home/','compatibility/home/'):
+            self.assertEqual(client.get('/api/release-center/'+endpoint).status_code,404,endpoint)
+        self.assertEqual(client.post(BASE,{'kind':'visual','page':'home'},content_type='application/json').status_code,404)
+        identity={'purpose':'compatibility','actor_username':self.author.username,'actor_email':self.author.email}
+        verify.return_value={**identity,'page':'home'}
+        route='/api/release-center/remote/compatibility/home/'
+        response=Client().get(route,HTTP_X_COPY_TRANSFER='signed')
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertEqual(set(response.json()['fields']),set(fields_for('home')))
+        self.assertEqual(Client().get('/api/release-center/copy/home/').status_code,200)
+        verify.return_value={**identity,'page':'future-page'}
+        self.assertEqual(Client().get('/api/release-center/remote/compatibility/future-page/').status_code,409)
+        verify.return_value={**identity,'page':'home'}
+        with patch('core.release_center_api.values_for',side_effect=OSError):
+            self.assertEqual(Client().get(route).status_code,503)
+        self.assertEqual(Client().get(route,HTTP_X_COPY_TRANSFER='signed').status_code,200)

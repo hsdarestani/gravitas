@@ -23,7 +23,7 @@
 // Hide the contextual link unless the active Core session can author copy.
 (async()=>{
   const page=document.currentScript.dataset.copyPage;
-  if(location.hostname!=='graviquest.com'||window.top!==window||document.documentElement.dataset.publicSession!=='member')return;
+  if(location.hostname!=='staging.graviquest.com'||window.top!==window||document.documentElement.dataset.publicSession!=='member')return;
   try{
     const res=await fetch('/api/release-center/access/',{cache:'no-store'});
     if(!res.ok||!(await res.json()).author)return;

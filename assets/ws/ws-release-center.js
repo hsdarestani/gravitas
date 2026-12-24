@@ -55,7 +55,9 @@ function shell(host, heading, description, target) {
   const header = node('header', null, {class: 'gq-release-header'});
   const headingGroup = node('div');
   headingGroup.append(node('h1', heading), node('p', description));
-  header.append(headingGroup, link(target === EDITOR ? 'Copy Studio' : 'Release Center', target));
+  header.append(headingGroup);
+  if(target!==EDITOR || location.hostname==='staging.graviquest.com')
+    header.append(link(target === EDITOR ? 'Copy Studio' : 'Release Center', target));
   main.append(header);
   host.replaceChildren(main);
   return main;
@@ -212,12 +214,15 @@ export async function renderReleaseCenter(host) {
 }
 
 export async function renderVisualEditor(host) {
+  if(location.hostname!=='staging.graviquest.com'){
+    location.replace('/workspace/core/admin');return;
+  }
   const url = new URL(location.href);
   url.pathname = EDITOR;
   url.searchParams.delete('copy');
   history.replaceState(history.state, '', url);
   try {
-    const module = await import('./copy-studio.js?v=20261224e');
+    const module = await import('./copy-studio.js?v=20261224f');
     await module.mountCopyStudio(host, call);
   } catch (error) {
     host.replaceChildren(status(error?.data?.error || error.message));

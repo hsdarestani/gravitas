@@ -433,6 +433,12 @@ server {
     location = /login { try_files /account.html =404; }
     location = /signup { try_files /account.html =404; }
     location = /workspace { try_files /workspace.html =404; }
+    # Copy Studio is hosted only on staging; retain the normal admin workspace.
+    location = /workspace/core/copy-studio { return 302 /workspace/core/admin; }
+    location = /workspace/core/copy-studio/ { return 302 /workspace/core/admin; }
+    location = /workspace/core/visual-editor { return 302 /workspace/core/admin; }
+    location = /workspace/core/visual-editor/ { return 302 /workspace/core/admin; }
+
     # The shell is one file served under every /workspace/* path, so a
     # relative asset href inside it resolves to a nested path that this
     # same catch-all would answer with the HTML. Send those back to the
@@ -582,6 +588,12 @@ server {
     location = /login { try_files /account.html =404; }
     location = /signup { try_files /account.html =404; }
     location = /workspace { try_files /workspace.html =404; }
+    # Copy Studio is hosted only on staging; retain the normal admin workspace.
+    location = /workspace/core/copy-studio { return 302 /workspace/core/admin; }
+    location = /workspace/core/copy-studio/ { return 302 /workspace/core/admin; }
+    location = /workspace/core/visual-editor { return 302 /workspace/core/admin; }
+    location = /workspace/core/visual-editor/ { return 302 /workspace/core/admin; }
+
     # The shell is one file served under every /workspace/* path, so a
     # relative asset href inside it resolves to a nested path that this
     # same catch-all would answer with the HTML. Send those back to the
