@@ -241,6 +241,19 @@ sleep() { :; }
                         self.assertEqual(path.read_text(), expected)
                         self.assertEqual(apath.read_text(), expected_admin)
 
+    def test_second_swap_extension_requires_verified_existing_managed_area(self):
+        start = self.workflow.index("# BEGIN SWAP CAPACITY REPAIR")
+        end = self.workflow.index("# END SWAP CAPACITY REPAIR", start)
+        repair = self.workflow[start:end]
+        for marker in ('initial_swap=/var/lib/gravitas-maintenance.swap',
+                       'swap_path=/var/lib/gravitas-maintenance-extra.swap',
+                       'size_bytes=8589934592', 'reserve_bytes=21474836480',
+                       '0:600:2147483648', 'count=8192', 'test "$swap_after" -ge "$min_kib"'):
+            self.assertIn(marker, repair)
+        self.assertLess(repair.index('grep -Fx "$initial_swap"'), repair.index('dd if=/dev/zero'))
+        self.assertLess(repair.index('valid == 1'), repair.index('dd if=/dev/zero'))
+        self.assertNotIn('swapoff "$', repair)
+
     def test_cutover_order_and_shared_exclusion(self):
         s = self.workflow
         markers = [
