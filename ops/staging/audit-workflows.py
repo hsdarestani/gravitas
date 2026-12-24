@@ -38,6 +38,8 @@ REVIEWED_STAGING_FILES = {
 # be re-reviewed rather than accepted by the legacy credential baseline.
 CREDENTIAL_PREPARATION = '.github/workflows/prepare-credential-scopes-once.yml'
 CREDENTIAL_PREPARATION_SHA256 = '57cfaa2fcbdb163555d7c55a4ae92e4b8eeb3f91652572b5e60f22c9162ff457'
+ROTATION_WORKFLOW = '.github/workflows/rotate-privileged-identities-once.yml'
+ROTATION_SHA256 = 'b08d19d1621644107c401f550f89bb964226ea7ea44106d066493a6aa1b12150'
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'
@@ -57,6 +59,8 @@ def audit():
             kind = 'reviewed staging operator preparation'
         elif path == ROOT / CREDENTIAL_PREPARATION and sha256(path.read_bytes()).hexdigest() == CREDENTIAL_PREPARATION_SHA256:
             kind = 'reviewed owner-only credential scope preparation'
+        elif path == ROOT / ROTATION_WORKFLOW and sha256(path.read_bytes()).hexdigest() == ROTATION_SHA256:
+            kind = 'reviewed owner-only host credential rotation'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
