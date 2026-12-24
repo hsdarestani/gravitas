@@ -440,8 +440,9 @@ jobs:
           # BEGIN SWAP CAPACITY REPAIR
           # Only invoked after all independent Readly checks pass, and only on low swap.
           repair_swap_capacity() {
-            local swap_path=/var/lib/gravitas-maintenance.swap
-            local min_kib=786432 size_bytes=2147483648 reserve_bytes=21474836480
+            local initial_swap=/var/lib/gravitas-maintenance.swap
+            local swap_path=/var/lib/gravitas-maintenance-extra.swap
+            local min_kib=786432 size_bytes=8589934592 reserve_bytes=21474836480
             local available fs_type fstab_tmp swap_before swap_after
             swap_before=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
             [[ "$swap_before" =~ ^[0-9]+$ ]]
@@ -452,15 +453,21 @@ jobs:
             test ! -L /var/lib
             test "$(stat -c '%u' /var/lib)" = 0
             test ! -L "$swap_path"
+            test -f "$initial_swap"
+            test ! -L "$initial_swap"
+            test "$(stat -c '%u:%a:%s' "$initial_swap")" = '0:600:2147483648'
+            swapon --noheadings --raw --show=NAME | grep -Fx "$initial_swap" >/dev/null
             test -f /etc/fstab
             test ! -L /etc/fstab
             test "$(stat -c '%u' /etc/fstab)" = 0
+            awk -v p="$initial_swap" '$1 == p {n++; if ($2 == "none" && $3 == "swap" && $4 == "sw" && $5 == 0 && $6 == 0) valid++} END {exit !(n == 1 && valid == 1)}' /etc/fstab
+            echo 'Verified the first supplemental swap remains active and persisted; leave it untouched.'
             fs_type=$(findmnt -n -o FSTYPE --target /var/lib)
             case "$fs_type" in ext4|xfs) ;; *) echo "Unsupported swap filesystem: $fs_type" >&2; return 1;; esac
             available=$(df --output=avail -B1 /var/lib | tail -1)
             [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]]
             if (( available <= reserve_bytes + size_bytes )); then
-              echo 'Insufficient live disk capacity for 2 GiB additive swap with 20 GiB reserve' >&2
+              echo 'Insufficient live disk capacity for 8 GiB additional swap with 20 GiB reserve' >&2
               return 1
             fi
             # Refuse unknown or conflicting existing files/configuration. Never use swapoff.
@@ -469,7 +476,7 @@ jobs:
               return 1
             fi
             (umask 077; set -o noclobber; : > "$swap_path")
-            if ! ionice -c 3 nice -n 19 dd if=/dev/zero of="$swap_path" bs=1M count=2048 conv=fsync status=none ||
+            if ! ionice -c 3 nice -n 19 dd if=/dev/zero of="$swap_path" bs=1M count=8192 conv=fsync status=none ||
                ! test "$(stat -c '%u:%a:%s' "$swap_path")" = "0:600:$size_bytes" ||
                ! mkswap "$swap_path" >/dev/null ||
                ! swapon "$swap_path"; then
@@ -497,7 +504,7 @@ jobs:
             awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
             swapon --show=NAME,TYPE,SIZE,USED,PRIO --bytes
             test "$swap_after" -ge "$min_kib"
-            echo 'Added and persisted 2 GiB swap; existing swap remained active; no service restarted.'
+            echo 'Added and persisted 8 GiB additional swap; both original swap areas remained active; no service restarted.'
           }
           # END SWAP CAPACITY REPAIR
           # BEGIN READLY NONMUTATING CHECKS (tested offline from this exact workflow)
