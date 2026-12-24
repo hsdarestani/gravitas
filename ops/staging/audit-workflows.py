@@ -34,6 +34,10 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/release.sh': 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd',
     'ops/staging/check_target.py': '752609ea1cc502efb9ad8717e6e141514f64bea64efb3ef5723a651cc7623d87',
 }
+# Owner-only control branch, exact copy-only migration workflow. Any edit must
+# be re-reviewed rather than accepted by the legacy credential baseline.
+CREDENTIAL_PREPARATION = '.github/workflows/prepare-credential-scopes-once.yml'
+CREDENTIAL_PREPARATION_SHA256 = '9e5f6c94e960d1556fa6258d9e7c8bc9e9070926f8478989e769e62f57118a66'
 LEGACY = re.compile(r'\bsecrets\.(?:DEPLOY_|FORUM_|CLOUDFLARE_|PRODUCTION_)')
 EXTERNAL = re.compile(
     r'ssh(?:-keyscan)?\b|\b(?:scp|rsync|docker|cloudflared|curl)\b|'
@@ -51,6 +55,8 @@ def audit():
             for name, digest in REVIEWED_STAGING_FILES.items()
         ):
             kind = 'reviewed staging operator preparation'
+        elif path == ROOT / CREDENTIAL_PREPARATION and sha256(path.read_bytes()).hexdigest() == CREDENTIAL_PREPARATION_SHA256:
+            kind = 'reviewed owner-only credential scope preparation'
         elif LEGACY.search(body):
             legacy.add(path.name)
             kind = 'privileged configuration'
