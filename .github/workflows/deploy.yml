@@ -1,25 +1,20 @@
 name: Deploy Gravitas to Strato
 
 on:
-  push:
-    branches: [main]
-    # Read-only inspections must never trigger the checkpoint routine, which
-    # briefly pauses production services to take a consistent snapshot.
-    paths-ignore:
-      - '.github/workflows/sso-readiness.yml'
-      - '.github/workflows/install-openedx.yml'
-      - 'ops/readonly_runtime_diagnostics.py'
-      - '.github/workflows/readonly-diagnostics.yml'
-      - '.github/workflows/backend-recover.yml'
-      - '.github/workflows/operational-acceptance.yml'
-      - '.github/workflows/readly-infrastructure.yml'
-      - 'ops/readly/**'
-      - 'ops/studio_targeted_diagnostic.py'
-      - 'ops/studio_resolution.py'
-      - 'ops/studio_owner_decision_report.py'
-      - 'ops/studio_blocker_reconciliation.py'
   workflow_dispatch:
     inputs:
+      release_sha:
+        description: Exact reviewed main commit to deploy
+        type: string
+        required: true
+      staging_sha:
+        description: Verified staging revision for this release
+        type: string
+        required: true
+      staging_run:
+        description: Successful staging deployment run ID
+        type: string
+        required: true
       pulsar_release_mode:
         description: Pulsar V1.1 activation (public only after successful Core pilot)
         type: choice
@@ -28,6 +23,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pull-requests: read
   statuses: write
 
@@ -41,224 +37,42 @@ env:
   BACKEND_PATH: /opt/gravitas-backend
 
 jobs:
-  classify-push:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  prepare-release:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      bootstrap_registration: ${{ steps.classify.outputs.bootstrap_registration }}
+      actions: read
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Identify infrastructure-only registrations
-        id: classify
+      - name: Validate immutable production and staging release evidence
         env:
-          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          STAGING_SHA: ${{ inputs.staging_sha }}
+          STAGING_RUN: ${{ inputs.staging_run }}
         run: |
           set -euo pipefail
-          if [[ "$(git diff --name-only "$BEFORE" "$GITHUB_SHA")" == $'.github/workflows/deploy.yml\n.github/workflows/install-openedx.yml\n.github/workflows/sso-readiness.yml' ]]; then
-            echo "::notice::Workflow-only SSO registration. Prevent application release and production write tests."
-            exit 1
-          fi
-          bootstrap=.github/workflows/staging-operator-bootstrap.yml
-          deploy=.github/workflows/deploy.yml
-          changes=$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")
-          studio_resolution_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" .github/workflows/readonly-diagnostics.yml ops/studio_resolution.py)
-          if [[ "$changes" == "$studio_resolution_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_resolution.py")" == 7058121aee3c3ac4b789bf6c35823d0f0214455c ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for report-only Studio resolution tooling.'
-            exit 1
-          fi
-          studio_owner_report_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" .github/workflows/readonly-diagnostics.yml ops/studio_owner_decision_report.py)
-          if [[ "$changes" == "$studio_owner_report_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/studio_owner_decision_report.py")" == 91e321442ae39bebb8d3c6bed945e4b809e28332 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for read-only Studio owner report tooling.'
-            exit 1
-          fi
-          essay_registration=$(printf 'M\t%s\nA\t%s\nA\t%s\nA\t%s' "$deploy" .github/workflows/topic-essay-recovery.yml ops/maintenance/topic-essay-recovery.py ops/maintenance/topic-essay-recovery.sh)
-          if [[ "$changes" == "$essay_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.py")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.sh")" == d842b9e9d92c7f182f7fa4cc267ce20bef993666 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only essay recovery registration.'
-            exit 1
-          fi
-          essay_runner=ops/maintenance/topic-essay-recovery.sh
-          essay_baseline_refresh=$(printf 'M\t%s\nM\t%s' "$deploy" "$essay_runner")
-          if [[ "$changes" == "$essay_baseline_refresh" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$deploy")" == 08b6030f0f3056b1b95c07b1181457b15a9768b4 ]] &&
-            [[ "$(git rev-parse "$BEFORE:$essay_runner")" == d842b9e9d92c7f182f7fa4cc267ce20bef993666 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$essay_runner")" == e4db8fc2d7071d8a885aeead0cf30df676826a0d ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.py")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for the reviewed staging-only essay baseline refresh.'
-            exit 1
-          fi
-          if [[ "$changes" == "$essay_baseline_refresh" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$deploy")" == e538501b3644acd8f7625da68872f076b3d166c3 ]] &&
-            [[ "$(git rev-parse "$BEFORE:$essay_runner")" == e4db8fc2d7071d8a885aeead0cf30df676826a0d ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$essay_runner")" == 4cb2295e631eb84cd3d02d43d5744da9505b298e ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:.github/workflows/topic-essay-recovery.yml")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:ops/maintenance/topic-essay-recovery.py")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]]; then
-            echo '::notice::Production deployment blocked for the reviewed staging-only essay connection fix.'
-            exit 1
-          fi
-          essay_workflow=.github/workflows/topic-essay-recovery.yml
-          essay_helper=ops/maintenance/topic-essay-recovery.py
-          essay_identity_fix=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s' "$deploy" "$essay_workflow" "$essay_helper" "$essay_runner")
-          if [[ "$changes" == "$essay_identity_fix" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$deploy")" == 70f90a2bfcd2c4e72dcf37d45d5d5e5f34908a12 ]] &&
-            [[ "$(git rev-parse "$BEFORE:$essay_workflow")" == 372042527743300e701b66533c191d9b6d7e478f ]] &&
-            [[ "$(git rev-parse "$BEFORE:$essay_helper")" == 11f568cc5cf347d657b6e0421d48bc09f4e7551b ]] &&
-            [[ "$(git rev-parse "$BEFORE:$essay_runner")" == 4cb2295e631eb84cd3d02d43d5744da9505b298e ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$essay_workflow")" == 5f49a38d79b520d70e7cea2926a0aeb572021bb6 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$essay_helper")" == 708a77f99754ff9667b30411d49afb6a0b431c12 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$essay_runner")" == 742f1f4b9cc2ed8f1fcdf0c5ebbfa493eee1a0d7 ]]; then
-            echo '::notice::Production deployment blocked for the reviewed staging-only essay identity fix.'
-            exit 1
-          fi
-          openedx_maintenance=.github/workflows/openedx-maintenance.yml
-          openedx_host=ops/maintenance/shared-openedx.sh
-          openedx_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$openedx_maintenance" "$openedx_host")
-          if [[ "$changes" == "$openedx_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 6a168542a999e2b9e93bbca71c95357a1213123e ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == d2f1f024409c5236f68c9643bccd05f672a622e1 ]]; then
-            echo '::notice::Production application deployment and downstream production checks blocked for shared Open edX maintenance registration.'
-            exit 1
-          fi
-          openedx_ingress_fix=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_host")
-          if [[ "$changes" == "$openedx_ingress_fix" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$openedx_host")" == c48df3daf9d0001a4ce4c5662f5d21b712ef712f ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_host")" == c5079ba85553072350ab0367d489a9af9186ae13 ]]; then
-            echo '::notice::Production application deployment and downstream production checks blocked for Open edX ingress maintenance.'
-            exit 1
-          fi
-          openedx_oauth_resume=$(printf 'M\t%s\nM\t%s' "$deploy" "$openedx_maintenance")
-          if [[ "$changes" == "$openedx_oauth_resume" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$openedx_maintenance")" == 13542f41a37bc02e5f9d40dab479ce1101e91680 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$openedx_maintenance")" == 3d07d6d92553476f514e2c7852ac6f9b1e986b48 ]]; then
-            echo '::notice::Production application deployment blocked for the protected Open edX OAuth resume registration.'
-            exit 1
-          fi
-          readly=.github/workflows/readly-infrastructure.yml
-          readly_preflight=ops/readly/preflight.py
-          readly_registration=$(printf 'M\t%s\nA\t%s\nA\t%s' "$deploy" "$readly" "$readly_preflight")
-          if [[ "$changes" == "$readly_registration" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$deploy")" == 2b043a55583e7f4ca9294a899cea949c9e163200 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$readly")" == 2bf624f2a5abf0362a0844d789b62b55f3a4b581 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$readly_preflight")" == 01d5506adc41fdd329d8ac6299d9194f30ca0af7 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for Readly assessment registration.'
-            exit 1
-          fi
-          registration=$(printf 'M\t%s\nA\t%s' "$deploy" "$bootstrap")
-          recovery_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
-          if [[ "$changes" == "$recovery_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == ecfd3c1233e081779c18d13405b7e85c0c17701c ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only recovery.'
-            exit 1
-          fi
-          retry_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
-          if [[ "$changes" == "$retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7f1156141b7be0984cbca9a79646c20343a1440b ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only checkpoint retry.'
-            exit 1
-          fi
-          diagnostic_registration=$(printf 'M\t%s\nM\t%s' "$deploy" "$bootstrap")
-          if [[ "$changes" == "$diagnostic_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == deea9e3ea32c2cd487c2694f1a4b4d828b70164a ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only diagnostics.'
-            exit 1
-          fi
-          selector=ops/staging/one-time-workspace-cleanup.py
-          cleanup_registration=$(printf 'M\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$selector")
-          if [[ "$changes" == "$cleanup_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 18df68ded0ba6013141899a1f7b2ab0113747f92 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$selector")" == 210aba78f6d9145644c7f28bf21fbbd4ddba63dc ]]; then
-            # A successful run would also trigger live production E2E, even with deploy skipped.
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only registration.'
-            exit 1
-          fi
-          remaining_selector=ops/staging/remaining-workspace-cleanup.py
-          remaining_runner=ops/staging/remaining-workspace-cleanup.sh
-          remaining_registration=$(printf 'M\t%s\nM\t%s\nA\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
-          if [[ "$changes" == "$remaining_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == e361e6086ba0c0a4a1e4285c6cfc336911e82538 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == b25f6d2b9fcd7d95049b7d21a73f8fec983f5f27 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 24f7a869f1218bffa2ae79ec457201043feff738 ]]; then
-            # A successful run would unlock the workflow_run production jobs.
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only cleanup.'
-            exit 1
-          fi
-          remaining_retry_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner")
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 9dcb83985aade634c2001faf213d216838560786 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9137976bafa05031cba3512c35e1c77453cec760 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 7d87bb565fd8847bc9881f3c41f6d213d056d4a4 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only selector retry.'
-            exit 1
-          fi
-          remaining_serialization_test=ops/staging/test_remaining_workspace_cleanup.py
-          remaining_serialization_registration=$(printf 'M\t%s\nM\t%s\nM\t%s\nM\t%s\nA\t%s' "$deploy" "$bootstrap" "$remaining_selector" "$remaining_runner" "$remaining_serialization_test")
-          if [[ "$changes" == "$remaining_serialization_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == c149787dddd35b64d9623c5d35ab6eaa43fa97d3 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 0e2fb60c063260e305d9ccb40a4187f34eed23fd ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 5e4e39ba226a4e7d829049c47b31911c6d6e88e7 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_serialization_test")" == e0ebbd3895b9237ca601271b30eb2288672fcb24 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only serialization retry.'
-            exit 1
-          fi
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 7969cc5f9d57baf3ca83a457325bdd4f40df4e21 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 8e1cf6a67f29c81c637ddd83c65e724db3cdebed ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 98936eb4ec193d5ddf075cc604a34c556b168719 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only fixture containers.'
-            exit 1
-          fi
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 53d9601a4311d35974d7a4cb67cfabf6e354b581 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 9a3e888b863cfe601a5cf63a415535946ef61475 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == a528f9c8522a3eb2c788e8e5ec0645d2644eba4e ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging-only canonical fixture retirement.'
-            exit 1
-          fi
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 3daf87fdeef88b6d74411fe3fb38b06f788feab6 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 91633f35175815b709b328be05af221587a5cc26 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 8acff8b24d92568112b762347b80ee0d9a7cdfda ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for final staging acceptance fixtures.'
-            exit 1
-          fi
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == eae7b335b12da9bd5b4fc09578f9ea00d0d4e15b ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == c5219fb56350f085fc1a1d6fb4d0ad52e7941053 ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == 5f0024061b25d71e24748798f6453f49b6a9547f ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging legacy Team Folder retirement.'
-            exit 1
-          fi
-          if [[ "$changes" == "$remaining_retry_registration" ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4e5aa1dae0aac8e60bb53523dde26c709b9fa1ae ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_selector")" == 97b644b0cd675f592b6316ace739e772376e36fd ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$remaining_runner")" == b549d63ebffb76af3e6dc212f582d7702da93873 ]]; then
-            echo '::notice::Production deployment and downstream production checks blocked for staging acceptance area reconciliation.'
-            exit 1
-          fi
-          if [[ "$changes" == "$registration" ]] &&
-            [[ "$(git rev-parse "$BEFORE:$deploy")" == e1bb46682715584124427e9fcb42e5137395db9f ]] &&
-            [[ "$(git rev-parse "$GITHUB_SHA:$bootstrap")" == 4964e02bcaa17b59a92237903d35cdf9a3c3fc2b ]]; then
-            echo 'bootstrap_registration=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'bootstrap_registration=false' >> "$GITHUB_OUTPUT"
-          fi
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ && "$STAGING_SHA" =~ ^[0-9a-f]{40}$ && "$STAGING_RUN" =~ ^[1-9][0-9]{0,19}$ ]]
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e --arg sha "$RELEASE_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN" > staging.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '.repository.full_name == $repo and .head_repository.full_name == $repo and .status == "completed" and .conclusion == "success"' staging.json >/dev/null
+          path=$(jq -er .path staging.json); branch=$(jq -er .head_branch staging.json); sha=$(jq -er .head_sha staging.json)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          case "$path:$branch" in
+            .github/workflows/staging-self-service.yml:release/consolidated-staging)
+              test "$sha" = "$STAGING_SHA"
+              ;;
+            .github/workflows/staging-managed.yml:ops/staging-release-control)
+              gh api "repos/$GITHUB_REPOSITORY/contents/ops/staging/request.json?ref=$sha" --jq .content | base64 -d | jq -e --arg revision "$STAGING_SHA" '.operation == "deploy" and .revision == $revision' >/dev/null
+              ;;
+            *) echo "Unrecognized staging release workflow"; exit 1 ;;
+          esac
+          printf 'Production candidate: %s\nStaging evidence: %s (run %s)\n\nOne production environment approval authorizes this exact consolidated candidate. Review the release diff before approving.\n' "$RELEASE_SHA" "$STAGING_SHA" "$STAGING_RUN" >> "$GITHUB_STEP_SUMMARY"
   deploy:
-    needs: classify-push
-    if: >-
-      always() && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && needs.classify-push.result == 'success' &&
-      needs.classify-push.outputs.bootstrap_registration == 'false'))
+    needs: prepare-release
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     environment:
       name: workspace-production
       url: https://graviquest.com
@@ -266,6 +80,16 @@ jobs:
     timeout-minutes: 25
 
     steps:
+      - name: Ensure approved revision is still current before touching production
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          set -euo pipefail
+          test "$RELEASE_SHA" = "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e --arg sha "$RELEASE_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" | jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=release%2Fconsolidated-staging&per_page=100" | jq -e 'all(.workflow_runs[]; .path != ".github/workflows/staging-self-service.yml" or .status == "completed")' >/dev/null
       - name: Mark production deploy pending
         shell: bash
         env:
