@@ -20,7 +20,7 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/services/activate-stage-about-support.sh': '243b8f77335e8ddc7396961354a93d662d859161212d44b3e7bad1b38a2fdb93',
     'ops/staging/services/check-annotation-forum.py': 'e68ef49f117b529024c18beb9e14ae866bbd027103e8238d42d092c671fd5f1b',
     'ops/staging/qa_window.py': 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93',
-    PREPARATION: '1612094ed519666e341e15b87e917c454f74344b418800e1ae808a69bbcd2f90',
+    PREPARATION: '0a4df3643c920b96328de51f0bb4ab56d279770d71bf10c207b020dccf7241a8',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
