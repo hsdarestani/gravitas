@@ -29,5 +29,7 @@
     51578919969,
     51578920007,
     51578921409
-  ]
+  ],
+  "retry_of": 51580024909,
+  "retry_reason": "Fresh reviewed request after production shared-host deployment interlock; merge only after production workflow has completed."
 }
