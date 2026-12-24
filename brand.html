@@ -22,8 +22,8 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <meta name="theme-color" content="#00263a">
 <meta name="robots" content="noindex, follow">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/site.css?v=20261215-stage-header">
+<link rel="stylesheet" href="assets/gravitas.css?v=20261224-tags">
+<link rel="stylesheet" href="assets/site.css?v=20261224-tags">
 
 <link rel="stylesheet" href="assets/brand.css?v=up-f706806e3a02-g1df6ff09-bb8">
 <link rel="stylesheet" href="assets/landing.css?v=20261108-lp14">
@@ -1256,9 +1256,9 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     <div style="width:5rem;height:3.5rem;border:1px solid var(--g-border);border-radius:var(--g-radius-lg);display:grid;place-items:center;font-family:var(--g-font-mono);font-size:var(--g-fs-caption)">20px</div>
     <div style="width:7rem;height:3.5rem;border:1px solid var(--g-border);border-radius:var(--g-radius-pill);display:grid;place-items:center;font-family:var(--g-font-mono);font-size:var(--g-fs-caption)">pill</div>
   </div>
-  <p><code>--g-radius-sm</code> for inputs, chips and small insets. <code>--g-radius</code> for
+  <p><code>--g-radius-sm</code> for inputs, tags, status labels and small insets. <code>--g-radius</code> for
     cards and panels. <code>--g-radius-lg</code> for hero media. <code>--g-radius-pill</code> for
-    every button, tag and icon button.</p>
+    controls only: buttons, filters and icon buttons.</p>
 
   <h3>Elevation</h3>
   <p>On a dark field, depth reads as emitted light: a lighter surface, a hairline, and a soft glow.
@@ -1372,15 +1372,21 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     <span class="g-badge g-badge--caution">Provisional</span>
     <span class="g-badge g-badge--critical">Corrected</span>
   </div>
-  <p>All of them are set in DM Mono, uppercase, at .6 to .62rem. Three rules keep them
-    consistent:</p>
+  <p>A tag tells the reader something. A button does something. The two never share a shape:</p>
   <ul>
-    <li><b>The line box is the type size.</b> Inherit the body's 1.65 and the pill is drawn around
+    <li><b>A tag has small corners and a soft fill, with no outline.</b> This covers subject tags,
+      status labels such as Planned, and labels over a video still.</li>
+    <li><b>The outlined pill is for things that can be pressed.</b> If a tag becomes a link or a
+      filter, it takes the pill.</li>
+  </ul>
+  <p>Status labels are set in uppercase, at .6 to .62rem. Three rules keep them consistent:</p>
+  <ul>
+    <li><b>The line box is the type size.</b> Inherit the body's 1.65 and the label is drawn around
       the font's full ascent and descent, which an uppercase label uses neither end of: the caps
       ride high and the descender space shows underneath. Set <code>line-height: 1</code> and let
-      the padding do the centring, where it can be reasoned about. The pills carry .5em above and
+      the padding do the centring, where it can be reasoned about. The labels carry .5em above and
       .48em below; the .02em is the caps' overshoot above the baseline.</li>
-    <li><b>Never a stretched flex item.</b> A pill in a meta row inherits the row's height and
+    <li><b>Never a stretched flex item.</b> A label in a meta row inherits the row's height and
       lays its text out at the top. <code>align-self: center</code>, always.</li>
     <li><b>Tracking is not centred by the box.</b> Letter-spacing leaves a space after the last
       letter that the box counts and the eye does not, so the label reads left of centre. Half of
@@ -2252,7 +2258,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
       <span class="bk-dl__mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 8h18M3 16h18M8 3v18M16 3v18"/></svg></span>
       <span class="bk-dl__name">Spacetime well, the web texture</span><span class="bk-dl__type">SVG</span>
     </a>
-    <a href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1" download>
+    <a href="assets/gravitas.css?v=20261224-tags" download>
       <span class="bk-dl__mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4 12l5 5M15 7l5 5-5 5"/></svg></span>
       <span class="bk-dl__name">The design system stylesheet</span><span class="bk-dl__type">CSS</span>
     </a>
@@ -2309,6 +2315,12 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   <p class="g-lead">This document changes when the product does. Corrections are logged, not
     quietly applied.</p>
   <div class="bk-log">
+    <div class="bk-log__row">
+      <div class="bk-log__when">4.5 &middot; Dec 2026</div>
+      <div class="bk-log__what">Tags and buttons no longer share a shape. Tags and status labels take
+        small corners and a soft fill with no outline; the outlined pill is kept for things that can be
+        pressed.</div>
+    </div>
     <div class="bk-log__row">
       <div class="bk-log__when">4.4 &middot; Nov 2026</div>
       <div class="bk-log__what">A warmer, community voice. The definition becomes &ldquo;a community

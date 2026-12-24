@@ -176,7 +176,7 @@
   color: var(--g-white-tint);
   background: rgb(3 3 3 / .55);
   backdrop-filter: blur(4px);
-  border-radius: var(--g-radius-pill);
+  border-radius: var(--g-radius-sm);
   padding: .25rem .65rem;
 }
 
