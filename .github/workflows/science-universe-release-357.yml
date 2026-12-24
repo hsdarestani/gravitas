@@ -12,15 +12,13 @@ permissions:
 
 concurrency:
   group: gravitas-production
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   approved-science-release:
+    environment: workspace-production
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      !contains(github.event.workflow_run.head_commit.message, '[gq-558-search-static]') &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.event == 'push'
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.head_commit.message, '[gq-558-search-static]') && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

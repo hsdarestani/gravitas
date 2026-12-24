@@ -12,11 +12,13 @@ permissions:
 
 jobs:
   operating-browser:
+    concurrency:
+      group: gravitas-production
+      queue: max
+    environment: workspace-production
     name: operating-browser-visual-smoke
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' &&
-       !contains(github.event.workflow_run.head_commit.message, '[gq-558-search-static]'))
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && !contains(github.event.workflow_run.head_commit.message, '[gq-558-search-static]')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

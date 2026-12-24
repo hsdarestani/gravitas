@@ -17,12 +17,14 @@ permissions:
 
 jobs:
   plugins:
-    if: github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[restore-forum-plugins]'))
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[restore-forum-plugins]')))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Check the script

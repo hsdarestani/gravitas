@@ -58,7 +58,11 @@ jobs:
             any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))
           ' >/dev/null
   install:
-    if: inputs.operation == 'install' && needs.verify-protection.result == 'success'
+    concurrency:
+      group: gravitas-production
+      queue: max
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (inputs.operation == 'install' && needs.verify-protection.result == 'success')
     needs: verify-protection
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -145,10 +149,12 @@ jobs:
           tar -c -C ops/staging "${archive[@]}" |
             ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" "$command $quoted"
   cleanup:
+    concurrency:
+      group: gravitas-production
+      queue: max
     needs: verify-protection
     if: >-
-      (github.event_name == 'push' || inputs.operation == 'cleanup') &&
-      needs.verify-protection.result == 'success'
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && ((github.event_name == 'push' || inputs.operation == 'cleanup') && needs.verify-protection.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: workspace-staging-bootstrap
