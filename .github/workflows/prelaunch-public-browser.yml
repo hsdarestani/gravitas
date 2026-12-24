@@ -5,6 +5,7 @@ on:
     paths:
       - 'assets/cms-live.js'
       - 'assets/hero.css'
+      - 'assets/hero.js'
       - 'assets/site.js'
       - 'assets/site.css'
       - 'assets/lab-studio.js'

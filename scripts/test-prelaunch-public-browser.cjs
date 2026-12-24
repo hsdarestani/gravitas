@@ -222,21 +222,48 @@ async function testMobile(browser) {
   await page.goBack();
   await assertAnchor(page, "essay-2-second-section-2");
 
-  if (engine === "chromium") {
-    await page.goto(origin);
-    const hit = page.locator("#lp-orbit-hit");
-    await hit.scrollIntoViewIfNeeded();
-    const box = await hit.boundingBox();
-    const session = await context.newCDPSession(page);
+  await context.close();
+}
+
+// Touch is driven over CDP, so Chromium only. Motion stays on: under reduced
+// motion the figures stand still and the hold is off.
+async function testHeroTouch(browser) {
+  if (engine !== "chromium") return;
+  const context = await browser.newContext({ ...devices["Pixel 7"], reducedMotion: "no-preference" });
+  await fixtures(context);
+  const page = await context.newPage();
+  // Every hero figure: a swipe scrolls the page, a held finger plays instead.
+  const session = await context.newCDPSession(page);
+  const drag = async (box, holdMs) => {
     const x = Math.round(box.x + box.width / 2);
     const y = Math.round(box.y + box.height / 2);
-    const before = await page.evaluate(() => scrollY);
     await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await page.waitForTimeout(holdMs);
     for (let offset = 16; offset <= 160; offset += 16) {
       await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - offset }] });
     }
     await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await page.waitForFunction(before => scrollY > before + 50, before);
+  };
+  for (const pathname of ["/", "/topics", "/learn", "/lab", "/community"]) {
+    await page.goto(origin + pathname);
+    const hit = page.locator(".lp-orbit__hit");
+    await hit.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.evaluate(() => {
+      window.heroTouch = { moves: 0, cancels: 0 };
+      const hero = document.getElementById("top");
+      hero.addEventListener("pointermove", () => { window.heroTouch.moves += 1; });
+      hero.addEventListener("pointercancel", () => { window.heroTouch.cancels += 1; });
+    });
+    const before = await page.evaluate(() => scrollY);
+    await drag(await hit.boundingBox(), 350);
+    await page.waitForTimeout(150);
+    const held = await page.evaluate(() => ({ y: scrollY, ...window.heroTouch }));
+    assert.equal(held.y, before, pathname + ": a held drag must not scroll");
+    assert.equal(held.cancels, 0, pathname + ": a held drag must stay with the figure");
+    assert.ok(held.moves >= 5, pathname + ": the figure must receive the held drag");
+    await drag(await hit.boundingBox(), 0);
+    await page.waitForFunction(before => scrollY > before + 50, before, { timeout: 5000 })
+      .catch(() => assert.fail(pathname + ": a swipe on the hero figure must scroll the page"));
   }
   await context.close();
 }
@@ -301,7 +328,7 @@ async function testPublicLayout(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testTopicsAndReel, testPublicLayout]) {
+    for (const test of [testDesktop, testMobile, testHeroTouch, testTopicsAndReel, testPublicLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);
