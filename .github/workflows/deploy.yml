@@ -69,6 +69,22 @@ jobs:
               ;;
             *) echo "Unrecognized staging release workflow"; exit 1 ;;
           esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$STAGING_RUN/jobs?per_page=100" > staging-jobs.json
+          jq -e --arg path "$path" '
+            .total_count == (.jobs | length) and
+            any(.jobs[];
+              .status == "completed" and .conclusion == "success" and
+              (if $path == ".github/workflows/staging-self-service.yml" then
+                 .name == "deploy" and any(.steps[]; .name == "Verify and deploy through the restricted integration operator" and .conclusion == "success")
+               else
+                 (.name == "staging" or .name == "approved-release / staging") and
+                 any(.steps[]; .name == "Execute the verified stage-only server command" and .conclusion == "success") and
+                 any(.steps[]; .name == "Verify HTTPS, stage data services, and the owner session" and .conclusion == "success")
+               end))
+          ' staging-jobs.json >/dev/null
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
+          gh api "$endpoint" | jq -e '.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type == "required_reviewers" and [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and (.reviewers | length) == 1)' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' >/dev/null
           printf 'Production candidate: %s\nStaging evidence: %s (run %s)\n\nOne production environment approval authorizes this exact consolidated candidate. Review the release diff before approving.\n' "$RELEASE_SHA" "$STAGING_SHA" "$STAGING_RUN" >> "$GITHUB_STEP_SUMMARY"
   deploy:
     needs: prepare-release
@@ -175,6 +191,11 @@ jobs:
             exit 1
           fi
 
+          # A cancelled staging runner may leave its remote release alive. The
+          # root-owned stage lock is shared by manual and integration operators.
+          # The reciprocal check in the integration gate rejects in-progress
+          # Production runs, including this approval-bound run.
+          ssh "${SSH_OPTS[@]}" "$EFFECTIVE_USER@$HOST" 'sudo -n flock -n /run/lock/gravitas-workspace-staging.lock true'
           echo "DEPLOY_USER=$EFFECTIVE_USER" >> "$GITHUB_ENV"
 
       - name: Select safe static-only release
