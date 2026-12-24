@@ -1,4 +1,4 @@
-import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224e';
+import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224f';
 import { renderWorkReports } from './ws-work-reports.js?v=20261016-task1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {
@@ -121,6 +121,8 @@ function pathKind(path = location.pathname) {
     return { kind: 'research-project', id: match[1], tab };
   }
 
+  if (/^\/workspace\/core\/(visual-editor|copy-studio)\/?$/.test(path) &&
+      location.hostname !== 'staging.graviquest.com') return {kind:'redirect',to:'/workspace/core/admin'};
   if (/^\/workspace\/core\/(releases|visual-editor|copy-studio)\/?$/.test(path)) {
     return { kind: 'release-tools', page: !path.includes('releases') ? 'visual' : 'center' };
   }
