@@ -1,0 +1,165 @@
+name: One-time privileged identity rotation and scheduled checks
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: ['.github/workflows/rotate-privileged-identities-once.yml']
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: gravitas-credential-rotation
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - name: Confirm the existing owner gate and preparation receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" | jq -e '.can_admins_bypass == false and any(.protection_rules[]; .type == "required_reviewers" and [.reviewers[].reviewer.login] == ["hsdarestani"])' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].name == "ops/staging-release-control" and .branch_policies[0].type == "branch"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51601867761" | jq -e '.conclusion == "success"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" | jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+          echo 'Owner approval: append separate replacement SSH public keys, verify them, write encrypted protected secrets, and preserve automatic monitoring on the existing host. Old credential remains until cutover. No application deployment.' >> "$GITHUB_STEP_SUMMARY"
+  rotate:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: workspace-staging
+    concurrency:
+      group: gravitas-production
+      queue: max
+    steps:
+      - name: Confirm exact owner approval and current protected branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and any(.environments[]; .name == "workspace-staging"))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+      - name: Add and verify replacement keys; keep legacy keys until cutover
+        env:
+          GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
+          HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          OLD_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+          PROD_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$GH_TOKEN" && test -n "$OLD_KEY"
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN" =~ ^[a-z_][a-z0-9_-]*$ && "$PROD_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          printf '%s\n' "$OLD_KEY" > "$d/old"
+          unset OLD_KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$d/known_hosts"
+          test "$(ssh-keygen -lf "$d/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          opts=(-F /dev/null -p 22 -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          ssh "${opts[@]}" -i "$d/old" "$PROD_USER@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          ssh-keygen -q -t ed25519 -N '' -C gq-production-rotation -f "$d/production"
+          ssh-keygen -q -t ed25519 -N '' -C gq-staging-maintenance-rotation -f "$d/maintenance"
+          oldpub=$(ssh-keygen -y -f "$d/old" | awk '{print $2}')
+          prodpub=$(awk '{print $1 " " $2}' "$d/production.pub")
+          maintpub=$(awk '{print $1 " " $2}' "$d/maintenance.pub")
+          remote='bash -s --'
+          if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
+          ssh "${opts[@]}" -i "$d/old" "$ADMIN@$HOST" "$remote '$PROD_USER' '$ADMIN' '$oldpub' '$prodpub' '$maintpub'" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" = 0
+          test "$(systemctl is-active gravitas-backend-health-watch.timer)" = active
+          test "$(systemctl is-enabled gravitas-backend-health-watch.timer)" = enabled
+          # Never interrupt an active production checkpoint.
+          if test -f /var/backups/gravitas-canonical/operation.lock; then
+            exec 9</var/backups/gravitas-canonical/operation.lock
+            flock -n 9
+          fi
+          append_key() {
+            local user=$1 key=$2 home file group backup
+            home=$(getent passwd "$user" | cut -d: -f6)
+            group=$(id -gn "$user")
+            [[ "$home" = /* && "$home" != / ]]
+            file="$home/.ssh/authorized_keys"
+            test -f "$file" && test ! -L "$file" && test ! -L "$home/.ssh"
+            grep -Fq "$3" "$file"
+            if grep -Fq "$(awk '{print $2}' <<<"$key")" "$file"; then exit 1; fi
+            backup=$(mktemp "$file.gq-before-rotation.XXXXXXXX")
+            cp -a -- "$file" "$backup"
+            printf '%s %s\n' "$key" gq-credential-rotation >> "$file"
+            chown "$user:$group" "$file"
+            chmod 600 "$file"
+          }
+          append_key "$1" "$4" "$3"
+          append_key "$2" "$5" "$3"
+          # Preserve the existing scheduled backup integrity and journal checks
+          # locally without granting GitHub collaborators host access.
+          test ! -L /usr/local/lib/gravitas-monitoring
+          install -d -m 0755 -o root -g root /usr/local/lib/gravitas-monitoring
+          for n in backup-integrity backend-errors; do
+            test ! -e "/usr/local/lib/gravitas-monitoring/$n" && test ! -L "/usr/local/lib/gravitas-monitoring/$n"
+            test ! -e "/etc/systemd/system/gravitas-credential-$n.service" && test ! -e "/etc/systemd/system/gravitas-credential-$n.timer"
+          done
+          cat >/usr/local/lib/gravitas-monitoring/backup-integrity <<'BACKUP'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          dir=/var/backups/gravitas
+          db=$(find "$dir" -maxdepth 1 -type f -name 'db-*.dump' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
+          site=$(find "$dir" -maxdepth 1 -type f -name 'site-*.tar.gz' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)
+          test -s "$db" && test -s "$site"
+          now=$(date +%s)
+          test "$((now - $(stat -c %Y "$db")))" -lt 129600
+          test "$((now - $(stat -c %Y "$site")))" -lt 129600
+          pg_restore --list "$db" >/dev/null
+          tar -tzf "$site" >/dev/null
+          echo backup-integrity-passed
+          BACKUP
+          cat >/usr/local/lib/gravitas-monitoring/backend-errors <<'ERRORS'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          systemctl is-active --quiet gravitas-backend.service
+          ! journalctl -u gravitas-backend.service --since '70 minutes ago' --no-pager -o cat | grep -Eqi 'Traceback \(most recent call last\):|Internal Server Error:|Worker failed to boot|Unhandled exception|CRITICAL'
+          ERRORS
+          chown root:root /usr/local/lib/gravitas-monitoring/{backup-integrity,backend-errors}
+          chmod 750 /usr/local/lib/gravitas-monitoring/{backup-integrity,backend-errors}
+          for n in backup-integrity backend-errors; do
+            bash -n "/usr/local/lib/gravitas-monitoring/$n"
+            cat >"/etc/systemd/system/gravitas-credential-$n.service" <<UNIT
+          [Unit]
+          Description=GraviQuest local $n check
+          [Service]
+          Type=oneshot
+          User=root
+          ExecStart=/usr/local/lib/gravitas-monitoring/$n
+          TimeoutStartSec=480
+          UNIT
+            if [[ "$n" = backup-integrity ]]; then schedule='*-*-* 05:25:00 UTC'; else schedule='*-*-* *:31:00 UTC'; fi
+            cat >"/etc/systemd/system/gravitas-credential-$n.timer" <<UNIT
+          [Unit]
+          Description=GraviQuest scheduled $n
+          [Timer]
+          OnCalendar=$schedule
+          Persistent=true
+          [Install]
+          WantedBy=timers.target
+          UNIT
+          done
+          systemctl daemon-reload
+          systemctl enable --now gravitas-credential-backup-integrity.timer gravitas-credential-backend-errors.timer
+          for t in gravitas-credential-backup-integrity.timer gravitas-credential-backend-errors.timer gravitas-backend-health-watch.timer; do systemctl is-active --quiet "$t"; done
+          systemctl start gravitas-credential-backup-integrity.service
+          systemctl start gravitas-credential-backend-errors.service
+          echo 'Existing watchdog and replacement scheduled checks verified; no application deployment or restart.'
+          REMOTE
+          ssh "${opts[@]}" -i "$d/production" "$PROD_USER@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
+          gh secret set DEPLOY_SSH_KEY --repo "$GITHUB_REPOSITORY" --env workspace-production < "$d/production"
+          gh secret set GQ_STAGING_MAINTENANCE_KEY --repo "$GITHUB_REPOSITORY" --env workspace-staging < "$d/maintenance"
+          gh secret set DEPLOY_SSH_KEY --repo "$GITHUB_REPOSITORY" --env workspace-staging-bootstrap < "$d/maintenance"
+          printf '%s' "$ADMIN" | gh secret set DEPLOY_USER --repo "$GITHUB_REPOSITORY" --env workspace-staging-bootstrap
+          echo 'Replacement SSH keys verified and stored only in protected environments. Original key remains valid until verified cutover.' >> "$GITHUB_STEP_SUMMARY"
