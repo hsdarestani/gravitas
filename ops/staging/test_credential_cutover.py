@@ -154,15 +154,15 @@ sleep() { :; }
                     lines = "ssh-ed25519 OLD old\nssh-ed25519 OTHER retained\n"
                 p.write_text(lines)
                 homes.append(SimpleNamespace(pw_name=name, pw_dir=str(p.parent.parent), pw_uid=os.getuid(), pw_gid=os.getgid()))
-            if scenario == "unexpected":
+            if scenario in ("unexpected", "approved_extra", "approved_extra_no_recovery"):
                 p = root / "third" / ".ssh/authorized_keys"
                 p.parent.mkdir(parents=True)
-                p.write_text("ssh-ed25519 OLD old\n")
+                p.write_text("ssh-ed25519 OLD old\n" + ("ssh-ed25519 OTHER retained\n" if scenario == "approved_extra" else ""))
                 homes.append(SimpleNamespace(pw_name="third", pw_dir=str(p.parent.parent), pw_uid=os.getuid(), pw_gid=os.getgid()))
             before = {p: p.read_bytes() for p in root.glob("*/.ssh/authorized_keys")}
             make_temp = tempfile.mkdtemp
-            with patch.object(pwd, "getpwall", return_value=homes), patch.object(sys, "argv", ["test", "admin", "prod", "OLD", "MAINT"]), patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: make_temp(prefix=kw["prefix"], dir=d)), patch.object(os, "chown"):
-                if scenario == "valid":
+            with patch.object(pwd, "getpwall", return_value=homes), patch.object(sys, "argv", ["test", "admin", "prod", "OLD", "MAINT", "third" if scenario in ("approved_extra", "approved_extra_no_recovery", "stale_approval") else ""]), patch.object(tempfile, "mkdtemp", side_effect=lambda **kw: make_temp(prefix=kw["prefix"], dir=d)), patch.object(os, "chown"):
+                if scenario in ("valid", "approved_extra"):
                     exec(compile(self.revocation, "revocation-fixture.py", "exec"), {})
                     for p in before:
                         self.assertNotIn(" OLD ", p.read_text())
@@ -176,9 +176,10 @@ sleep() { :; }
 
     def test_revocation_removes_only_original_key(self):
         self.key_fixture("valid")
+        self.key_fixture("approved_extra")
 
     def test_revocation_preserves_all_files_when_replacement_missing_or_unknown_account(self):
-        for scenario in ("missing_replacement", "unexpected"):
+        for scenario in ("missing_replacement", "unexpected", "approved_extra_no_recovery", "stale_approval"):
             with self.subTest(scenario=scenario):
                 self.key_fixture(scenario)
 
