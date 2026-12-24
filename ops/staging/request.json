@@ -30,6 +30,6 @@
     51578920007,
     51578921409
   ],
-  "retry_of": 51580024909,
-  "retry_reason": "Fresh reviewed request after production shared-host deployment interlock; merge only after production workflow has completed."
+  "retry_of": 51580673955,
+  "retry_reason": "Fresh protected staging request after the owner QA approval comment was missing or mismatched; require exact QA released c767a44 comment. No guard or application changes."
 }
