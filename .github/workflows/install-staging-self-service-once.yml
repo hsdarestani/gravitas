@@ -26,9 +26,11 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" |
             jq -e 'any(.branch_policies[]; .name == "ops/staging-release-control" and .type == "branch")' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
-            jq -e '.state == "open" and .head.sha == "199f16b98f1cef9c249518464ca421d406fecac0" and .base.ref == "release/consolidated-staging"' >/dev/null
+            jq -e '.state == "open" and .head.sha == "a58d20350e4abcd84a29690d79c86de3c227870c" and .base.ref == "release/consolidated-staging"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/rulesets/30425060" |
             jq -e '.enforcement == "active" and any(.rules[]; .type == "required_status_checks" and .parameters.strict_required_status_checks_policy == true and ([.parameters.required_status_checks[].context] | index("validate") != null and index("public-browser (chromium)") != null))' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?event=pull_request&head_sha=a58d20350e4abcd84a29690d79c86de3c227870c&per_page=100" |
+            jq -e '.total_count == (.workflow_runs | length) and any(.workflow_runs[]; .name == "GraviQuest Platform CI" and .status == "completed" and .conclusion == "success") and any(.workflow_runs[]; .name == "Prelaunch public browser regression" and .status == "completed" and .conclusion == "success") and all(.workflow_runs[]; .status == "completed" and .conclusion == "success")' >/dev/null
           echo 'Owner: approve only after privileged credential isolation, host exclusion verification, and new key enrollment. Use comment: Staging integration prerequisites verified.' >> "$GITHUB_STEP_SUMMARY"
   install:
     needs: verify
@@ -52,7 +54,13 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
             jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/pulls/758" |
-            jq -e '.state == "open" and .head.sha == "199f16b98f1cef9c249518464ca421d406fecac0"' >/dev/null
+            jq -e '.state == "open" and .head.sha == "a58d20350e4abcd84a29690d79c86de3c227870c"' >/dev/null
+          # Verify the existing Production environment, never request deployment to it.
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" |
+            jq -e '.can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and any(.protection_rules[]; .type == "required_reviewers" and [.reviewers[].reviewer.login] == ["hsdarestani"])' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production/deployment-branch-policies" |
+            jq -e '.total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" |
             jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
       - name: Install only the root-reviewed restricted staging operator
@@ -75,12 +83,12 @@ jobs:
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          ssh -F /dev/null -p 22 -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$remote_command 199f16b98f1cef9c249518464ca421d406fecac0 '$PUBLIC_KEY'" <<'REMOTE'
+          ssh -F /dev/null -p 22 -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" "$remote_command a58d20350e4abcd84a29690d79c86de3c227870c '$PUBLIC_KEY'" <<'REMOTE'
           set -euo pipefail
           umask 077
           test "$(id -u)" -eq 0
           revision=$1
-          test "$revision" = "199f16b98f1cef9c249518464ca421d406fecac0"
+          test "$revision" = "a58d20350e4abcd84a29690d79c86de3c227870c"
           test "$(systemctl show gravitas-workspace-staging.service -p User --value)" = gq-workspace-stage
           temp=$(mktemp -d)
           trap 'rm -rf -- "$temp"' EXIT
