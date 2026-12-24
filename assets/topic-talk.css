@@ -566,7 +566,7 @@ button.tq-vp__dot:hover, button.tq-vp__dot:focus-visible { transform: scale(1.2)
 .tq-vp__lk.is-down[aria-pressed="true"] { color: var(--g-signal-critical); border-color: color-mix(in srgb, var(--g-signal-critical) 50%, transparent); background: color-mix(in srgb, var(--g-signal-critical) 9%, transparent); }
 .tq-vp__lk.is-wide { height: 2.25rem; padding: 0 .85rem; gap: .4rem; font-size: var(--g-fs-small); }
 .tq-vp__lk.is-wide svg { width: 1rem; height: 1rem; }
-.tq-vp__score { padding: 0 .4rem; border-radius: var(--g-radius-pill); background: var(--g-surface-hover); color: var(--g-text-muted); }
+.tq-vp__score { padding: 0 .4rem; border-radius: var(--g-radius-sm); background: var(--g-surface-hover); color: var(--g-text-muted); }
 .tq-vp__score.is-big { padding: .2rem .6rem; font-size: var(--g-fs-small); }
 .tq-vp__cc {
   display: inline-flex; align-items: center; gap: .25rem; padding: .2rem .35rem; border: 0; border-radius: var(--g-radius-sm); background: none;
@@ -577,7 +577,7 @@ button.tq-vp__dot:hover, button.tq-vp__dot:focus-visible { transform: scale(1.2)
 .tq-vp__loose { display: grid; gap: var(--g-space-xs); }
 .tq-vp__loose h4 { margin: 0; font-size: var(--g-fs-small); color: var(--g-text-muted); }
 .tq-vp__morewrap { display: flex; justify-content: center; }
-.tq-vp__side { display: inline-flex; align-items: center; padding: .2rem .7rem; border: 1px solid var(--c); border-radius: var(--g-radius-pill); color: var(--g-text); font-size: var(--g-fs-caption); font-weight: var(--g-w-semibold); background: color-mix(in srgb, var(--c) 12%, transparent); }
+.tq-vp__side { display: inline-flex; align-items: center; padding: .2rem .6rem; border-radius: var(--g-radius-sm); color: var(--g-text); font-size: var(--g-fs-caption); font-weight: var(--g-w-semibold); background: color-mix(in srgb, var(--c) 22%, transparent); }
 
 /* Dialogs: a reason and its replies, adding a reason, citing all sources. */
 .tq-dialog {
@@ -672,7 +672,7 @@ button.tq-vp__dot:hover, button.tq-vp__dot:focus-visible { transform: scale(1.2)
   font: inherit; font-size: var(--g-fs-caption); cursor: pointer;
 }
 .tq-moment-chip svg { width: .85rem; height: .85rem; }
-.tq-moment-chip.is-static { cursor: default; border-color: var(--g-hairline); background: transparent; color: var(--g-text-subtle); }
+.tq-moment-chip.is-static { cursor: default; border-color: transparent; border-radius: var(--g-radius-sm); background: rgb(var(--g-tint) / 0.12); color: var(--g-text-subtle); }
 button.tq-moment-chip:hover { background: color-mix(in srgb, var(--g-accent) 18%, transparent); }
 
 /* ---- Timeline (renderTimeline) ---------------------------------------------

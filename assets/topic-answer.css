@@ -250,7 +250,7 @@ html.tq-aligning-essay { overflow-anchor: none; }
 .tq-pick__thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .tq-pick__blank { position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--g-font-mono); font-size: var(--g-fs-caption); color: var(--g-text-subtle); }
 .tq-pick__dur {
-  position: absolute; right: 4px; bottom: 4px; padding: .05rem .35rem; border-radius: var(--g-radius-pill);
+  position: absolute; right: 4px; bottom: 4px; padding: .05rem .35rem; border-radius: var(--g-radius-sm);
   background: rgb(3 3 3 / .72); color: var(--g-white-tint); font-family: var(--g-font-mono); font-size: .62rem; line-height: 1.5; white-space: nowrap;
 }
 .tq-pick__text { display: grid; gap: .15rem; min-width: 0; flex: none; }
@@ -286,7 +286,8 @@ html.tq-aligning-essay { overflow-anchor: none; }
   background: rgb(0 16 26 / .6); backdrop-filter: blur(6px); color: var(--g-white-tint);
   font-size: var(--g-fs-caption); line-height: 1.3; text-decoration: none;
 }
-.tq-stage__badge { left: var(--g-space-sm); font-family: var(--g-font-mono); font-size: var(--g-fs-eyebrow); letter-spacing: .1em; text-transform: uppercase; }
+/* The badge only names the video; the link opposite it keeps the pill. */
+.tq-stage__badge { left: var(--g-space-sm); border-color: transparent; border-radius: var(--g-radius-sm); font-family: var(--g-font-mono); font-size: var(--g-fs-eyebrow); letter-spacing: .1em; text-transform: uppercase; }
 .tq-stage__where { right: var(--g-space-sm); transition: background-color var(--g-dur) var(--g-ease-orbit), border-color var(--g-dur) var(--g-ease-orbit); }
 .tq-stage__where svg { width: .8rem; height: .8rem; }
 @media (hover: hover) and (pointer: fine) { .tq-stage__where:hover { background: rgb(0 48 73 / .8); border-color: rgb(241 239 236 / .55); } }
@@ -303,7 +304,7 @@ html.tq-aligning-essay { overflow-anchor: none; }
 .tq-stage__play:focus-visible { outline: 2px solid var(--g-white-tint); outline-offset: 6px; }
 .tq-stage__soon {
   position: relative; z-index: 1;
-  padding: .45rem .95rem; border: 1px solid rgb(241 239 236 / .45); border-radius: var(--g-radius-pill);
+  padding: .45rem .95rem; border-radius: var(--g-radius-sm);
   background: rgb(3 3 3 / .5); backdrop-filter: blur(4px); color: var(--g-white-tint);
   font-family: var(--g-font-mono); font-size: var(--g-fs-caption); letter-spacing: .08em; text-transform: uppercase;
 }
