@@ -54,7 +54,7 @@ def build():
     write("preview-revision.json", json.dumps({"revision": revision, "synthetic": True}))
     write("robots.txt", "User-agent: *\nDisallow: /\n")
     write("_headers", "/*\n  Content-Security-Policy: " + CSP +
-          "\n  X-Robots-Tag: noindex, nofollow\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n/api/*\n  Content-Type: application/json\n")
+          "\n  X-Robots-Tag: noindex, nofollow\n  Referrer-Policy: no-referrer\n  X-Content-Type-Options: nosniff\n/api/content/*\n  Content-Type: application/json\n/api/auth/*\n  Content-Type: application/json\n/api/labs/*\n  Content-Type: application/json\n/api/health/*\n  Content-Type: application/json\n")
     write("_redirects", "/site /index.html 200\n")
     write("404.html", "<!doctype html><meta charset=utf-8><title>Preview: unavailable</title><p>This route is not available in the synthetic preview.</p><a href='/'>Open preview homepage</a>")
     assert (OUT / "index.html").is_file() and (OUT / "topics.html").is_file()
