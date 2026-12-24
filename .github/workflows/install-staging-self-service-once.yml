@@ -293,6 +293,69 @@ jobs:
           done
           # The Nextcloud jobs reconcile real production data and can have
           # persistent user-owned conflicts; do not run, reset or alter them.
+          # BEGIN SWAP CAPACITY REPAIR
+          # Only invoked after all independent Readly checks pass, and only on low swap.
+          repair_swap_capacity() {
+            local swap_path=/var/lib/gravitas-maintenance.swap
+            local min_kib=786432 size_bytes=2147483648 reserve_bytes=21474836480
+            local available fs_type fstab_tmp swap_before swap_after
+            swap_before=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+            [[ "$swap_before" =~ ^[0-9]+$ ]]
+            awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
+            swapon --show=NAME,TYPE,SIZE,USED,PRIO --bytes
+            if (( swap_before >= min_kib )); then return 0; fi
+            test "$(id -u)" = 0
+            test ! -L /var/lib
+            test "$(stat -c '%u' /var/lib)" = 0
+            test ! -L "$swap_path"
+            test -f /etc/fstab
+            test ! -L /etc/fstab
+            test "$(stat -c '%u' /etc/fstab)" = 0
+            fs_type=$(findmnt -n -o FSTYPE --target /var/lib)
+            case "$fs_type" in ext4|xfs) ;; *) echo "Unsupported swap filesystem: $fs_type" >&2; return 1;; esac
+            available=$(df --output=avail -B1 /var/lib | tail -1)
+            [[ "$available" =~ ^[[:space:]]*[0-9]+$ ]]
+            if (( available <= reserve_bytes + size_bytes )); then
+              echo 'Insufficient live disk capacity for 2 GiB additive swap with 20 GiB reserve' >&2
+              return 1
+            fi
+            # Refuse unknown or conflicting existing files/configuration. Never use swapoff.
+            if test -e "$swap_path" || awk -v p="$swap_path" '$1 == p {found=1} END {exit !found}' /etc/fstab; then
+              echo 'Existing supplemental swap path/configuration requires review; no changes made' >&2
+              return 1
+            fi
+            (umask 077; set -o noclobber; : > "$swap_path")
+            if ! ionice -c 3 nice -n 19 dd if=/dev/zero of="$swap_path" bs=1M count=2048 conv=fsync status=none ||
+               ! test "$(stat -c '%u:%a:%s' "$swap_path")" = "0:600:$size_bytes" ||
+               ! mkswap "$swap_path" >/dev/null ||
+               ! swapon "$swap_path"; then
+              if ! swapon --noheadings --raw --show=NAME | grep -Fxq "$swap_path"; then
+                rm -f -- "$swap_path"
+              fi
+              echo 'Supplemental swap creation/activation failed; existing swap was not disabled' >&2
+              return 1
+            fi
+            swapon --noheadings --raw --show=NAME | grep -Fxq "$swap_path"
+            test "$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)" -ge "$min_kib"
+            # Persist the newly activated file, preserving the original fstab and metadata.
+            # Do not deactivate swap if persistence fails: live memory safety takes precedence.
+            fstab_tmp=$(mktemp /etc/.gq-fstab.XXXXXX)
+            cp --preserve=all /etc/fstab "$fstab_tmp"
+            printf '\n%s none swap sw 0 0\n' "$swap_path" >> "$fstab_tmp"
+            if ! findmnt --verify --tab-file "$fstab_tmp" >/dev/null; then
+              rm -f -- "$fstab_tmp"
+              echo 'Supplemental swap active but fstab validation failed; review persistence' >&2
+              return 1
+            fi
+            cp -a /etc/fstab "$(mktemp /root/gq-fstab-before-swap.XXXXXX)"
+            mv -T -- "$fstab_tmp" /etc/fstab
+            swap_after=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+            awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
+            swapon --show=NAME,TYPE,SIZE,USED,PRIO --bytes
+            test "$swap_after" -ge "$min_kib"
+            echo 'Added and persisted 2 GiB swap; existing swap remained active; no service restarted.'
+          }
+          # END SWAP CAPACITY REPAIR
           # BEGIN READLY NONMUTATING CHECKS (tested offline from this exact workflow)
           # Provision run 48977523429 installed b1512307fabaadc25b715e31f4d4c4413628b956.
           # Refresh run 48982361701 executed a90bc3ec1a284314bdc1bb8e8ef6b17505b21999
@@ -347,7 +410,6 @@ jobs:
           printf 'Readly capacity data_bytes=%s host_bytes=%s swap_kib=%s\n' "$data_free" "$host_free" "$swap_free"
           check_readly 'dedicated disk free > 512 MiB' test "$data_free" -gt 536870912
           check_readly 'shared host disk free > 20 GiB' test "$host_free" -gt 21474836480
-          check_readly 'swap free >= 768 MiB' test "$swap_free" -ge 786432
           if test -e /etc/readly-pilot/active; then
             check_readly 'public health endpoint' curl -fsS --max-time 8 https://readly.graviquest.com/healthz
             check_readly 'certificate valid for at least 14 days' openssl x509 -in /etc/letsencrypt/live/readly.graviquest.com/fullchain.pem -noout -checkend 1209600
@@ -361,6 +423,12 @@ jobs:
             echo "Readly FAIL: $readly_failed live health checks; no credentials changed" >&2
             exit 1
           fi
+          if (( swap_free < 786432 )); then
+            repair_swap_capacity
+          fi
+          swap_free=$(awk '/^SwapFree:/ {print $2}' /proc/meminfo)
+          check_readly 'swap free >= 768 MiB' test "$swap_free" -ge 786432
+          test "$readly_failed" -eq 0
           # Run the actual installed read-only monitor too. A concurrent timer may
           # make it exit zero without a receipt; retry only that case, never a failure.
           health_output=$(mktemp)

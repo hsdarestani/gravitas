@@ -61,13 +61,19 @@ class CutoverTests(unittest.TestCase):
             (root / "etc/readly-pilot/loopback-port").write_text("18081")
             (root / "etc/readly-pilot/active").touch()
             (root / "var/log/nginx/readly-pilot-access.log").write_text("")
-            (root / "proc/meminfo").write_text("SwapFree: 1048576 kB\n")
+            (root / "proc/meminfo").write_text("SwapFree: 180 kB\n" if scenario in ("swap_low", "swap_fail", "swap_and_cert") else "SwapFree: 1048576 kB\n")
             body = self.readly
             for prefix in ("/opt/readly-pilot", "/var/lib/readly-pilot", "/etc/readly-pilot",
                            "/etc/letsencrypt", "/var/log/nginx", "/proc/meminfo"):
                 body = body.replace(prefix, d + prefix)
             mocks = r'''
+
 scenario=$1
+repair_swap_capacity() {
+  echo "repair invoked"
+  if [[ "$scenario" = swap_fail ]]; then return 1; fi
+  printf 'SwapFree: 2097152 kB\n' > "$TEST_MEMINFO"
+}
 stat() { printf '0:700\n'; }
 systemctl() { if [[ "$1" = show ]]; then echo oneshot; elif [[ "$scenario" = timer && "$*" = *readly-pilot-health.timer* ]]; then return 3; fi; }
 mountpoint() { [[ "$scenario" != mount ]]; }
@@ -84,14 +90,14 @@ df() {
     if [[ "$scenario" = data_disk ]]; then echo 100; else echo 1073741824; fi
   elif [[ "$scenario" = host_disk ]]; then echo 10737418240; else echo 32212254720; fi
 }
-openssl() { [[ "$scenario" != cert ]]; }
+openssl() { [[ "$scenario" != cert && "$scenario" != swap_and_cert ]]; }
 timeout() {
   if [[ "$scenario" = monitor_fail ]]; then return 42; fi
   if [[ "$scenario" != monitor_missing ]]; then echo READLY_HEALTH_OK; fi
 }
 sleep() { :; }
 '''
-            return status(mocks + "\n" + body, (scenario,))
+            return status(mocks + "\n" + body, (scenario,), env={**os.environ, "TEST_MEMINFO": str(root / "proc/meminfo")})
 
     def test_known_provision_and_refresh_generations(self):
         for content in (OLD, NEW):
@@ -122,6 +128,17 @@ sleep() { :; }
                 r = self.simulate(OLD, scenario)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(label, r.stderr)
+
+    def test_swap_repair_runs_only_after_other_checks_and_threshold_stays_strict(self):
+        for scenario, succeeds, invokes in [
+            ("healthy", True, False), ("swap_low", True, True),
+            ("swap_fail", False, True), ("swap_and_cert", False, False),
+        ]:
+            with self.subTest(scenario=scenario):
+                r = self.simulate(OLD, scenario)
+                self.assertEqual(r.returncode == 0, succeeds, r.stdout + r.stderr)
+                self.assertEqual("repair invoked" in r.stdout, invokes, r.stdout + r.stderr)
+        self.assertIn("swap free >= 768 MiB", self.readly)
 
     def key_fixture(self, scenario):
         with tempfile.TemporaryDirectory() as d:
