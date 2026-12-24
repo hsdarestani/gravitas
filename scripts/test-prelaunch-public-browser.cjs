@@ -337,6 +337,11 @@ async function testTopicShelf(browser) {
   assert.equal(await page.locator("[data-topic-shelf-fallback]").isVisible(), false);
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
+    // WebKit can acknowledge a resize before the viewport media queries settle.
+    await page.waitForFunction(({ width, columns }) => {
+      const shelf = document.querySelector(".tp-shelf");
+      return Math.abs(innerWidth - width) <= 1 && shelf && getComputedStyle(shelf).gridTemplateColumns.split(" ").length === columns;
+    }, { width, columns: width === 1440 ? 3 : 1 });
     const dimensions = await page.locator(".tp-shelf").evaluate(el => ({
       columns: getComputedStyle(el).gridTemplateColumns.split(" ").length,
       overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
