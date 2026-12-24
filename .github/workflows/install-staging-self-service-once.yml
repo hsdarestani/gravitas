@@ -184,6 +184,7 @@ jobs:
       - name: Confirm protected credentials exist and revoke only original repository SSH identity
         env:
           GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
+          GH_REVIEW_TOKEN: ${{ github.token }}
           HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
           ADMIN: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           MAINT_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
@@ -229,7 +230,55 @@ jobs:
           echo 'Both original administrator access and replacement maintenance access verified before retry.'
           remote='bash -s --'
           if [[ "$ADMIN" != root ]]; then remote='sudo -n bash -s --'; fi
-          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub' '$INTEGRATION_PUB'" <<'REMOTE'
+          # Inspect unexpected legacy-key accounts before any removal. Only account
+          # names and counts are returned; neither keys nor authorized_keys text is logged.
+          extra=$(ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub'" <<'INVENTORY'
+          set -Eeuo pipefail
+          test "$(id -u)" = 0
+          python3 -I - "$1" "$2" "$3" <<'PY'
+          import pwd, re, sys
+          from pathlib import Path
+          admin, prod, old = sys.argv[1:]
+          extra = []
+          for entry in pwd.getpwall():
+              home = Path(entry.pw_dir)
+              if not home.is_absolute() or home == Path('/'):
+                  continue
+              path = home / '.ssh/authorized_keys'
+              if not path.is_file():
+                  continue
+              lines = path.read_text().splitlines()
+              def matches(line):
+                  return old in line.split() and not line.lstrip().startswith('#')
+              if not any(matches(line) for line in lines) or entry.pw_name in {admin, prod}:
+                  continue
+              assert re.fullmatch(r'[a-z_][a-z0-9_-]*', entry.pw_name), 'Unexpected account name format'
+              assert not path.is_symlink() and not path.parent.is_symlink() and not home.is_symlink()
+              retained = [line for line in lines if line.strip() and not line.lstrip().startswith('#') and not matches(line)]
+              print(f'Additional legacy-key account: {entry.pw_name}; other noncomment entries={len(retained)}', file=sys.stderr)
+              assert retained, 'Unexpected account has no remaining authorized-key entry; independent recovery must be established before cutover'
+              extra.append(entry.pw_name)
+          print(','.join(sorted(set(extra))))
+          PY
+          INVENTORY
+          )
+          if [[ -n "$extra" ]]; then
+            [[ "$extra" =~ ^[a-z_][a-z0-9_-]*(,[a-z_][a-z0-9_-]*)*$ ]]
+            approval="Approve legacy-key removal for run $GITHUB_RUN_ID: $extra; independent recovery verified"
+            echo "Owner: inspect extra account(s) above and confirm independently tested recovery access before posting this exact PR #758 comment: $approval"
+            printf 'Unexpected legacy-key account(s): %s\n\nOwner confirmation required on PR #758: `%s`\n' "$extra" "$approval" >> "$GITHUB_STEP_SUMMARY"
+            approved=0
+            for attempt in $(seq 1 120); do
+              if GH_TOKEN="$GH_REVIEW_TOKEN" gh api --paginate "repos/$GITHUB_REPOSITORY/issues/758/comments?per_page=100" --jq '.[] | select(.user.login == "hsdarestani") | .body' | grep -Fx "$approval" >/dev/null; then
+                approved=1
+                break
+              fi
+              sleep 5
+            done
+            test "$approved" = 1
+            echo 'Exact additional-account scope approved by owner; independent recovery attested.'
+          fi
+          ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" "$remote '$ADMIN' '$OLD_USER' '$oldpub' '$maintpub' '$INTEGRATION_PUB' '$extra'" <<'REMOTE'
           set -Eeuo pipefail
           trap 'rc=$?; printf "Protected maintenance check failed at script line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
           umask 077
@@ -492,11 +541,13 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s "$root/ops/staging/self-service" -p 'test_*.py'
           echo 'Staging operator patch, sudoers syntax, recovery receipt, key separation and gate tests verified nonmutating.'
           # Refuse unexpected reuse of the legacy public key by additional accounts.
-          python3 -I - "$1" "$2" "$3" "$4" <<'PY'
+          python3 -I - "$1" "$2" "$3" "$4" "$6" <<'PY'
           import os, pwd, re, shutil, sys, tempfile
           from pathlib import Path
-          admin, prod, old, maint = sys.argv[1:]
-          allowed = {admin, prod}
+          admin, prod, old, maint, approved_extra = sys.argv[1:]
+          extra = set(filter(None, approved_extra.split(",")))
+          allowed = {admin, prod} | extra
+          observed_extra = set()
           targets = {}
           for entry in pwd.getpwall():
               home = Path(entry.pw_dir)
@@ -511,17 +562,23 @@ jobs:
               if not any(matches(line) for line in lines):
                   continue
               assert entry.pw_name in allowed, 'Legacy key on unexpected account; owner review required'
-              assert not path.is_symlink() and not path.parent.is_symlink()
-              targets[path] = (entry, lines, matches)
-          assert targets, 'No original keys found; refuse ambiguous cutover'
-          for path, (entry, lines, matches) in targets.items():
+              assert not path.is_symlink() and not path.parent.is_symlink() and not home.is_symlink()
+              if entry.pw_name in extra:
+                  observed_extra.add(entry.pw_name)
               retained = [line for line in lines if not matches(line)]
               assert any(line.strip() and not line.lstrip().startswith('#') for line in retained)
               if entry.pw_name == admin:
                   assert any(maint in line.split() for line in retained)
-              assert any('gq-credential-rotation' in line for line in retained)
+              if entry.pw_name in {admin, prod}:
+                  assert any('gq-credential-rotation' in line for line in retained)
               if entry.pw_name == prod:
                   assert any('gq-credential-rotation' in line and maint not in line.split() for line in retained), 'Production replacement public key missing'
+              if path in targets:
+                  previous, _, _ = targets[path]
+                  assert (previous.pw_uid, previous.pw_gid) == (entry.pw_uid, entry.pw_gid), 'Ambiguous authorized_keys ownership'
+              targets[path] = (entry, lines, matches)
+          assert observed_extra == extra, 'Live additional-account inventory differs from approved scope'
+          assert targets, 'No original keys found; refuse ambiguous cutover'
           backup = Path(tempfile.mkdtemp(prefix='gq-legacy-public-key-', dir='/root'))
           for i, (path, (entry, lines, matches)) in enumerate(targets.items()):
               shutil.copy2(path, backup / str(i))
@@ -537,7 +594,7 @@ jobs:
           PY
           REMOTE
           ssh "${opts[@]}" -i "$d/maintenance" "$ADMIN@$HOST" 'test "$(id -u)" = 0 || sudo -n true' >/dev/null
-          for user in $(printf '%s\n' "$ADMIN" "$OLD_USER" | sort -u); do
+          for user in $(printf '%s\n' "$ADMIN" "$OLD_USER" "$extra" | tr ',' '\n' | sed '/^$/d' | sort -u); do
             status=0
             ssh "${opts[@]}" -i "$d/old" "$user@$HOST" true > "$d/denial" 2>&1 || status=$?
             test "$status" = 255
