@@ -67,6 +67,24 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/branches/main" | jq -e '.protected == true' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" |
             jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+      - name: Verify live public service endpoints before credential cutover
+        run: |
+          set -euo pipefail
+          check() { curl --fail --silent --show-error --retry 2 --retry-delay 2 --max-time 25 "$1"; }
+          for site in https://graviquest.com https://staging.graviquest.com; do
+            check "$site/api/health/" | jq -e '.status == "ok" and .database == "ok"' >/dev/null
+            echo "Healthy: $site (application and database)"
+          done
+          check https://forum.graviquest.com/srv/status >/dev/null
+          check https://graviquest.com/api/forum/feed/ >/dev/null
+          echo 'Healthy: Forum and application feed'
+          check https://readly.graviquest.com/healthz | jq -e '.status == "ok"' >/dev/null
+          echo 'Healthy: Readly'
+          check https://cloud.graviquest.com/status.php | jq -e '.installed == true and .maintenance == false' >/dev/null
+          echo 'Healthy: Nextcloud'
+          check https://learn.graviquest.com/heartbeat >/dev/null
+          check https://studio.graviquest.com/heartbeat >/dev/null
+          echo 'Healthy: Open edX LMS and Studio'
       - name: Confirm protected credentials exist and revoke only original repository SSH identity
         env:
           GH_TOKEN: ${{ secrets.GQ_CREDENTIAL_MIGRATION_TOKEN }}
@@ -117,6 +135,25 @@ jobs:
             exec 9</var/backups/gravitas-canonical/operation.lock
             flock -n 9
           fi
+          # Read-only validation of the live host and all currently running containers.
+          for unit in nginx.service postgresql.service docker.service gravitas-backend.service gravitas-workspace-staging.service; do
+            systemctl is-active --quiet "$unit"
+            echo "Active: $unit"
+          done
+          nginx -t >/dev/null
+          pg_isready -q
+          failed=$(systemctl list-units --type=service --state=failed --no-legend --plain | awk '{print $1}')
+          if [[ -n "$failed" ]]; then printf 'Failed host units require review:\n%s\n' "$failed" >&2; exit 1; fi
+          systemctl list-units --type=service --state=running --no-legend --plain | awk '{print "Running service: " $1}'
+          docker ps -q | while read -r container; do
+            [[ -n "$container" ]] || continue
+            status=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")
+            name=$(docker inspect --format '{{.Name}}' "$container")
+            [[ "$status" = 'running healthy' || "$status" = 'running none' ]]
+            printf 'Active container: %s (%s)\n' "$name" "$status"
+          done
+          test -z "$(docker ps --filter status=restarting -q)"
+          echo 'Existing host services and running containers verified before key revocation.'
           # Refuse unexpected reuse of the legacy public key by additional accounts.
           python3 -I - "$@" <<'PY'
           import os, pwd, re, shutil, sys, tempfile
@@ -168,6 +205,16 @@ jobs:
             grep -qi 'permission denied' "$d/denial"
           done
           echo 'Replacement maintenance access verified; original administrative key rejected.'
+          # Repeat public checks before removing the legacy copies.
+          for site in https://graviquest.com https://staging.graviquest.com; do
+            curl -fsS --retry 2 --max-time 25 "$site/api/health/" | jq -e '.status == "ok" and .database == "ok"' >/dev/null
+          done
+          curl -fsS --max-time 25 https://forum.graviquest.com/srv/status >/dev/null
+          curl -fsS --max-time 25 https://graviquest.com/api/forum/feed/ >/dev/null
+          curl -fsS --max-time 25 https://readly.graviquest.com/healthz | jq -e '.status == "ok"' >/dev/null
+          curl -fsS --max-time 25 https://cloud.graviquest.com/status.php | jq -e '.installed == true and .maintenance == false' >/dev/null
+          curl -fsS --max-time 25 https://learn.graviquest.com/heartbeat >/dev/null
+          curl -fsS --max-time 25 https://studio.graviquest.com/heartbeat >/dev/null
           # Delete only the previously inventoried repository copies, never the protected copies.
           for name in "${expected[@]}"; do gh secret delete "$name" --repo "$GITHUB_REPOSITORY"; done
           gh secret list --repo "$GITHUB_REPOSITORY" --json name --jq '.[].name' > "$d/remaining"
