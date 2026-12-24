@@ -9,8 +9,10 @@ from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from . import copy_remote
 from .operating_models import OperatingTask
 from .platform_access import can_view
 from .platform_runtime_v3 import _canonical_workspace, core_access, core_role
@@ -46,58 +48,23 @@ def production_copy():
             and settings.PUBLIC_BASE_URL.rstrip('/') == 'https://graviquest.com')
 
 
-PUBLISH_GROUPS = {
-    'staging': 'GraviQuest / Copy Studio / Staging publishers',
-    'production': 'GraviQuest / Copy Studio / Production publishers',
-}
-
-
 def local_target():
     if getattr(settings, 'GRAVIQUEST_STAGING', False):
         return 'staging'
     return 'production' if production_copy() else None
 
 
-@never_cache
-@require_http_methods(['POST'])
-@transaction.atomic
-def publisher_access(request):
-    from django.contrib.admin.models import CHANGE, LogEntry
-    from django.contrib.auth.models import Group
-    from django.contrib.contenttypes.models import ContentType
+def production_destination(page):
+    return page in PAGES and page != 'support'
 
-    _, denied = grants(request)
-    if denied:
-        return denied
-    if core_role(request.user) not in ('owner', 'admin'):
-        return reply('core_admin_required', 403)
-    try:
-        data = data_from(request)
-        username = text_value(data, 'username', 150, required=True)
-    except (ValueError, TypeError):
-        return reply('invalid_request', 400)
-    target = local_target()
-    if not target or data.get('target') != target:
-        return reply('wrong_environment', 403)
-    user = get_user_model().objects.select_for_update().filter(username=username, is_active=True).first()
-    if not user or not core_access(user):
-        return reply('active_core_member_required', 404)
-    if core_role(user) in ('owner', 'admin'):
-        return reply('inherited_admin_access', 409)
-    action = data.get('action')
-    if action not in ('grant', 'revoke'):
-        return reply('invalid_action', 400)
-    group, _ = Group.objects.select_for_update().get_or_create(name=PUBLISH_GROUPS[target])
-    if group.permissions.exists():
-        return reply('publisher_group_has_other_permissions', 409)
-    if action == 'grant':
-        user.groups.add(group)
-    else:
-        user.groups.remove(group)
-    LogEntry.objects.create(user=request.user, content_type=ContentType.objects.get_for_model(user),
-                            object_id=str(user.pk), object_repr=user.get_username()[:200],
-                            action_flag=CHANGE, change_message=f'{action} {target} copy publication')
-    return reply(publisher=publisher(user, target))
+
+def core_admin(user):
+    if not user or not getattr(user, 'is_active', False):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+    return bool(core is not None and core_role(user, core) in ('owner', 'admin'))
 
 
 def publisher(user, target):
@@ -105,12 +72,434 @@ def publisher(user, target):
         enabled = getattr(settings, 'GRAVIQUEST_STAGING', False)
     else:
         enabled = target == 'production' and production_copy()
-    return bool(enabled and (core_role(user) in ('owner', 'admin')
-                             or user.groups.filter(name=PUBLISH_GROUPS[target]).exists()))
+    return bool(enabled and core_admin(user))
 
 
 def can_publish_here(user):
     return publisher(user, 'staging') or publisher(user, 'production')
+
+
+def release_center_enabled():
+    return bool(getattr(settings, 'RELEASE_CENTER_ENABLED', False) and local_target())
+
+
+def remote_production(user):
+    return bool(local_target() == 'staging' and release_center_enabled()
+                and core_admin(user) and publisher(user, 'staging'))
+
+
+def resolve_remote_actor(verified):
+    username = verified.get('actor_username')
+    email = verified.get('actor_email')
+    if not isinstance(username, str) or not isinstance(email, str):
+        return None
+    users = get_user_model().objects.filter(is_active=True)
+    actor = users.filter(username=username).first()
+    if actor is None and email:
+        matches = list(users.filter(email__iexact=email)[:2])
+        if len(matches) == 1:
+            actor = matches[0]
+    return actor
+
+
+def verify_remote_request(request, purpose):
+    try:
+        verified = copy_remote.verify_on_staging(request.headers.get(copy_remote.HEADER, ''))
+    except copy_remote.TransferError as exc:
+        return None, reply(exc.error, exc.status)
+    if verified.get('purpose') != purpose:
+        return None, reply('invalid_transfer', 403)
+    actor = resolve_remote_actor(verified)
+    if actor is None:
+        return None, reply('production_account_not_found', 403)
+    if not publisher(actor, 'production'):
+        return None, reply('production_admin_required', 403)
+    return (verified, actor), None
+
+
+def transfer_fields(value, allowed=None):
+    if not isinstance(value, list) or not value or len(value) > 500:
+        raise ValueError('invalid_fields')
+    if any(not isinstance(key, str) or not re.fullmatch('[a-z_][a-z0-9_]{0,99}', key) for key in value):
+        raise ValueError('invalid_fields')
+    if len(set(value)) != len(value):
+        raise ValueError('invalid_fields')
+    if allowed is not None and not set(value) <= set(allowed):
+        raise ValueError('invalid_fields')
+    return value
+
+
+def transfer_page(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[a-z0-9-]{1,32}', value):
+        raise ValueError('invalid_page')
+    return value
+
+
+def transfer_int(value, limit=2147483647):
+    if type(value) is not int or not 0 < value <= limit:
+        raise ValueError('invalid_reference')
+    return value
+
+
+def staging_publication_event(page, change_id, revision):
+    rows = ReleaseEvent.objects.filter(
+        action='published_production', change__page=page).select_related('change').order_by('-pk')[:500]
+    for row in rows:
+        if (row.evidence.get('staging_change') == change_id
+                and row.evidence.get('staging_revision') == revision):
+            return row
+    return None
+
+
+@never_cache
+@require_http_methods(['GET'])
+def production_transfer(request):
+    """Resolve a signed reference from staging without trusting the browser."""
+    if local_target() != 'staging' or not release_center_enabled():
+        return reply('unavailable', 404)
+    try:
+        claims = copy_remote.load_transfer(request.headers.get(copy_remote.HEADER, ''))
+    except copy_remote.TransferError as exc:
+        return reply(exc.error, exc.status)
+    actor = get_user_model().objects.filter(pk=claims.get('actor'), is_active=True).first()
+    if actor is None or not core_admin(actor) or not publisher(actor, 'staging'):
+        return reply('staging_admin_required', 403)
+    identity = {'actor_username': actor.get_username(), 'actor_email': actor.email or ''}
+    try:
+        purpose = claims.get('purpose')
+        if purpose == 'publish':
+            if claims.get('confirm') != 'production' or claims.get('live') is not True:
+                return reply('confirmation_required', 400)
+            change = ReleaseChange.objects.filter(
+                pk=transfer_int(claims.get('change')), revision=transfer_int(claims.get('revision')),
+                kind=Kind.VISUAL, state=State.RELEASED).first()
+            if (change is None or not registered(change.page)
+                    or not change.events.filter(action='published_staging', revision=change.revision).exists()):
+                return reply('published_revision_required', 409)
+            if not production_destination(change.page):
+                return reply('unsupported_destination', 409)
+            rev = change.revisions.get(number=change.revision).payload
+            fields = transfer_fields(claims.get('fields'), rev['after'])
+            before = {k: rev['before'][k] for k in fields}
+            after = {k: rev['after'][k] for k in fields}
+            live = copy_values(change.page, live=True)
+            if any(live.get(k) != v for k, v in after.items()):
+                return reply('superseded_publication', 409)
+            return reply(**identity, purpose='publish', change=change.pk, revision=change.revision,
+                         page=change.page, title=rev.get('title', ''), fields=fields,
+                         before=before, after=after, confirm='production', live=True)
+        if purpose == 'restore':
+            if claims.get('confirm') != 'production' or claims.get('live') is not True:
+                return reply('confirmation_required', 400)
+            return reply(**identity, purpose='restore',
+                         page=transfer_page(claims.get('page')),
+                         change=transfer_int(claims.get('change')),
+                         revision=transfer_int(claims.get('revision')),
+                         fields=transfer_fields(claims.get('fields')),
+                         confirm='production', live=True)
+        if purpose == 'history':
+            cursor = claims.get('before', '')
+            if not isinstance(cursor, str) or (cursor and not re.fullmatch('[0-9]{1,18}', cursor)):
+                return reply('invalid_cursor', 400)
+            return reply(**identity, purpose='history', page=transfer_page(claims.get('page')), before=cursor)
+        if purpose == 'detail':
+            return reply(**identity, purpose='detail',
+                         page=transfer_page(claims.get('page')),
+                         change=transfer_int(claims.get('change')),
+                         revision=transfer_int(claims.get('revision')))
+    except ValueError as exc:
+        return reply(str(exc), 400)
+    return reply('invalid_transfer', 400)
+
+
+def publish_to_production(change, user, data):
+    if not remote_production(user):
+        return reply('staging_admin_required', 403)
+    if change.kind != Kind.VISUAL or not registered(change.page):
+        return reply('visual_revision_required', 409)
+    if change.page == 'support':
+        return reply('production_support_unavailable', 403)
+    if not production_destination(change.page):
+        return reply('unsupported_destination', 409)
+    if (change.state != State.RELEASED
+            or not change.events.filter(action='published_staging', revision=change.revision).exists()):
+        return reply('staging_publication_required', 409)
+    if change.events.filter(action='published_production', revision=change.revision).exists():
+        return reply('already_published', 409)
+    rev = change.revisions.get(number=change.revision).payload
+    before, after = rev['before'], rev['after']
+    if (data.get('confirm') != 'production' or type(data.get('revision')) is not int
+            or data.get('revision') != change.revision or data.get('after') != after
+            or data.get('before') != before or data.get('live') is not True):
+        return reply('confirmation_required', 400)
+    if set(before) != set(after) or validate_edits(change.page, after) != after:
+        return reply('invalid_copy_revision', 409)
+    claims = {'purpose': 'publish', 'actor': user.pk, 'change': change.pk,
+              'revision': change.revision, 'page': change.page, 'title': rev.get('title', ''),
+              'fields': sorted(after), 'confirm': 'production', 'live': True}
+    token = copy_remote.sign_transfer(claims)
+    try:
+        payload, status = copy_remote.call_production('/api/release-center/staging-publication/', token)
+    except copy_remote.TransferError as exc:
+        return reply(exc.error, exc.status)
+    if status not in (200, 201) or payload.get('ok') is not True:
+        return JsonResponse(payload, status=status)
+    remote = payload.get('change') or {}
+    audited(change, user, 'published_production', {
+        'method': 'staging_publication', 'target': 'production', 'fields': sorted(after),
+        'confirmed': True, 'live_confirmation': True, 'verified': True,
+        'staging_change': change.pk, 'staging_revision': change.revision,
+        'production_change': remote.get('id'), 'production_revision': remote.get('revision'),
+    })
+    return None
+
+
+@never_cache
+@csrf_exempt
+@require_http_methods(['POST'])
+def staging_publication(request):
+    if not production_copy():
+        return reply('production_copy_disabled', 403)
+    verified_actor, denied = verify_remote_request(request, 'publish')
+    if denied:
+        return denied
+    verified, actor = verified_actor
+    if verified.get('confirm') != 'production' or verified.get('live') is not True:
+        return reply('confirmation_required', 400)
+    page = verified.get('page')
+    if not isinstance(page, str) or page not in PAGES:
+        return reply('unsupported_destination', 409)
+    if page == 'support':
+        return reply('production_support_unavailable', 403)
+    fields, before, after = verified.get('fields'), verified.get('before'), verified.get('after')
+    if (not isinstance(fields, list) or not isinstance(before, dict) or not isinstance(after, dict)
+            or not fields or set(fields) != set(before) or set(fields) != set(after)):
+        return reply('invalid_transfer', 400)
+    try:
+        fields = transfer_fields(fields, after)
+    except ValueError:
+        return reply('invalid_transfer', 400)
+    unsupported = sorted(set(after) - set(fields_for(page)))
+    if unsupported:
+        return reply('unsupported_copy_fields', 409, fields=unsupported)
+    try:
+        validated = validate_edits(page, after)
+    except (ValueError, TypeError):
+        return reply('invalid_copy_revision', 409)
+    if validated != after:
+        return reply('invalid_copy_revision', 409)
+    source_change, source_revision = verified.get('change'), verified.get('revision')
+    if type(source_change) is not int or type(source_revision) is not int:
+        return reply('invalid_transfer', 400)
+    existing = staging_publication_event(page, source_change, source_revision)
+    if existing is not None:
+        return reply(already_published=True, change=serialize(existing.change, history=True))
+    defaults = values_for(page)
+    current = {**defaults, **copy_values(page, live=True)}
+    conflicts = {key: current[key] for key in after if current[key] != before[key]}
+    if conflicts:
+        return reply('production_conflict', 409, conflicts=conflicts, proposed=after, page=page)
+    title = verified.get('title') if isinstance(verified.get('title'), str) else ''
+    with transaction.atomic():
+        copy_values(page, lock=True)
+        current = {**defaults, **copy_values(page, live=True, lock=True)}
+        conflicts = {key: current[key] for key in after if current[key] != before[key]}
+        if conflicts:
+            return reply('production_conflict', 409, conflicts=conflicts, proposed=after, page=page)
+        change = ReleaseChange.objects.create(
+            author=actor, kind=Kind.VISUAL, page=page, state=State.RELEASED)
+        payload = {
+            'title': f"Staging #{source_change} · {title}".strip()[:220],
+            'description': '', 'acceptance': '', 'affected': '', 'risk': 'low',
+            'before': before, 'after': after,
+            'promotion': {'change': source_change, 'revision': source_revision, 'source': 'staging'},
+        }
+        ReleaseRevision.objects.create(change=change, author=actor, number=1, payload=payload)
+        audited(change, actor, 'staging_import', {
+            'change': source_change, 'revision': source_revision})
+        write_copy(page, after)
+        write_copy(page, after, live=True)
+        saved = copy_values(page, live=True)
+        if any(saved.get(key) != value for key, value in after.items()):
+            raise ValueError('publication_readback_failed')
+        audited(change, actor, 'published_production', {
+            'method': 'staging_publication', 'target': 'production', 'fields': sorted(after),
+            'confirmed': True, 'live_confirmation': True, 'verified': True,
+            'staging_change': source_change, 'staging_revision': source_revision,
+            'author': change.author_id, 'publisher': actor.pk, 'reviewer': None,
+            'before': before, 'after': after,
+        })
+    return reply(status=201, change=serialize(change, history=True))
+
+
+@never_cache
+@csrf_exempt
+@require_http_methods(['GET'])
+def remote_publication_history(request, page):
+    if not production_copy():
+        return reply('production_copy_disabled', 403)
+    verified_actor, denied = verify_remote_request(request, 'history')
+    if denied:
+        return denied
+    verified, _ = verified_actor
+    if verified.get('page') != page:
+        return reply('invalid_transfer', 403)
+    if page not in PAGES or page == 'support':
+        return reply('unknown_page', 404)
+    rows = ReleaseEvent.objects.filter(
+        action='published_production', change__page=page).select_related(
+        'change__author', 'change__task', 'actor').order_by('-pk')
+    if cursor := verified.get('before'):
+        rows = rows.filter(pk__lt=int(cursor))
+    result = []
+    for row in rows.iterator(chunk_size=50):
+        result.append(dict(
+            id=row.pk, change=row.change_id, revision=row.revision,
+            author=row.change.author.get_username(), publisher=row.actor.get_username(),
+            timestamp=row.created_at,
+            title=row.change.revisions.get(number=row.revision).payload.get('title', ''),
+            fields=row.evidence.get('fields', []), method=row.evidence.get('method', 'reviewed')))
+        if len(result) == 25:
+            break
+    return reply(publications=result)
+
+
+@never_cache
+@csrf_exempt
+@require_http_methods(['GET'])
+def remote_publication_detail(request, page, change_id, revision):
+    if not production_copy():
+        return reply('production_copy_disabled', 403)
+    verified_actor, denied = verify_remote_request(request, 'detail')
+    if denied:
+        return denied
+    verified, _ = verified_actor
+    if (verified.get('page') != page or verified.get('change') != change_id
+            or verified.get('revision') != revision):
+        return reply('invalid_transfer', 403)
+    if page not in PAGES or page == 'support':
+        return reply('unknown_page', 404)
+    event = ReleaseEvent.objects.filter(
+        change_id=change_id, revision=revision, action='published_production',
+        change__page=page).select_related('change__author', 'actor').order_by('-pk').first()
+    if event is None:
+        return reply('publication_not_found', 404)
+    payload = event.change.revisions.get(number=revision).payload
+    after = payload.get('after', {})
+    before = {key: payload['before'][key] for key in after}
+    return reply(change=event.change_id, revision=revision, page=page,
+                 title=payload.get('title', ''), state=event.change.state,
+                 before=before, after=after, author=event.change.author.get_username(),
+                 publisher=event.actor.get_username(), timestamp=event.created_at,
+                 fields=sorted(after))
+
+
+@never_cache
+@csrf_exempt
+@require_http_methods(['POST'])
+def remote_restoration(request):
+    if not production_copy():
+        return reply('production_copy_disabled', 403)
+    verified_actor, denied = verify_remote_request(request, 'restore')
+    if denied:
+        return denied
+    verified, actor = verified_actor
+    if verified.get('confirm') != 'production' or verified.get('live') is not True:
+        return reply('confirmation_required', 400)
+    page = verified.get('page')
+    if not isinstance(page, str) or page not in PAGES or page == 'support':
+        return reply('unknown_page', 404)
+    try:
+        fields = transfer_fields(verified.get('fields'))
+    except ValueError:
+        return reply('invalid_restoration_fields', 400)
+    with transaction.atomic():
+        source = ReleaseChange.objects.select_for_update().filter(
+            pk=verified.get('change'), revision=verified.get('revision'),
+            page=page, kind=Kind.VISUAL).first()
+        if source is None:
+            return reply('published_revision_required', 409)
+        rev = source.revisions.get(number=source.revision).payload
+        if not set(fields) <= set(rev.get('after', {})):
+            return reply('invalid_restoration_fields', 400)
+        data = {
+            'confirm': 'production', 'live': True, 'revision': source.revision, 'fields': fields,
+            'before': {key: rev['after'][key] for key in fields},
+            'after': {key: rev['before'][key] for key in fields},
+        }
+        return restore_publication(source, actor, data)
+
+
+def remote_history_request(request, page, *, change=None, revision=None, before=''):
+    allowed, denied = grants(request)
+    if denied:
+        return denied
+    if not remote_production(request.user):
+        return reply('staging_admin_required', 403)
+    try:
+        page = transfer_page(page)
+        if change is not None:
+            change = transfer_int(change)
+        if revision is not None:
+            revision = transfer_int(revision)
+        if not isinstance(before, str) or (before and not re.fullmatch('[0-9]{1,18}', before)):
+            return reply('invalid_cursor', 400)
+    except ValueError as exc:
+        return reply(str(exc), 400)
+    if change is None:
+        claims = {'purpose': 'history', 'actor': request.user.pk, 'page': page, 'before': before}
+        path = f'/api/release-center/remote/history/{page}/'
+    else:
+        claims = {'purpose': 'detail', 'actor': request.user.pk, 'page': page,
+                  'change': change, 'revision': revision}
+        path = f'/api/release-center/remote/history/{page}/{change}/{revision}/'
+    try:
+        payload, status = copy_remote.call_production(
+            path, copy_remote.sign_transfer(claims), method='GET')
+    except copy_remote.TransferError as exc:
+        return reply(exc.error, exc.status)
+    return JsonResponse(payload, status=status)
+
+
+@never_cache
+@require_http_methods(['GET'])
+def remote_history(request, page):
+    return remote_history_request(request, page, before=request.GET.get('before', ''))
+
+
+@never_cache
+@require_http_methods(['GET'])
+def remote_history_detail(request, page, change_id, revision):
+    return remote_history_request(request, page, change=change_id, revision=revision)
+
+
+@never_cache
+@require_http_methods(['POST'])
+def remote_restore(request):
+    allowed, denied = grants(request)
+    if denied:
+        return denied
+    if not remote_production(request.user):
+        return reply('staging_admin_required', 403)
+    try:
+        data = data_from(request)
+        page = transfer_page(data.get('page'))
+        change = transfer_int(data.get('change'))
+        revision = transfer_int(data.get('revision'))
+        fields = transfer_fields(data.get('fields'))
+    except (ValueError, TypeError) as exc:
+        return reply(str(exc) if re.fullmatch('[a-z_]+', str(exc)) else 'invalid_request', 400)
+    if data.get('confirm') != 'production' or data.get('live') is not True:
+        return reply('confirmation_required', 400)
+    claims = {'purpose': 'restore', 'actor': request.user.pk, 'page': page,
+              'change': change, 'revision': revision, 'fields': fields,
+              'confirm': 'production', 'live': True}
+    try:
+        payload, status = copy_remote.call_production(
+            '/api/release-center/remote/restore/', copy_remote.sign_transfer(claims))
+    except copy_remote.TransferError as exc:
+        return reply(exc.error, exc.status)
+    return JsonResponse(payload, status=status)
 
 
 def subsequent_edits(change, event, fields):
@@ -207,6 +596,56 @@ def promotion_source(request):
     return reply(page=change.page, change=pk, revision=number, before=revision['before'], after=revision['after'])
 
 
+@never_cache
+@require_http_methods(['POST'])
+def import_staging_publication(request):
+    """Fetch one staging export. The caller must independently publish in production."""
+    import requests
+    _, denied = grants(request)
+    if denied:
+        return denied
+    if not publisher(request.user, 'production'):
+        return reply('production_publisher_required',403)
+    try:
+        token = data_from(request).get('transfer')
+        if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9_:.-]{20,300}',token):
+            return reply('invalid_transfer',400)
+        response = requests.get('https://staging.graviquest.com/api/release-center/promotion-source/',
+                                headers={'X-Copy-Transfer':token}, timeout=(3,6), allow_redirects=False)
+        if response.status_code != 200 or len(response.content)>128000:
+            return reply('expired_or_superseded_publication',409)
+        source = response.json()
+        page = source['page']
+        if page not in PAGES or source.get('ok') is not True:
+            return reply('unsupported_destination',409)
+        edits = source['after']
+        if not isinstance(edits, dict) or not isinstance(source.get('before'), dict):
+            return reply('invalid_transfer',400)
+        unsupported = sorted(set(edits) - set(fields_for(page)))
+        if unsupported:
+            return reply('unsupported_copy_fields',409,fields=unsupported)
+        after = validate_edits(page, edits)
+        if (after != edits or set(after) != set(source['before'])
+                or any(type(source[k]) is not int for k in ('change','revision'))):
+            return reply('invalid_transfer',400)
+        origin = {'change':source['change'], 'revision':source['revision']}
+        payload = proposed_payload({'title':f"Staging #{origin['change']} · {PAGES[page][0]}",
+                                    'edits':after}, Kind.VISUAL, page)
+        current = {**values_for(page),**copy_values(page,live=True)}
+        conflicts = {k:current[k] for k in after if current[k]!=source['before'][k] or current[k]!=payload['before'][k]}
+        if conflicts:
+            return reply('production_conflict',409,conflicts=conflicts, proposed=after, page=page)
+    except requests.RequestException:
+        return reply('staging_unavailable',502)
+    except (ValueError,TypeError,KeyError):
+        return reply('unsupported_copy_fields',409)
+    with transaction.atomic():
+        change = ReleaseChange.objects.create(author=request.user, kind=Kind.VISUAL, page=page)
+        ReleaseRevision.objects.create(change=change, author=request.user, number=1, payload={**payload,'promotion':origin})
+        audited(change,request.user,'staging_import',origin)
+    return reply(status=201,change=serialize(change,history=True))
+
+
 def publish_copy(change, user, target, data):
     if not publisher(user, target):
         return reply('publisher_permission_required', 403)
@@ -223,7 +662,8 @@ def publish_copy(change, user, target, data):
                 and change.approved_revision == change.revision and change.reviewer_id
                 and change.reviewer_id != change.author_id)
     direct = (user.pk == change.author_id and change.state in (State.DRAFT, State.SUBMITTED)
-              and all(spec_for(change.page, key)[1] == 'text' for key in after))
+              and (rev.get('restore_of') or all(
+                  spec_for(change.page, key)[1] == 'text' for key in after)))
     if not (reviewed or direct):
         return reply('review_required', 409)
     if (data.get('confirm') != target or type(data.get('revision')) is not int
@@ -263,7 +703,7 @@ def publish_copy(change, user, target, data):
             original.save(update_fields=['state','sequence','updated_at'])
         audited(original, user, 'copy_restored', {'target':target, 'restoration_change':change.pk, 'fields':sorted(after)})
     audited(change, user, event, {
-        'method': 'restoration' if rev.get('restore_of') else 'reviewed' if reviewed else 'direct', 'author': change.author_id,
+        'method': 'restoration' if rev.get('restore_of') else 'promotion' if rev.get('promotion') else 'reviewed' if reviewed else 'direct', 'author': change.author_id,
         'publisher': user.pk, 'reviewer': change.reviewer_id, 'confirmed': True,
         'live_confirmation': target == 'production', 'target': target,
         'before': before, 'after': after, 'verified': True, 'fields': sorted(after),
@@ -272,18 +712,15 @@ def publish_copy(change, user, target, data):
 
 
 def grants(request):
-    if not getattr(settings, 'RELEASE_CENTER_ENABLED', False):
+    if not release_center_enabled():
         return {}, reply('release_center_disabled', 404)
     user = request.user
     if not user.is_authenticated or not user.is_active:
         return {}, reply('authentication_required', 401)
     if not core_access(user):
         return {}, reply('release_center_forbidden', 403)
-    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
-    core_admin = bool(user.is_active and core is not None and core_role(user, core) in ('owner', 'admin'))
-    # Release Center changes are versioned staging proposals and rehearsal only.
-    # Independent reviewer checks and protected production deployment remain.
-    allowed = {name: core_admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
+    admin = core_admin(user)
+    allowed = {name: admin or user.has_perm(f'core.{name}_release_change') for name in CAPABILITIES}
     return (allowed, None) if any(allowed.values()) or can_publish_here(user) else (allowed, reply('release_center_forbidden', 403))
 
 
@@ -433,7 +870,7 @@ def release_changes(request):
                 if len(mentions) == 50:
                     break
         return reply(changes=[serialize(change) for change in changes[:100] if visible(request.user, change, allowed)],
-                     mentions=mentions, capabilities=allowed, user_id=request.user.pk, production_enabled=False)
+                     mentions=mentions, capabilities=allowed, user_id=request.user.pk, production_enabled=production_copy())
     if not allowed['author']:
         return reply('release_author_required', 403)
     try:
@@ -507,7 +944,7 @@ def release_change(request, change_id):
                     return reply('release_revision_immutable', 409)
                 existing = change.revisions.get(number=change.revision).payload
                 payload = proposed_payload(data, change.kind, change.page, existing.get('before'))
-                if existing.get('restore_of'):
+                if existing.get('restore_of') or existing.get('promotion'):
                     return reply('restoration_revision_immutable', 409)
                 change.revision += 1
                 change.approved_revision = None
@@ -518,7 +955,11 @@ def release_change(request, change_id):
             elif action == 'comment':
                 copy_comment(request, change, data)
             elif action in ('publish_staging', 'publish_production'):
-                result = publish_copy(change, request.user, action.removeprefix('publish_'), data)
+                target = action.removeprefix('publish_')
+                if target == 'production' and local_target() == 'staging':
+                    result = publish_to_production(change, request.user, data)
+                else:
+                    result = publish_copy(change, request.user, target, data)
                 if result is not None:
                     return result
             elif action == 'rehearse':
@@ -530,9 +971,10 @@ def release_change(request, change_id):
                 return restore_publication(change, request.user, data)
             elif action == 'prepare_promotion':
                 from django.core import signing
-                if local_target() != 'staging' or not (own or publisher(request.user,'staging')):
+                if local_target() != 'staging' or not (own or publisher(request.user, 'staging')):
                     return reply('promotion_forbidden', 403)
                 if (change.kind != Kind.VISUAL or change.state != State.RELEASED or change.page not in PAGES
+                        or not production_destination(change.page)
                         or not change.events.filter(action='published_staging', revision=change.revision).exists()):
                     return reply('published_revision_required', 409)
                 return reply(transfer=signing.dumps([change.pk, change.revision], salt='copy-transfer-v1'))
@@ -608,16 +1050,15 @@ def visual_catalog(request):
                      type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
                  environment=local_target(),
-                 access_target=local_target() if core_role(request.user) in ('owner', 'admin') else None,
-                 production_admin=publisher(request.user, 'production'),
+                 production_admin=publisher(request.user, 'production') or remote_production(request.user),
                  staging_admin=publisher(request.user, 'staging'))
 
 
 @never_cache
 @require_http_methods(['GET'])
 def published_copy(request, page):
-    if not ((production_copy() or getattr(settings, 'GRAVIQUEST_STAGING', False)) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
-            and page in PAGES and (page != 'support' or getattr(settings, 'GRAVIQUEST_STAGING', False))):
+    if not (release_center_enabled() and page in PAGES
+            and (page != 'support' or getattr(settings, 'GRAVIQUEST_STAGING', False))):
         return reply('unknown_page', 404)
     return reply(values=copy_values(page, live=True))
 
@@ -651,6 +1092,15 @@ def visual_preview(request, page):
     result['X-Frame-Options'] = 'SAMEORIGIN'
     result['X-Robots-Tag'] = 'noindex, nofollow'
     return result
+
+
+@never_cache
+@require_http_methods(['GET'])
+def copy_access(request):
+    allowed, denied = grants(request)
+    if denied:
+        return denied
+    return reply(author=allowed['author'])
 
 
 @never_cache
