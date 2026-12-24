@@ -1,18 +1,18 @@
 {
-  "operation": "deploy",
-  "revision": "da2aad8ae98ba5cab67f82aa34854e5b80d9fc02",
-  "expected_current_sha": "9192a085771715a8af344762a71aa2c2d1816e72",
-  "ci_run": 51580584865,
-  "qa_window": "owner-review",
-  "application_pr": 755,
-  "checks": [
-    51580584847,
-    51580584865,
-    51580584893,
-    51580584894,
-    51580584915,
-    51580584929,
-    51580584953,
-    51580584993
-  ]
+    "operation": "deploy",
+    "revision": "da2aad8ae98ba5cab67f82aa34854e5b80d9fc02",
+    "expected_current_sha": "9192a085771715a8af344762a71aa2c2d1816e72",
+    "ci_run": 51580584865,
+    "qa_window": "owner-review",
+    "application_pr": 755,
+    "checks": [
+        51580584847,
+        51580584865,
+        51580584893,
+        51580584894,
+        51580584915,
+        51580584929,
+        51580584953,
+        51580584993
+    ]
 }
