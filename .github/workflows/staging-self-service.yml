@@ -60,6 +60,9 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" | jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
   deploy:
     needs: integration-checks
+    concurrency:
+      group: gravitas-production
+      queue: max
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging'
     runs-on: ubuntu-latest
     timeout-minutes: 35

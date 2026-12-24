@@ -1,0 +1,7 @@
+# Independent PR review is sufficient for ordinary application changes.
+# Only release trust boundaries require a security-maintainer review.
+/.github/CODEOWNERS @hsdarestani
+/.github/workflows/ @hsdarestani
+/ops/staging/ @hsdarestani
+/ops/preview/ @hsdarestani
+/backend/gravitas_backend/workspace_staging_settings.py @hsdarestani
