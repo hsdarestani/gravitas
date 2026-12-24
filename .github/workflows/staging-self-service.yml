@@ -1,0 +1,90 @@
+name: GraviQuest integrated staging
+on:
+  push:
+    branches: [release/consolidated-staging]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  integration-checks:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate backend, migrations and permissions
+        env:
+          PYTHONPATH: backend
+          DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/platform-tests"
+          "$RUNNER_TEMP/platform-tests/bin/pip" install --disable-pip-version-check -q -r backend/requirements.txt
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django test core
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django makemigrations core --check --dry-run
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django check
+      - name: Frontend and release safety
+        run: |
+          set -euo pipefail
+          for module in assets/ws/*.js; do node --input-type=module --check < "$module"; done
+          node --test tests/science-evidence.test.cjs tests/science-evidence-integration.test.cjs tests/science-universe-original.test.cjs tests/science-pulsar-scenarios.test.cjs
+          python3 ops/staging/audit-workflows.py
+          python3 -m unittest discover -s ops/staging -p 'test_*.py'
+          python3 -m unittest discover -s ops/staging/self-service -p 'test_*.py'
+      - name: Browser regressions (three engines)
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/gq-public-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          export NODE_PATH="$RUNNER_TEMP/gq-public-browser/node_modules"
+          export CHROME_PATH=/usr/bin/google-chrome
+          node "$NODE_PATH/playwright-core/cli.js" install --with-deps firefox webkit
+          for GQ_TEST_ENGINE in chromium firefox webkit; do
+            export GQ_TEST_ENGINE
+            node scripts/test-prelaunch-public-browser.cjs
+          done
+      - name: Verify the dedicated environment and current tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-staging-self-service"
+          gh api "$endpoint" | jq -e '.name == "workspace-staging-self-service" and .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and .deployment_branch_policy.protected_branches == false and all(.protection_rules[]; .type != "required_reviewers")' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "release/consolidated-staging"' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" | jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+  deploy:
+    needs: integration-checks
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment:
+      name: workspace-staging-self-service
+      url: https://staging.graviquest.com
+    steps:
+      - name: Verify and deploy through the restricted integration operator
+        env:
+          HOST: ${{ secrets.GQ_INTEGRATION_SSH_HOST }}
+          PORT: ${{ vars.GQ_INTEGRATION_SSH_PORT }}
+          KEY: ${{ secrets.GQ_INTEGRATION_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.GQ_INTEGRATION_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && -n "$KEY" && -n "$KNOWN_HOSTS" ]]
+          port=${PORT:-22}
+          [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          umask 077; credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$KEY" > "$credentials/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$credentials/known_hosts"
+          unset KEY
+          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$credentials/known_hosts" -o ConnectTimeout=10 "gq-stage-integrate@$HOST" "deploy $GITHUB_SHA $GITHUB_RUN_ID" | tee release.log
+          grep -Fxq "staging_live_revision=$GITHUB_SHA" release.log
+          curl -fsS --max-time 15 https://staging.graviquest.com/api/health/ | jq -e '.status == "ok" and .database == "ok"' >/dev/null
+          printf 'Verified Staging revision: `%s`\n\n[Staging](https://staging.graviquest.com/) · [Topics](https://staging.graviquest.com/topics)\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
