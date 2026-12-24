@@ -122,6 +122,35 @@
     });
   }
 
+  // ---- Touch: a swipe scrolls, a hold plays --------------------------------
+  // Every hero figure has a play area (.lp-orbit__hit) and hero.js is on every
+  // page that has one, so the rule lives here once. CSS leaves vertical swipes
+  // to the browser. A finger that rests for HOLD_MS claims the gesture instead:
+  // from then until it lifts, touchmove is cancelled, so the page stays put and
+  // the figure can be dragged any way. touch-action cannot do this, because the
+  // browser reads it once, at touchstart. The listener has to be non-passive,
+  // and is bound to the play area only so the rest of the page scrolls freely.
+  var HOLD_MS = 200, HOLD_SLOP = 10;
+  if (!reduce) {
+    Array.prototype.forEach.call(document.querySelectorAll('.lp-orbit__hit'), function (area) {
+      var timer = 0, held = false, sx = 0, sy = 0;
+      function release() { clearTimeout(timer); held = false; }
+      area.addEventListener('touchstart', function (e) {
+        release();
+        if (e.touches.length !== 1) return;       // two fingers are a pinch
+        sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+        timer = setTimeout(function () { held = true; }, HOLD_MS);
+      }, { passive: true });
+      area.addEventListener('touchmove', function (e) {
+        if (held) { if (e.cancelable) e.preventDefault(); return; }
+        var t = e.touches[0];
+        if (Math.abs(t.clientX - sx) > HOLD_SLOP || Math.abs(t.clientY - sy) > HOLD_SLOP) clearTimeout(timer);
+      }, { passive: false });
+      area.addEventListener('touchend', release, { passive: true });
+      area.addEventListener('touchcancel', release, { passive: true });
+    });
+  }
+
   // ---- Interactive "pucker" grid: the spacetime well bends toward the cursor ----
   var heroEl = document.getElementById('top');
   var gridCanvas = document.getElementById('lp-grid');
