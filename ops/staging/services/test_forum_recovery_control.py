@@ -1,5 +1,6 @@
 """Verify the forum-only patch to the currently reviewed staging renderers."""
 import importlib.util
+import os
 import json
 import shutil
 import sys
@@ -220,6 +221,71 @@ topics = {21 => Node.new("research-question", 48)}
         self.assertIn('https://forum-staging.graviquest.com/t/research-question/48/2', result)
         self.assertIn('https://other.invalid/c/research/6', result)
         self.assertIn('https://staging.graviquest.com/topics.html', result)
+
+    def test_candidate_path_repairs_traversal_and_preserves_private_files(self):
+        script=(ROOT/"forum-recovery.sh").read_text()
+        helper=script[script.index("prepare_candidate_path() {"):script.index("runtime() {")]
+        code='set -euo pipefail\numask 077\n'+helper+'''
+root=$1
+revision=$2
+candidate=$root/releases/$revision/source
+prepare_candidate_path
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            revision='b'*40
+            release=root/'releases'/revision
+            source=release/'source'
+            backend=source/'backend'
+            backend.mkdir(parents=True)
+            release.parent.chmod(0o755)
+            private=release/'private'
+            private.write_text("fixture")
+            private.chmod(0o600)
+            def run():
+                return subprocess.run(['bash','-c',code,'test',tmp,revision],capture_output=True,text=True)
+            for path in (release,source):
+                path.chmod(0o700)
+            for _ in range(2):
+                result=run()
+                self.assertEqual(result.returncode,0,result.stderr)
+                for path in (release,source):
+                    self.assertEqual(path.stat().st_mode & 0o777,0o711)
+                self.assertEqual(private.stat().st_mode & 0o777,0o600)
+            # Reproduce CHDIR without a privileged test runner by removing
+            # even the fixture owner's search permission on the release.
+            if os.geteuid() != 0:
+                release.chmod(0o600)
+                try:
+                    with self.assertRaises(PermissionError):
+                        subprocess.run(["/usr/bin/test","-d","."],cwd=backend,check=True)
+                    self.assertEqual(run().returncode,0)
+                    subprocess.run(["/usr/bin/test","-d","."],cwd=backend,check=True)
+                finally:
+                    release.chmod(0o700)
+            backend.rmdir()
+            backend.symlink_to(root,target_is_directory=True)
+            self.assertNotEqual(run().returncode,0)
+            backend.unlink()
+            source.rmdir()
+            source.symlink_to(root,target_is_directory=True)
+            self.assertNotEqual(run().returncode,0)
+            self.assertEqual(root.stat().st_mode & 0o777,0o700)
+            source.unlink()
+            release.chmod(0o777)
+            self.assertNotEqual(run().returncode,0)
+            release.chmod(0o700)
+            private.unlink()
+            release.rmdir()
+            release.symlink_to(root,target_is_directory=True)
+            self.assertNotEqual(run().returncode,0)
+            release.unlink()
+            self.assertEqual(run().returncode,0)
+            self.assertEqual(release.stat().st_mode & 0o777,0o755)
+            self.assertEqual(source.stat().st_mode & 0o777,0o755)
+        self.assertLess(script.index('  prepare_candidate_path\n'),script.index('git -C "$candidate" init'))
+        self.assertLess(script.index('checkpoint=candidate_backend_access'),script.index('checkpoint=candidate_django_configuration'))
+        self.assertLess(script.index('checkpoint=candidate_django_configuration'),script.index('checkpoint=read_only_production_export'))
 
     def test_failure_recovery_does_not_repeat_forum_guard(self):
         script=(ROOT/"forum-recovery.sh").read_text()
