@@ -147,6 +147,31 @@ verify("forum-stage.env",optional=True)
 PYENV
 printf 'validated stage-only environment file permissions\n'
 
+# The candidate is checked before release.sh creates the revision directory.
+# A previous checkout may have left its parent root-only under umask 077.
+# Validate each ancestor before accessing its children or changing its mode.
+prepare_candidate_path() {
+  local release="$root/releases/$revision" dir permissions
+  [[ "$candidate" == "$release/source" && "$revision" =~ ^[0-9a-f]{40}$ ]]
+  for dir in "$root" "$root/releases" "$release" "$candidate"; do
+    [[ ! -L "$dir" ]] || { echo "Symlink in Staging candidate path" >&2; return 1; }
+    if [[ ! -e "$dir" ]]; then
+      [[ "$dir" == "$release" || "$dir" == "$candidate" ]] || return 1
+      mkdir -m 0755 -- "$dir"
+    fi
+    [[ -d "$dir" && "$(stat -c %u "$dir")" == "$EUID" ]] || return 1
+    permissions=$(stat -c %a "$dir")
+    (( (8#$permissions & 0022) == 0 )) || return 1
+    if [[ "$dir" == "$release" || "$dir" == "$candidate" ]]; then
+      printf 'Staging candidate %s prior mode=%s\n' "$(basename "$dir")" "$permissions"
+      # Only add directory traversal. Do not expose siblings, configuration,
+      # credentials or private backup contents through a recursive chmod.
+      chmod a+x -- "$dir"
+    fi
+  done
+  [[ ! -L "$candidate/.git" && ! -L "$candidate/backend" ]]
+}
+
 runtime() {
   sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service"
 }
@@ -243,7 +268,7 @@ require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postg
 https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
 https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
 checkpoint=previous_failed_run_checkpoint
-prior=/var/backups/gravitas-workspace-staging/forum-recovery/51850837922
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51864908204
 if [[ "$mode" == prepare ]]; then
   if test -e "$prior" || test -L "$prior"; then
     require prior_checkpoint_not_symlink test ! -L "$prior"
@@ -306,8 +331,9 @@ PYINVENTORY
   # Fetch exact reviewed commit. Never execute arbitrary candidate operations
   # as root: the only installed candidate files are two reviewed renderers.
   test "$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git refs/heads/fix/staging-forum-navigation-parity)" = "$(printf '%s\trefs/heads/fix/staging-forum-navigation-parity' "$revision")"
-  install -d -m 0755 "$candidate"
-  test ! -L "$candidate"
+  checkpoint=candidate_directory_setup
+  prepare_candidate_path
+  checkpoint=candidate_checkout
   if ! test -d "$candidate/.git"; then git -C "$candidate" init -q; fi
   git -C "$candidate" fetch --quiet --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$revision"
   git -C "$candidate" checkout --quiet --detach FETCH_HEAD
@@ -315,6 +341,8 @@ PYINVENTORY
   test -z "$(git -C "$candidate" status --porcelain --untracked-files=all)"
   if git -C "$candidate" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
   cmp "$previous/backend/requirements.txt" "$candidate/backend/requirements.txt"
+  require candidate_backend_directory test -d "$candidate/backend"
+  require candidate_backend_not_symlink test ! -L "$candidate/backend"
   chmod -R a+rX "$candidate"
   # Confirm exactly the expected protected-path changes, no broader trust enrollment.
   python3 - "$previous" "$candidate" "$config/integration-protected-tree.json" <<'PY'
@@ -375,6 +403,16 @@ PYSPACE
     require application_env_hardened secure_root_file "$config/application.env"
     echo 'Legacy root-owned application.env changed from 0644 to 0600 (contents unchanged).'
   fi
+  checkpoint=candidate_backend_access
+  # Prove traversal and imports as the actual service identity, with the
+  # same systemd WorkingDirectory used by the protected release operator.
+  stat -c 'Staging path %n uid=%u gid=%g mode=%a' "$root/releases/$revision" "$candidate" "$candidate/backend"
+  systemd-run --quiet --wait --pipe --collect -p "User=$identity" -p "WorkingDirectory=$candidate/backend" \
+    /usr/bin/test -r gravitas_backend/workspace_staging_settings.py
+  checkpoint=candidate_django_configuration
+  # The source guard in release.sh remains unchanged. Test the effective
+  # environment of the candidate before replacing any installed helper.
+  django "$candidate" shell --command 'from django.conf import settings; from core.annotation_forum import enabled; from django.db import connection; assert settings.PUBLIC_BASE_URL=="https://staging.graviquest.com" and settings.GRAVITAS_FORUM_URL=="https://forum-staging.graviquest.com" and enabled() and connection.settings_dict["NAME"]=="gravitas_workspace_staging"; print("Isolated application and worker configuration verified")'
   checkpoint=read_only_production_export
   # Export Production's public content and theme via native Rails in a
   # read-only transaction. Only temporary files inside the container.
@@ -490,9 +528,7 @@ for key,entry in data["branding"].items():
 PYBRAND
   docker exec -u discourse "$prod" rm -rf -- "$native"
   trap - EXIT
-  # The source guard in release.sh remains unchanged. Test the effective
-  # environment of the candidate before replacing any installed helper.
-  django "$candidate" shell --command 'from django.conf import settings; from core.annotation_forum import enabled; from django.db import connection; assert settings.PUBLIC_BASE_URL=="https://staging.graviquest.com" and settings.GRAVITAS_FORUM_URL=="https://forum-staging.graviquest.com" and enabled() and connection.settings_dict["NAME"]=="gravitas_workspace_staging"; print("Isolated application and worker configuration verified")'
+  checkpoint=review_installed_helpers
   # Preserve the currently installed non-forum semantics. The reviewed
   # control renderer contains the homepage verification entry point missing
   # from application source; the control site helper also has legacy preview
