@@ -20,13 +20,14 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/services/activate-stage-about-support.sh': '243b8f77335e8ddc7396961354a93d662d859161212d44b3e7bad1b38a2fdb93',
     'ops/staging/services/check-annotation-forum.py': 'e68ef49f117b529024c18beb9e14ae866bbd027103e8238d42d092c671fd5f1b',
     'ops/staging/qa_window.py': 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93',
-    'ops/staging/services/forum-recovery-ssh.sh': '9b267b7379abc650fc40ac16bc96b5c57c0d718d80293551f25b870fa35a9141',
-    'ops/staging/services/forum-recovery.sh': '10e2714832fdede1a543d8daf51fbac9aa5b2165daf091215331a7a6d38bd6ac',
-    'ops/staging/services/forum-parity.rb': '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4',
+    'ops/staging/services/forum-recovery-ssh.sh': '3a4cc12c1c8753f3190af6c7e8c02690552401b69ef34bbc5887cc63a8e8270a',
+    'ops/staging/services/forum-recovery.sh': 'bcf8503e4257c71c2864e5ef56aa81c12b9b595ecf1de71fbc4880762c10ac15',
+    'ops/staging/services/forum-parity.rb': 'e954b50f669ebd9377ee412c984b63a5fa08aa3d312099e05fc940dde0ce6441',
     'ops/staging/services/forum-recovery-control-public_pages.py': 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d',
     'ops/staging/services/forum-recovery-control-site_config.py': '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75',
-    'ops/staging/services/test_forum_recovery_control.py': '114ce8307f0924a19e9ed44d9b82de263365fffa540c0b326cd0f0631b2f6d00',
-    PREPARATION: '275cfe903fef09e4f149f83af4d5bc6575f9514160708ae9dd7615689cdfe108',
+    'ops/staging/services/test_forum_recovery_control.py': '140faeec90c64af0b6ee1f0973a634da06d3fe4e1652ad8b92ec45796dcb418d',
+    'ops/staging/services/forum-browser-acceptance.mjs': 'acf711b6616f61cfbbdb326483f6a5ac4d864e7752a486068dd82c48b2e811d0',
+    PREPARATION: 'ef5d4aa8dc6712d4a1c9ae6f28b24a03a88c47900a6e059ea060f765de7d3001',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -90,5 +91,3 @@ def audit():
 
 if __name__ == '__main__':
     raise SystemExit(audit())
-
-

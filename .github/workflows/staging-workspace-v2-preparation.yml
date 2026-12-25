@@ -40,10 +40,10 @@ jobs:
             true)
               test "$pr" = 778
               test "$current" = 95c38e8b4b256749cd097570b8b54ab8a6927fbc
-              test "$revision" = ad7d8f420940f5a75b589822a8765adb866a8d16
-              test "$(jq -er .forum_recovery_retry_of "$request")" = 51795842679
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51795842679" |
-                jq -e '.head_sha == "d078a752f160178d235604b8ae7951ee65db9193" and
+              test "$revision" = 8a8174546211c0ae684a9e4e8b44f1b85a339163
+              test "$(jq -er .forum_recovery_retry_of "$request")" = 51799461961
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51799461961" |
+                jq -e '.head_sha == "a105633cc4a789e0a796deaedbcea2ad462b7ea7" and
                   .head_branch == "ops/staging-release-control" and .status == "completed" and
                   .conclusion == "failure"' >/dev/null
               bash -n ops/staging/services/forum-recovery.sh
@@ -279,12 +279,12 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '9b267b7379abc650fc40ac16bc96b5c57c0d718d80293551f25b870fa35a9141  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '10e2714832fdede1a543d8daf51fbac9aa5b2165daf091215331a7a6d38bd6ac  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '3a4cc12c1c8753f3190af6c7e8c02690552401b69ef34bbc5887cc63a8e8270a  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'bcf8503e4257c71c2864e5ef56aa81c12b9b595ecf1de71fbc4880762c10ac15  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e954b50f669ebd9377ee412c984b63a5fa08aa3d312099e05fc940dde0ce6441  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '114ce8307f0924a19e9ed44d9b82de263365fffa540c0b326cd0f0631b2f6d00  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '140faeec90c64af0b6ee1f0973a634da06d3fe4e1652ad8b92ec45796dcb418d  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh prepare
       - name: Verify installed operator and renew one staging QA window
         env:
@@ -361,15 +361,39 @@ jobs:
           ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+          GQ_STAGING_SMTP_USER: ${{ secrets.GQ_STAGING_SMTP_USER }}
+          GQ_STAGING_SMTP_PASSWORD: ${{ secrets.GQ_STAGING_SMTP_PASSWORD }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          GQ_STAGING_VERIFICATION_RECIPIENTS: ${{ secrets.GQ_STAGING_VERIFICATION_RECIPIENTS }}
         run: |
           set -euo pipefail
-          echo '9b267b7379abc650fc40ac16bc96b5c57c0d718d80293551f25b870fa35a9141  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '10e2714832fdede1a543d8daf51fbac9aa5b2165daf091215331a7a6d38bd6ac  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '3a4cc12c1c8753f3190af6c7e8c02690552401b69ef34bbc5887cc63a8e8270a  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'bcf8503e4257c71c2864e5ef56aa81c12b9b595ecf1de71fbc4880762c10ac15  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e954b50f669ebd9377ee412c984b63a5fa08aa3d312099e05fc940dde0ce6441  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '114ce8307f0924a19e9ed44d9b82de263365fffa540c0b326cd0f0631b2f6d00  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '140faeec90c64af0b6ee1f0973a634da06d3fe4e1652ad8b92ec45796dcb418d  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh finalize
+      - name: Verify native public forum parity on desktop and mobile
+        if: needs.validate.outputs.forum_recovery == 'true'
+        env:
+          GQ_FORUM_EVIDENCE: ${{ runner.temp }}/graviquest-staging-forum
+        run: |
+          set -euo pipefail
+          echo 'acf711b6616f61cfbbdb326483f6a5ac4d864e7752a486068dd82c48b2e811d0  ops/staging/services/forum-browser-acceptance.mjs' | sha256sum -c -
+          npm install --prefix "$RUNNER_TEMP/forum-browser" --no-audit --no-fund playwright@1.65.0
+          "$RUNNER_TEMP/forum-browser/node_modules/.bin/playwright" install --with-deps chromium
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/forum-browser/node_modules/playwright/index.mjs"
+          node ops/staging/services/forum-browser-acceptance.mjs
+      - name: Save public forum screenshots
+        if: always() && needs.validate.outputs.forum_recovery == 'true' && steps.forum_finalize.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: graviquest-staging-forum-parity
+          path: ${{ runner.temp }}/graviquest-staging-forum/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify HTTPS, stage data services, and the owner session
         id: workspace_smoke
         env:
@@ -392,10 +416,10 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '9b267b7379abc650fc40ac16bc96b5c57c0d718d80293551f25b870fa35a9141  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '10e2714832fdede1a543d8daf51fbac9aa5b2165daf091215331a7a6d38bd6ac  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '3a4cc12c1c8753f3190af6c7e8c02690552401b69ef34bbc5887cc63a8e8270a  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'bcf8503e4257c71c2864e5ef56aa81c12b9b595ecf1de71fbc4880762c10ac15  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e954b50f669ebd9377ee412c984b63a5fa08aa3d312099e05fc940dde0ce6441  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '114ce8307f0924a19e9ed44d9b82de263365fffa540c0b326cd0f0631b2f6d00  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '140faeec90c64af0b6ee1f0973a634da06d3fe4e1652ad8b92ec45796dcb418d  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh failed

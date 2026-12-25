@@ -10,7 +10,7 @@ trap 'rc=$?; printf "forum recovery phase=%s checkpoint=%s line=%s exit=%s\n" "$
 run=${2:?run ID}
 expected=${3:?active revision}
 revision=${4:?candidate revision}
-[[ "$run" =~ ^[1-9][0-9]{0,19}$ && "$expected" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$revision" == ad7d8f420940f5a75b589822a8765adb866a8d16 ]]
+[[ "$run" =~ ^[1-9][0-9]{0,19}$ && "$expected" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$revision" == 8a8174546211c0ae684a9e4e8b44f1b85a339163 ]]
 [[ "$mode" == prepare || "$mode" == finalize || "$mode" == failed ]]
 test "$(id -u)" -eq 0
 service=gravitas-workspace-staging
@@ -24,6 +24,7 @@ stage=graviquest-forum-stage
 prod=graviquest
 pg=$service-postgres
 worker=gravitas-staging-annotation-forum.service
+forum_unit=graviquest-staging-forum.service
 unit=/etc/systemd/system/$worker
 store=/var/backups/gravitas-workspace-staging/forum-recovery/$run
 native=/tmp/gq-forum-parity-$run
@@ -47,7 +48,7 @@ active_source() { systemctl show "$service" -p WorkingDirectory --value; }
 runtime_inventory() {
   local active u
   systemctl show "$service" -p Id -p LoadState -p ActiveState -p SubState -p NRestarts
-  for u in "$worker" graviquest-staging-forum.service; do
+  for u in "$worker" "$forum_unit"; do
     systemctl show "$u" -p Id -p LoadState -p ActiveState -p SubState -p NRestarts ||
       printf 'optional unit %s not found; current status unavailable\n' "$u"
   done
@@ -203,33 +204,70 @@ verify_archives() {
   echo 'Both stage dump archives fully readable (no database writes).'
 }
 checkpoint=live_database_and_health
+start_staging_forum() {
+  local fragment="/etc/systemd/system/$forum_unit"
+  require forum_fragment test "$(systemctl show "$forum_unit" -p FragmentPath --value)" = "$fragment"
+  require forum_fragment_not_symlink test ! -L "$fragment"
+  case "$(stat -c '%u:%a:%h' "$fragment")" in
+    0:600:1|0:644:1) ;;
+    *) echo 'Unexpected Staging forum unit ownership or mode.' >&2; return 1 ;;
+  esac
+  require forum_unit_type test "$(systemctl show "$forum_unit" -p Type --value)" = oneshot
+  require forum_unit_retention test "$(systemctl show "$forum_unit" -p RemainAfterExit --value)" = yes
+  require forum_exec_start grep -Fxq "ExecStart=/usr/bin/docker start $stage" "$fragment"
+  require forum_exec_stop grep -Fxq "ExecStop=/usr/bin/docker stop --time 20 $stage" "$fragment"
+  require forum_start_commands test "$(grep -c '^Exec' "$fragment")" = 2
+  require forum_unit_local test -z "$(systemctl show "$forum_unit" -p DropInPaths --value)"
+  systemctl enable --now "$forum_unit"
+  systemctl is-active --quiet "$forum_unit"
+  for attempt in {1..30}; do
+    if https forum-staging.graviquest.com /site.json >/dev/null 2>&1; then
+      docker exec -u postgres "$stage" pg_isready -t 10 -d discourse >/dev/null
+      return
+    fi
+    sleep 4
+  done
+  return 1
+}
+if [[ "$mode" == prepare ]]; then
+  checkpoint=previous_revision
+  require prior_working_directory test "$(active_source)" = "$previous/backend"
+  require prior_revision test "$(git -C "$previous" rev-parse HEAD)" = "$expected"
+  checkpoint=isolated_forum_service
+  start_staging_forum
+  echo 'Isolated Staging forum systemd service is active.'
+fi
+checkpoint=live_database_and_health
 require stage_db_identity test "$(docker exec -u postgres "$pg" psql -U postgres -At -d gravitas_workspace_staging -c 'select current_database()')" = gravitas_workspace_staging
 require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postgres -At -d discourse -c 'select current_database()')" = discourse
 https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
 https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
 checkpoint=previous_failed_run_checkpoint
-prior=/var/backups/gravitas-workspace-staging/forum-recovery/51795842679
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51799461961
 if [[ "$mode" == prepare ]]; then
   if test -e "$prior" || test -L "$prior"; then
     require prior_checkpoint_not_symlink test ! -L "$prior"
     require prior_checkpoint_root test "$(stat -c '%u:%a' "$prior")" = 0:700
+    require prior_marker_not_symlink test ! -L "$prior/ready"
+    require prior_upload_backup secure_root_file "$prior/uploads.tar.gz"
+    for manifest in backups.sha256 helpers.sha256; do
+      require prior_checksums secure_root_file "$prior/$manifest"
+      (cd "$prior"; sha256sum --strict --quiet -c "$manifest")
+    done
     if test -s "$prior/website.dump" && test -s "$prior/forum.dump"; then
       verify_archives "$prior"
       echo 'Prior failed run has readable Staging database backups.'
     else
-      echo 'Prior failed run has no complete dump pair; retain any partial archive.'
+      echo 'Missing prior database backup pair' >&2; exit 1
     fi
     # A ready marker means the previous run could have changed root helpers.
     # Do not silently layer another deployment over that unresolved state.
     require no_unresolved_previous_mutation test ! -e "$prior/ready"
   else
-    echo 'Previous failed run backup checkpoint absent; new backups required.'
+    echo 'Latest failed run checkpoint missing' >&2; exit 1
   fi
 fi
 if [[ "$mode" == prepare ]]; then
-  checkpoint=previous_revision
-  require prior_working_directory test "$(active_source)" = "$previous/backend"
-  test "$(git -C "$previous" rev-parse HEAD)" = "$expected"
   https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok"'
   https forum-staging.graviquest.com /site.json >/dev/null
   https forum.graviquest.com /site.json >/dev/null
@@ -346,40 +384,58 @@ PYSPACE
   mkdir "$store/parity"
   docker cp "$prod:$native/." "$store/parity/"
   test -f "$store/parity/manifest.json" && test -f "$store/parity/theme/about.json"
+  checkpoint=validate_export_manifest
   # Disallow nonregular theme artifacts (no symlinks, environment files, private keys).
   test -z "$(find -P "$store/parity" ! -type f ! -type d -print -quit)"
   python3 - "$store/parity" <<'PY'
 from pathlib import Path
 import json,re,sys
 p=Path(sys.argv[1]); d=json.loads((p/"manifest.json").read_text())
-assert set(d)=={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding"}
-assert d["categories"] and d["topics"]
+if not isinstance(d,dict) or set(d)!={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding"}: raise SystemExit("manifest: invalid schema")
+for field in ("categories","topics"):
+    if not isinstance(d[field],list) or not d[field]: raise SystemExit("manifest: invalid "+field)
+if not isinstance(d["branding"],dict): raise SystemExit("manifest: invalid branding")
 for f in p.rglob("*"):
     if f.is_file():
-        assert not f.name.startswith(".env") and f.suffix not in {".pem",".key",".p12",".sql",".dump"}
-        if f.suffix in {".json",".yml",".yaml",".js",".gjs",".html",".scss",".css"}:
+        if f.name.lower().startswith(".env") or f.suffix.lower() in {".pem",".key",".p12",".sql",".dump"}: raise SystemExit("export: forbidden file type")
+        if f.suffix.lower() in {".json",".yml",".yaml",".js",".gjs",".html",".scss",".css"}:
             t=f.read_text(errors="strict")
-            assert not re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:api_key|client_secret|password_hash|webhook_secret)\s*[:=]\s*['\"][A-Za-z0-9_+/=-]{24,}",t,re.I), "unexpected secret-like data in export"
+            if re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:api_key|client_secret|password_hash|webhook_secret)\s*[:=]\s*['\"][A-Za-z0-9_+/=-]{24,}",t,re.I): raise SystemExit("export: secret-like content")
 PY
   # Only fetch publicly served brand image URLs from the two fixed
   # Production origins. No credentials, query strings, redirects or S3 keys.
-  mkdir -p "$store/parity/brand"
+  checkpoint=validate_public_branding
+  mkdir "$store/parity/brand"
   python3 - "$store/parity" <<'PYBRAND'
-import json,mimetypes,subprocess,sys
+import hashlib,json,re,subprocess,sys
 from pathlib import Path
 from urllib.parse import urljoin,urlsplit
 root=Path(sys.argv[1])
 data=json.loads((root/"manifest.json").read_text())
 allowed={"logo","logo_dark","large_icon","favicon","mobile_logo","mobile_logo_dark","logo_small","logo_small_dark"}
 for key,url in data["branding"].items():
-    assert key in allowed
-    u=urlsplit(urljoin("https://forum.graviquest.com",url))
-    assert u.scheme=="https" and u.hostname in {"forum.graviquest.com","graviquest.com"} and not u.query and not u.fragment and not u.username and not u.password and u.port is None
+    if key not in allowed: raise SystemExit("branding: unknown field")
+    def reject(reason):
+        raise SystemExit(f"branding field={key} rejected={reason}")
+    if not isinstance(url,str) or not url: reject("invalid_type")
+    if any(ord(c)<=32 or ord(c)==127 for c in url) or "\\" in url: reject("invalid_character")
+    if url.startswith("//"): reject("network_path")
+    if not url.startswith(("/", "https://")): reject("scheme")
+    if "?" in url or "#" in url: reject("query_or_fragment")
+    try:
+        u=urlsplit(urljoin("https://forum.graviquest.com",url))
+    except ValueError:
+        reject("syntax")
+    if u.scheme!="https" or u.netloc not in {"forum.graviquest.com","graviquest.com"}: reject("authority")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+",u.path) or ".." in url.split("/"): reject("path")
     ext=Path(u.path).suffix.lower()
-    if ext not in {".png",".jpg",".jpeg",".svg",".ico",".webp"}:continue
+    if ext not in {".png",".jpg",".jpeg",".svg",".ico",".webp"}: reject("extension")
     dest=root/"brand"/(key+ext)
-    r=subprocess.run(["curl","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(dest),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,text=True,check=True)
-    assert r.stdout.startswith("200 image/") and 0<dest.stat().st_size<=5242880
+    r=subprocess.run(["curl","-q","--globoff","--proto","=https","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(dest),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,text=True,check=False)
+    if r.returncode or not r.stdout.startswith("200 image/"): reject("public_image_response")
+    if not dest.is_file() or not 0<dest.stat().st_size<=5242880: reject("size")
+    if u.path.startswith("/graviquest-uploads/original/1X/"):
+        if hashlib.sha1(dest.read_bytes()).hexdigest()!=Path(u.path).stem: reject("upload_mismatch")
 PYBRAND
   docker exec -u discourse "$prod" rm -rf -- "$native"
   trap - EXIT
@@ -425,6 +481,79 @@ test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/ba
 test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
 https staging.graviquest.com /api/forum/config/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
 verify_native_secrets
+checkpoint=verification_smtp
+configure_verification_smtp() {
+  local profile="$script_dir/forum-smtp.json" destination="$config/forum-smtp.json"
+  local dropdir="/etc/systemd/system/$service.service.d" dropin
+  dropin="$dropdir/50-forum-smtp.conf"
+  if ! secure_root_file "$profile"; then
+    echo 'Staging verification SMTP profile unavailable. Existing mail configuration retained.'
+    return
+  fi
+  if ! python3 - "$profile" <<'PY'
+import json, re, smtplib, ssl, sys
+from pathlib import Path
+
+profile = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
+if set(profile) != {'user', 'password', 'recipients'} or not profile['password'] or not profile['recipients']:
+    raise SystemExit('Invalid Staging verification SMTP profile')
+if not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in profile['recipients']):
+    raise SystemExit('Invalid Staging verification mailbox fingerprints')
+try:
+    with smtplib.SMTP_SSL('smtp.strato.de', 465, timeout=20, context=ssl.create_default_context()) as server:
+        server.login(profile['user'], profile['password'])
+except smtplib.SMTPResponseException as error:
+    raise SystemExit(f'Staging SMTP authentication rejected (code {error.smtp_code})') from None
+except (OSError, smtplib.SMTPException) as error:
+    raise SystemExit(f'Staging SMTP transport failed ({type(error).__name__})') from None
+print('Staging SMTP authenticated to the established Strato provider.')
+PY
+  then
+    echo 'Staging verification SMTP could not be activated. Existing mail configuration retained.'
+    return
+  fi
+  require smtp_dropin_directory test ! -L "$dropdir"
+  if [[ -d "$dropdir" ]]; then
+    require smtp_dropin_owner test "$(stat -c '%u:%a' "$dropdir")" = 0:755
+  else
+    install -d -m 0755 -o root -g root "$dropdir"
+  fi
+  printf '[Service]\nLoadCredential=forum-smtp.json:%s\n' "$destination" > "$store/forum-smtp-dropin.conf"
+  if [[ -e "$dropin" || -L "$dropin" ]]; then
+    require smtp_dropin_regular test -f "$dropin"
+    require smtp_dropin_not_symlink test ! -L "$dropin"
+    require smtp_dropin_exact cmp -s "$store/forum-smtp-dropin.conf" "$dropin"
+  fi
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    require smtp_current_profile secure_root_file "$destination"
+    cp -p "$destination" "$store/prior-forum-smtp.json"
+  fi
+  install -m 0600 -o root -g root "$profile" "$destination"
+  if [[ ! -e "$dropin" ]]; then
+    install -m 0644 -o root -g root "$store/forum-smtp-dropin.conf" "$dropin"
+    touch "$store/smtp-dropin-created"
+  fi
+  if systemctl daemon-reload && systemctl restart "$service"; then
+    for attempt in {1..15}; do
+      if https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);sys.exit(r["status"]!="ok" or r["database"]!="ok")' 2>/dev/null; then
+        echo 'Website confirmation SMTP configured for approved Staging mailboxes.'
+        return
+      fi
+      sleep 2
+    done
+  fi
+  if [[ -f "$store/prior-forum-smtp.json" ]]; then
+    install -m 0600 -o root -g root "$store/prior-forum-smtp.json" "$destination"
+  else
+    rm -f -- "$destination"
+  fi
+  if [[ -f "$store/smtp-dropin-created" ]]; then rm -f -- "$dropin"; fi
+  systemctl daemon-reload
+  systemctl restart "$service"
+  echo 'Staging SMTP activation rolled back after the application health check failed.' >&2
+  return 1
+}
+configure_verification_smtp
 checkpoint=worker_install
 # Stable, root-owned launcher follows the running staging website revision on
 # every service restart. It never trusts a candidate-supplied path or env
@@ -566,8 +695,9 @@ PY
 # Record event 117 independently, with booleans only (no email/name). Native
 # marker retry semantics are preserved; never verify an email administratively.
 diagnose=$(cat <<'PY'
+from core.annotation_forum import content_target, queue_comment, schedule_topic
 from core.annotation_forum_models import AnnotationForumEvent
-from core.models import Comment
+from core.models import Comment, ContentItem
 from core.annotation_forum_worker import is_email_verified
 e=AnnotationForumEvent.objects.filter(pk=117).first()
 if e:
@@ -576,45 +706,91 @@ if e:
     profile=getattr(u,"gravitas_community_profile",None) if u else None
     print("event117",e.kind,e.error,"attempts",e.attempts,"comment",c.pk if c else None,
           "author_active",bool(u and u.is_active),"email_verified",bool(u and is_email_verified(u)),
-          "profile_active",bool(u and (profile is None or profile.status=="active")))
+          "profile_active",bool(u and (profile is None or profile.status=="active")),
+          "publication_started",bool(e.publication_started_at))
 else: print("event117 absent")
+for topic_id in ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, status=ContentItem.Status.PUBLISHED).values_list('pk',flat=True):
+    schedule_topic(topic_id)
+for c in Comment.objects.filter(pk__in=(10,11,12),status=Comment.Status.PUBLISHED).select_related('author'):
+    u=c.author
+    profile=getattr(u,'gravitas_community_profile',None) if u else None
+    if u and u.is_active and is_email_verified(u) and (profile is None or profile.status=='active') and content_target(c.content_key)[0]:
+        queue_comment(c)
 PY
 )
 checkpoint=annotation_backfill
 django "$candidate" shell --command "$diagnose"
-# Native durable command queues all published eligible annotations, coalesces
-# existing events, and retains publication_started_at markers for idempotence.
-cursor=0
-while :; do
-  output=$(django "$candidate" process_annotation_forum --backfill --expected-origin=https://staging.graviquest.com --limit 100 --after "$cursor")
-  echo "$output"
-  if [[ "$output" == *"Exhausted: True."* ]]; then break; fi
-  next=$(sed -n 's/.*Next cursor: \([0-9]*\)\. Exhausted: False\..*/\1/p' <<<"$output")
-  [[ "$next" =~ ^[0-9]+$ && "$next" -gt "$cursor" ]]
-  cursor=$next
-done
 systemctl restart "$worker"
 systemctl is-active --quiet "$worker"
 # Poll actual target mappings (not a synthetic fixture) without leaking
 # comment content, sessions or user identifiers.
 verification=$(cat <<'PY'
+from core.annotation_forum import content_target
 from core.annotation_forum_models import AnnotationForumPost,AnnotationForumEvent
+from core.annotation_forum_worker import is_email_verified
 from core.models import Comment
-for cid in (10,12):
-    c=Comment.objects.filter(pk=cid).first()
+for cid in (10,11,12):
+    c=Comment.objects.filter(pk=cid).select_related('author').first()
     m=AnnotationForumPost.objects.filter(comment_id=cid,withdrawn=False).first()
     e=AnnotationForumEvent.objects.filter(key=f"post:{cid}").first()
+    u=c.author if c else None
+    profile=getattr(u,'gravitas_community_profile',None) if u else None
+    if not c or c.status!=Comment.Status.PUBLISHED or not content_target(c.content_key)[0]:
+        state='not_eligible_content'
+    elif not u or not u.is_active or (profile is not None and profile.status!='active'):
+        state='not_eligible_account'
+    elif not is_email_verified(u):
+        state='awaiting_email_confirmation'
+    elif m:
+        state='mapped'
+    else:
+        state='eligible_pending'
     print("annotation",cid,"status",c.status if c else "absent","event",e.error if e else "absent",
-          "forum_url",f"https://forum-staging.graviquest.com/t/{m.discourse_topic_id}/{m.post_number}" if m else "pending")
+          "recovery",state,"forum_url",f"https://forum-staging.graviquest.com/t/{m.discourse_topic_id}/{m.post_number}" if m else "none")
 PY
 )
 for attempt in {1..18}; do
   output=$(django "$candidate" shell --command "$verification")
-  if [[ "$output" != *"forum_url pending"* ]]; then break; fi
+  if [[ "$output" != *"recovery eligible_pending"* ]]; then break; fi
   sleep 5
 done
 echo "$output"
+if [[ "$output" == *"recovery mapped"* ]]; then
+  checkpoint=verify_existing_bidirectional_links
+  django "$candidate" shell --command "$(cat <<'PY'
+from urllib.parse import urlsplit
+import requests
+from django.conf import settings
+from core.annotation_forum import content_target
+from core.annotation_forum_models import AnnotationForumPost
+from core.annotation_forum_worker import Forum, _post, _source_url, _visible
+from core.models import Comment
+
+forum=Forum()
+try:
+    for comment in Comment.objects.filter(pk__in=(10,11,12),status=Comment.Status.PUBLISHED):
+        mapping=AnnotationForumPost.objects.filter(comment_id=comment.pk,withdrawn=False).first()
+        if not mapping:
+            continue
+        topic,section=content_target(comment.content_key)
+        if not topic:
+            continue
+        native=_post(forum,mapping.discourse_post_id)
+        assert _visible(native) and native['topic_id']==mapping.discourse_topic_id and native['post_number']==mapping.post_number
+        assert forum.website_user(native['user_id'])==comment.author_id
+        source=_source_url(topic,comment,section)
+        assert urlsplit(source).netloc=='staging.graviquest.com' and source in native['raw']
+        response=requests.get(f'{settings.PUBLIC_BASE_URL}/api/community/comments/{comment.content_key}/',timeout=15,allow_redirects=False)
+        assert response.status_code==200
+        published_url=f'{forum.base}/t/{mapping.discourse_topic_id}/{mapping.post_number}'
+        assert [row['discourse_url'] for row in response.json()['comments'] if row['id']==comment.pk]==[published_url]
+        print('Verified two-way links and stable authorship:',comment.pk,published_url)
+finally:
+    forum.close()
+PY
+)"
+fi
 https forum-staging.graviquest.com /site.json >/dev/null
 https forum.graviquest.com /site.json >/dev/null
 echo "Stage native parity and exact active worker configured. Real two-account acceptance still required."
-[[ "$output" != *"forum_url pending"* ]]
+[[ "$output" != *"recovery eligible_pending"* ]]

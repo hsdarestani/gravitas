@@ -7,6 +7,7 @@ umask 077
 
 forum_recovery_payload() {
   local bundle=$1
+  local smtp_profile=${2:-}
   cat <<'REMOTE'
 set -Eeuo pipefail
 umask 077
@@ -18,19 +19,24 @@ trap cleanup EXIT
 base64 -d <<'GQ_FORUM_RECOVERY_ARCHIVE' | tar -xf - -C "$d" --no-same-owner --no-same-permissions
 REMOTE
   tar -C "$bundle" -cf - forum-recovery.sh forum-parity.rb forum-recovery-control-public_pages.py forum-recovery-control-site_config.py | base64 -w76
+  printf '%s\n' GQ_FORUM_RECOVERY_ARCHIVE
+  if [[ -n "$smtp_profile" ]]; then
+    printf '%s\n' 'base64 -d > "$d/forum-smtp.json" <<'"'"'GQ_FORUM_SMTP_PROFILE'"'"''
+    base64 -w76 < "$smtp_profile"
+    printf '%s\n' GQ_FORUM_SMTP_PROFILE
+  fi
   cat <<'REMOTE'
-GQ_FORUM_RECOVERY_ARCHIVE
 printf 'forum reviewed bundle unpacked: phase=%s\n' "$1"
 bash "$d/forum-recovery.sh" "$1" "$2" "$3" "$4"
 REMOTE
 }
 
 main() {
-  local phase=${1:?phase} port remote
+  local phase=${1:?phase} port remote smtp_profile=
   local cleanup
   trap 'rc=$?; printf "forum SSH bridge failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
   [[ "$phase" == prepare || "$phase" == finalize || "$phase" == failed ]] || { echo 'invalid forum phase' >&2; exit 1; }
-  [[ "$EXPECTED" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$REVISION" == ad7d8f420940f5a75b589822a8765adb866a8d16 ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
+  [[ "$EXPECTED" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$REVISION" == 8a8174546211c0ae684a9e4e8b44f1b85a339163 ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
   [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && -n "$ADMIN_KEY" ]] || { echo 'invalid protected maintenance SSH configuration' >&2; exit 1; }
   port=${ADMIN_PORT:-22}
   test "$port" = 22 || { echo 'unexpected maintenance port' >&2; exit 1; }
@@ -48,9 +54,34 @@ main() {
     -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts"
     -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
   printf 'forum verified pinned SSH configuration: phase=%s\n' "$phase"
+  if [[ "$phase" == finalize ]]; then
+    python3 - "$dir" <<'PY'
+import hashlib, json, os, re, sys
+from pathlib import Path
+
+user = os.environ.get('GQ_STAGING_SMTP_USER', '').strip().lower()
+password = os.environ.get('GQ_STAGING_SMTP_PASSWORD', '')
+if not password and user in {'', 'webmaster@gravitasplus.com'}:
+    user = 'webmaster@gravitasplus.com'
+    password = os.environ.get('SMTP_PASSWORD', '')
+addresses = set(re.split(r'[,\s]+', ' '.join(os.environ.get(key, '') for key in (
+    'STAGE_OWNER_EMAIL', 'GQ_STAGING_VERIFICATION_RECIPIENTS',
+)).strip().lower())) - {''}
+address = r'[^\s@,]+@[^\s@,]+\.[^\s@,]+'
+if user and password and addresses:
+    if not all(re.fullmatch(address, value) for value in {user, *addresses}):
+        raise SystemExit('Invalid Staging SMTP sender or approved test mailbox')
+    profile = {'user': user, 'password': password, 'recipients': sorted(
+        hashlib.sha256(value.encode()).hexdigest() for value in addresses
+    )}
+    (Path(sys.argv[1]) / 'forum-smtp.json').write_text(json.dumps(profile), encoding='utf-8')
+PY
+    if [[ -f "$dir/forum-smtp.json" ]]; then smtp_profile=$dir/forum-smtp.json; fi
+    unset GQ_STAGING_SMTP_USER GQ_STAGING_SMTP_PASSWORD SMTP_PASSWORD STAGE_OWNER_EMAIL GQ_STAGING_VERIFICATION_RECIPIENTS
+  fi
   # Phase, run and both SHAs are strictly validated shell tokens. The payload
   # is sent as a script on stdin, not nested bash -c/printf %%q quoting.
-  forum_recovery_payload ops/staging/services | "${admin_ssh[@]}" "$remote $phase $GITHUB_RUN_ID $EXPECTED $REVISION"
+  forum_recovery_payload ops/staging/services "$smtp_profile" | "${admin_ssh[@]}" "$remote $phase $GITHUB_RUN_ID $EXPECTED $REVISION"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
