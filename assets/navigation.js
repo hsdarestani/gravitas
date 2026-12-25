@@ -12,7 +12,10 @@
   var sharedScripts = /(?:^|\/)(?:site|public-session|production-bridge|production-bridge-core|navigation)\.js(?:\?|$)/;
   var external = function (url) { return url && new URL(url, location.href).origin === location.origin; };
   function eligible(a, url) {
-    if (!a || !url || url.origin !== location.origin || url.pathname === location.pathname && url.search === location.search) return false;
+    // Hash links on the current document must remain native. This preserves
+    // section scrolling and avoids refetching the whole page when a URL carries
+    // a campaign query string that the anchor itself omits.
+    if (!a || !url || url.origin !== location.origin || (url.pathname === location.pathname && url.hash)) return false;
     if (a.target && a.target !== '_self' || a.hasAttribute('download') || a.closest('[data-no-spa]')) return false;
     if (/^(?:mailto:|tel:|javascript:)/i.test(a.href) || /^\/api\//.test(url.pathname)) return false;
     if (/\.(?:pdf|zip|png|jpe?g|gif|svg|webp|mp4)$/i.test(url.pathname)) return false;
