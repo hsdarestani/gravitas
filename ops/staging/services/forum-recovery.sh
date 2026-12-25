@@ -243,7 +243,7 @@ require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postg
 https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
 https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
 checkpoint=previous_failed_run_checkpoint
-prior=/var/backups/gravitas-workspace-staging/forum-recovery/51799461961
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51850837922
 if [[ "$mode" == prepare ]]; then
   if test -e "$prior" || test -L "$prior"; then
     require prior_checkpoint_not_symlink test ! -L "$prior"
@@ -409,33 +409,84 @@ PY
   python3 - "$store/parity" <<'PYBRAND'
 import hashlib,json,re,subprocess,sys
 from pathlib import Path
-from urllib.parse import urljoin,urlsplit
+from urllib.parse import urlsplit
 root=Path(sys.argv[1])
 data=json.loads((root/"manifest.json").read_text())
 allowed={"logo","logo_dark","large_icon","favicon","mobile_logo","mobile_logo_dark","logo_small","logo_small_dark"}
-for key,url in data["branding"].items():
+# Anonymous GETs of the exact /site/basic-info.json assets. Seed IDs are
+# synthetic; secure uploads can have a random key unrelated to their bytes.
+pins={
+    "https://forum.graviquest.com/images/discourse-logo-sketch-small.png":
+        "31c11961ac6c2852080d8ebd8f8fa09693d3ddde0ee66b46606037d03aa72e62",
+    "https://graviquest.com/graviquest-uploads/original/1X/25ae2cc5bce170e2a2387e8d0406ab5de731fc5f.svg":
+        "9c6d4717c1987a9b5fd44f1b7a7d3ebee5de604ad905971708fc9e9fb1736913",
+}
+types={"png":("image/png",b"\x89PNG\r\n\x1a\n"),"jpg":("image/jpeg",b"\xff\xd8\xff"),
+       "jpeg":("image/jpeg",b"\xff\xd8\xff"),"ico":("image/x-icon",b"\x00\x00\x01\x00"),
+       "webp":("image/webp",b"RIFF"),"svg":("image/svg+xml",b"<")}
+issues={}
+for key,entry in data["branding"].items():
     if key not in allowed: raise SystemExit("branding: unknown field")
     def reject(reason):
         raise SystemExit(f"branding field={key} rejected={reason}")
+    def defer(reason):
+        issues[key]=reason
+        print(f"branding field={key} unresolved={reason}",flush=True)
+    if entry=={"unresolved":"missing_locator"}:
+        defer("missing_locator")
+        continue
+    if not isinstance(entry,dict) or set(entry)!={"url","content_sha1"}: reject("invalid_metadata")
+    url,digest=entry["url"],entry["content_sha1"]
+    if digest is not None and (not isinstance(digest,str) or not re.fullmatch("[0-9a-f]{40}",digest)):
+        reject("invalid_digest")
     if not isinstance(url,str) or not url: reject("invalid_type")
     if any(ord(c)<=32 or ord(c)==127 for c in url) or "\\" in url: reject("invalid_character")
     if url.startswith("//"): reject("network_path")
     if not url.startswith(("/", "https://")): reject("scheme")
     if "?" in url or "#" in url: reject("query_or_fragment")
     try:
-        u=urlsplit(urljoin("https://forum.graviquest.com",url))
+        u=urlsplit("https://forum.graviquest.com"+url if url.startswith("/") else url)
     except ValueError:
         reject("syntax")
     if u.scheme!="https" or u.netloc not in {"forum.graviquest.com","graviquest.com"}: reject("authority")
-    if not re.fullmatch(r"/[A-Za-z0-9_./-]+",u.path) or ".." in url.split("/"): reject("path")
-    ext=Path(u.path).suffix.lower()
-    if ext not in {".png",".jpg",".jpeg",".svg",".ico",".webp"}: reject("extension")
-    dest=root/"brand"/(key+ext)
-    r=subprocess.run(["curl","-q","--globoff","--proto","=https","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(dest),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,text=True,check=False)
-    if r.returncode or not r.stdout.startswith("200 image/"): reject("public_image_response")
-    if not dest.is_file() or not 0<dest.stat().st_size<=5242880: reject("size")
-    if u.path.startswith("/graviquest-uploads/original/1X/"):
-        if hashlib.sha1(dest.read_bytes()).hexdigest()!=Path(u.path).stem: reject("upload_mismatch")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+",u.path) or {"..","."}.intersection(u.path.split("/")): reject("path")
+    ext=Path(u.path).suffix.lower()[1:]
+    if ext not in types:
+        defer("unsupported_extension")
+        continue
+    seed=u.hostname=="forum.graviquest.com" and re.fullmatch(r"/images/[A-Za-z0-9_-]+\.[A-Za-z0-9]+",u.path)
+    prefix="/uploads/default/original/" if u.hostname=="forum.graviquest.com" else "/graviquest-uploads/original/"
+    if not seed and not re.fullmatch(prefix+r"[1-9][0-9]?X/(?:[A-Za-z0-9_-]+/){0,8}[A-Za-z0-9_-]+\.[A-Za-z0-9]+",u.path):
+        reject("route")
+    pin=pins.get(u.geturl())
+    if not pin and (not digest or seed or ext=="svg"):
+        defer("unreviewed_content")
+        continue
+    # Keep unsuccessful downloads out of the import glob, even on curl error.
+    temp=root/(".brand-"+key)
+    dest=root/"brand"/(key+"."+ext)
+    if temp.exists() or temp.is_symlink() or any((root/"brand").glob(key+".*")): reject("existing_file")
+    try:
+        r=subprocess.run(["curl","-q","--globoff","--proto","=https","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(temp),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,check=False)
+        mime,signature=types[ext]
+        if r.returncode or r.stdout.split(b";",1)[0].strip().lower()!=("200 "+mime).encode():
+            defer("public_image_response")
+            continue
+        if not temp.is_file() or temp.is_symlink() or not 0<temp.stat().st_size<=5242880:
+            defer("size")
+            continue
+        body=temp.read_bytes()
+        if not body.startswith(signature) or (ext=="webp" and body[8:12]!=b"WEBP"):
+            defer("image_signature")
+            continue
+        if (pin and hashlib.sha256(body).hexdigest()!=pin) or (not pin and hashlib.sha1(body).hexdigest()!=digest):
+            defer("upload_mismatch")
+            continue
+        temp.rename(dest)
+        print(f"branding field={key} verified={'sha256' if pin else 'native_content'} bytes={len(body)}")
+    finally:
+        temp.unlink(missing_ok=True)
+(root/"branding-issues.json").write_text(json.dumps(issues,sort_keys=True))
 PYBRAND
   docker exec -u discourse "$prod" rm -rf -- "$native"
   trap - EXIT
@@ -491,7 +542,7 @@ configure_verification_smtp() {
     return
   fi
   if ! python3 - "$profile" <<'PY'
-import json, re, smtplib, ssl, sys
+import json, re, smtplib, ssl, subprocess, sys
 from pathlib import Path
 
 profile = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
@@ -499,6 +550,20 @@ if set(profile) != {'user', 'password', 'recipients'} or not profile['password']
     raise SystemExit('Invalid Staging verification SMTP profile')
 if not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in profile['recipients']):
     raise SystemExit('Invalid Staging verification mailbox fingerprints')
+if profile['user'] == '':
+    # Read just the configured sender, never the production password, email
+    # list or other container environment. No output flows to the job log.
+    result = subprocess.run(
+        ['docker', 'exec', '-u', 'discourse', 'graviquest', 'sh', '-ec',
+         'test "$DISCOURSE_HOSTNAME" = forum.graviquest.com && '
+         'test "$DISCOURSE_SMTP_ADDRESS" = smtp.strato.de && '
+         'test "$DISCOURSE_SMTP_PORT" = 465 && printf %s "$DISCOURSE_SMTP_USER_NAME"'],
+        capture_output=True, timeout=15)
+    if result.returncode or not re.fullmatch(rb'[A-Za-z0-9._+-]+@gravitasplus\.com', result.stdout, re.I):
+        raise SystemExit('Established Strato verification sender unavailable')
+    profile['user'] = result.stdout.decode('ascii')
+    Path(sys.argv[1]).write_text(json.dumps(profile), encoding='utf-8')
+    print('Using configured Strato sender with the protected verification secret.')
 try:
     with smtplib.SMTP_SSL('smtp.strato.de', 465, timeout=20, context=ssl.create_default_context()) as server:
         server.login(profile['user'], profile['password'])
@@ -536,6 +601,13 @@ PY
   if systemctl daemon-reload && systemctl restart "$service"; then
     for attempt in {1..15}; do
       if https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);sys.exit(r["status"]!="ok" or r["database"]!="ok")' 2>/dev/null; then
+        python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["recipients"]))' "$profile" |
+          django "$candidate" shell --command "import json,sys,hashlib
+from core.models import Comment
+authorized=json.load(sys.stdin)
+for c in Comment.objects.filter(pk__in=(10,11,12)).select_related('author'):
+    address=(c.author.email or '').strip().lower() if c.author else ''
+    print('annotation', c.pk, 'verification_recipient_authorized', bool(address and hashlib.sha256(address.encode()).hexdigest() in authorized))"
         echo 'Website confirmation SMTP configured for approved Staging mailboxes.'
         return
       fi
@@ -792,5 +864,8 @@ PY
 fi
 https forum-staging.graviquest.com /site.json >/dev/null
 https forum.graviquest.com /site.json >/dev/null
-echo "Stage native parity and exact active worker configured. Real two-account acceptance still required."
+if [[ "$(cat "$store/parity/branding-issues.json")" != '{}' ]]; then
+  echo '::warning::Unresolved forum branding. See per-field diagnostics. Visual acceptance remains open.'
+fi
+echo "Stage import and worker checks finished. Visual and two-account acceptance still required."
 [[ "$output" != *"recovery eligible_pending"* ]]

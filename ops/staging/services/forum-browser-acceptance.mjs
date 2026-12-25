@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -31,6 +32,19 @@ async function openHome(context, origin) {
   await page.locator('.topic-list a.title').first().waitFor();
   await page.evaluate(() => document.fonts.ready);
   return page;
+}
+
+// Compare actual browser-decoded header pixels, independent of upload naming,
+// storage origins and SVG reserialization. Keep differences in the evidence.
+async function headerBrand(page) {
+  const logo = page.getByRole('img', { name: /GraviQuest.*Forum/i }).first();
+  if (!await logo.isVisible()) return null;
+  const details = await logo.evaluate(async image => {
+    await image.decode();
+    return { origin: new URL(image.currentSrc).origin, width: image.naturalWidth, height: image.naturalHeight };
+  });
+  const image = await logo.screenshot({ animations: 'disabled' });
+  return { ...details, pixels: createHash('sha256').update(image).digest('hex') };
 }
 
 const browser = await chromium.launch();
@@ -67,6 +81,13 @@ try {
         preview.screenshot({ path: join(output, `staging-forum-${layout}.png`), fullPage: true }),
         reference.screenshot({ path: join(output, `production-forum-${layout}.png`), fullPage: true }),
       ]);
+      const [before, after] = await Promise.all([reference, preview].map(page => headerBrand(page).catch(() => null)));
+      if (after) assert.equal(after.origin, staging, 'Staging header must use a local asset');
+      if (!before || !after || before.pixels !== after.pixels) {
+        console.warn("::warning::" + layout + " header image differs or could not be decoded. Visual acceptance remains open.");
+      } else {
+        console.log(layout + " header pixels match production at " + after.width + "x" + after.height);
+      }
       const topicUrl = new URL(await topic.getAttribute('href'), staging);
       assert.equal(topicUrl.origin, staging);
       assert(topicUrl.pathname.startsWith('/t/'));

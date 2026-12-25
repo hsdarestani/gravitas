@@ -17,13 +17,61 @@ def load(name,file):
 public=load("public_pages","forum-recovery-control-public_pages.py")
 site=load("forum_recovery_site","forum-recovery-control-site_config.py")
 class RecoveryTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ruby"), "Ruby is checked in Platform CI")
+    def test_native_brand_provenance(self):
+        ruby=(ROOT/"forum-parity.rb").read_text()
+        method=ruby[ruby.index("def public_brand"):ruby.index('if mode == "export"')]
+        setup=r'''
+PROD = "https://forum.graviquest.com"
+Upload = Struct.new(:url, :sha1, :original_sha1, :secure)
+def Upload.where(url:)
+  raise "wrong lookup" unless url.include?($record.url)
+  self
+end
+def Upload.limit(n)
+  [$record]
+end
+class SiteSetting
+  def self.enable_s3_uploads = true
+end
+class Discourse
+  def self.store = self
+  def self.absolute_base_url = "//graviquest-uploads.graviquest.com"
+  def self.cdn_url(url) = url.sub(absolute_base_url, "https://graviquest.com/graviquest-uploads")
+end
+'''
+        checks=r'''
+seed = Upload.new("/images/discourse-logo-sketch-small.png", "_129430568242d1b7f853bb13ebea28b3f6af4e7", nil, false)
+abort unless public_brand("logo_small", seed) == {"url"=>PROD+seed.url, "content_sha1"=>nil}
+path = "/original/1X/25ae2cc5bce170e2a2387e8d0406ab5de731fc5f.svg"
+$record = Upload.new(Discourse.absolute_base_url + path, "25ae2cc5bce170e2a2387e8d0406ab5de731fc5f", "4824c0c66b35d765b097302a6a40c31caffdf9d8", false)
+[$record, "https:"+$record.url].each do |value|
+  abort unless public_brand("logo", value) == {"url"=>"https://graviquest.com/graviquest-uploads"+path, "content_sha1"=>$record.original_sha1}
+end
+[[$record.url,true],[$record.url,nil],[$record.url+"?secret=hidden",false],
+ ["//other.invalid"+path,false],["/images/../private.png",false],["/secure-uploads/private.png",false]].each do |url,secure|
+  begin
+    public_brand("logo",Upload.new(url,"a"*40,nil,secure))
+    abort "unsafe locator accepted"
+  rescue RuntimeError => e
+    abort if e.message.include?("hidden") || e.message.include?(".invalid")
+  end
+end
+'''
+        result=subprocess.run(["ruby","-e",setup+method+checks],text=True,capture_output=True)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertIn("field=logo_small route=seed",result.stdout)
+        self.assertNotIn("hidden",result.stdout+result.stderr)
+
     def test_branding_boundary(self):
+        import hashlib
         script=(ROOT/"forum-recovery.sh").read_text().split("<<'PYBRAND'\n",1)[1].split("\nPYBRAND",1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             (root/"brand").mkdir()
-            def check(url, field="logo"):
-                (root/"manifest.json").write_text(json.dumps({"branding":{field:url}}))
+            def check(url, field="logo", digest=None):
+                entry={"url":url,"content_sha1":digest}
+                (root/"manifest.json").write_text(json.dumps({"branding":{field:entry}}))
                 return subprocess.run([sys.executable,"-I","-O","-c",script,tmp],
                                       capture_output=True,text=True,env={"PATH":tmp})
             for url,reason in [
@@ -33,26 +81,61 @@ class RecoveryTests(unittest.TestCase):
                 ("https://graviquest.com:443/private.png","authority"),
                 ("/logo.svg?private","query_or_fragment"),
                 ("/logo.svg#private","query_or_fragment"),
-                ("/../private.png","path"),("/private.key","extension"),
+                ("/../private.png","path"),("/admin/private.png","route"),
+                ("/uploads/default/original/1X/%2e%2e/private.png","path"),
+                ("https://graviquest.com/graviquest-backups/original/1X/x.png","route"),
                 ("http://graviquest.com/private.png","scheme")]:
                 result=check(url)
                 self.assertNotEqual(result.returncode,0)
                 self.assertEqual(result.stderr.strip(),"branding field=logo rejected="+reason)
             self.assertEqual(check("/x.svg","private").stderr.strip(),"branding: unknown field")
             curl=root/"curl"
-            curl.write_text("""#!/bin/sh
+            curl.write_text(r"""#!/bin/sh
 set -eu
 test "$1" = -q
 while test "$1" != --output; do shift; done
-printf abc > "$2"
-printf '200 image/svg+xml'
+printf '\211PNG\r\n\032\nfixture' > "$2"
+printf '200 image/png'
 """)
             curl.chmod(0o700)
             base="https://graviquest.com/graviquest-uploads/original/1X/"
-            for url in ("/uploads/logo.svg",base+"a9993e364706816aba3e25717850c26c9cd0d89d.svg"):
-                result=check(url)
+            digest=hashlib.sha1(b"\x89PNG\r\n\x1a\nfixture").hexdigest()
+            for url in ("/uploads/default/original/1X/key.png",base+"a"*40+".png"):
+                result=check(url,digest=digest)
                 self.assertEqual(result.returncode,0,result.stderr)
-            self.assertIn("upload_mismatch",check(base+"0"*40+".svg").stderr)
+                self.assertIn("verified=native_content",result.stdout)
+                (root/"brand/logo.png").unlink()
+            for url,reason in [
+                (base+"b"*40+".png","upload_mismatch"),
+                ("/images/discourse-logo-sketch-small.png","upload_mismatch"),
+                (base+"25ae2cc5bce170e2a2387e8d0406ab5de731fc5f.svg","public_image_response"),
+                (base+"unknown.svg","unreviewed_content"),
+                ("/private.key","unsupported_extension")]:
+                result=check(url,"logo_small","0"*40)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(json.loads((root/"branding-issues.json").read_text()),{"logo_small":reason})
+                self.assertEqual(list((root/"brand").iterdir()),[])
+            curl.write_text(curl.read_text().replace("200 image/png","302 image/png"))
+            self.assertIn("public_image_response",check(base+"file.png",digest=digest).stdout)
+            self.assertFalse((root/"brand/logo.png").exists())
+
+    def test_shared_strato_profile_requires_actual_sender_and_allowlist(self):
+        script=(ROOT/"forum-recovery-ssh.sh").read_text().split("<<'PY'\n",1)[1].split("\nPY\n",1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"forum-smtp.json"
+            def prepare(**env):
+                subprocess.run([sys.executable,"-I","-c",script,tmp],env=env,check=True)
+            prepare(SMTP_PASSWORD="test")
+            self.assertFalse(path.exists())
+            prepare(SMTP_PASSWORD="test",STAGE_OWNER_EMAIL="member@example.org")
+            profile=json.loads(path.read_text())
+            self.assertEqual(profile["user"],"")
+            self.assertEqual(len(profile["recipients"]),1)
+            self.assertNotIn("member@",path.read_text())
+            self.assertNotIn("webmaster@",script)
+            path.unlink()
+            prepare(SMTP_PASSWORD="test",STAGE_OWNER_EMAIL="member@example.org",GQ_STAGING_SMTP_USER="other@example.org")
+            self.assertFalse(path.exists())
 
     def test_manifest_boundary(self):
         script=(ROOT/"forum-recovery.sh").read_text().split("checkpoint=validate_export_manifest",1)[1].split("<<'PY'\n",1)[1].split("\nPY\n",1)[0]

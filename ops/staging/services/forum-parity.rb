@@ -56,6 +56,53 @@ def theme_scheme(scheme)
   {"name" => scheme.name, "colors" => scheme.color_scheme_colors.pluck(:name, :hex).to_h}
 end
 
+# The storage key can be randomized, and built-in images use synthetic
+# digests. Only emit a public locator and a separately sourced byte identity.
+def public_brand(key, value)
+  return if value.nil? || value == ""
+  upload = value if value.is_a?(Upload)
+  if value.is_a?(String)
+    raise "Unsafe branding locator: #{key}" if value.match?(/[?#\\[:space:][:cntrl:]]/)
+    variants = [value]
+    if value.match?(%r{\A(?:https:)?//})
+      path = value.delete_prefix("https:")
+      variants = [path, "https:#{path}"]
+    end
+    matches = Upload.where(url: variants).limit(2).to_a
+    raise "Ambiguous branding upload: #{key}" if matches.size > 1
+    upload = matches.first
+  end
+  raise "Non-public branding upload: #{key}" if upload && upload.secure != false
+  locator = upload ? upload.url.to_s : value
+  return {"unresolved" => "missing_locator"} unless locator.is_a?(String) && !locator.empty?
+  unless locator.match?(%r{\A(?:(?:https:)?//[a-zA-Z0-9.-]+)?/(?!/)[A-Za-z0-9_./-]+\z}) &&
+         !locator.split("/").intersect?(%w[. ..])
+    raise "Unsafe branding locator: #{key}"
+  end
+  # Only the native configured upload prefix may be mapped to the approved
+  # path-style CDN. Never dereference a storage URL or call signed_url_for_path.
+  if upload && locator.start_with?("//", "https://") && SiteSetting.enable_s3_uploads
+    base = Discourse.store.absolute_base_url.to_s.delete_prefix("https:").delete_suffix("/")
+    if !base.empty? && locator.delete_prefix("https:").start_with?("#{base}/")
+      locator = Discourse.store.cdn_url(locator.delete_prefix("https:"))
+    end
+  end
+  locator = "https:#{locator}" if locator.start_with?("//")
+  locator = "https://graviquest.com#{locator}" if locator.start_with?("/graviquest-uploads/")
+  locator = "#{PROD}#{locator}" if locator.start_with?("/")
+  kind = case locator
+         when %r{\Ahttps://forum\.graviquest\.com/images/[A-Za-z0-9_-]+\.[A-Za-z0-9]+\z} then "seed"
+         when %r{\Ahttps://forum\.graviquest\.com/uploads/default/original/} then "local"
+         when %r{\Ahttps://graviquest\.com/graviquest-uploads/original/} then "proxy"
+         else raise "Unapproved branding route: #{key}"
+         end
+  original = upload&.original_sha1.to_s
+  digest = original.empty? ? upload&.sha1.to_s : original
+  content_sha1 = digest if kind != "seed" && digest.match?(/\A[0-9a-f]{40}\z/)
+  puts "branding field=#{key} route=#{kind} native=#{!!upload} original_digest=#{!original.empty?} content_digest=#{!!content_sha1}"
+  {"url" => locator, "content_sha1" => content_sha1}
+end
+
 if mode == "export"
   raise "Not production forum" unless Discourse.base_url == PROD
   raise "Export directory must be empty" unless root.directory? && root.children.empty?
@@ -67,9 +114,11 @@ if mode == "export"
     ThemeStore::ZipExporter.new(theme).with_export_dir do |directory|
       FileUtils.cp_r(directory, root.join("theme"))
     end
-    categories = Category.order(:id).map do |c|
+    categories = Category.where(read_restricted: false).order(:id).filter_map do |c|
       public_room = !c.read_restricted && Guardian.new(nil).can_see?(c)
-      about = public_room ? c.topic&.first_post&.raw.to_s : ""
+      next unless public_room
+      description = c.topic&.first_post
+      about = description && !description.hidden && !description.deleted_at && Guardian.new(nil).can_see?(description) ? description.raw.to_s : ""
       assert_source_text(about)
       fields = c.attributes.slice(*CATEGORY_FIELDS)
       fields.merge("id" => c.id, "parent_id" => c.parent_category_id, "permissions" => category_acl(c),
@@ -82,17 +131,18 @@ if mode == "export"
       .where.not(id: definitions).order(:id).filter_map do |topic|
       next unless Guardian.new(nil).can_see?(topic)
       opening = topic.first_post
-      next unless opening && !opening.deleted_at && !opening.hidden
+      next unless opening && !opening.deleted_at && !opening.hidden && Guardian.new(nil).can_see?(opening)
       raw = opening.raw
       assert_source_text(raw)
       fields = topic.attributes.slice(*TOPIC_FIELDS)
       fields.merge("id" => topic.id, "category_id" => topic.category_id, "raw" => raw,
-        "tags" => topic.tags.pluck(:name), "custom" => topic.custom_fields.slice(*CUSTOM_KEYS),
+        "tags" => topic.tags.visible(Guardian.new(nil)).pluck(:name), "custom" => topic.custom_fields.slice(*CUSTOM_KEYS),
         "created_at" => topic.created_at.iso8601, "last_posted_at" => topic.last_posted_at&.iso8601)
     end
     settings = SETTINGS.to_h { |key| [key, read_setting(key)] }.compact
     groups = GROUP_SETTINGS.filter_map { |key| [key, group_names(read_setting(key))] if SiteSetting.respond_to?(key) }.to_h
     nav = SiteSetting.default_navigation_menu_categories.to_s.split("|").filter_map { |x| Integer(x, exception: false) }
+    nav &= public_ids
     schemes = {"default" => theme_scheme(theme.color_scheme),
                "dark" => theme_scheme(ColorScheme.find_by(id: read_setting("default_dark_mode_color_scheme_id")))}
     theme_topics = %w[next_topic_poll_id open_question_topic_id].to_h do |name|
@@ -101,33 +151,7 @@ if mode == "export"
     # Export branding only through public uploaded files; do not read bucket
     # configuration or signed/private URLs. The tracked logo is a fallback.
     branding = BRAND_FIELDS.to_h do |key|
-      value = read_setting(key)
-      # Some Discourse settings return a URL string rather than an Upload.
-      # Resolve either spelling of a native locator to a public upload record.
-      # Its storage authority never leaves this process.
-      if value.is_a?(String) && value.match?(%r{\A(?:https:)?//})
-        raise "Unsafe branding locator: #{key}" if value.match?(/[?#\\[:space:]]/)
-        network_path = value.delete_prefix("https:")
-        matches = Upload.where(url: [network_path, "https:#{network_path}"]).limit(2).to_a
-        raise "Ambiguous branding upload: #{key}" if matches.size > 1
-        value = matches.first if matches.any?
-      end
-      if value.is_a?(Upload)
-        raise "Non-public branding upload: #{key}" unless value.secure == false
-        digest = value.sha1.to_s
-        ext = value.extension.to_s.downcase
-        unless digest.match?(/\A[0-9a-f]{40}\z/) && %w[png jpg jpeg svg ico webp].include?(ext)
-          raise "Invalid branding metadata: #{key}"
-        end
-        [key, "https://graviquest.com/graviquest-uploads/original/1X/#{digest}.#{ext}"]
-      elsif value.is_a?(String) && value.present?
-        unless value.match?(%r{\A(?:https://(?:forum\.)?graviquest\.com)?/(?!/)[^?#]+\z})
-          raise "Invalid public branding path: #{key}"
-        end
-        [key, value]
-      else
-        [key, nil]
-      end
+      [key, public_brand(key, read_setting(key))]
     end.compact
     data = {"categories" => categories, "topics" => topics, "settings" => settings,
       "group_settings" => groups, "navigation" => nav, "schemes" => schemes,
@@ -345,10 +369,18 @@ ActiveRecord::Base.transaction do
   # A tracked brand logo is used only if the native setting is absent.
   BRAND_FIELDS.each do |key|
     file = Dir.glob(root.join("brand", "#{key}.*").to_s).first
-    file ||= root.join("brand", "Logotype_White.svg").to_s if %w[logo mobile_logo].include?(key)
+    file ||= root.join("brand", "Logotype_White.svg").to_s if %w[logo mobile_logo].include?(key) && !data.fetch("branding").key?(key)
     next unless file && File.file?(file) && SiteSetting.respond_to?("#{key}=")
-    upload = UploadCreator.new(File.open(file), File.basename(file), type: "branding").create_for(user.id)
-    raise "Brand asset could not be uploaded" unless upload.persisted?
+    current = read_setting(key)
+    if current.is_a?(Upload) && current.secure == false
+      next if current.url == data.dig("branding", key, "url")&.delete_prefix(PROD) && current.url.start_with?("/images/")
+    end
+    upload = File.open(file, "rb") { |io| UploadCreator.new(io, File.basename(file), type: "branding").create_for(user.id) }
+    unless upload.persisted?
+      warn "branding field=#{key} unresolved=native_import"
+      next
+    end
+    raise "Non-public staging brand: #{key}" unless upload.secure == false
     SiteSetting.public_send("#{key}=", upload.id)
   end
   raise "Stage native email isolation changed" unless SiteSetting.disable_emails.to_s == "yes"
