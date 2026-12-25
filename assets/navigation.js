@@ -16,6 +16,9 @@
     // section scrolling and avoids refetching the whole page when a URL carries
     // a campaign query string that the anchor itself omits.
     if (!a || !url || url.origin !== location.origin || (url.pathname === location.pathname && url.hash)) return false;
+    // The persistent shell owns site-wide section navigation. Content-local
+    // links keep their page-specific lifecycle and native anchor behavior.
+    if (!a.closest('.g-header, .g-footer')) return false;
     if (a.target && a.target !== '_self' || a.hasAttribute('download') || a.closest('[data-no-spa]')) return false;
     if (/^(?:mailto:|tel:|javascript:)/i.test(a.href) || /^\/api\//.test(url.pathname)) return false;
     if (/\.(?:pdf|zip|png|jpe?g|gif|svg|webp|mp4)$/i.test(url.pathname)) return false;
