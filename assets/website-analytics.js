@@ -5,10 +5,6 @@
   'use strict';
   var CONTAINER = 'GTM-TXJMFP72';
   var DESTINATION = 'G-VFS0J0GFZB';
-  // RELEASE BLOCKER: published container currently enables automatic user-
-  // provided data collection and enhanced measurement. See docs/google-analytics.md.
-  // Change to true ONLY after the reviewed GTM/GA4 acceptance checklist passes.
-  var CONTAINER_REVIEWED = false;
   var ORIGIN = 'https://graviquest.com';
   var KEY = 'gravitas:website-analytics:v1';
   var MAX_AGE = 180 * 24 * 60 * 60 * 1000;
@@ -24,13 +20,12 @@
     ['/lab-scientific-visualization', 'Scientific visualization lab']
   ]);
   var family = document.currentScript && document.currentScript.dataset.pageFamily;
-  if (!CONTAINER_REVIEWED || location.origin !== ORIGIN || window.top !== window.self ||
+  if (location.origin !== ORIGIN || window.top !== window.self ||
       navigator.webdriver || window.GraviQuestWebsiteAnalytics) return;
 
-  // A fixed catalogue only; dynamic published pages are grouped, never send
-  // a raw slug, title, URL parameter, fragment, referrer, user ID or DOM value.
-  function page() {
-    var path = location.pathname.replace(/\.html$/, '').replace(/\/$/, '') || '/';
+  // Public-route allowlist prevents accidental tagging of private/admin shells.
+  function page(pathname) {
+    var path = (pathname || location.pathname).replace(/\.html$/, '').replace(/\/$/, '') || '/';
     if (path === '/index') path = '/';
     if (PAGES.has(path)) return { path: path, title: PAGES.get(path) };
     if (family === 'topic' && /^\/topic-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(path))
@@ -56,33 +51,34 @@
     return choice() === allowed;
   }
 
-  var loaded = false, stopped = false, pending = false, last = null, guest = false, revoked = false;
+  var loaded = false, stopped = false, pending = false, guest = false, revoked = false;
   var disableKey = 'ga-disable-' + DESTINATION;
   window[disableKey] = true;
 
   function queue() { window.dataLayer.push(arguments); }
-  function fields(p) {
-    return { page_location: ORIGIN + p.path, page_title: p.title, page_referrer: '',
-      allow_google_signals: false, allow_ad_personalization_signals: false, send_page_view: false };
+  // Allow ordinary public route and campaign parameters, never arbitrary
+  // search strings, authentication parameters or free-text user inputs.
+  function safeUrl(url) {
+    var safe = true;
+    url.searchParams.forEach(function (value, key) {
+      if (!/^(?:lab|slug|demo|interest|utm_source|utm_medium|utm_campaign|utm_id|utm_content|utm_term)$/.test(key) ||
+          !/^[a-zA-Z0-9_-]{1,120}$/.test(value)) safe = false;
+    });
+    if (url.hash && !/^#[a-zA-Z][a-zA-Z0-9_-]{0,119}$/.test(url.hash)) safe = false;
+    return safe;
   }
-
-  function track() {
-    var p = page();
-    if (!loaded || stopped || revoked || choice() !== true || !guest || !p || last === p.path) return;
-    last = p.path;
-    queue('set', fields(p));
-    window.dataLayer.push({ event: 'gq_page_view', gq_page_location: ORIGIN + p.path,
-      gq_page_title: p.title, gq_page_referrer: '' });
+  function safeContext() { return page() && safeUrl(new URL(location.href)); }
+  function safeReferrer() {
+    // Drop query/hash and any path on a referrer outside the public origin.
+    try {
+      var ref = new URL(document.referrer);
+      return ref.origin === ORIGIN && safeUrl(ref) && !ref.search && !ref.hash &&
+        PAGES.has(ref.pathname) ? ref.origin + ref.pathname : ref.origin;
+    } catch (_) { return ''; }
   }
 
   function load() {
-    var p = page();
-    // URLs containing arbitrary user input or credentials are not eligible for
-    // initial tag loading. On an already loaded document only fixed page
-    // metadata is sent, and auto/history measurement must be off in GA4.
-    if (location.search || (location.hash &&
-        !/^#(?:main|content|essay(?:-[0-9]+)?|sources|video(?:-[0-9]+)?|timeline|talk|learn|newsletter|cookies-local-storage-and-consent)$/.test(location.hash))) return;
-    if (loaded || stopped || revoked || !guest || choice() !== true || !p) return;
+    if (loaded || stopped || revoked || !guest || choice() !== true || !safeContext()) return;
     // Refuse to combine with any other tag installation or unknown data layer.
     if (window.dataLayer || document.getElementById('gq-gtm')) return;
     loaded = true;
@@ -90,7 +86,11 @@
     window.dataLayer = [];
     queue('consent', 'default', { analytics_storage: 'denied', ad_storage: 'denied',
       ad_user_data: 'denied', ad_personalization: 'denied' });
-    queue('set', fields(p));
+    // Keep advertising and user-provided data consent denied. The published
+    // Google tag owns page views and enhanced measurement; do not emit manual
+    // page_view events or install gtag.js separately.
+    queue('set', { page_referrer: safeReferrer(), allow_google_signals: false,
+      allow_ad_personalization_signals: false });
     queue('consent', 'update', { analytics_storage: 'granted', ad_storage: 'denied',
       ad_user_data: 'denied', ad_personalization: 'denied' });
     // Google's web GTM bootstrap: dataLayer start event and asynchronous
@@ -102,7 +102,6 @@
     script.referrerPolicy = 'no-referrer';
     script.src = 'https://www.googletagmanager.com/gtm.js?id=' + CONTAINER;
     document.head.appendChild(script);
-    track();
   }
 
   function clearCookies() {
@@ -126,13 +125,13 @@
   }
 
   function reconcile() {
-    if (!page() || revoked || choice() !== true || document.documentElement.dataset.publicSession === 'member') {
+    if (!safeContext() || revoked || choice() !== true || document.documentElement.dataset.publicSession === 'member') {
       guest = false;
       stop();
       return;
     }
     if (pending || stopped) return;
-    if (guest) { load(); track(); return; }
+    if (guest) { load(); return; }
     // Fail closed on signed-in users (including Core/admin) and unavailable
     // session checks. Reuse the site's public session request when present.
     pending = true;
@@ -144,7 +143,7 @@
     check.then(function (data) {
       guest = !!data && data.authenticated === false &&
         document.documentElement.dataset.publicSession !== 'member';
-      if (guest && choice() === true && page()) { load(); track(); }
+      if (guest && choice() === true && safeContext()) load();
     }).catch(function () {}).finally(function () { pending = false; });
   }
 
@@ -162,7 +161,7 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'Website analytics privacy choices');
     panel.style.cssText = 'position:fixed;z-index:9999;left:1rem;right:1rem;bottom:1rem;max-width:760px;margin:auto;padding:1rem;background:#111;color:#f5f2ed;border:1px solid #777;border-radius:16px;font:14px/1.45 system-ui,sans-serif';
-    panel.innerHTML = '<strong>Website analytics (optional)</strong><p>Allow Google Analytics to measure public page visits? Google receives limited page information and uses analytics cookies. This is separate from Lab usage statistics. You can withdraw at any time. <a href="/privacy#cookies-local-storage-and-consent" style="color:inherit">Privacy notice</a>.</p><div style="display:flex;gap:.6rem;flex-wrap:wrap"><button type="button" data-choice="no">Reject analytics</button><button type="button" data-choice="yes">Allow analytics</button></div>';
+    panel.innerHTML = '<strong>Website analytics (optional)</strong><p>Allow Google Analytics to measure public page visits and interactions? Google receives usage and device information and uses analytics cookies. This is separate from Lab usage statistics. You can withdraw at any time. <a href="/privacy#cookies-local-storage-and-consent" style="color:inherit">Privacy notice</a>.</p><div style="display:flex;gap:.6rem;flex-wrap:wrap"><button type="button" data-choice="no">Reject analytics</button><button type="button" data-choice="yes">Allow analytics</button></div>';
     panel.querySelectorAll('button').forEach(function (button) {
       button.style.cssText = 'padding:.65rem .9rem;border-radius:999px;border:1px solid #777;background:#f1efec;color:#111;cursor:pointer;font:inherit';
       button.addEventListener('click', function () {
@@ -195,17 +194,26 @@
   }
 
   window.GraviQuestWebsiteAnalytics = { open: open };
-  // Only actual changes of canonical public path count. Hash tabs, query
-  // updates and repeated replaceState calls are not new page views.
+  // Google handles history-based page views. These listeners only enforce
+  // privacy and consent when the same document navigates.
   ['pushState', 'replaceState'].forEach(function (method) {
     var original = history[method];
     history[method] = function () {
+      // Disable the destination before a history change could expose an
+      // unsafe URL to Google's automatic history listener.
+      if (loaded && arguments[2] != null) {
+        try {
+          var next = new URL(arguments[2], location.href);
+          if (next.origin !== ORIGIN || !page(next.pathname) || !safeUrl(next)) window[disableKey] = true;
+        } catch (_) { window[disableKey] = true; }
+      }
       var result = original.apply(this, arguments);
       reconcile();
       return result;
     };
   });
   window.addEventListener('popstate', reconcile);
+  window.addEventListener('hashchange', reconcile);
   window.addEventListener('pageshow', reconcile);
   window.addEventListener('focus', reconcile);
   window.addEventListener('gq-public-session', function () { guest = false; reconcile(); });

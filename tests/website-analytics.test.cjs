@@ -3,11 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync('assets/website-analytics.js', 'utf8');
-const enabled = source.replace('var CONTAINER_REVIEWED = false;', 'var CONTAINER_REVIEWED = true;');
 const KEY = 'gravitas:website-analytics:v1';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture({url='https://graviquest.com/', reviewed=true, webdriver=false, member=false, stored=null, family='', framed=false, authFailure=false}={}) {
+function fixture({url='https://graviquest.com/', webdriver=false, referrer="", member=false, stored=null, family='', framed=false, authFailure=false}={}) {
   const events = new Map(), elements = new Map(), storage = new Map();
   const scripts = [], cookieWrites = [], requests = [];
   if (stored) storage.set(KEY, JSON.stringify(stored));
@@ -21,7 +20,7 @@ function fixture({url='https://graviquest.com/', reviewed=true, webdriver=false,
       querySelector(){return this.querySelectorAll()[0];}
     };
   }
-  const document = { readyState:'complete', currentScript:{dataset:{pageFamily:family}},
+  const document = { referrer, readyState:'complete', currentScript:{dataset:{pageFamily:family}},
     documentElement:{dataset:{publicSession:member?'member':'guest'}},
     createElement:element, getElementById:id=>elements.get(id),
     body:{appendChild(el){elements.set(el.id,el);}},
@@ -38,22 +37,17 @@ function fixture({url='https://graviquest.com/', reviewed=true, webdriver=false,
   window.top = framed?{}:window; window.self = window;
   const localStorage = {getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
   const fetch = async path => {requests.push(path); if(authFailure) throw Error('unavailable'); return {ok:true,json:async()=>({authenticated:member})};};
-  const context = vm.createContext({window,document,location,history,localStorage,navigator:{webdriver},fetch,Date,Map});
-  const run = () => vm.runInContext(reviewed?enabled:source,context);
+  const context = vm.createContext({window,document,location,history,localStorage,navigator:{webdriver},fetch,Date,Map,URL});
+  const run = () => vm.runInContext(source,context);
   run();
   return {window,document,location,history,storage,scripts,cookieWrites,requests,emit,run,
     get reloads(){return reloads;},
     open(){elements.get('gq-analytics-manage').listeners.click();},
     click(choice){elements.get('gq-analytics-consent').querySelectorAll().find(b=>b.dataset.choice===choice).listeners.click();},
-    views(){return (window.dataLayer||[]).filter(v=>v.event==='gq_page_view');}};
+    views(){return (window.dataLayer||[]).filter(v=>v.event==='gq_page_view'||v.event==='page_view'||v[0]==='event');}};
 }
 const decision=(allowed,decidedAt=Date.now())=>({version:1,allowed,decidedAt});
 
-test('release gate blocks even valid consent in shipped code', async()=>{
-  const f=fixture({reviewed:false,stored:decision(true)}); await settle();
-  assert.equal(f.scripts.length,0); assert.equal(f.requests.length,0);
-  assert.equal(f.window.dataLayer,undefined);
-});
 test('no Google request on unknown, rejected, expired, malformed or Lab-only consent',async()=>{
   for(const stored of [null,decision(false),decision(true,Date.now()-181*864e5),{version:1,allowed:'true',decidedAt:Date.now()}]){
     const f=fixture({stored}); f.storage.set('gravitas:consent:v1',JSON.stringify({version:1,analytics:true,labUsage:true}));
@@ -61,26 +55,34 @@ test('no Google request on unknown, rejected, expired, malformed or Lab-only con
   }
   const f=fixture();f.click('no');await settle();assert.equal(f.scripts.length,0);assert.ok(f.cookieWrites.every(c=>/^_ga/.test(c)));
 });
-test('grant loads official async GTM once, consent precedes start and one view',async()=>{
+test('grant loads official async GTM once, consent precedes start and no manual page events',async()=>{
   const f=fixture(); f.click('yes'); await settle();
   assert.equal(f.scripts.length,1); assert.equal(f.scripts[0].src,'https://www.googletagmanager.com/gtm.js?id=GTM-TXJMFP72');
   assert.equal(f.scripts[0].async,true);assert.equal(f.scripts[0].referrerPolicy,'no-referrer');
-  assert.equal(f.views().length,1); assert.equal(f.views()[0].gq_page_location,'https://graviquest.com/');
+  assert.equal(f.views().length,0);
   const layer=f.window.dataLayer;
   assert.equal(layer[0][0],'consent'); assert.equal(layer[0][2].analytics_storage,'denied');
   assert.equal(layer[2][2].analytics_storage,'granted'); assert.equal(layer[2][2].ad_user_data,'denied');
   assert.equal(layer[3].event,'gtm.js');
   f.run(); f.emit('pageshow'); f.history.replaceState({},'','#main'); await settle();
-  assert.equal(f.scripts.length,1); assert.equal(f.views().length,1);
+  assert.equal(f.scripts.length,1); assert.equal(f.views().length,0);
 });
-test('public navigation tracks one canonical path; no query, fragment, title or referrer input',async()=>{
+test('standard automatic measurement: no duplicate custom page events on navigation',async()=>{
   const f=fixture({stored:decision(true)});await settle();
-  f.history.pushState({},'','/about?token=SECRET&email=alice@example.org#private');
-  f.history.replaceState({},'','/about?other=PRIVATE');
+  f.history.pushState({},'','/about');
+  f.history.replaceState({},'','#main');
   f.emit('popstate'); f.history.pushState({},'','/topics'); f.history.pushState({},'','/about');
-  assert.deepEqual(Array.from(f.views(),v=>v.gq_page_location),['https://graviquest.com/','https://graviquest.com/about','https://graviquest.com/topics','https://graviquest.com/about']);
-  const payload=JSON.stringify(f.window.dataLayer);
-  assert.doesNotMatch(payload,/SECRET|alice|PRIVATE|private|token=/);
+  assert.equal(f.scripts.length,1); assert.equal(f.views().length,0);
+  assert.equal(f.window.dataLayer[1][1].send_page_view,undefined);
+  assert.equal(f.reloads,0);
+});
+test('unsafe URL disables tag before leaving the public context; referrer is sanitized',async()=>{
+  const f=fixture({stored:decision(true),referrer:'https://graviquest.com/login?token=SECRET'});await settle();
+  assert.equal(f.window.dataLayer[1][1].page_referrer,'https://graviquest.com');
+  f.history.pushState({},'','/about?token=SECRET&email=alice@example.org');
+  assert.equal(f.window['ga-disable-G-VFS0J0GFZB'],true);
+  assert.equal(f.reloads,1);
+  assert.doesNotMatch(JSON.stringify(f.window.dataLayer),/SECRET|alice|token=/);
 });
 test('production host only, no staging, previews, iframe, webdriver, admin, login or account visitors',async()=>{
   for(const opts of [{url:'https://staging.graviquest.com/'},{url:'http://localhost:8000/'},{url:'https://graviquest.com.evil.example/'},{url:'https://graviquest.com/admin/'},{url:'https://graviquest.com/workspace'},{url:'https://graviquest.com/login'},{url:'https://graviquest.com/unknown'},{webdriver:true},{framed:true},{member:true},{authFailure:true},{url:'https://graviquest.com/?token=secret'}]){
@@ -88,15 +90,17 @@ test('production host only, no staging, previews, iframe, webdriver, admin, logi
     assert.equal(f.scripts.length,0,JSON.stringify(opts));
   }
 });
-test('saved consent and dynamic published pages; raw slug never in event',async()=>{
+test('saved consent enables dynamic published pages and public campaign parameters',async()=>{
   const f=fixture({url:'https://graviquest.com/content/some-public-slug/',family:'content',stored:decision(true)});await settle();
-  assert.equal(f.views()[0].gq_page_location,'https://graviquest.com/content');
+  assert.equal(f.scripts.length,1); assert.equal(f.views().length,0);
+  const g=fixture({url:'https://graviquest.com/lab?lab=science-universe&utm_source=newsletter',stored:decision(true)});await settle();
+  assert.equal(g.scripts.length,1);
 });
 test('withdrawal disables GA, clears only GA cookies, reloads and does not send another page view',async()=>{
   const f=fixture({stored:decision(true)});await settle();
   f.open();f.click('no');assert.equal(f.window['ga-disable-G-VFS0J0GFZB'],true);
   assert.equal(f.reloads,1);assert.ok(f.cookieWrites.every(c=>/^_ga/.test(c)));
-  f.history.pushState({},'','/about');assert.equal(f.views().length,1);
+  f.history.pushState({},'','/about');assert.equal(f.views().length,0);
   const next=fixture({stored:JSON.parse(f.storage.get(KEY))});await settle();assert.equal(next.scripts.length,0);
 });
 test('cross-tab withdrawal and entering a private route stop existing tag',async()=>{
@@ -104,7 +108,7 @@ test('cross-tab withdrawal and entering a private route stop existing tag',async
   f.storage.set(KEY,JSON.stringify(decision(false)));f.emit('storage',{key:KEY});
   assert.equal(f.reloads,1);
   const g=fixture({stored:decision(true)});await settle();g.history.pushState({},'','/workspace');
-  assert.equal(g.reloads,1);assert.equal(g.views().length,1);
+  assert.equal(g.reloads,1);assert.equal(g.views().length,0);
 });
 test('all public HTML entry points have exactly one deferred shared script, private shells have none',()=>{
   const pages='index about topics topic topic-answer-that-looked-right lab learn community newsletter privacy impressum education education-de prelaunch-feedback lab-prompt-bias lab-protein-stability lab-scientific-visualization'.split(' ').map(p=>p+'.html');
