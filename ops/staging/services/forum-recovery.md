@@ -22,3 +22,37 @@ Scope: current live `95c38e8b4b256749cd097570b8b54ab8a6927fbc`, candidate `ad7d8
 ## Post-maintenance acceptance
 
 Verify two real authorized members, signed forum login and exact return, real annotation creation/approval, forum replies/edits/reactions/deletion, original selection and attribution, refresh/restart recovery, no duplicates, and elapsed approval-to-visible and forum-to-website times (target 10 seconds). Compare live Production vs Staging desktop/mobile theme/category/topic lists and check the exact stage origin of all forum links. No production activation until explicit user acceptance.
+
+
+## Replacement for failed protected run 51795842679
+
+Job 160127796403 passed owner evidence and bundle validation, but both the
+prepare and failed invocations returned 1 without a remote checkpoint
+message. The December 21 protected inspection (run 50751776530) recorded
+`application.env root_private False` and `annotation-stage.env root_private True`.
+That is a demonstrated mismatch with the old common 0600-only preflight,
+not proof of the current file's actual mode or the first failed line.
+The new bridge uses the already successful pinned maintenance SSH
+`sudo -n bash -s --` protocol, checks the transmitted bundle offline, and logs
+sanitized phase/checkpoint labels. The original owner attestation is bound
+to its run and immutable control commit; the new run requires its own
+owner review. No old run attempt or security gate is bypassed.
+
+The new preflight verifies active revision and units, isolated native mounts,
+network and database connections, actual configuration metadata and current
+annotation/event state in a read-only transaction. It inspects the failed
+run's backup checkpoint before any deployment changes. Unexpected writable,
+non-root-owned, symlinked or untrusted-group environment files fail closed.
+Root-owned 0640 accessible only to root and the dedicated Staging service
+group is valid for application.env, while annotation secrets remain 0600.
+If the old root-owned application file is 0644, the script reduces it to
+0600 after validated database backups and records its previous mode; it
+does not modify contents or restore insecure permissions. The unused
+bootstrap forum-stage.env is optional but must remain 0600 if present.
+
+Backup verification now fully decodes both PostgreSQL archives and validates
+the upload archive, then records checksums for both dumps and saved helpers.
+No verification restores data to a live DB. A failure before the ready
+marker performs no rollback writes; an unresolved ready marker from the
+failed run stops rather than layering changes. The failure path does not
+repeat the native-secret/environment preflight.
