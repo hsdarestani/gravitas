@@ -1,5 +1,7 @@
 """Verify the forum-only patch to the currently reviewed staging renderers."""
 import importlib.util
+import json
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -16,7 +18,6 @@ public=load("public_pages","forum-recovery-control-public_pages.py")
 site=load("forum_recovery_site","forum-recovery-control-site_config.py")
 class RecoveryTests(unittest.TestCase):
     def test_branding_boundary(self):
-        import json
         script=(ROOT/"forum-recovery.sh").read_text().split("<<'PYBRAND'\n",1)[1].split("\nPYBRAND",1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -54,7 +55,6 @@ printf '200 image/svg+xml'
             self.assertIn("upload_mismatch",check(base+"0"*40+".svg").stderr)
 
     def test_manifest_boundary(self):
-        import json
         script=(ROOT/"forum-recovery.sh").read_text().split("checkpoint=validate_export_manifest",1)[1].split("<<'PY'\n",1)[1].split("\nPY\n",1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -96,6 +96,47 @@ printf '200 image/svg+xml'
             result=subprocess.run(["bash","-s","--",*args],input=payload,capture_output=True)
             self.assertEqual(result.returncode,7)
             self.assertIn(b"forum remote wrapper failed at line",result.stderr)
+
+    def test_smtp_profile_stays_in_private_remote_stdin_transport(self):
+        with tempfile.TemporaryDirectory() as bundle:
+            path = Path(bundle)
+            for name in ('forum-parity.rb', 'forum-recovery-control-public_pages.py', 'forum-recovery-control-site_config.py'):
+                (path / name).touch()
+            profile = path / 'test-profile.json'
+            value = {'password': "fake-only\n$(false)'", 'recipients': ['f' * 64]}
+            profile.write_text(json.dumps(value))
+            (path / 'forum-recovery.sh').write_text(
+                'p="$(dirname "$0")/forum-smtp.json"\ntest "$(stat -c %a "$p")" = 600\n'
+                'python3 -c \'import json,sys; assert json.load(open(sys.argv[1]))["recipients"] == ["f"*64]\' "$p"\n')
+            payload = subprocess.check_output(['bash', '-c', 'source "$1"; forum_recovery_payload "$2" "$3"',
+                                               'test', str(ROOT / 'forum-recovery-ssh.sh'), bundle, str(profile)])
+            result = subprocess.run(['bash', '-s', '--', 'finalize', '51799461961', 'a' * 40, 'b' * 40],
+                                    input=payload, capture_output=True, check=True)
+            self.assertNotIn(b'fake-only', payload)
+            self.assertNotIn(b'fake-only', result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('ruby'), 'Ruby is checked in Platform CI')
+    def test_native_link_uses_local_topic_and_category_ids(self):
+        ruby = (ROOT / 'forum-parity.rb').read_text()
+        rewrite = ruby.split('def rewrite_web(text)', 1)[1].split('\ndef assert_source_text', 1)[0]
+        remap = ruby.split('  remap = lambda do |raw|', 1)[1].split('\n  category_specs.each', 1)[0]
+        setup = '''
+STAGE = "https://forum-staging.graviquest.com"
+WEB = "https://staging.graviquest.com"
+Node = Struct.new(:slug, :id, :parent_category)
+categories = {6 => Node.new("research", 15), 8 => Node.new("essays", 24, Node.new("research", 15))}
+topics = {21 => Node.new("research-question", 48)}
+'''
+        sample = ('<a href="https://forum.graviquest.com/c/research/6?sort=recent">A</a> '
+                  '[/c/research/essays/8](/t/research-question/21/2) '
+                  'https://other.invalid/c/research/6 https://graviquest.com/topics.html')
+        result = subprocess.check_output(['ruby', '-e', setup + 'def rewrite_web(text)' + rewrite
+                                          + 'remap = lambda do |raw|' + remap + '\nputs remap.call(ARGV.first)', sample], text=True)
+        self.assertIn('https://forum-staging.graviquest.com/c/research/15?sort=recent', result)
+        self.assertIn('https://forum-staging.graviquest.com/c/research/essays/24]', result)
+        self.assertIn('https://forum-staging.graviquest.com/t/research-question/48/2', result)
+        self.assertIn('https://other.invalid/c/research/6', result)
+        self.assertIn('https://staging.graviquest.com/topics.html', result)
 
     def test_failure_recovery_does_not_repeat_forum_guard(self):
         script=(ROOT/"forum-recovery.sh").read_text()

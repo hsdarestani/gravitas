@@ -102,11 +102,15 @@ if mode == "export"
     # configuration or signed/private URLs. The tracked logo is a fallback.
     branding = BRAND_FIELDS.to_h do |key|
       value = read_setting(key)
-      # Native locators can be scheme-relative storage URLs. Never export
-      # their authority or fetch from storage. Use the public website proxy.
-      if value.is_a?(String) && value.start_with?("//")
-        raise "Unsafe branding locator: #{key}" if value.match?(/[?#[:space:]]/)
-        value = Upload.find_by(url: value) || raise("Unknown branding upload: #{key}")
+      # Some Discourse settings return a URL string rather than an Upload.
+      # Resolve either spelling of a native locator to a public upload record.
+      # Its storage authority never leaves this process.
+      if value.is_a?(String) && value.match?(%r{\A(?:https:)?//})
+        raise "Unsafe branding locator: #{key}" if value.match?(/[?#\\[:space:]]/)
+        network_path = value.delete_prefix("https:")
+        matches = Upload.where(url: [network_path, "https:#{network_path}"]).limit(2).to_a
+        raise "Ambiguous branding upload: #{key}" if matches.size > 1
+        value = matches.first if matches.any?
       end
       if value.is_a?(Upload)
         raise "Non-public branding upload: #{key}" unless value.secure == false
@@ -234,15 +238,18 @@ ActiveRecord::Base.transaction do
               "content_version" => row.fetch("custom")["graviquest_content_version"].to_s} if key.present?
   end
 
-  # Rewrite only known native topic IDs; unknown internal links need review
-  # rather than directing stage visitors to a numerically coincident post.
+  # Topic and category numbers belong to their own Discourse database.
+  # Keep a canonical slug and ID on Staging, including the rest of the URL
+  # (such as a topic post number or a category sort parameter).
   remap = lambda do |raw|
     rewritten = rewrite_web(raw)
-    rewritten.gsub(%r{(https://forum-staging\.graviquest\.com)?/t/(?:[^/\d\s)][^/\s)]+/)?(\d+)(?=/|\s|\)|\z)}) do
+    rewritten.gsub(%r{(?<![[:alnum:]/._-])(?:https://forum-staging\.graviquest\.com)?/(t|c)/(?:[[:alpha:]%][^/\s)\]"'<>?#]*/)*(\d+)(?=[/\s)\]"'<>?#]|\z)}) do
+      kind = Regexp.last_match(1)
       original = Regexp.last_match(2).to_i
-      match = topics[original]
-      raise "Unmapped native public discussion link #{original}" unless match
-      "#{STAGE}/t/#{match.slug}/#{match.id}"
+      match = (kind == "t" ? topics : categories)[original]
+      raise "Unmapped native forum link #{kind}/#{original}" unless match
+      slugs = kind == "c" && match.parent_category ? "#{match.parent_category.slug}/#{match.slug}" : match.slug
+      "#{STAGE}/#{kind}/#{slugs}/#{match.id}"
     end
   end
   category_specs.each do |row|
