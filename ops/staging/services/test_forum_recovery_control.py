@@ -1,6 +1,7 @@
 """Verify the forum-only patch to the currently reviewed staging renderers."""
 import importlib.util
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,33 @@ def load(name,file):
 public=load("public_pages","forum-recovery-control-public_pages.py")
 site=load("forum_recovery_site","forum-recovery-control-site_config.py")
 class RecoveryTests(unittest.TestCase):
+    def test_stdin_administrative_transport(self):
+        # Exercise the actual encoded tar/stdin bridge with a harmless
+        # fixture, not a mocked quoting expression or a remote login.
+        with tempfile.TemporaryDirectory() as bundle:
+            path=Path(bundle)
+            for name in ("forum-parity.rb","forum-recovery-control-public_pages.py","forum-recovery-control-site_config.py"):
+                (path/name).write_text(name)
+            (path/"forum-recovery.sh").write_text(
+                'set -eu\nfor f in forum-parity.rb forum-recovery-control-public_pages.py forum-recovery-control-site_config.py; do test "$(cat "$(dirname "$0")/$f")" = "$f"; done\nprintf "args:%s:%s:%s:%s\\n" "$1" "$2" "$3" "$4"\n')
+            payload=subprocess.check_output(["bash","-c",'source "$1"; forum_recovery_payload "$2"',"test",str(ROOT/"forum-recovery-ssh.sh"),bundle])
+            args=["prepare","51795842679","a"*40,"b"*40]
+            result=subprocess.run(["bash","-s","--",*args],input=payload,capture_output=True,check=True)
+            self.assertIn(b"forum administrative SSH reached",result.stdout)
+            self.assertIn(b"forum reviewed bundle unpacked",result.stdout)
+            self.assertIn(("args:"+":".join(args)).encode(),result.stdout)
+            (path/"forum-recovery.sh").write_text("exit 7\n")
+            payload=subprocess.check_output(["bash","-c",'source "$1"; forum_recovery_payload "$2"',"test",str(ROOT/"forum-recovery-ssh.sh"),bundle])
+            result=subprocess.run(["bash","-s","--",*args],input=payload,capture_output=True)
+            self.assertEqual(result.returncode,7)
+            self.assertIn(b"forum remote wrapper failed at line",result.stderr)
+
+    def test_failure_recovery_does_not_repeat_forum_guard(self):
+        script=(ROOT/"forum-recovery.sh").read_text()
+        self.assertLess(script.index('if [[ "$mode" == failed ]]'),script.index("checkpoint=native_container_isolation"))
+        self.assertLess(script.index("checkpoint=previous_failed_run_checkpoint"),script.index("checkpoint=stage_backup"))
+        self.assertLess(script.index('verify_archives "$store"'),script.index('touch "$store/ready"'))
+
     def test_isolated_routes(self):
         text=public.staging_html('<html><head></head><body><a href="https://forum.graviquest.com/c/ai-in-research">Category</a><a href="https://forum.graviquest.com/t/discussion-is-ai-reliable-in-research/21">Discuss</a><a href="https://forum.graviquest.com/t/other/999">Other</a></body></html>')
         self.assertIn('https://forum-staging.graviquest.com/c/ai-in-research',text)

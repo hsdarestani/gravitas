@@ -5,6 +5,8 @@
 set -Eeuo pipefail
 umask 077
 mode=${1:?phase}
+checkpoint=arguments
+trap 'rc=$?; printf "forum recovery phase=%s checkpoint=%s line=%s exit=%s\n" "$mode" "$checkpoint" "$LINENO" "$rc" >&2; exit "$rc"' ERR
 run=${2:?run ID}
 expected=${3:?active revision}
 revision=${4:?candidate revision}
@@ -26,23 +28,123 @@ unit=/etc/systemd/system/$worker
 store=/var/backups/gravitas-workspace-staging/forum-recovery/$run
 native=/tmp/gq-forum-parity-$run
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-test "$(cat "$config/created-by")" = "$service"
-test "$(systemctl show "$service" -p User --value)" = "$identity"
-test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
-test "$(docker inspect -f '{{index .Config.Labels "graviquest.scope"}}' "$stage")" = staging-forum
-test "$(docker inspect -f '{{range $p,$bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$stage")" = 127.0.0.1:18882
-test "$(docker inspect -f '{{range $p,$bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$prod")" = 127.0.0.1:18880
-test "$(docker inspect -f '{{.Id}}' "$stage")" != "$(docker inspect -f '{{.Id}}' "$prod")"
-test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/shared"}}{{.Source}}{{end}}{{end}}' "$stage")" = /var/lib/graviquest-staging/discourse
-test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/shared"}}{{.Source}}{{end}}{{end}}' "$prod")" = /var/discourse/shared/graviquest
-test "$(docker inspect -f '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$pg")" = 127.0.0.1:15432
-for f in application.env annotation-stage.env forum-stage.env; do
-  test -f "$config/$f" && test ! -L "$config/$f" && test "$(stat -c '%u:%a' "$config/$f")" = 0:600
-done
+# Every shared precondition is labeled. Logs contain only metadata, never
+# environment values, native secrets, raw member content or command tracing.
+require() {
+  local label=$1; shift
+  if ! "$@"; then printf 'forum guard failed: %s\n' "$label" >&2; exit 1; fi
+}
+checkpoint=stage_identity
+require stage_marker test "$(cat "$config/created-by")" = "$service"
+require stage_user test "$(systemctl show "$service" -p User --value)" = "$identity"
+require stage_unit test "$(systemctl show "$service" -p FragmentPath --value)" = "/etc/systemd/system/$service.service"
 exec 9>/run/lock/$service.lock
-flock -n 9
+require stage_release_lock flock -n 9
 exec 8>/run/lock/graviquest-staging-discourse.lock
-flock -n 8
+require stage_forum_lock flock -n 8
+
+active_source() { systemctl show "$service" -p WorkingDirectory --value; }
+runtime_inventory() {
+  local active u
+  systemctl show "$service" -p Id -p LoadState -p ActiveState -p SubState -p NRestarts
+  for u in "$worker" graviquest-staging-forum.service; do
+    systemctl show "$u" -p Id -p LoadState -p ActiveState -p SubState -p NRestarts ||
+      printf 'optional unit %s not found; current status unavailable\n' "$u"
+  done
+  active=$(active_source)
+  case "$active" in
+      "$previous/backend"|"$candidate/backend")
+          printf 'active_stage_revision=%s\n' "$(git -C "${active%/backend}" rev-parse HEAD)" ;;
+      *) echo 'Unexpected staging service working directory' >&2; return 1 ;;
+  esac
+}
+secure_root_file() {
+  test -f "$1" && test ! -L "$1" && test "$(stat -c '%u:%a:%h' "$1")" = 0:600:1
+}
+checkpoint=runtime_inventory
+runtime_inventory
+
+# Failure recovery needs only the validated staging identity, locks, active
+# revision and its own root checkpoint. It must not depend on the failing
+# forum/SSO/environment precondition, nor restore a DB over live member data.
+if [[ "$mode" == failed ]]; then
+  checkpoint=failure_recovery
+  if ! test -f "$store/ready"; then
+    echo 'No mutation checkpoint for this run; no root helpers or worker restored.'
+    exit 0
+  fi
+  require checkpoint_root test "$(stat -c '%u:%a' "$store")" = 0:700
+  require checkpoint_not_symlink test ! -L "$store"
+  require checkpoint_marker secure_root_file "$store/ready"
+  (cd "$store"; sha256sum --quiet -c backups.sha256; sha256sum --quiet -c helpers.sha256)
+  if [[ "$(active_source)" == "$previous/backend" ]]; then
+    require previous_revision test "$(git -C "$previous" rev-parse HEAD)" = "$expected"
+    install -m 0644 "$store/public_pages.py" "$lib/public_pages.py"
+    install -m 0644 "$store/site_config.py" "$lib/site_config.py"
+    if test -f "$store/worker.service"; then install -m 0644 "$store/worker.service" "$unit"; systemctl daemon-reload; fi
+    if test -f "$store/worker-was-active"; then systemctl start "$worker"; fi
+  elif [[ "$(active_source)" == "$candidate/backend" ]]; then
+    require candidate_revision test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
+    if test -x "$lib/annotation-forum-runner"; then
+      systemctl daemon-reload
+      systemctl start "$worker"
+    fi
+  else
+    echo 'Unknown live revision; do not restore helpers or worker.' >&2; exit 1
+  fi
+  echo 'Recovery halted; stage-only verified backups retained.'
+  exit 0
+fi
+
+checkpoint=native_container_isolation
+require forum_label test "$(docker inspect -f '{{index .Config.Labels "graviquest.scope"}}' "$stage")" = staging-forum
+require stage_forum_binding test "$(docker inspect -f '{{range $p,$bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$stage")" = 127.0.0.1:18882
+require prod_forum_binding test "$(docker inspect -f '{{range $p,$bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}}' "$prod")" = 127.0.0.1:18880
+require distinct_forum_containers test "$(docker inspect -f '{{.Id}}' "$stage")" != "$(docker inspect -f '{{.Id}}' "$prod")"
+require stage_shared_mount test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/shared"}}{{.Source}}{{end}}{{end}}' "$stage")" = /var/lib/graviquest-staging/discourse
+require prod_shared_mount test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/shared"}}{{.Source}}{{end}}{{end}}' "$prod")" = /var/discourse/shared/graviquest
+require stage_database_binding test "$(docker inspect -f '{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostIp}}:{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$pg")" = 127.0.0.1:15432
+require distinct_networks python3 -c 'import json,subprocess,sys; a,b=json.loads(subprocess.check_output(["docker","inspect",*sys.argv[1:]],text=True)); x=set(a["NetworkSettings"]["Networks"]); y=set(b["NetworkSettings"]["Networks"]); assert x=={"graviquest-staging-forum"} and not x&y' "$stage" "$prod"
+checkpoint=environment_permissions
+# application.env belongs to the existing systemd staging operator, which
+# can use a root-owned 0640 service-group file. Do NOT impose the separate
+# annotation-secret 0600 contract on it or change its mode automatically.
+# No writable/untrusted group, world access, symlink or hard link is allowed.
+python3 - "$config" "$identity" "$mode" <<'PYENV'
+import grp,os,pwd,stat,sys
+from pathlib import Path
+base=Path(sys.argv[1]); identity=sys.argv[2]
+d=base.lstat()
+if not stat.S_ISDIR(d.st_mode) or d.st_uid!=0 or stat.S_IMODE(d.st_mode)&0o022:
+    raise SystemExit("Unsafe Staging config directory")
+def verify(name, application=False, optional=False):
+    p=base/name
+    if not os.path.lexists(p):
+        print(name,"absent",flush=True)
+        if optional:return
+        raise SystemExit("Required environment file absent: "+name)
+    s=p.lstat(); mode=stat.S_IMODE(s.st_mode)
+    print(name, f"uid={s.st_uid} gid={s.st_gid} mode={mode:04o}",flush=True)
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=0:
+        raise SystemExit("Unsafe environment file ownership/type: "+name)
+    if mode==0o600:return
+    if application and mode==0o644 and sys.argv[3]=="prepare":
+        print(name,"legacy public-read mode; must tighten after Staging backups",flush=True)
+        return
+    if application and mode==0o640:
+        stage_gid=pwd.getpwnam(identity).pw_gid
+        if s.st_gid in {0,stage_gid}:
+            g=grp.getgrgid(s.st_gid)
+            members=set(g.gr_mem)|{u.pw_name for u in pwd.getpwall() if u.pw_gid==s.st_gid}
+            if members<={"root",identity}:return
+    raise SystemExit("Unexpected environment file access: "+name)
+verify("application.env",application=True)
+verify("annotation-stage.env")
+# The installed annotation-stage.env is authoritative. The bootstrap file
+# is not a runtime dependency; if it exists it must still be private.
+verify("forum-stage.env",optional=True)
+PYENV
+printf 'validated stage-only environment file permissions\n'
 
 runtime() {
   sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "/etc/systemd/system/$service.service"
@@ -86,13 +188,82 @@ native=os.fdopen(3).read().strip().splitlines()[-1]
 assert native==":".join(hashlib.sha256(x.encode()).hexdigest() for x in (a,b))
 PY
 }
+verify_archives() {
+  local dir=$1
+  require website_dump secure_root_file "$dir/website.dump"
+  require forum_dump secure_root_file "$dir/forum.dump"
+  # Read every archive segment and decompress it without writing to a DB.
+  docker exec -i -u postgres "$pg" pg_restore --exit-on-error --file=/dev/null < "$dir/website.dump"
+  docker exec -i -u postgres "$stage" pg_restore --exit-on-error --file=/dev/null < "$dir/forum.dump"
+  if test -e "$dir/uploads.tar.gz"; then
+    require uploads_archive secure_root_file "$dir/uploads.tar.gz"
+    gzip -t "$dir/uploads.tar.gz"
+    tar -tzf "$dir/uploads.tar.gz" >/dev/null
+  fi
+  echo 'Both stage dump archives fully readable (no database writes).'
+}
+checkpoint=live_database_and_health
+require stage_db_identity test "$(docker exec -u postgres "$pg" psql -U postgres -At -d gravitas_workspace_staging -c 'select current_database()')" = gravitas_workspace_staging
+require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postgres -At -d discourse -c 'select current_database()')" = discourse
+https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
+https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
+checkpoint=previous_failed_run_checkpoint
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51795842679
 if [[ "$mode" == prepare ]]; then
-  test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$previous/backend"
+  if test -e "$prior" || test -L "$prior"; then
+    require prior_checkpoint_not_symlink test ! -L "$prior"
+    require prior_checkpoint_root test "$(stat -c '%u:%a' "$prior")" = 0:700
+    if test -s "$prior/website.dump" && test -s "$prior/forum.dump"; then
+      verify_archives "$prior"
+      echo 'Prior failed run has readable Staging database backups.'
+    else
+      echo 'Prior failed run has no complete dump pair; retain any partial archive.'
+    fi
+    # A ready marker means the previous run could have changed root helpers.
+    # Do not silently layer another deployment over that unresolved state.
+    require no_unresolved_previous_mutation test ! -e "$prior/ready"
+  else
+    echo 'Previous failed run backup checkpoint absent; new backups required.'
+  fi
+fi
+if [[ "$mode" == prepare ]]; then
+  checkpoint=previous_revision
+  require prior_working_directory test "$(active_source)" = "$previous/backend"
   test "$(git -C "$previous" rev-parse HEAD)" = "$expected"
   https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok"'
   https forum-staging.graviquest.com /site.json >/dev/null
   https forum.graviquest.com /site.json >/dev/null
+  checkpoint=isolated_native_secrets
   verify_native_secrets
+  echo "Stage SSO and webhook settings match native secrets."
+  checkpoint=read_only_annotation_inventory
+  inventory=$(cat <<'PYINVENTORY'
+from django.conf import settings
+from django.db import connection,transaction
+db=settings.DATABASES["default"]
+assert (db["NAME"],db["USER"],db["HOST"],str(db["PORT"]))==("gravitas_workspace_staging","gravitas_workspace_staging","127.0.0.1","15432")
+assert settings.PUBLIC_BASE_URL=="https://staging.graviquest.com"
+assert settings.GRAVITAS_FORUM_URL=="https://forum-staging.graviquest.com"
+print("email_backend_supports_smtp",settings.EMAIL_BACKEND=="django.core.mail.backends.smtp.EmailBackend")
+from core.models import Comment
+from core.annotation_forum_models import AnnotationForumEvent,AnnotationForumPost
+from core.annotation_forum_worker import is_email_verified
+with transaction.atomic():
+    with connection.cursor() as cur:
+        cur.execute("SET TRANSACTION READ ONLY")
+    for cid in (10,11,12):
+        c=Comment.objects.filter(pk=cid).first()
+        e=AnnotationForumEvent.objects.filter(key=f"post:{cid}").first()
+        print("annotation",cid,"exists",bool(c),"published",bool(c and c.status=="published"),
+              "author_verified",bool(c and c.author and is_email_verified(c.author)),
+              "mapped",AnnotationForumPost.objects.filter(comment_id=cid).exists(),
+              "event",e.pk if e else None,"attempts",e.attempts if e else None)
+    e=AnnotationForumEvent.objects.filter(pk=117).first()
+    print("event117_exists",bool(e),"author_unavailable",bool(e and e.error=="website_author_unavailable"))
+PYINVENTORY
+)
+  django "$previous" shell --command "$inventory"
+  checkpoint=fetch_exact_candidate
   test -d "$previous/backend" && test ! -L "$root/releases/$revision"
   # Fetch exact reviewed commit. Never execute arbitrary candidate operations
   # as root: the only installed candidate files are two reviewed renderers.
@@ -126,6 +297,7 @@ a,b=files(old),files(new)
 assert {k for k in a.keys()|b.keys() if a.get(k)!=b.get(k)}=={"ops/staging/public_pages.py","ops/staging/site_config.py","ops/staging/test_release.py"}
 PY
   # Existing stage data and uploads are backed up before native or root changes.
+  checkpoint=stage_backup
   install -d -m 0700 "$store"
   test ! -e "$store/ready" && test ! -L "$store"
   # Leave a conservative shared-host free-space reserve. The logical dumps
@@ -148,9 +320,24 @@ PYSPACE
     tar -C /var/lib/graviquest-staging/discourse -czf "$store/uploads.tar.gz" uploads
     tar -tzf "$store/uploads.tar.gz" >/dev/null
   fi
+  verify_archives "$store"
+  (cd "$store"; files=(website.dump forum.dump); if test -f uploads.tar.gz; then files+=(uploads.tar.gz); fi; sha256sum "${files[@]}" > backups.sha256; sha256sum -c backups.sha256)
   cp -p "$lib/public_pages.py" "$lib/site_config.py" "$config/integration-protected-tree.json" "$store/"
   if test -f "$unit"; then cp -p "$unit" "$store/worker.service"; fi
   systemctl is-active --quiet "$worker" && touch "$store/worker-was-active" || true
+  (cd "$store"; files=(public_pages.py site_config.py integration-protected-tree.json); if test -f worker.service; then files+=(worker.service); fi; sha256sum "${files[@]}" > helpers.sha256; sha256sum -c helpers.sha256)
+  checkpoint=repair_legacy_application_env_mode
+  # Only reduce read permissions of an existing root-owned, nonwritable file,
+  # after database and helper backups. The unit loads it via systemd as root.
+  if [[ "$(stat -c '%u:%a:%h' "$config/application.env")" == 0:644:1 ]]; then
+    require application_env_regular test -f "$config/application.env"
+    require application_env_not_symlink test ! -L "$config/application.env"
+    stat -c '%u:%g:%a:%h' "$config/application.env" > "$store/application-env-prior-mode"
+    chmod 0600 "$config/application.env"
+    require application_env_hardened secure_root_file "$config/application.env"
+    echo 'Legacy root-owned application.env changed from 0644 to 0600 (contents unchanged).'
+  fi
+  checkpoint=read_only_production_export
   # Export Production's public content and theme via native Rails in a
   # read-only transaction. Only temporary files inside the container.
   docker exec -u discourse "$prod" mkdir -m 0700 "$native"
@@ -220,37 +407,25 @@ PYBRAND
   esac
   printf '%s  %s\n' c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d "$script_dir/forum-recovery-control-public_pages.py" | sha256sum -c
   printf '%s  %s\n' 131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75 "$script_dir/forum-recovery-control-site_config.py" | sha256sum -c
+  checkpoint=install_reviewed_helpers
   touch "$store/ready"
-  systemctl stop "$worker"
+  if [[ "$(systemctl show "$worker" -p LoadState --value)" == loaded ]]; then
+    systemctl stop "$worker"
+  fi
   install -m 0644 -o root -g root "$script_dir/forum-recovery-control-public_pages.py" "$lib/public_pages.py"
   install -m 0644 -o root -g root "$site_source" "$lib/site_config.py"
   echo "Verified isolated forum backup and readonly parity export. Prepared exact reviewed application helpers."
   exit
 fi
 
-if [[ "$mode" == failed ]]; then
-  # If the existing release operator rolled back, restore its prior helper
-  # bytes and worker. If the deployment succeeded, preserve its working app
-  # and checkpoint; restoring the database could destroy new member writes.
-  if test -f "$store/ready" && test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$previous/backend"; then
-    install -m 0644 "$store/public_pages.py" "$lib/public_pages.py"
-    install -m 0644 "$store/site_config.py" "$lib/site_config.py"
-    if test -f "$store/worker.service"; then install -m 0644 "$store/worker.service" "$unit"; systemctl daemon-reload; fi
-    if test -f "$store/worker-was-active"; then systemctl start "$worker"; fi
-  fi
-  if test -f "$store/ready" && test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/backend" && test -x "$lib/annotation-forum-runner"; then
-    systemctl daemon-reload
-    systemctl start "$worker"
-  fi
-  echo "Recovery halted. Stage-only verified backups retained; do not restore over later writes."
-  exit
-fi
-
-test -f "$store/ready"
+checkpoint=finalize_live_revision
+require current_checkpoint secure_root_file "$store/ready"
+(cd "$store"; sha256sum --quiet -c backups.sha256; sha256sum --quiet -c helpers.sha256)
 test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/backend"
 test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
 https staging.graviquest.com /api/forum/config/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
 verify_native_secrets
+checkpoint=worker_install
 # Stable, root-owned launcher follows the running staging website revision on
 # every service restart. It never trusts a candidate-supplied path or env
 # override, and the worker independently asserts the exact paired origin.
@@ -331,6 +506,7 @@ if test -n "$logo"; then cp "$logo" "$store/parity/brand/Logotype_White.svg"; fi
 docker exec -u root "$stage" mkdir -m 0700 "$native"
 docker cp "$store/parity/." "$stage:$native/"
 docker exec -u root "$stage" chown -R discourse:discourse "$native"
+checkpoint=native_parity_import
 native_run "$stage" import
 docker cp "$stage:$native/links.json" "$store/links.json"
 python3 -m json.tool "$store/links.json" >/dev/null
@@ -404,6 +580,7 @@ if e:
 else: print("event117 absent")
 PY
 )
+checkpoint=annotation_backfill
 django "$candidate" shell --command "$diagnose"
 # Native durable command queues all published eligible annotations, coalesces
 # existing events, and retains publication_started_at markers for idempotence.
