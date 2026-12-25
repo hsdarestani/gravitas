@@ -307,7 +307,7 @@ jobs:
             echo "Checking $module"
             node --input-type=module --check < "$module"
           done
-          node --test tests/science-evidence.test.cjs tests/science-evidence-integration.test.cjs tests/science-universe-original.test.cjs tests/science-pulsar-scenarios.test.cjs
+          node --test tests/science-evidence.test.cjs tests/science-evidence-integration.test.cjs tests/science-universe-original.test.cjs tests/science-pulsar-scenarios.test.cjs tests/website-analytics.test.cjs
 
       - name: Validate deployment configuration
         shell: bash
