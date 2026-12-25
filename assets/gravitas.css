@@ -1001,3 +1001,6 @@
     clip-path: inset(50%); white-space: nowrap; border: 0;
   }
 }
+/* Keep the persistent shell visually stable while a page fragment is fetched. */
+html.gq-navigating #main { opacity: .72; transition: opacity .12s ease; }
+@media (prefers-reduced-motion: reduce) { html.gq-navigating #main { transition: none; } }

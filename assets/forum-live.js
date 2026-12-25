@@ -73,7 +73,9 @@
     a.append(main, who, replies, views, activity); li.append(a); return li;
   }
   function initials(p) {
-    var avatar = el('span', 'avatar fm-av', Array.from(p.name || p.username || '?').slice(0, 2).join('').toUpperCase());
+    var raw = String(p.name || p.username || '').trim();
+    var first = raw ? (window.Intl && Intl.Segmenter ? Array.from(new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(raw))[0].segment : Array.from(raw)[0]) : '?';
+    var avatar = el('span', 'avatar fm-av', (first || '?').toLocaleUpperCase());
     avatar.title = nameOf(p); return avatar;
   }
   function row(t, layout) {

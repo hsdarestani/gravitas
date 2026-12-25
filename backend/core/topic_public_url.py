@@ -91,6 +91,19 @@ def public_topic_link_page(request, page):
     return response
 
 
+def _version_topic_preview(html, item):
+    """Pin crawler metadata to the published revision, avoiding stale CDN snapshots."""
+    stamp = int((item.updated_at or item.published_at).timestamp()) if (item.updated_at or item.published_at) else 0
+    image = 'https://graviquest.com/assets/img/topic-01/og-topic.jpg?v=production-' + str(stamp)
+    html = re.sub(r'(property=\"og:image\"\s+content=\")[^\"]+', r'\1' + image, html)
+    if 'property=\"og:image:type\"' not in html:
+        html = html.replace('</head>', '<meta property=\"og:image:type\" content=\"image/jpeg\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n</head>', 1)
+    if 'name=\"twitter:image\"' not in html:
+        html = html.replace('</head>', '<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:image\" content=\"' + image + '\">\n</head>', 1)
+    else:
+        html = re.sub(r'(name=\"twitter:image\"\s+content=\")[^\"]+', r'\1' + image, html)
+    return html
+
 @require_safe
 def dedicated_topic_page(request, slug):
     item = published_dedicated_topic()
@@ -107,6 +120,7 @@ def dedicated_topic_page(request, slug):
         html = _site_file('topic-answer-that-looked-right.html')
         html = html.replace('https://graviquest.com/topic-' + INTERNAL_SLUG,
                             'https://graviquest.com/topic-' + canonical)
+        html = _version_topic_preview(html, item)
         response = HttpResponse(html, content_type='text/html; charset=utf-8')
     response['Cache-Control'] = 'no-store'
     return response
