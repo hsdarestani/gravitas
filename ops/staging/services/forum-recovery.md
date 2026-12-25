@@ -24,6 +24,8 @@ Scope: live baseline `95c38e8b4b256749cd097570b8b54ab8a6927fbc`, application can
 
 Verify two real authorized members, signed forum login and exact return, real annotation creation/approval, forum replies/edits/reactions/deletion, original selection and attribution, refresh/restart recovery, no duplicates, and elapsed approval-to-visible and forum-to-website times (target 10 seconds). Compare live Production vs Staging desktop/mobile theme/category/topic lists and check the exact stage origin of all forum links. No production activation until explicit user acceptance.
 
+The December 21 protected delivery attempt (run 50779858699) stopped because the mailbox on annotation 11 differed from the configured Staging owner mailbox. If the author is authorized for this Staging test, include the author's own mailbox in the protected recipient secret and have the author complete confirmation. The owner mailbox cannot confirm a different account.
+
 
 ## Replacement for failed protected run 51795842679
 
