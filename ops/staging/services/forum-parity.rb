@@ -102,8 +102,28 @@ if mode == "export"
     # configuration or signed/private URLs. The tracked logo is a fallback.
     branding = BRAND_FIELDS.to_h do |key|
       value = read_setting(key)
-      url = value.respond_to?(:url) ? value.url : (value.is_a?(String) ? value : nil)
-      [key, url.to_s.match?(%r{\A(?:https://(?:forum\.)?graviquest\.com)?/[^?#]+\z}) ? url : nil]
+      # Native locators can be scheme-relative storage URLs. Never export
+      # their authority or fetch from storage. Use the public website proxy.
+      if value.is_a?(String) && value.start_with?("//")
+        raise "Unsafe branding locator: #{key}" if value.match?(/[?#[:space:]]/)
+        value = Upload.find_by(url: value) || raise("Unknown branding upload: #{key}")
+      end
+      if value.is_a?(Upload)
+        raise "Non-public branding upload: #{key}" unless value.secure == false
+        digest = value.sha1.to_s
+        ext = value.extension.to_s.downcase
+        unless digest.match?(/\A[0-9a-f]{40}\z/) && %w[png jpg jpeg svg ico webp].include?(ext)
+          raise "Invalid branding metadata: #{key}"
+        end
+        [key, "https://graviquest.com/graviquest-uploads/original/1X/#{digest}.#{ext}"]
+      elsif value.is_a?(String) && value.present?
+        unless value.match?(%r{\A(?:https://(?:forum\.)?graviquest\.com)?/(?!/)[^?#]+\z})
+          raise "Invalid public branding path: #{key}"
+        end
+        [key, value]
+      else
+        [key, nil]
+      end
     end.compact
     data = {"categories" => categories, "topics" => topics, "settings" => settings,
       "group_settings" => groups, "navigation" => nav, "schemes" => schemes,

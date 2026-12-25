@@ -208,22 +208,28 @@ require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postg
 https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
 https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
 checkpoint=previous_failed_run_checkpoint
-prior=/var/backups/gravitas-workspace-staging/forum-recovery/51795842679
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51799461961
 if [[ "$mode" == prepare ]]; then
   if test -e "$prior" || test -L "$prior"; then
     require prior_checkpoint_not_symlink test ! -L "$prior"
     require prior_checkpoint_root test "$(stat -c '%u:%a' "$prior")" = 0:700
+    require prior_marker_not_symlink test ! -L "$prior/ready"
+    require prior_upload_backup secure_root_file "$prior/uploads.tar.gz"
+    for manifest in backups.sha256 helpers.sha256; do
+      require prior_checksums secure_root_file "$prior/$manifest"
+      (cd "$prior"; sha256sum --strict --quiet -c "$manifest")
+    done
     if test -s "$prior/website.dump" && test -s "$prior/forum.dump"; then
       verify_archives "$prior"
       echo 'Prior failed run has readable Staging database backups.'
     else
-      echo 'Prior failed run has no complete dump pair; retain any partial archive.'
+      echo 'Missing prior database backup pair' >&2; exit 1
     fi
     # A ready marker means the previous run could have changed root helpers.
     # Do not silently layer another deployment over that unresolved state.
     require no_unresolved_previous_mutation test ! -e "$prior/ready"
   else
-    echo 'Previous failed run backup checkpoint absent; new backups required.'
+    echo 'Latest failed run checkpoint missing' >&2; exit 1
   fi
 fi
 if [[ "$mode" == prepare ]]; then
@@ -346,40 +352,58 @@ PYSPACE
   mkdir "$store/parity"
   docker cp "$prod:$native/." "$store/parity/"
   test -f "$store/parity/manifest.json" && test -f "$store/parity/theme/about.json"
+  checkpoint=validate_export_manifest
   # Disallow nonregular theme artifacts (no symlinks, environment files, private keys).
   test -z "$(find -P "$store/parity" ! -type f ! -type d -print -quit)"
   python3 - "$store/parity" <<'PY'
 from pathlib import Path
 import json,re,sys
 p=Path(sys.argv[1]); d=json.loads((p/"manifest.json").read_text())
-assert set(d)=={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding"}
-assert d["categories"] and d["topics"]
+if not isinstance(d,dict) or set(d)!={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding"}: raise SystemExit("manifest: invalid schema")
+for field in ("categories","topics"):
+    if not isinstance(d[field],list) or not d[field]: raise SystemExit("manifest: invalid "+field)
+if not isinstance(d["branding"],dict): raise SystemExit("manifest: invalid branding")
 for f in p.rglob("*"):
     if f.is_file():
-        assert not f.name.startswith(".env") and f.suffix not in {".pem",".key",".p12",".sql",".dump"}
-        if f.suffix in {".json",".yml",".yaml",".js",".gjs",".html",".scss",".css"}:
+        if f.name.lower().startswith(".env") or f.suffix.lower() in {".pem",".key",".p12",".sql",".dump"}: raise SystemExit("export: forbidden file type")
+        if f.suffix.lower() in {".json",".yml",".yaml",".js",".gjs",".html",".scss",".css"}:
             t=f.read_text(errors="strict")
-            assert not re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:api_key|client_secret|password_hash|webhook_secret)\s*[:=]\s*['\"][A-Za-z0-9_+/=-]{24,}",t,re.I), "unexpected secret-like data in export"
+            if re.search(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?:api_key|client_secret|password_hash|webhook_secret)\s*[:=]\s*['\"][A-Za-z0-9_+/=-]{24,}",t,re.I): raise SystemExit("export: secret-like content")
 PY
   # Only fetch publicly served brand image URLs from the two fixed
   # Production origins. No credentials, query strings, redirects or S3 keys.
-  mkdir -p "$store/parity/brand"
+  checkpoint=validate_public_branding
+  mkdir "$store/parity/brand"
   python3 - "$store/parity" <<'PYBRAND'
-import json,mimetypes,subprocess,sys
+import hashlib,json,re,subprocess,sys
 from pathlib import Path
 from urllib.parse import urljoin,urlsplit
 root=Path(sys.argv[1])
 data=json.loads((root/"manifest.json").read_text())
 allowed={"logo","logo_dark","large_icon","favicon","mobile_logo","mobile_logo_dark","logo_small","logo_small_dark"}
 for key,url in data["branding"].items():
-    assert key in allowed
-    u=urlsplit(urljoin("https://forum.graviquest.com",url))
-    assert u.scheme=="https" and u.hostname in {"forum.graviquest.com","graviquest.com"} and not u.query and not u.fragment and not u.username and not u.password and u.port is None
+    if key not in allowed: raise SystemExit("branding: unknown field")
+    def reject(reason):
+        raise SystemExit(f"branding field={key} rejected={reason}")
+    if not isinstance(url,str) or not url: reject("invalid_type")
+    if any(ord(c)<=32 or ord(c)==127 for c in url) or "\\" in url: reject("invalid_character")
+    if url.startswith("//"): reject("network_path")
+    if not url.startswith(("/", "https://")): reject("scheme")
+    if "?" in url or "#" in url: reject("query_or_fragment")
+    try:
+        u=urlsplit(urljoin("https://forum.graviquest.com",url))
+    except ValueError:
+        reject("syntax")
+    if u.scheme!="https" or u.netloc not in {"forum.graviquest.com","graviquest.com"}: reject("authority")
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+",u.path) or ".." in url.split("/"): reject("path")
     ext=Path(u.path).suffix.lower()
-    if ext not in {".png",".jpg",".jpeg",".svg",".ico",".webp"}:continue
+    if ext not in {".png",".jpg",".jpeg",".svg",".ico",".webp"}: reject("extension")
     dest=root/"brand"/(key+ext)
-    r=subprocess.run(["curl","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(dest),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,text=True,check=True)
-    assert r.stdout.startswith("200 image/") and 0<dest.stat().st_size<=5242880
+    r=subprocess.run(["curl","-q","--globoff","--proto","=https","--noproxy","*","--silent","--show-error","--fail","--max-time","20","--max-filesize","5242880","--resolve",f"{u.hostname}:443:127.0.0.1","--output",str(dest),"--write-out","%{http_code} %{content_type}",u.geturl()],capture_output=True,text=True,check=False)
+    if r.returncode or not r.stdout.startswith("200 image/"): reject("public_image_response")
+    if not dest.is_file() or not 0<dest.stat().st_size<=5242880: reject("size")
+    if u.path.startswith("/graviquest-uploads/original/1X/"):
+        if hashlib.sha1(dest.read_bytes()).hexdigest()!=Path(u.path).stem: reject("upload_mismatch")
 PYBRAND
   docker exec -u discourse "$prod" rm -rf -- "$native"
   trap - EXIT

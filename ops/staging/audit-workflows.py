@@ -21,12 +21,12 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/services/check-annotation-forum.py': 'e68ef49f117b529024c18beb9e14ae866bbd027103e8238d42d092c671fd5f1b',
     'ops/staging/qa_window.py': 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93',
     'ops/staging/services/forum-recovery-ssh.sh': '9b267b7379abc650fc40ac16bc96b5c57c0d718d80293551f25b870fa35a9141',
-    'ops/staging/services/forum-recovery.sh': '10e2714832fdede1a543d8daf51fbac9aa5b2165daf091215331a7a6d38bd6ac',
-    'ops/staging/services/forum-parity.rb': '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4',
+    'ops/staging/services/forum-recovery.sh': 'fd1cd77d7b5af8cc04114e9856aabf9a567e6597457c6172fa78817dcad54ee4',
+    'ops/staging/services/forum-parity.rb': '1b3dc28a072e3034e3d2eb5d1e5cf3b2aaa5785d963c07ea27a9414750f5fdf7',
     'ops/staging/services/forum-recovery-control-public_pages.py': 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d',
     'ops/staging/services/forum-recovery-control-site_config.py': '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75',
-    'ops/staging/services/test_forum_recovery_control.py': '114ce8307f0924a19e9ed44d9b82de263365fffa540c0b326cd0f0631b2f6d00',
-    PREPARATION: '275cfe903fef09e4f149f83af4d5bc6575f9514160708ae9dd7615689cdfe108',
+    'ops/staging/services/test_forum_recovery_control.py': 'e2c5093739ef02988789f62239ef1dda515d9bef705ed3a36d69c1fb4f871f96',
+    PREPARATION: '174c58b8c4318cd982e0f675a237ec9aa656d63c1cfe46cb9e2c632f8db31868',
     'ops/staging/topic01-event-operation.sh': 'af8691e6413f586c45ff81add113d4bdd6499158fd0ed313b02c5ca1b51e030c',
     'ops/staging/topic01-bundle-operation.sh': 'a26a77bb48d2707117506b73a21d3948bd0c9533a79d88bd0ae263c09b16a341',
     'ops/staging/check-topic01-bundle.mjs': '2015990f9f2d0a14c37a13111558ddb859d603e047ae66b8957aa7ff5b01a882',
@@ -90,5 +90,3 @@ def audit():
 
 if __name__ == '__main__':
     raise SystemExit(audit())
-
-
