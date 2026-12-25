@@ -6,7 +6,10 @@
   if (window.__GQ_NAVIGATION__) return;
   window.__GQ_NAVIGATION__ = true;
   var main = document.getElementById('main');
-  if (!main || !window.fetch || !window.DOMParser) return;
+  // Topic 01 has a stateful editor/reader lifecycle. Its own scripts own
+  // hash navigation and data loading, so preserve that contextual surface
+  // instead of replacing its main element through the generic shell.
+  if (!main || !window.fetch || !window.DOMParser || document.querySelector('[data-topic-01-shell]')) return;
   var pending = null;
   var cache = new Map();
   var sharedScripts = /(?:^|\/)(?:site|public-session|production-bridge|production-bridge-core|navigation)\.js(?:\?|$)/;
