@@ -61,15 +61,17 @@ from pathlib import Path
 
 user = os.environ.get('GQ_STAGING_SMTP_USER', '').strip().lower()
 password = os.environ.get('GQ_STAGING_SMTP_PASSWORD', '')
-if not password and user in {'', 'webmaster@gravitasplus.com'}:
-    user = 'webmaster@gravitasplus.com'
+# A dedicated pair takes precedence. Resolve the shared secret's username
+# only on the host from the actual Strato configuration, never a guess.
+shared = not user and not password
+if shared:
     password = os.environ.get('SMTP_PASSWORD', '')
 addresses = set(re.split(r'[,\s]+', ' '.join(os.environ.get(key, '') for key in (
     'STAGE_OWNER_EMAIL', 'GQ_STAGING_VERIFICATION_RECIPIENTS',
 )).strip().lower())) - {''}
 address = r'[^\s@,]+@[^\s@,]+\.[^\s@,]+'
-if user and password and addresses:
-    if not all(re.fullmatch(address, value) for value in {user, *addresses}):
+if (shared or user) and password and addresses:
+    if not all(re.fullmatch(address, value) for value in (addresses if shared else {user, *addresses})):
         raise SystemExit('Invalid Staging SMTP sender or approved test mailbox')
     profile = {'user': user, 'password': password, 'recipients': sorted(
         hashlib.sha256(value.encode()).hexdigest() for value in addresses
