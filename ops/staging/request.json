@@ -1,18 +1,21 @@
 {
-    "operation": "deploy",
-    "revision": "da2aad8ae98ba5cab67f82aa34854e5b80d9fc02",
-    "expected_current_sha": "9192a085771715a8af344762a71aa2c2d1816e72",
-    "ci_run": 51580584865,
-    "qa_window": "owner-review",
-    "application_pr": 755,
-    "checks": [
-        51580584847,
-        51580584865,
-        51580584893,
-        51580584894,
-        51580584915,
-        51580584929,
-        51580584953,
-        51580584993
-    ]
+  "operation": "deploy",
+  "revision": "ad7d8f420940f5a75b589822a8765adb866a8d16",
+  "expected_current_sha": "95c38e8b4b256749cd097570b8b54ab8a6927fbc",
+  "ci_run": 51776521464,
+  "qa_window": "owner-review",
+  "application_pr": 778,
+  "checks": [
+    51776521416,
+    51776521419,
+    51776521429,
+    51776521431,
+    51776521434,
+    51776521439,
+    51776521451,
+    51776521452,
+    51776521464,
+    51776521470
+  ],
+  "forum_recovery": true
 }

@@ -14,6 +14,7 @@ jobs:
       operation: ${{ steps.check.outputs.operation }}
       revision: ${{ steps.check.outputs.revision }}
       expected: ${{ steps.check.outputs.expected }}
+      forum_recovery: ${{ steps.check.outputs.forum_recovery }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,6 +35,21 @@ jobs:
           pr=$(jq -er .application_pr "$request")
           [[ "$pr" =~ ^[1-9][0-9]*$ && "$ci" =~ ^[1-9][0-9]*$ && "$current" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ && "$current" != "$revision" ]]
           python3 ops/staging/audit-workflows.py | tail -1
+          forum_recovery=$(jq -r '.forum_recovery // false' "$request")
+          case "$forum_recovery" in
+            true)
+              test "$pr" = 778
+              test "$current" = 95c38e8b4b256749cd097570b8b54ab8a6927fbc
+              test "$revision" = ad7d8f420940f5a75b589822a8765adb866a8d16
+              bash -n ops/staging/services/forum-recovery.sh
+              bash -n ops/staging/services/forum-recovery-ssh.sh
+              ruby -c ops/staging/services/forum-parity.rb
+              python3 ops/staging/services/test_forum_recovery_control.py
+              ;;
+            false) ;;
+            *) exit 2 ;;
+          esac
+          printf 'forum_recovery=%s\n' "$forum_recovery" >> "$GITHUB_OUTPUT"
           sha256sum -c <<< 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd  ops/staging/release.sh'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -94,6 +110,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Confirm owner release evidence and current control revision
+        id: owner_attestation
         env:
           GH_TOKEN: ${{ github.token }}
           EXPECTED: ${{ needs.validate.outputs.expected }}
@@ -245,6 +262,25 @@ jobs:
           root_receipt "$config/prepared-runtimes/$current" "$previous/requirements.txt" "$old_runtime"
           root_receipt "$config/prepared-runtimes/$candidate" "$source/backend/requirements.txt" "$runtime"
           STAGING
+      - name: Back up isolated Staging and prepare reviewed forum runtime
+        id: forum_prepare
+        if: needs.validate.outputs.forum_recovery == 'true'
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          echo '1a471cf0990994d279d4ccc511586ac55342b3c70f1e92974b8a8ffae710d695  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'dc5aa94fd7e8253ca3c2b56165cf2e46974786dd45f4b96386f453e4f399e8e5  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
+          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo '5066e88d6767d94e2ab1c36dca09b4c2ea9b5ed9ee98450106dc75ab19a1ddbe  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          bash ops/staging/services/forum-recovery-ssh.sh prepare
       - name: Verify installed operator and renew one staging QA window
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
@@ -310,6 +346,25 @@ jobs:
             echo "::error::The installed staging command exited without confirming the requested revision."
             exit 1
           fi
+      - name: Import native parity and recover the real Staging annotation queue
+        id: forum_finalize
+        if: needs.validate.outputs.forum_recovery == 'true'
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          echo '1a471cf0990994d279d4ccc511586ac55342b3c70f1e92974b8a8ffae710d695  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'dc5aa94fd7e8253ca3c2b56165cf2e46974786dd45f4b96386f453e4f399e8e5  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
+          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo '5066e88d6767d94e2ab1c36dca09b4c2ea9b5ed9ee98450106dc75ab19a1ddbe  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          bash ops/staging/services/forum-recovery-ssh.sh finalize
       - name: Verify HTTPS, stage data services, and the owner session
         id: workspace_smoke
         env:
@@ -317,3 +372,25 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_EXPECTED_REVISION: ${{ needs.validate.outputs.revision }}
         run: python3 ops/staging/smoke.py --owner --platform
+
+      - name: Preserve Staging checkpoint and recover prior worker on failure
+        if: >-
+          failure() && needs.validate.outputs.forum_recovery == 'true' &&
+          steps.owner_attestation.outcome == 'success' &&
+          (steps.forum_prepare.outcome == 'success' || steps.forum_prepare.outcome == 'failure')
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          echo '1a471cf0990994d279d4ccc511586ac55342b3c70f1e92974b8a8ffae710d695  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo 'dc5aa94fd7e8253ca3c2b56165cf2e46974786dd45f4b96386f453e4f399e8e5  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '421e10bdf729bc81a3b346a1f31038987bc4c45ae06ffc0f7720ef95d8e7b6c4  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
+          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo '5066e88d6767d94e2ab1c36dca09b4c2ea9b5ed9ee98450106dc75ab19a1ddbe  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          bash ops/staging/services/forum-recovery-ssh.sh failed
