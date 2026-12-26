@@ -250,6 +250,28 @@ reference_issues = []
         self.assertIn('https://forum-staging.graviquest.com/', result)
         self.assertNotIn('/t/private/9', result)
 
+    @unittest.skipUnless(shutil.which("ruby"), "Ruby is checked in Platform CI")
+    def test_native_link_missing_policy_is_recorded_as_unavailable(self):
+        ruby = (ROOT / "forum-parity.rb").read_text()
+        rewrite = ruby.split('def rewrite_web(text)', 1)[1].split('\ndef assert_source_text', 1)[0]
+        remap = ruby.split('  remap = lambda do |raw|', 1)[1].split('\n  category_specs.each', 1)[0]
+        setup = '''
+STAGE = "https://forum-staging.graviquest.com"
+WEB = "https://staging.graviquest.com"
+Node = Struct.new(:slug, :id, :parent_category)
+categories = {}
+topics = {}
+data = {"reference_policy" => {"t" => {}, "c" => {}}}
+reference_issues = []
+'''
+        result = subprocess.check_output(['ruby', '-e', setup + 'def rewrite_web(text)' + rewrite
+                                          + 'remap = lambda do |raw|' + remap
+                                          + '\nputs remap.call(ARGV.first)\nputs reference_issues.inspect',
+                                          '<a href="https://forum.graviquest.com/t/removed/9">Removed</a>'], text=True)
+        self.assertIn('https://forum-staging.graviquest.com/', result)
+        self.assertNotIn('/t/removed/9', result)
+        self.assertIn(':reason=>"unavailable"', result)
+
     def test_installed_isolated_homepage_and_preview_router(self):
         # The Actions checkout is shallow. Recreate #704's isolated variant
         # from the sole two-line notice change and verify the historical pin.
