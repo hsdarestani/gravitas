@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   select:
-    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main'
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
     runs-on: ubuntu-latest
     timeout-minutes: 18
     outputs:
@@ -200,7 +200,7 @@ jobs:
 
   accept:
     needs: [select, protection, rehearsal]
-    if: success() && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main'
+    if: success() && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: staging-final-approval
