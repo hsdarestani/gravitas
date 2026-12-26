@@ -1,6 +1,7 @@
 (function () {
   'use strict';
 
+  if (window.GravitasConsent) return;
   if (location.pathname.indexOf('/admin/') === 0 || location.pathname.indexOf('/django-static/') === 0) return;
 
   var KEY = 'gravitas:consent:v1';
@@ -85,6 +86,7 @@
     necessaryOnly: function () { write(false); removeBanner(); },
     allowAnalytics: function () { if (OPTIONAL_ANALYTICS_AVAILABLE) write(true); removeBanner(); },
     open: show,
+    openWebsiteAnalytics: function () { window.GraviQuestWebsiteAnalytics?.open(); },
     reset: function () {
       try { localStorage.removeItem(KEY); } catch (e) {}
       if (OPTIONAL_ANALYTICS_AVAILABLE) show();
