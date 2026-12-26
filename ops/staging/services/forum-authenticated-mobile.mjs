@@ -157,7 +157,7 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  await page.keyboard.press('Escape');
+  await page.locator('[data-an-toggle]').evaluate(element => element.click());
   await page.waitForTimeout(300);
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
