@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from .oidc_models import OIDCAuthorizationCode
+from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
 
 User = get_user_model()
 
@@ -497,6 +497,7 @@ class NextcloudOIDCSSOTests(TestCase):
     GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud-staging',
     GRAVITAS_OIDC_CLIENT_SECRET='stage-nextcloud-client-test',
     NEXTCLOUD_PUBLIC_URL='https://staging.graviquest.com/nextcloud',
+    NEXTCLOUD_OIDC_LOGOUT_ENABLED=True,
     GRAVITAS_FORUM_URL='',
 )
 class NextcloudLogoutTests(TestCase):
@@ -585,3 +586,26 @@ class NextcloudLogoutTests(TestCase):
         self.client.force_login(self.user)
         self.assertEqual(self.client.get(self.end, params).status_code, 303)
         self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+
+    def test_explicit_flag_and_staging_issuer_are_required(self):
+        for overrides in (
+            {'GRAVIQUEST_STAGING': False},
+            {'NEXTCLOUD_OIDC_LOGOUT_ENABLED': False},
+            {'GRAVITAS_OIDC_ISSUER': 'https://graviquest.com/api/oidc'},
+        ):
+            with self.subTest(**overrides), override_settings(**overrides):
+                discovery = self.client.get('/api/oidc/.well-known/openid-configuration').json()
+                self.assertNotIn('end_session_endpoint', discovery)
+                self.assertEqual(self.client.get(self.end).status_code, 404)
+
+    def test_retry_attempts_other_pending_sessions_after_a_failure(self):
+        from .nextcloud_oidc_logout import PENDING, retry_pending
+
+        self.issue_hint(self.client)
+        self.issue_hint(self.client)
+        self.client.post('/api/auth/logout/')
+        with patch('core.nextcloud_oidc_logout.requests.post',
+                   side_effect=[SimpleNamespace(status_code=503), SimpleNamespace(status_code=200)]) as post:
+            retry_pending()
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(OIDCAccessToken.objects.filter(scope=PENDING).count(), 1)

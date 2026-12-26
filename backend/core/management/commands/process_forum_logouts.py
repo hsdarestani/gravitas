@@ -2,7 +2,6 @@ from django.core.management.base import BaseCommand
 from django.db.models import F
 from core.forum import ForumUnavailable, revoke_forum_sessions
 from core.forum_models import ForumLogout
-from core.nextcloud_oidc_logout import retry_pending
 
 
 class Command(BaseCommand):
@@ -20,5 +19,4 @@ class Command(BaseCommand):
                 # Preserve a newer logout requested while the call was running.
                 ForumLogout.objects.filter(pk=row.pk, requested_at=row.requested_at).delete()
                 completed += 1
-        retry_pending()
         self.stdout.write(f'Forum logout revocations: completed={completed} pending_retry={failed}')

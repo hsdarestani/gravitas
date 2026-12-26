@@ -28,11 +28,14 @@ PROVIDER = 'gravitas-staging'
 
 
 def enabled():
-    from .oidc_provider import _cloud_enabled
+    from .oidc_provider import _client_id, _cloud_enabled, _issuer
 
     return (
-        settings.GRAVIQUEST_STAGING
+        getattr(settings, 'GRAVIQUEST_STAGING', False)
+        and getattr(settings, 'NEXTCLOUD_OIDC_LOGOUT_ENABLED', False)
         and settings.NEXTCLOUD_PUBLIC_URL.rstrip('/') == ORIGIN
+        and _issuer() == 'https://staging.graviquest.com/api/oidc'
+        and _client_id() == 'gravitas-nextcloud-staging'
         and _cloud_enabled()
     )
 
@@ -118,8 +121,7 @@ def retry_pending(limit=20, *, row_ids=None):
     if row_ids is not None:
         pending = pending.filter(pk__in=row_ids)
     for row in pending[:limit]:
-        if not _deliver(row):
-            break
+        _deliver(row)
 
 
 @receiver(user_logged_out, dispatch_uid='gravitas_nextcloud_oidc_logout')
