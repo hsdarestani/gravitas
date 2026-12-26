@@ -2,6 +2,7 @@ User-agent: *
 Allow: /
 Disallow: /admin/
 Disallow: /api/
+Allow: /api/content/social-image/
 Disallow: /django-static/
 
 Sitemap: https://graviquest.com/sitemap.xml
