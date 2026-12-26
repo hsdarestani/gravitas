@@ -132,8 +132,9 @@ jobs:
             exit 1
           fi
 
-          runtime=$(sed -n 's|^ExecStart=\\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\\{40\\}/venv\\)/bin/gunicorn --bind 127\\.0\\.0\\.1:18000 .*|\\1|p' "/etc/systemd/system/$service.service")
-          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          release_root=${active%/source/backend}
+          [[ "$release_root" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}$ ]]
+          runtime=$release_root/venv
           test -x "$runtime/bin/python"
 
           started=$(date --iso-8601=seconds)
