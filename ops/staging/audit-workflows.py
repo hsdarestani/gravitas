@@ -22,7 +22,7 @@ REVIEWED_STAGING_FILES = {
     'ops/staging/qa_window.py': 'dc623f9e6676bd19fc7a3d0ca4c20fc0f081e9fc8522931514c3ce9503528a93',
     'ops/staging/services/forum-recovery-ssh.sh': 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc',
     'ops/staging/services/forum-recovery.sh': '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40',
-    'ops/staging/services/forum-parity.rb': 'ef38a1a9517fbd0fcfdd03fb3a5a5bb50a009fe0f73cae8bfdc536ac89ded502',
+    'ops/staging/services/forum-parity.rb': '356cb9b26ab013a9498d820d9fa72b290e1de610d675a709c425fa883a112bb3',
     'ops/staging/services/forum-recovery-control-public_pages.py': 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d',
     'ops/staging/services/forum-recovery-control-site_config.py': 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f',
     'ops/staging/services/test_forum_recovery_control.py': '178e86a98dcdf3e77dabd0b176b63fb523a6d0bbf22db3f43d6bf185e0d69f25',
