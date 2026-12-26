@@ -220,14 +220,19 @@
 
   /* ---- reveal on scroll ------------------------------------------------- */
   var rv = document.querySelectorAll('.rv');
-  if (rv.length) {
-    if (!('IntersectionObserver' in window) || reduce) {
-      [].forEach.call(rv, function (e) { e.classList.add('in'); });
-    } else {
-      var io = new IntersectionObserver(function (es) {
-        es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+  if (rv.length && !reduce && window.IntersectionObserver) {
+    try {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          entry.target.classList.add('in');
+          io.unobserve(entry.target);
+        });
       }, { threshold: 0.08, rootMargin: '0px 0px -5% 0px' });
       [].forEach.call(rv, function (e) { io.observe(e); });
+    } catch (error) {
+      // Optional motion must not prevent the rest of the page initializing.
+      if (io) io.disconnect();
     }
   }
 
