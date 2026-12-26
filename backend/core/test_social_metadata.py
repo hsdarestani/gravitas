@@ -1,5 +1,5 @@
 from hashlib import sha256
-from io import BytesIO
+from shutil import copyfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -8,7 +8,7 @@ from django.contrib.auth import get_user_model
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 from lxml import html
-from PIL import Image
+
 
 from .models import ContentItem, TopicEssayPublication
 from .topic_public_url import DEFAULT_PUBLIC_SLUG, INTERNAL_SLUG
@@ -28,7 +28,7 @@ class PublishedSocialMetadataTests(TestCase):
         self.topic.summary = 'Published description'
         self.topic.topic_data = {
             'videos': [{'role': 'teaser', 'poster_url': self.picture('a', (1280, 720))}],
-            'essay_covers': [{'image_url': self.picture('b', (800, 600), fmt='PNG')}],
+            'essay_covers': [{'image_url': self.picture('b', (240, 240), fmt='PNG')}],
         }
         self.topic.save()
         self.page = f'/api/content/topic-page/{DEFAULT_PUBLIC_SLUG}/'
@@ -38,7 +38,15 @@ class PublishedSocialMetadataTests(TestCase):
 
     def picture(self, digit, size, fmt='JPEG'):
         name = digit * 32 + ('.jpg' if fmt == 'JPEG' else '.png')
-        Image.new('RGB', size, 'blue').save(Path(self.temp.name) / name, format=fmt)
+        fixtures = {
+            'a': ('core/topic_seed/media/82bd06fe919cd7726596ffa5e485bb0f.jpg', (1280, 720)),
+            'b': ('../assets/img/brand/pfp-pulsar.png', (240, 240)),
+            'c': ('../assets/img/topic-01/og-home.jpg', (1200, 630)),
+            'd': ('../assets/img/brand/og-home-v2.png', (1200, 630)),
+        }
+        fixture, expected = fixtures[digit]
+        self.assertEqual(size, expected)
+        copyfile(Path(__file__).resolve().parents[1] / fixture, Path(self.temp.name) / name)
         return '/api/content/media/' + name + '/'
 
     def metadata(self, url):
@@ -71,8 +79,10 @@ class PublishedSocialMetadataTests(TestCase):
         self.assertEqual(data, original)
         self.assertEqual(response['Content-Type'], meta['og:image:type'])
         self.assertTrue(meta['og:image'].endswith(sha256(data).hexdigest() + '/'))
-        with Image.open(BytesIO(data)) as picture:
-            self.assertEqual(picture.size, (int(meta['og:image:width']), int(meta['og:image:height'])))
+        expected = {'a': (1280, 720), 'b': (240, 240), 'c': (1200, 630), 'd': (1200, 630)}
+        self.assertEqual(expected[Path(source).name[0]],
+                         (int(meta['og:image:width']), int(meta['og:image:height'])))
+        self.assertEqual(meta['og:image:type'], 'image/png' if source.endswith('.png/') else 'image/jpeg')
 
     def test_dedicated_topic_metadata_and_legacy_alias(self):
         meta = self.metadata(self.page)
@@ -86,7 +96,7 @@ class PublishedSocialMetadataTests(TestCase):
 
     def test_admin_update_text_only_and_restore_image(self):
         old = self.metadata(self.page)
-        new_data = {'videos': [{'role': 'teaser', 'poster_url': self.picture('c', (640, 480))}]}
+        new_data = {'videos': [{'role': 'teaser', 'poster_url': self.picture('c', (1200, 630))}]}
         url = f'/api/platform/admin/site/content/{self.topic.pk}/'
         for data in ({'summary': 'Revised text'}, {'topic_data': new_data}, {'topic_data': self.topic.topic_data}):
             response = self.editor.patch(url, data, content_type='application/json')
@@ -120,7 +130,7 @@ class PublishedSocialMetadataTests(TestCase):
         self.assertEqual(self.metadata(self.page + '?essay=1'), meta)
 
     def test_generic_topic_essay_and_fallback(self):
-        source = self.picture('d', (400, 300), fmt='PNG')
+        source = self.picture('d', (1200, 630), fmt='PNG')
         topic = ContentItem.objects.create(kind='topic', status='published', slug='other-topic',
             title='Other Topic', topic_data={'essays': [{'title': 'Other Essay',
                 'overview_html': '<p>Essay overview</p>', 'image_url': source}]})
@@ -129,8 +139,8 @@ class PublishedSocialMetadataTests(TestCase):
         self.assertEqual(meta['og:title'], topic.title)
         self.assertTrue(meta['og:url'].endswith('/topic?slug=other-topic'))
         _, fallback = self.bytes_for(meta['og:image'])
-        with Image.open(BytesIO(fallback)) as picture:
-            self.assertEqual(picture.format, 'PNG')
+        self.assertTrue(fallback.startswith(b'\x89PNG'))
+        self.assertEqual((meta['og:image:width'], meta['og:image:height']), ('1200', '630'))
         essay = self.metadata(page + '&essay=1')
         self.assertEqual(essay['og:description'], 'Essay overview')
         self.assert_image(essay, source)
@@ -161,4 +171,96 @@ class PublishedSocialMetadataTests(TestCase):
         self.assertEqual(self.metadata(self.page), prod)
 
     def picture_in_stage(self, root):
-        Image.new('RGB', (320, 240), 'red').save(root / ('a'*32 + '.jpg'))
+        copyfile(Path(__file__).resolve().parents[2] / 'assets/img/topic-01/og-home.jpg',
+                 root / ('a'*32 + '.jpg'))
+
+    def test_webp_and_truncated_media(self):
+        from .social_metadata import image_info
+        media = '/api/content/media/476d59905090e7e409805485208dc6e0.webp/'
+        picture = image_info(media)
+        self.assertEqual((picture.mime, picture.width, picture.height), ('image/webp', 480, 480))
+        dest = Path(self.temp.name) / Path(media).name
+        for raw in (b'not an image', b'\xff\xd8\xff\xd9', b'RIFF', b'GIF89a'):
+            dest.write_bytes(raw)
+            self.assertIsNone(image_info(media))
+
+    def cover_history(self):
+        from .models import ResearchProject, Workspace
+        from .topic_essay_versions import record_publication
+        project = ResearchProject.objects.create(
+            pk=813, owner=self.admin, title='Topic 01',
+            workspace=Workspace.objects.create(name='Social history', owner=self.admin))
+        version = record_publication(None, depth='overview', project=project, path='essay.md',
+                                     etag='etag', markdown='# Public', publisher=self.admin)
+        return version, '/api/platform/projects/813/topic-essays/overview/versions/'
+
+    def change_cover(self, cover):
+        data = dict(self.topic.topic_data, essay_covers=[cover, {'image_alt': 'Other essay'}])
+        response = self.editor.patch(f'/api/platform/admin/site/content/{self.topic.pk}/',
+                                     {'topic_data': data}, content_type='application/json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.topic.refresh_from_db()
+
+    def restore(self, history, number, client=None):
+        pub = TopicEssayPublication.objects.get(depth='overview')
+        return (client or self.editor).post(history, {
+            'number': number, 'version': pub.published_at.isoformat(), 'confirm': True,
+        }, content_type='application/json')
+
+    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=813)
+    def test_cover_only_edit_and_restore_updates_crawler_and_shared_levels(self):
+        from .topic_essay_versions import record_publication
+        first, history = self.cover_history()
+        other = record_publication(None, depth='e1-curious', project=first.project,
+                                   path='intro.md', etag='v1', markdown='# Intro', publisher=self.admin)
+        old = self.metadata(self.page + '?essay=1')
+        self.change_cover({'image_url': self.picture('c', (1200, 630)), 'image_alt': 'New'})
+        second = self.metadata(self.page + '?essay=1')
+        self.assertNotEqual(second['og:image'], old['og:image'])
+        self.change_cover(self.topic.topic_data['essay_covers'][0])
+        self.assertEqual(first.publication.versions.count(), 2)
+        result = self.restore(history, first.number)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(self.metadata(self.page + '?essay=1'), old)
+        self.assert_image(old, first.cover_snapshot['image_url'])
+        self.topic.refresh_from_db()
+        self.assertEqual(self.topic.topic_data['essay_covers'][1], {'image_alt': 'Other essay'})
+        self.assertEqual(other.publication.versions.first().cover_snapshot, first.cover_snapshot)
+        self.assertEqual(first.publication.versions.first().restored_from, first.number)
+
+    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=813)
+    def test_legacy_record_stays_unknown_and_explicit_empty_is_restorable(self):
+        first, history = self.cover_history()
+        first.cover_snapshot = None
+        first.save(update_fields=['cover_snapshot'])
+        self.change_cover({})
+        empty = first.publication.versions.first()
+        self.assertEqual(empty.cover_snapshot, {})
+        self.assertEqual(empty.number, 3)
+        new = self.picture('c', (1200, 630))
+        self.change_cover({'image_url': new})
+        self.assertEqual(self.restore(history, 1).status_code, 200)
+        self.assert_image(self.metadata(self.page + '?essay=1'), new)
+        first.refresh_from_db()
+        self.assertIsNone(first.cover_snapshot)
+        self.assertEqual(self.restore(history, empty.number).status_code, 200)
+        self.topic.refresh_from_db()
+        self.assertNotIn('image_url', self.topic.topic_data['essay_covers'][0])
+
+    @override_settings(TOPIC_01_RESEARCH_PROJECT_ID=813)
+    def test_cover_restore_requires_content_permission_and_original_media(self):
+        from .models import ProjectMembership
+        first, history = self.cover_history()
+        reader = get_user_model().objects.create_user('essay-author')
+        ProjectMembership.objects.create(project=first.project, user=reader, role='editor')
+        restricted = Client()
+        restricted.force_login(reader)
+        self.change_cover({})
+        result = self.restore(history, 1, restricted)
+        self.assertEqual(result.status_code, 403, result.content)
+        self.assertEqual(result.json()['error'], 'core_admin_required')
+        Path(self.temp.name, Path(first.cover_snapshot['image_url']).name).unlink()
+        result = self.restore(history, 1)
+        self.assertEqual(result.status_code, 409, result.content)
+        self.assertEqual(result.json()['error'], 'essay_cover_unavailable')
+        self.assertEqual(first.publication.versions.count(), 2)

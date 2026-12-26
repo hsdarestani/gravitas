@@ -8,20 +8,21 @@ from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 import re
+from struct import error as StructError
 from urllib.parse import urlencode, urlsplit
 
 from django.conf import settings
 from django.http import FileResponse, Http404
 from django.utils.html import escape, strip_tags
 from django.views.decorators.http import require_safe
-from PIL import Image, UnidentifiedImageError
 
 from .models import ContentItem, TopicEssayPublication
+from .social_raster import dimensions
 
 DEFAULT_IMAGE = '/assets/img/brand/og-home-v2.png'
 MEDIA_PATH = re.compile(r'/api/content/media/([0-9a-f]{32}\.[a-z0-9]{1,10})/?\Z')
 STATIC_PATH = re.compile(r'/?assets/img/[a-zA-Z0-9_./-]+\Z')
-MIME = {'JPEG': 'image/jpeg', 'PNG': 'image/png', 'WEBP': 'image/webp', 'GIF': 'image/gif'}
+
 
 
 def public_root():
@@ -101,18 +102,15 @@ def _inspect(path, identity):
     # replacement of a deployed static asset without hashing it on every page.
     try:
         with path.open('rb') as handle:
-            with Image.open(handle) as picture:
-                mime = MIME.get(picture.format)
-                width, height = picture.size
-                if not mime or not width or not height:
-                    return None
-                picture.verify()
+            mime, width, height = dimensions(handle, identity[2])
+            if not width or not height or width * height > 178956970:
+                return None
             handle.seek(0)
             digest = sha256()
             for chunk in iter(lambda: handle.read(128 * 1024), b''):
                 digest.update(chunk)
         return ImageInfo(path, digest.hexdigest(), mime, width, height)
-    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+    except (OSError, ValueError, StructError):
         return None
 
 
