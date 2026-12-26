@@ -1,0 +1,162 @@
+name: Workspace calendar recovery safety checks
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/workspace-calendar-recovery.yml'
+      - '.github/workflows/workspace-calendar-recovery-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate embedded script and exercise fail-closed recovery logic
+        run: |
+          python3 - <<'PY'
+          import ast
+          import hashlib
+          import json
+          import re
+          import subprocess
+          import sys
+          import textwrap
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+          from types import SimpleNamespace
+          from unittest.mock import Mock
+
+          source = Path('.github/workflows/workspace-calendar-recovery.yml').read_text()
+          assert "github.ref == 'refs/heads/main'" in source
+          assert "github.actor == 'hsdarestani'" in source
+          assert "github.triggering_actor == 'hsdarestani'" in source
+          assert 'name: workspace-production' in source
+          assert 'group: gravitas-production' in source
+          assert 'StrictHostKeyChecking=yes' in source
+          # Each block is indented by ten spaces in the reviewed YAML.
+          for block in source.split('        run: |\n')[1:]:
+              runner = []
+              for line in block.splitlines():
+                  if line and not line.startswith('          '):
+                      break
+                  runner.append(line)
+              subprocess.run(['bash','-n'], input=textwrap.dedent('\n'.join(runner)), text=True, check=True)
+          remote = textwrap.dedent(source.split("<<'REMOTE'\n", 1)[1].rsplit('\n          REMOTE', 1)[0])
+          subprocess.run(['bash','-n'], input=remote, text=True, check=True)
+          embedded = remote.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+          tree = ast.parse(embedded)
+          compile(tree, 'recovery', 'exec')
+          # Execute only pure helper definitions with mocked Django/provider
+          # objects. This test never uses real credentials, network or DB.
+          definitions = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef))]
+          ns = dict(re=re, hashlib=hashlib, sys=sys, json=json,
+                    SimpleNamespace=SimpleNamespace, timedelta=timedelta)
+          exec(compile(ast.Module(body=definitions, type_ignores=[]), 'helpers', 'exec'), ns)
+
+          def fails(fn, label):
+              try:
+                  fn()
+              except ns['SafeFailure'] as exc:
+                  assert str(exc) == label, (str(exc), label)
+              else:
+                  raise AssertionError('Expected failure: ' + label)
+
+          now = datetime.now(timezone.utc)
+          row = SimpleNamespace(pk=11, workspace='core', calendar_id='shared@example.net',
+              connection=SimpleNamespace(user='owner', refresh_token_encrypted='opaque',
+                                         calendar_id='shared@example.net'))
+          calendars = Mock()
+          calendars.objects.filter.return_value.select_related.return_value = [row]
+          sync = Mock()
+          sync.CALENDAR_NAME = 'GraviQuest'
+          sync._headers.return_value = {'Authorization': 'test'}
+          entry = {'id': row.calendar_id, 'summary': 'GraviQuest', 'primary': False,
+                   'accessRole': 'owner', 'conferenceProperties': {'allowedConferenceSolutionTypes': ['hangoutsMeet']}}
+          sync._calendar_entry.return_value = entry
+          settings = SimpleNamespace(GRAVIQUEST_STAGING=False, PUBLIC_BASE_URL='https://graviquest.com',
+              WORKSPACE_STUDIO_ENABLED=True, WORKSPACE_STUDIO_CALENDAR_ENABLED=True,
+              GOOGLE_MEETINGS_CALENDAR_ID='')
+          google = Mock()
+          google.calendar_oauth_credentials.return_value = ('a', 'b', 'c')
+          ns.update(WorkspaceStudioGoogleCalendar=calendars, sync=sync, settings=settings,
+                    google=google, core_role=lambda *args: 'admin')
+          assert ns['binding']()[1] == row.calendar_id
+          settings.GOOGLE_MEETINGS_CALENDAR_ID = 'wrong'
+          fails(ns['binding'], 'configured_pin_disagrees')
+          settings.GOOGLE_MEETINGS_CALENDAR_ID = ''
+          row.connection.calendar_id = 'primary'
+          fails(ns['binding'], 'legacy_binding_disagrees')
+          row.connection.calendar_id = row.calendar_id
+          settings.GRAVIQUEST_STAGING = True
+          fails(ns['binding'], 'not_production')
+          settings.GRAVIQUEST_STAGING = False
+          settings.WORKSPACE_STUDIO_CALENDAR_ENABLED = False
+          fails(ns['binding'], 'calendar_disabled_by_feature_flag')
+          settings.WORKSPACE_STUDIO_CALENDAR_ENABLED = True
+          entry['primary'] = True
+          fails(ns['binding'], 'provider_calendar_identity_mismatch')
+          entry['primary'] = False
+          entry['accessRole'] = 'reader'
+          fails(ns['binding'], 'provider_write_access_missing')
+          entry['accessRole'] = 'owner'
+          entry['conferenceProperties']['allowedConferenceSolutionTypes'] = []
+          fails(ns['binding'], 'google_meet_not_supported')
+          entry['conferenceProperties']['allowedConferenceSolutionTypes'] = ['hangoutsMeet']
+
+          meeting = SimpleNamespace(title='Planning', status='active',
+              scheduled_for=now + timedelta(days=1), duration_minutes=60, google_calendar_links=Mock())
+          meeting.google_calendar_links.exists.return_value = False
+          meeting.studio_details = SimpleNamespace(series_id=None, meeting=meeting)
+          operating = Mock()
+          visible = Mock()
+          visible.first.return_value = meeting
+          links = Mock()
+          links.objects.filter.return_value.first.return_value = None
+          request = Mock()
+          request.get.return_value.status_code = 404
+          sync._event_url.side_effect = lambda cal, id='': cal.calendar_id + '/' + id
+          sync._utc.side_effect = lambda v: v.isoformat()
+          sync._google_time.side_effect = lambda v: datetime.fromisoformat(v['dateTime']) if 'dateTime' in v else None
+          sync._provider.return_value = {'items': []}
+          ns.update(OperatingMeeting=operating, exclude_trashed=lambda *a: visible,
+                    WorkspaceStudioGoogleEvent=links, WorkStatus=SimpleNamespace(ACTIVE='active'),
+                    timezone=SimpleNamespace(now=lambda: now), requests=request)
+          candidate = lambda: ns['check_candidate'](row, {}, 5)
+          assert candidate() is meeting.studio_details
+          assert any(call.args[0].startswith('primary/') for call in request.get.call_args_list)
+          links.objects.filter.return_value.first.return_value = SimpleNamespace(calendar_id=11, cancelled=False)
+          assert candidate() is None
+          links.objects.filter.return_value.first.return_value = SimpleNamespace(calendar_id=12, cancelled=False)
+          fails(candidate, 'selected_meeting_link_conflict')
+          links.objects.filter.return_value.first.return_value = None
+          request.get.return_value.status_code = 200
+          fails(candidate, 'stable_event_exists_or_cannot_be_checked')
+          request.get.return_value.status_code = 404
+          sync._provider.return_value = {'items': [{'summary': '  PLANNING  '}]}
+          fails(candidate, 'possible_provider_duplicate')
+          sync._provider.return_value = {'items': [{'summary': 'Different',
+              'start': {'dateTime': meeting.scheduled_for.isoformat()},
+              'end': {'dateTime': (meeting.scheduled_for + timedelta(hours=1)).isoformat()}}]}
+          fails(candidate, 'possible_provider_duplicate')
+          sync._provider.return_value = {'items': [], 'nextPageToken': 'loop'}
+          fails(candidate, 'provider_duplicate_scan_incomplete')
+          sync._provider.return_value = {'items': []}
+          meeting.google_calendar_links.exists.return_value = True
+          fails(candidate, 'selected_meeting_has_legacy_link')
+          meeting.google_calendar_links.exists.return_value = False
+          meeting.studio_details.series_id = 1
+          fails(candidate, 'selected_meeting_not_standalone')
+          meeting.studio_details.series_id = None
+          meeting.scheduled_for = now - timedelta(hours=1)
+          fails(candidate, 'selected_meeting_not_active_future')
+          visible.first.return_value = None
+          fails(candidate, 'selected_meeting_missing_or_trashed')
+          print('Recovery safety checks passed (no live service access).')
+          PY
