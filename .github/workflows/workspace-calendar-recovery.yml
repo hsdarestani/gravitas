@@ -1,0 +1,350 @@
+name: Workspace shared Google Calendar recovery
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Inspect only, or repair the verified existing Production calendar binding
+        type: choice
+        options: [audit, repair]
+        default: audit
+      meeting_ids:
+        description: Optional comma-separated IDs of explicitly approved future meetings to recover (repair only)
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gravitas-production
+  queue: max
+
+jobs:
+  calendar-recovery:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
+    environment:
+      name: workspace-production
+      url: https://graviquest.com
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Validate inputs and prepare pinned administrative SSH
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          MEETING_IDS: ${{ inputs.meeting_ids }}
+          ADMIN_HOST: ${{ secrets.DEPLOY_HOST }}
+          ADMIN_USER: ${{ secrets.DEPLOY_USER }}
+          ADMIN_PORT: ${{ secrets.DEPLOY_PORT }}
+          ADMIN_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$OPERATION" == audit || "$OPERATION" == repair ]]
+          [[ -z "$MEETING_IDS" || "$MEETING_IDS" =~ ^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9}){0,19}$ ]]
+          [[ "$OPERATION" != audit || -z "$MEETING_IDS" ]]
+          test -n "$ADMIN_HOST" && test -n "$ADMIN_KEY"
+          PORT="${ADMIN_PORT:-22}"
+          USER="${ADMIN_USER:-deploy}"
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$USER" =~ ^[a-z_][a-z0-9_-]*$ && "$PORT" == 22 ]]
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$ADMIN_KEY" > ~/.ssh/calendar-recovery
+          unset ADMIN_KEY
+          chmod 600 ~/.ssh/calendar-recovery
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > ~/.ssh/known_hosts
+          test "$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          echo "RECOVERY_HOST=$ADMIN_HOST" >> "$GITHUB_ENV"
+          echo "RECOVERY_USER=$USER" >> "$GITHUB_ENV"
+          echo "RECOVERY_PORT=$PORT" >> "$GITHUB_ENV"
+      - name: Inspect, restore verified pin and optionally recover approved meetings
+        shell: bash
+        env:
+          OPERATION: ${{ inputs.operation }}
+          MEETING_IDS: ${{ inputs.meeting_ids }}
+        run: |
+          set -euo pipefail
+          SSH=(ssh -F /dev/null -p "$RECOVERY_PORT" -i ~/.ssh/calendar-recovery -o IdentityAgent=none -o IdentitiesOnly=yes
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+          PRIVILEGE='sudo -n'
+          if [[ "$RECOVERY_USER" == root ]]; then PRIVILEGE=''; fi
+          "${SSH[@]}" "$RECOVERY_USER@$RECOVERY_HOST" "$PRIVILEGE bash -s -- '$OPERATION' '$MEETING_IDS' '$GITHUB_RUN_ID'" <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          OPERATION="$1"
+          IDS="$2"
+          RUN_ID="$3"
+          [[ "$OPERATION" == audit || "$OPERATION" == repair ]]
+          [[ -z "$IDS" || "$IDS" =~ ^[1-9][0-9]{0,9}(,[1-9][0-9]{0,9}){0,19}$ ]]
+          [[ "$OPERATION" != audit || -z "$IDS" ]]
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          ENV_FILE=/etc/gravitas/backend.env
+          BACKEND=/opt/gravitas-backend
+          TIMER=gravitas-canonical-task-sync.timer
+          WORKER=gravitas-canonical-task-sync.service
+          WEB=gravitas-backend.service
+          test -f "$ENV_FILE" && test ! -L "$ENV_FILE"
+          test -x "$BACKEND/.venv/bin/python"
+          exec 9>/run/lock/gravitas-calendar-recovery.lock
+          flock -n 9
+
+          # Run Django with the same environment file and service identity as
+          # the production timer, never source a secret-bearing file as shell.
+          django_calendar() {
+            systemd-run --quiet --wait --pipe --collect \
+              -p User=gravitas -p Group=gravitas -p "WorkingDirectory=$BACKEND" \
+              -p "EnvironmentFile=$ENV_FILE" -p Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+              "$BACKEND/.venv/bin/python" - "$1" "$IDS" "${ACTIVATION:-0}" <<'PY'
+          import hashlib
+          import json
+          import re
+          import sys
+          from datetime import datetime, timedelta, timezone as utc
+          from types import SimpleNamespace
+
+          import django
+          django.setup()
+          import requests
+          from django.conf import settings
+          from django.db import transaction
+          from django.utils import timezone
+          from core import google_calendar_api as google
+          from core import workspace_studio_google_calendar as sync
+          from core.models import WorkspaceStudioGoogleCalendar, WorkspaceStudioGoogleEvent
+          from core.operating_models import OperatingMeeting, WorkStatus
+          from core.platform_runtime_v3 import core_role
+          from core.workspace_studio_trash_models import exclude_trashed
+
+          mode, raw_ids, activation = sys.argv[1:]
+          ids = sorted(set(map(int, raw_ids.split(',')))) if raw_ids else []
+
+          class SafeFailure(Exception):
+              pass
+
+          def require(condition, label):
+              if not condition:
+                  raise SafeFailure(label)
+
+          def emit(**fields):
+              print(json.dumps(fields, sort_keys=True), file=sys.stderr, flush=True)
+
+          def binding():
+              require(not getattr(settings, 'GRAVIQUEST_STAGING', False), 'not_production')
+              require(settings.PUBLIC_BASE_URL == 'https://graviquest.com', 'wrong_public_origin')
+              require(getattr(settings, 'WORKSPACE_STUDIO_ENABLED', False), 'studio_disabled')
+              require(getattr(settings, 'WORKSPACE_STUDIO_CALENDAR_ENABLED', False), 'calendar_disabled_by_feature_flag')
+              require(all(google.calendar_oauth_credentials()), 'oauth_config_incomplete')
+              rows = list(WorkspaceStudioGoogleCalendar.objects.filter(
+                  workspace__platform_profile__purpose='core',
+                  workspace__platform_profile__is_default=True,
+                  connection__user__is_active=True,
+              ).select_related('workspace', 'connection__user')[:2])
+              require(len(rows) == 1, 'core_binding_not_unique')
+              row = rows[0]
+              require(core_role(row.connection.user, row.workspace) in {'owner', 'admin'}, 'calendar_admin_access_revoked')
+              require(bool(row.connection.refresh_token_encrypted), 'missing_refresh_token')
+              pin = row.calendar_id
+              require(bool(re.fullmatch(r'[A-Za-z0-9._%+@-]{1,255}', pin)) and pin != 'primary', 'invalid_binding_id')
+              # The legacy account and Studio must independently agree about
+              # the exact existing shared calendar. Never select by name alone.
+              require(row.connection.calendar_id == pin, 'legacy_binding_disagrees')
+              configured = settings.GOOGLE_MEETINGS_CALENDAR_ID
+              require(not configured or configured == pin, 'configured_pin_disagrees')
+              headers = sync._headers(row.connection)
+              entry = sync._calendar_entry(headers, pin)
+              require(entry.get('id') == pin and entry.get('summary') == sync.CALENDAR_NAME and not entry.get('primary'),
+                      'provider_calendar_identity_mismatch')
+              require(entry.get('accessRole') in {'writer', 'owner'}, 'provider_write_access_missing')
+              allowed = (entry.get('conferenceProperties') or {}).get('allowedConferenceSolutionTypes', [])
+              require('hangoutsMeet' in allowed, 'google_meet_not_supported')
+              return row, pin, headers
+
+          def check_candidate(row, headers, pk, *, lock=False):
+              meetings = OperatingMeeting.objects.filter(workspace=row.workspace, pk=pk)
+              if lock:
+                  meetings = meetings.select_for_update()
+              meeting = exclude_trashed(meetings, row.workspace, 'meeting').first()
+              require(meeting is not None, 'selected_meeting_missing_or_trashed')
+              link = WorkspaceStudioGoogleEvent.objects.filter(meeting=meeting).first()
+              if link:
+                  require(link.calendar_id == row.pk and not link.cancelled, 'selected_meeting_link_conflict')
+                  return None
+              require(meeting.status == WorkStatus.ACTIVE and meeting.scheduled_for > timezone.now(),
+                      'selected_meeting_not_active_future')
+              require(not meeting.google_calendar_links.exists(), 'selected_meeting_has_legacy_link')
+              details = getattr(meeting, 'studio_details', None)
+              require(details is not None and not details.series_id, 'selected_meeting_not_standalone')
+              stable_id = hashlib.sha256(f'gq-production:{row.calendar_id}:{pk}'.encode()).hexdigest()
+              response = requests.get(sync._event_url(row, stable_id), headers=headers, timeout=(3, 10))
+              require(response.status_code == 404, 'stable_event_exists_or_cannot_be_checked')
+              start = meeting.scheduled_for
+              end = start + timedelta(minutes=meeting.duration_minutes)
+              title = ' '.join(meeting.title.casefold().split())
+              # Check both shared and primary calendars; fail closed on provider
+              # errors, pagination failures, or an ambiguous possible duplicate.
+              for calendar in (row, SimpleNamespace(calendar_id='primary')):
+                  params = {'singleEvents': 'true', 'showDeleted': 'false', 'maxResults': 250,
+                            'timeMin': sync._utc(start - timedelta(days=1)),
+                            'timeMax': sync._utc(end + timedelta(days=1))}
+                  for _ in range(20):
+                      page = sync._provider(requests.get(sync._event_url(calendar), headers=headers,
+                                                         params=params, timeout=(3, 10)))
+                      for event in page.get('items', []):
+                          candidate_title = ' '.join(str(event.get('summary', '')).casefold().split())
+                          candidate_start = sync._google_time(event.get('start') or {})
+                          candidate_end = sync._google_time(event.get('end') or {})
+                          if candidate_title == title or (candidate_start == start and candidate_end == end):
+                              raise SafeFailure('possible_provider_duplicate')
+                      if not page.get('nextPageToken'):
+                          break
+                      params['pageToken'] = page['nextPageToken']
+                  else:
+                      raise SafeFailure('provider_duplicate_scan_incomplete')
+              return details
+
+          try:
+              row, pin, headers = binding()
+              links = WorkspaceStudioGoogleEvent.objects.filter(calendar=row)
+              if mode == 'inspect':
+                  for pk in ids:
+                      check_candidate(row, headers, pk)
+                  visible = exclude_trashed(OperatingMeeting.objects.filter(workspace=row.workspace),
+                                            row.workspace, 'meeting')
+                  emit(calendar_available=sync.enabled(), pin_configured=bool(settings.GOOGLE_MEETINGS_CALENDAR_ID),
+                       provider_write_access=True, meet_supported=True,
+                       last_sync=str(row.last_sync_at or ''), pending_create=links.filter(snapshot={}, cancelled=False).count(),
+                       pending_edit=links.filter(pending_push=True, cancelled=False).count(),
+                       unlinked=visible.filter(studio_google_event__isnull=True).count(),
+                       selected_count=len(ids), sync_error_present=bool(row.sync_error))
+                  print(pin)  # Captured by the privileged shell; never printed in Actions.
+              elif mode == 'verify':
+                  require(sync.enabled() and settings.GOOGLE_MEETINGS_CALENDAR_ID == pin, 'calendar_gate_not_restored')
+                  emit(calendar_enabled=True, verified_binding=True)
+              elif mode == 'queue':
+                  require(sync.enabled() and settings.GOOGLE_MEETINGS_CALENDAR_ID == pin, 'calendar_gate_not_restored')
+                  with transaction.atomic():
+                      selected = [check_candidate(row, headers, pk, lock=True) for pk in ids]
+                      identities = [(' '.join(d.meeting.title.casefold().split()), d.meeting.scheduled_for)
+                                    for d in selected if d is not None]
+                      require(len(identities) == len(set(identities)), 'duplicate_local_candidates')
+                      for details in selected:
+                          if details is not None:
+                              sync.queue_new_meeting(details)
+                              require(WorkspaceStudioGoogleEvent.objects.filter(meeting=details.meeting, calendar=row).exists(),
+                                      'queue_creation_failed')
+                      sync.wake_calendar(WorkspaceStudioGoogleCalendar.objects.filter(pk=row.pk))
+                  emit(queued_count=sum(item is not None for item in selected), already_linked=sum(item is None for item in selected))
+              elif mode == 'status':
+                  require(sync.enabled(), 'calendar_gate_not_restored')
+                  selected = links.filter(meeting_id__in=ids)
+                  published = selected.exclude(snapshot={}).filter(cancelled=False)
+                  emit(last_sync=str(row.last_sync_at or ''), sync_error_present=bool(row.sync_error),
+                       selected_count=len(ids), linked_count=selected.count(),
+                       provider_confirmed=published.count(), meet_ready=published.exclude(meet_url='').count())
+                  # A successful sync after activation is mandatory; selected
+                  # meetings must have a provider snapshot AND actual Meet URL.
+                  require(not row.sync_error and row.last_sync_at is not None
+                          and row.last_sync_at >= datetime.fromtimestamp(int(activation), tz=utc.utc), 'calendar_sync_not_fresh')
+                  require(published.exclude(meet_url='').count() == len(ids), 'selected_meet_not_ready')
+              else:
+                  raise SafeFailure('invalid_mode')
+          except SafeFailure as exc:
+              emit(failure=str(exc))
+              sys.exit(1)
+          except Exception as exc:
+              # No provider response, URL, credentials, calendar ID or title
+              # may leak into the public Actions log.
+              emit(failure='calendar_operation_failed', error_type=type(exc).__name__)
+              sys.exit(1)
+          PY
+          }
+
+          systemctl is-active --quiet "$WEB"
+          systemctl is-active --quiet "$TIMER"
+          systemctl is-enabled --quiet "$TIMER"
+          PIN="$(django_calendar inspect)"
+          [[ "$PIN" =~ ^[A-Za-z0-9._%+@-]{1,255}$ && "$PIN" != primary ]]
+          if [[ "$OPERATION" == audit ]]; then
+            echo 'Audit complete; no configuration, database or calendar mutation performed.'
+            exit 0
+          fi
+
+          # Do not stop or kill a running worker; drain it before editing the
+          # runtime environment. Serialize with existing Production deployment.
+          BACKUP="/etc/gravitas/backend.env.calendar-recovery-$RUN_ID"
+          TEMP=''
+          EDITED=false
+          RESUME=false
+          rollback() {
+            code=$?
+            trap - EXIT
+            if [[ -n "$TEMP" ]]; then rm -f -- "$TEMP"; fi
+            if [[ "$EDITED" == true ]]; then
+              echo 'Restoring saved runtime configuration before worker activation.'
+              install -o root -g gravitas -m 640 "$BACKUP" "$ENV_FILE.restore-$RUN_ID"
+              mv -T "$ENV_FILE.restore-$RUN_ID" "$ENV_FILE"
+              systemctl restart "$WEB" || code=1
+            fi
+            if [[ "$RESUME" == true ]]; then systemctl start "$TIMER" || code=1; fi
+            exit "$code"
+          }
+          trap rollback EXIT
+          RESUME=true
+          systemctl stop "$TIMER"
+          for attempt in $(seq 1 36); do
+            if [[ "$(systemctl show -p ActiveState --value "$WORKER")" == inactive ]]; then break; fi
+            sleep 5
+          done
+          test "$(systemctl show -p ActiveState --value "$WORKER")" = inactive
+
+          # Revalidate after draining the worker, then preserve all unrelated
+          # runtime settings and atomically replace only the missing pin.
+          test "$(django_calendar inspect)" = "$PIN"
+          if ! grep -Fxq "GOOGLE_MEETINGS_CALENDAR_ID=$PIN" "$ENV_FILE"; then
+            test ! -e "$BACKUP"
+            install -o root -g root -m 600 "$ENV_FILE" "$BACKUP"
+            TEMP="$(mktemp /etc/gravitas/backend.env.calendar.XXXXXX)"
+            awk -F= '$1 != "GOOGLE_MEETINGS_CALENDAR_ID" { print }' "$ENV_FILE" > "$TEMP"
+            printf 'GOOGLE_MEETINGS_CALENDAR_ID=%s\n' "$PIN" >> "$TEMP"
+            chown root:gravitas "$TEMP"
+            chmod 640 "$TEMP"
+            mv -T "$TEMP" "$ENV_FILE"
+            TEMP=''
+            EDITED=true
+            django_calendar verify
+            # A restart is required (HUP alone does not reread systemd's
+            # EnvironmentFile). Only the Production Django service is restarted.
+            systemctl restart "$WEB"
+            for attempt in $(seq 1 15); do
+              if curl -fsS --max-time 3 -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/ | grep -q '"status": "ok"'; then break; fi
+              sleep 2
+            done
+            systemctl is-active --quiet "$WEB"
+            curl -fsS --max-time 5 -H 'X-Forwarded-Proto: https' http://127.0.0.1:8000/api/health/ | grep -q '"status": "ok"'
+          else
+            django_calendar verify
+          fi
+
+          # Worker is still paused. A failure during the transactional queue
+          # step restores config and leaves the selected batch unmodified.
+          ACTIVATION="$(date +%s)"
+          django_calendar queue
+          # No config rollback after queue commit/worker activation: provider
+          # effects cannot be undone by restoring an environment file.
+          EDITED=false
+          systemctl start "$TIMER"
+          RESUME=false
+          trap - EXIT
+          unset PIN
+          # Do not invoke the shared task worker manually or send direct
+          # invitations; its normal schedule owns all provider operations.
+          for attempt in $(seq 1 15); do
+            if django_calendar status; then
+              echo 'Verified live Calendar synchronization and any selected Google Meet links.'
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'Configuration restored. Live synchronization or conference creation is not yet verified; inspect the scheduler and retry audit, not meeting creation.'
+          exit 1
+          REMOTE
