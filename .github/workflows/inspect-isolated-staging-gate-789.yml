@@ -1,0 +1,25 @@
+name: Inspect existing independent acceptance gate (read only)
+on:
+  push:
+    branches: [ops/isolated-staging-gate-inspect-789]
+    paths: [.github/workflows/inspect-isolated-staging-gate-789.yml]
+permissions:
+  contents: read
+  actions: read
+  deployments: read
+jobs:
+  inspect:
+    if: github.repository == 'hsdarestani/gravitas' && github.actor == 'hsdarestani' && github.ref == 'refs/heads/ops/isolated-staging-gate-inspect-789'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read only approval rule and branch policy metadata (no secrets)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for name in staging-final-approval workspace-production; do
+            ep="repos/$GITHUB_REPOSITORY/environments/$name"
+            gh api "$ep" | jq '{name,can_admins_bypass,deployment_branch_policy,protection_rules:[.protection_rules[]|{type,prevent_self_review,reviewers:[.reviewers[]?|{type,login:.reviewer.login,slug:.reviewer.slug}]}]}'
+            gh api "$ep/deployment-branch-policies" | jq '{total_count,branch_policies:[.branch_policies[]|{name,type}]}'
+          done
