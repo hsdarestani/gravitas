@@ -85,4 +85,4 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-# Protected post-merge acceptance checkpoint for PR #845.
+# Protected post-merge acceptance checkpoint for PR #845.\n# Re-run after the targeted mobile reader exposure fix.
