@@ -111,15 +111,25 @@ jobs:
           chmod 600 "$profile"
           systemctl daemon-reload
           systemctl restart "$service"
+          health_ok=0
           for attempt in $(seq 1 15); do
-            if curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ \
-                | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("status")=="ok" and d.get("database")=="ok" else 1)'; then
-              break
+            if health_body=$(curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ 2>/dev/null); then
+              if printf '%s' "$health_body" | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("status")=="ok" and d.get("database")=="ok" else 1)'; then
+                health_ok=1
+                break
+              fi
             fi
             sleep 2
           done
-          curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ \
-            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok" and d.get("database")=="ok"'
+          if [[ "$health_ok" != 1 ]]; then
+            echo 'STAGING_HEALTH_CHECK_FAILED=true'
+            systemctl --no-pager -l status "$service" || true
+            echo 'STAGING_SERVICE_JOURNAL_ON_FAILURE:'
+            journalctl -u "$service" -n 160 --no-pager -o cat || true
+            echo 'NGINX_JOURNAL_ON_FAILURE:'
+            journalctl -u nginx -n 160 --no-pager -o cat || true
+            exit 1
+          fi
 
           runtime=$(sed -n 's|^ExecStart=\\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\\{40\\}/venv\\)/bin/gunicorn --bind 127\\.0\\.0\\.1:18000 .*|\\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
