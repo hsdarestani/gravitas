@@ -133,13 +133,16 @@ jobs:
           fi
 
           release_root=${active%/source/backend}
+          echo "STAGING_ACTIVE_WORKDIR=$active"
+          echo "STAGING_RELEASE_ROOT=$release_root"
           [[ "$release_root" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}$ ]]
           runtime=$release_root/venv
+          echo "STAGING_RUNTIME=$runtime"
           test -x "$runtime/bin/python"
 
           started=$(date --iso-8601=seconds)
           echo "DELIVERY_TRACE_START=$started"
-          systemd-run --quiet --wait --pipe --collect \
+          if ! systemd-run --wait --pipe --collect \
             -p "User=$identity" \
             -p "WorkingDirectory=$active" \
             -p "EnvironmentFile=$config/application.env" \
@@ -200,6 +203,10 @@ jobs:
           if observed.get('count') != 1:
               raise SystemExit('application returned generic success without one accepted SMTP message')
           print('VERIFICATION_REMAINED_PENDING=' + str(not is_email_verified(user)))
+          then
+            echo 'STAGING_TRANSIENT_APP_FAILED=true'
+            exit 1
+          fi
           PYAPP
           finished=$(date --iso-8601=seconds)
           echo "DELIVERY_TRACE_END=$finished"
