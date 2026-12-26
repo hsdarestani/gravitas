@@ -157,8 +157,7 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  const closeAnnotations = page.getByRole('button', { name: 'Close annotations', exact: true });
-  await closeAnnotations.evaluate(element => element.click());
+  await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
