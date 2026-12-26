@@ -208,11 +208,15 @@
     const timeout = setTimeout(fallback, 12000);
     try {
       const response = await fetch(url, {signal, credentials:'same-origin', headers:{Accept:'text/html'}});
-      if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html'))
+      if (!response.ok || !response.headers.get('content-type')?.includes('text/html'))
         throw Error('Not a public page');
+      const name = view(url.pathname);
+      const target = response.redirected ? new URL(response.url) : url;
+      if (target.origin !== location.origin || view(target.pathname) !== name)
+        throw Error('Unexpected public redirect');
+      if (response.redirected) target.hash = url.hash;
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
       const next = doc.querySelector('main#main');
-      const name = view(url.pathname);
       if (!next || next.dataset.gqPage !== name || !doc.title || doc.querySelectorAll('#main').length !== 1)
         throw Error('Unexpected public document');
       // Script elements in a parsed response are never used as instructions.
@@ -223,15 +227,17 @@
             throw Error('Unsupported active markup');
         }
       }
-      const [wanted] = await Promise.all([stylesFor(doc,url,signal), prepare(name)]);
+      const [wanted] = await Promise.all([stylesFor(doc,target,signal), prepare(name)]);
       if (signal.aborted) return;
       const main = document.importNode(next, true);
       const old = document.querySelector('main#main');
       if (!back) {
         remember();
-        history[replace ? 'replaceState' : 'pushState']({gqEntry:crypto.randomUUID()}, '', url.href);
+        history[replace ? 'replaceState' : 'pushState']({gqEntry:crypto.randomUUID()}, '', target.href);
+      } else if (target.href !== url.href) {
+        history.replaceState(history.state, '', target.href);
       }
-      current = pageKey(url);
+      current = pageKey(target);
       life.dispose();
       life = lifetime();
       life.copyPage = name === 'index' ? 'home' : name;
@@ -239,19 +245,19 @@
       // Restore the server's cascade order even after visiting a page twice.
       for (const href of wanted) document.head.append(styles.get(href));
       document.body.toggleAttribute('data-forum-community', name === 'community');
-      syncHead(doc, url);
+      syncHead(doc, target);
       old.replaceWith(main);
       factories.get('site-content')(life);
       for (const id of routes.get(name)) factories.get(id)(life);
-      window.GravitasChat?.updateContext?.({page:url.pathname});
+      window.GravitasChat?.updateContext?.({page:target.pathname});
       if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
       main.focus({preventScroll:true});
-      position(url, destination);
+      position(target, destination);
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches && main.animate) {
         main.animate([{opacity:0.94,translate:'0 4px'},{opacity:1,translate:'0 0'}],
           {duration:160, easing:'ease-out'});
       }
-      window.dispatchEvent(new CustomEvent('gq:navigation', {detail:{url:url.href, page:name}}));
+      window.dispatchEvent(new CustomEvent('gq:navigation', {detail:{url:target.href, page:name}}));
     } catch (error) {
       if (!signal.aborted) { console.warn("Native navigation fallback", error); fallback(); }
     } finally {
