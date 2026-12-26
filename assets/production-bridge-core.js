@@ -316,12 +316,23 @@
     }).find(Boolean) || '' : '';
   }
 
+  function firstIdentityCharacter(value) {
+    var text = String(value || '');
+    if (window.Intl && Intl.Segmenter) {
+      for (var entry of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+        if (/\p{L}/u.test(entry.segment)) return entry.segment;
+      }
+    }
+    var letter = text.match(/\p{L}\p{M}*/u);
+    return letter ? letter[0] : '';
+  }
+
   function identityInitial(user) {
     if (!user) return '';
     var values = [user.name, user.email, user.username];
     for (var index = 0; index < values.length; index++) {
-      var letter = String(values[index] || '').match(/\p{L}\p{M}*/u);
-      if (letter) return letter[0].toLocaleUpperCase();
+      var letter = firstIdentityCharacter(values[index]);
+      if (letter) return letter.toLocaleUpperCase();
     }
     return '';
   }
@@ -474,6 +485,11 @@
       img.src = src;
       img.alt = '';
       img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+      img.onerror = function () {
+        if (el.querySelector('img')) return;
+        var fallback = el.querySelector('span') || el;
+        fallback.textContent = identityInitial(window.__gqUser);
+      };
     });
   }
 
@@ -1735,7 +1751,8 @@
   function libSavedTotal() {
     if (!libAuthKnown) return null;
     if (!libAuthed) return libCount();
-    if (!libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
+    if (!libMemberReady || !forumSaved || forumSaved.state === 'idle' || forumSaved.state === 'failed' ||
+        (forumSaved.state === 'loading' && !forumSaved.verified)) return null;
     return libCount() + forumSaved.items.length;
   }
 
