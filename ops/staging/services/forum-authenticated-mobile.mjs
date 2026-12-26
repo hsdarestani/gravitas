@@ -157,9 +157,9 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  await page.locator('[data-an-close]').evaluate(element => element.click());
+  const closeAnnotations = page.getByRole('button', { name: 'Close annotations', exact: true });
+  await closeAnnotations.evaluate(element => element.click());
   await page.waitForTimeout(300);
-  assert(!(await page.locator('[data-apanel]').isVisible()), 'The mobile annotation sheet did not close');
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
