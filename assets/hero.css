@@ -321,7 +321,7 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 .lp-cta-band .g-inline-form { justify-content: center; max-width: 30rem; margin-inline: auto; }
 
 /* small reveal on scroll (respects reduced-motion via the system reset) */
-.reveal { opacity: 0; transform: translateY(18px); transition: opacity var(--g-dur-slow) var(--g-ease-orbit), transform var(--g-dur-slow) var(--g-ease-orbit); }
+.reveal { opacity: 1; transform: none; transition: opacity var(--g-dur-slow) var(--g-ease-orbit), transform var(--g-dur-slow) var(--g-ease-orbit); }
 .reveal.is-in { opacity: 1; transform: none; }
 
 /* ---- Hero lede, split into two weights -----------------------------------

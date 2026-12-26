@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-rail', function (pageLife) {
+  const { requestAnimationFrame, setTimeout, clearTimeout, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 /* Topic rail — the "Start here" reel under the landing hero -----------------
  *
  * The earlier version of this file did two things on top of the scroller: it
@@ -98,7 +101,7 @@
   }
 
   function landed() {
-    window.clearTimeout(settle);
+    clearTimeout(settle);
     settle = 0;
     heading = -1;
     rail.classList.remove('is-paging');
@@ -113,8 +116,8 @@
     setIndex(i);
     /* scrollend never fires when the rail was already there, or where it is
        not supported; this is the backstop. */
-    window.clearTimeout(settle);
-    settle = window.setTimeout(landed, 900);
+    clearTimeout(settle);
+    settle = setTimeout(landed, 900);
   }
 
   function step(d) {
@@ -126,7 +129,7 @@
   rail.addEventListener('scroll', function () {
     if (queued) return;
     queued = true;
-    window.requestAnimationFrame(function () { queued = false; update(); });
+    requestAnimationFrame(function () { queued = false; update(); });
   }, { passive: true });
   rail.addEventListener('scrollend', function () { if (heading >= 0) landed(); });
 
@@ -200,8 +203,8 @@
     choose(panel, link);
   });
 
-  window.addEventListener('load', update);
-  window.addEventListener('resize', function () { update(); fit(); });
+  listen(window, 'load', update);
+  listen(window, 'resize', function () { update(); fit(); });
   if ('ResizeObserver' in window) {
     new ResizeObserver(update).observe(rail);
     /* A panel's content arrives after first paint (topic-01-live.js), so
@@ -213,3 +216,4 @@
   root.classList.add('is-live');
   update();
 })();
+});

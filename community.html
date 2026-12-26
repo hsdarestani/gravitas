@@ -23,7 +23,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="stylesheet" href="/assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="/assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="/assets/site.css?v=20261226-p0-ux">
-<link rel="stylesheet" href="/assets/hero.css?v=20261110-align5">
+<link rel="stylesheet" href="/assets/hero.css?v=20261110-align5&amp;route=1">
 <link rel="stylesheet" href="/assets/landing.css?v=20261201-lp17">
 <link rel="stylesheet" href="/assets/forum.css?v=20261118-fm11">
 <link rel="stylesheet" href="/assets/chat.css?v=20261119-public-guide2">
@@ -32,6 +32,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="stylesheet" href="/assets/community-forum.css?v=20261108-forum1">
 <link rel="stylesheet" href="/assets/forum-live.css?v=20261215-skel1">  <link rel="canonical" href="https://graviquest.com/community">
 <script src="/assets/website-analytics.js?v=20261226-ga1" defer></script>
+<script src="/assets/public-router.js?v=spa1"></script>
 </head>
 <body class="is-overview" data-forum-community>
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -60,7 +61,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </header>
-<main id="main">
+<main id="main" data-gq-page="community">
 <!-- Community hero ------------------------------------------------------
      This page used to open on the same plain page head as Impressum. It is
      the thing the whole project is for, so it gets a hero of its own: the
@@ -197,37 +198,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </section>
-<script>
-(function(){
-  var p=new URLSearchParams(location.search),v=p.get("newsletter");
-  function section(){return document.getElementById("newsletter");}
-  /* Centred in the part of the window below the sticky header. Computed by
-     hand: scrollIntoView({block:"center"}) also applies the scroll-margin
-     site.css gives every :target, which left it about 70px low. */
-  function centre(smooth){var s=section();if(!s)return;var hd=document.querySelector(".g-header"),h=hd?hd.offsetHeight:0,r=s.getBoundingClientRect();
-    window.scrollTo({top:Math.max(0,scrollY+r.top-h-Math.max(0,(innerHeight-h-r.height)/2)),behavior:smooth?"smooth":"auto"});}
-  /* Re-centre while the layout settles; any reader input ends it. */
-  function settle(){
-    var stop=false,last=-1,end=Date.now()+3000;
-    function quit(){stop=true;}
-    ["wheel","touchstart","keydown","mousedown"].forEach(function(t){addEventListener(t,quit,{once:true,passive:true});});
-    (function tick(){if(stop||Date.now()>end)return;var h=document.documentElement.scrollHeight;
-      if(h!==last){last=h;centre(false);}requestAnimationFrame(tick);})();
-  }
-  document.addEventListener("DOMContentLoaded",function(){
-    if(v==="1"||v==="0"){var n=document.querySelector("#newsletter [data-form-note]");
-      if(n)n.textContent=v==="1"?"Confirmed. You are on the list.":"That link has expired. Your email can still be registered below.";
-      if(history.replaceState)history.replaceState({},"",location.pathname+"#newsletter");}
-    if(location.hash==="#newsletter")settle();
-    /* The footer link on this same page: no reload, so centre it here. */
-    document.addEventListener("click",function(e){
-      var a=e.target.closest&&e.target.closest("a[href$=\"#newsletter\"]");
-      if(!a||e.metaKey||e.ctrlKey||e.button!==0)return;
-      e.preventDefault();if(history.replaceState)history.replaceState({},"",location.pathname+"#newsletter");centre(true);
-    });
-  });
-})();
-</script>
+<script src="/assets/community-page.js?v=spa1" defer></script>
 
 <!-- Join band ------------------------------------------------------------------ -->
 <section class="g-section lp-gridded" id="join"><div class="g-container"><div class="join rv">
@@ -265,12 +236,12 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </footer>
-<script src="/assets/site.js?v=20261226-p0-ux" defer></script>
-<script src="/assets/hero.js?v=20261109-stars2" defer></script>
-<script src="/assets/community-hero.js?v=20261010-1" defer></script>
-<script src="/assets/chat.js?v=20261210-pulsar11" defer></script>
+<script src="/assets/site.js?v=20261226-p0-ux&amp;route=1" defer></script>
+<script src="/assets/hero.js?v=20261109-stars2&amp;route=1" defer></script>
+<script src="/assets/community-hero.js?v=20261010-1&amp;route=1" defer></script>
+<script src="/assets/chat.js?v=20261210-pulsar11&amp;route=1" defer></script>
 <script src="/assets/public-session.js?v=20261216-session" defer></script>
-<script src="/assets/production-bridge.js?v=20261216-session" defer></script>
-<script src="/assets/forum-live.js?v=20261215-skel1" defer></script><script src="/assets/ws/copy-published.js?v=20261226-p0-ux" data-copy-page="community" defer></script>
+<script src="/assets/production-bridge.js?v=20261216-session&amp;route=1" defer></script>
+<script src="/assets/forum-live.js?v=20261215-skel1&amp;route=1" defer></script><script src="/assets/ws/copy-published.js?v=20261226-p0-ux&amp;route=1" data-copy-page="community" defer></script>
 </body>
 </html>

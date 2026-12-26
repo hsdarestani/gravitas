@@ -22,6 +22,9 @@
      nor take focus. gather() also re-checks every gate on its own. */
 import { GROUPS, FIELDS } from './prelaunch-feedback-schema.js?v=20261201topic1';
 
+(globalThis.GQPages?.define || ((name, mount) => mount()))('prelaunch-feedback', function (pageLife) {
+  const { fetch, ResizeObserver, IntersectionObserver } = pageLife || globalThis;
+  pageLife?.cleanup(() => document.documentElement.style.removeProperty('--fb-header'));
 const form = document.getElementById('prelaunch-form');
 const host = document.getElementById('fb-question-groups');
 const submit = document.getElementById('fb-submit-button');
@@ -479,3 +482,5 @@ form.addEventListener('submit', async event => {
   }
 });
 load();
+
+});

@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('forum-live', function (pageLife) {
+  const { fetch, MutationObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 /* Public conversations are anonymous Discourse reads through Django. We never
    copy the redesign's fixtures or make a local vote look persisted. Reading
    private rooms and every write use Discourse's own authenticated application.
@@ -292,7 +295,7 @@
     }
     if (!move()) {
       observer = new MutationObserver(move); observer.observe(main, {childList:true, subtree:true});
-      addEventListener('pagehide', function () { observer.disconnect(); }, {once:true});
+      listen(window, 'pagehide', function () { observer.disconnect(); }, {once:true});
     }
   }
   function earlierCommunityResponses() {
@@ -328,3 +331,4 @@
   }
   feed(); peeks(); discussions(); drafts(); earlierCommunityResponses();
 })();
+});

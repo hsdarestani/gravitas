@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-annotations', function (pageLife) {
+  const { setTimeout, clearTimeout, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC · ANNOTATIONS AND THE SELECTION BAR
    What a reader can do with the words of an essay: select a passage and
@@ -166,7 +170,7 @@
     bar.setAttribute('role', 'toolbar');
     bar.setAttribute('aria-label', 'Selected text');
     bar.hidden = true;
-    document.body.append(bar);
+    appendOverlay(bar);
     bar.addEventListener('pointerdown', function (event) { event.preventDefault(); });
     bar.addEventListener('click', function (event) {
       var button = event.target.closest('[data-sel]');
@@ -225,19 +229,19 @@
     if (wasHidden) { bar.classList.remove('is-in'); void bar.offsetWidth; bar.classList.add('is-in'); }
   }
 
-  document.addEventListener('pointerdown', function (event) { if (!bar || !bar.contains(event.target)) pressing = true; });
-  document.addEventListener('pointerup', function () { pressing = false; setTimeout(placeBar, 0); });
-  document.addEventListener('pointercancel', function () { pressing = false; });
-  document.addEventListener('keyup', function (event) { if (event.shiftKey || event.key.indexOf('Arrow') === 0) placeBar(); });
-  document.addEventListener('keydown', function (event) { if (event.key === 'Escape') hideBar(); });
-  document.addEventListener('selectionchange', function () {
+  listen(document, 'pointerdown', function (event) { if (!bar || !bar.contains(event.target)) pressing = true; });
+  listen(document, 'pointerup', function () { pressing = false; setTimeout(placeBar, 0); });
+  listen(document, 'pointercancel', function () { pressing = false; });
+  listen(document, 'keyup', function (event) { if (event.shiftKey || event.key.indexOf('Arrow') === 0) placeBar(); });
+  listen(document, 'keydown', function (event) { if (event.key === 'Escape') hideBar(); });
+  listen(document, 'selectionchange', function () {
     clearTimeout(settle);
     var selection = window.getSelection();
     if (!selection || selection.isCollapsed) { hideBar(); return; }
     if (!pressing) settle = setTimeout(placeBar, 180);
   });
-  window.addEventListener('resize', hideBar);
-  document.addEventListener('gq:topic-section', hideBar);
+  listen(window, 'resize', hideBar);
+  listen(document, 'gq:topic-section', hideBar);
 
   function registerScope(scope) {
     scopes = scopes.filter(function (s) { return s.root.isConnected && s.root !== scope.root; });
@@ -632,3 +636,4 @@
 
   window.GQAnnotations = { attach: attach, askOnly: askOnly, hideBar: hideBar };
 })();
+});

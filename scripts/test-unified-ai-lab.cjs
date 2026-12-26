@@ -12,7 +12,8 @@ new vm.Script(integrations,{filename:'assets/public-integrations.js'});
 new vm.Script(chat,{filename:'assets/chat.js'});
 
 assert.match(html, /<header class="g-header">/, 'shared navigation must remain');
-assert.match(html, /<main id="main">/, 'main landmark missing');
+assert.match(html, /<main id="main" data-gq-page="lab">/, 'Lab main landmark and route identity are required');
+assert.equal((html.match(/<main\b/g) || []).length, 1, 'only one main landmark');
 assert.match(html, /<title data-visual-field="title">Lab · GraviQuest<\/title>/, 'generic page title missing');
 assert.doesNotMatch(html, /<h1[^>]*>AI in Research<\/h1>/, 'Topic should not become Lab title');
 assert.match(html, /<h1[^>]*id="lab-title"[^>]*>Change <em>one thing<\/em>\. Watch what follows\.<\/h1>/, 'generic Lab title missing');

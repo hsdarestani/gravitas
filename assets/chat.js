@@ -740,11 +740,10 @@
   /* The hero's orbit is a drag surface on touch. The launcher is fixed above
      it, so it steps aside while a drag is in progress rather than swallowing
      the gesture. */
-  var hit = document.getElementById('lp-orbit-hit');
-  if (hit) {
-    hit.addEventListener('pointerdown', function () { root.classList.add('is-dragging-hero'); });
-    ['pointerup', 'pointercancel'].forEach(function (ev) {
-      window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
-    });
-  }
+  document.addEventListener('pointerdown', function (event) {
+    if (event.target.closest?.('#lp-orbit-hit')) root.classList.add('is-dragging-hero');
+  });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
+  });
 })();
