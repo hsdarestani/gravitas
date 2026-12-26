@@ -84,3 +84,5 @@ jobs:
           path: ${{ env.GQ_FORUM_EVIDENCE }}
           if-no-files-found: ignore
           retention-days: 7
+
+# Protected post-merge acceptance checkpoint for PR #845.
