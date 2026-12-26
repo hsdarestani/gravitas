@@ -76,6 +76,10 @@ def render(current, previous, release, *, keep_workspace_routes=False):
     for name in PAGES:
         if name in ('account', 'workspace') or (social and name in ('topic', 'topic-answer-that-looked-right')):
             continue
+        if name in ('forum', 'forum-thread'):
+            for route in (name, name + '.html'):
+                routes.append(f'    location = /{route} {{ return 302 https://forum-staging.graviquest.com/; }}')
+            continue
         if name == 'about':
             routes.extend([
                 '    location = /about { try_files /.staging-public/about.html =404; }',
