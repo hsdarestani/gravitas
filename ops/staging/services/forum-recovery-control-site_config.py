@@ -86,6 +86,9 @@ def render(current, previous, release, *, keep_workspace_routes=False):
             continue
         if name in ('forum', 'forum-thread'):
             for route in (name, name + '.html'):
+                if route == 'forum.html':
+                    routes.append('    location = /forum.html { return 410; }')
+                    continue
                 routes.append(f'    location = /{route} {{ return 302 https://forum-staging.graviquest.com/; }}')
             continue
         if name == 'about' and new_public_pages:

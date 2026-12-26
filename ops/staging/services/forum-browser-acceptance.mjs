@@ -62,6 +62,12 @@ try {
       ]);
       for (const path of referenceCategories) assert(previewCategories.has(path), `Missing public category ${path}`);
 
+      const visibleRooms = page => page.locator('.gq-chips a:visible').evaluateAll(anchors =>
+        anchors.map(a => [a.getAttribute('data-room'), a.textContent.trim()]));
+      await Promise.all([reference, preview].map(page => page.locator('.gq-chips a[data-room="ai-in-research"]').first().waitFor({ state: 'attached' })));
+      const [expectedRooms, actualRooms] = await Promise.all([reference, preview].map(visibleRooms));
+      assert.deepEqual(actualRooms, expectedRooms, layout + ' visible room names and order match production');
+      console.log(layout + ': matched ' + actualRooms.length + ' visible room links');
       const topicTitles = page => page.locator('.topic-list a.title').allTextContents();
       const [referenceTopics, previewTopics] = await Promise.all([topicTitles(reference), topicTitles(preview)]);
       const discussion = 'Discussion: Is AI reliable in research?';

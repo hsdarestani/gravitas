@@ -84,7 +84,7 @@ review_forum_helpers() {
   [[ "$site_hash" == d582e04d80893dd47b78289b6d6a3a77c6447f70a077a3b782552bad0f3c384c ]] ||
     { echo "Unexpected installed site-config helper" >&2; return 1; }
   site_source="$script_dir/forum-recovery-control-site_config.py"
-  site_pin=d84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f
+  site_pin=a32fe75bd9e7dcd69da28f93d3da8bdeda8880eafd23e9807987c37d5f80e69a
   case "$public_hash" in
     a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f) ;;
     e8e14db31e576c1756f28a5ab3dbc28409fa88241dd3d52db6cb4d0ea291b250|18cbb3e095dd56f4956dd592be3215a528de4e6e5e0b77e205438d240ce08c46) ;;
@@ -110,13 +110,15 @@ import site_config
 routes = site_config.render(Path(vhost).read_text(), previous, candidate)
 for path in ('forum', 'forum.html', 'forum-thread', 'forum-thread.html'):
     expected = f'location = /{path} {{ return 302 https://forum-staging.graviquest.com/; }}'
+    if path == 'forum.html':
+        expected = 'location = /forum.html { return 410; }'
     if routes.count(expected) != 1:
         raise SystemExit('Missing or duplicated staging forum route')
 for route in ('location = /topic {', 'location = /topic.html { return 308 /topic$is_args$args; }',
               'rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/$1/ break;'):
     if routes.count(route) != 1:
         raise SystemExit('Missing or duplicated published Topic route')
-print('Reviewed staging renderer pair produced all four isolated forum redirects.')
+print('Reviewed staging renderer pair produced isolated forum routes.')
 PYROUTES
 }
 
@@ -670,6 +672,7 @@ print('Staging SMTP authenticated to the established Strato provider.')
 PY
   then
     echo 'Staging verification SMTP could not be activated. Existing mail configuration retained.'
+    if [[ "$repair" == repair ]]; then return 1; fi
     return
   fi
   require smtp_dropin_directory test ! -L "$dropdir"
@@ -720,7 +723,118 @@ for c in Comment.objects.filter(pk__in=(10,11,12)).select_related('author'):
   echo 'Staging SMTP activation rolled back after the application health check failed.' >&2
   return 1
 }
+# The imported forum is already live. Recheck it without replaying the
+# native import, rewriting discussion mappings or stopping the worker.
+if [[ "$repair" == repair ]]; then
+  checkpoint=post_import_preflight
+  systemctl is-active --quiet "$worker"
+  test -s "$store/links.json"
+  plugin=/var/www/discourse/plugins/graviquest-annotation-webhooks/plugin.rb
+  test "$(docker exec "$stage" sha256sum "$plugin" | cut -d' ' -f1)" = "$(sha256sum "$candidate/ops/discourse/annotation-webhooks-plugin.rb" | cut -d' ' -f1)"
+  docker exec -u discourse -w /var/www/discourse "$stage" bundle exec rails runner \
+    'abort unless Discourse.base_url=="https://forum-staging.graviquest.com"; h=WebHook.find_by!(payload_url:"https://staging.graviquest.com/api/forum/annotation-webhook/"); abort unless h.active && h.verify_certificate && h.web_hook_event_types.exists?(name:"post_liked")'
+  require smtp_input secure_root_file "$script_dir/forum-smtp.json"
+  require smtp_existing secure_root_file "$config/forum-smtp.json"
+  python3 - "$config/forum-smtp.json" "$script_dir/forum-smtp.json" <<'PYMAIL'
+import json, sys
+from pathlib import Path
+old, new = (set(json.loads(Path(p).read_text())['recipients']) for p in sys.argv[1:])
+if not old or not old <= new or len(new) < 2:
+    raise SystemExit('Retain all existing recipients and configure the additional approved mailbox')
+PYMAIL
+  # Only the managed staging stanza may differ. Back up the two root-owned
+  # files before switching and restore both on config or live probe failure.
+  vhost=/etc/nginx/sites-available/$service
+  test "$(readlink "/etc/nginx/sites-enabled/$service")" = "$vhost"
+  grep -Fxq '# Managed by Workspace V2 staging operations' "$vhost"
+  grep -Fxq "    root $candidate;" "$vhost"
+  router=$lib/site_config.py
+  source_router=$script_dir/forum-recovery-control-site_config.py
+  for f in "$vhost" "$router"; do
+    [[ -f "$f" && ! -L "$f" && "$(stat -c '%u:%a:%h' "$f")" == 0:644:1 ]]
+  done
+  new_pin=a32fe75bd9e7dcd69da28f93d3da8bdeda8880eafd23e9807987c37d5f80e69a
+  test "$(sha256sum "$source_router" | cut -d' ' -f1)" = "$new_pin"
+  installed=$(sha256sum "$router" | cut -d' ' -f1)
+  [[ "$installed" == "$new_pin" || "$installed" == d84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f ]]
+  scratch=$(mktemp -d "$store/route-retirement.XXXXXXXX")
+  cp -p "$vhost" "$scratch/before"
+  cp -p "$router" "$scratch/router"
+  python3 - "$scratch/before" "$scratch/after" <<'PYRETIRE'
+from pathlib import Path
+import sys
+src, dst = map(Path, sys.argv[1:])
+text = src.read_text()
+old = '    location = /forum.html { return 302 https://forum-staging.graviquest.com/; }'
+new = '    location = /forum.html { return 410; }'
+lines = text.splitlines()
+if (sum(line.strip() == 'server_name staging.graviquest.com;' for line in lines) < 1
+        or text.count('location = /forum.html ') != 1
+        or lines.count(old) + lines.count(new) != 1
+        or lines.count('    location = /forum { return 302 https://forum-staging.graviquest.com/; }') != 1):
+    raise SystemExit('Unexpected staging forum routes')
+dst.write_text(text.replace(old, new))
+PYRETIRE
+  nginx -t
+fi
 configure_verification_smtp
+if [[ "$repair" == repair ]]; then
+  checkpoint=retire_legacy_route
+  cmp -s "$script_dir/forum-smtp.json" "$config/forum-smtp.json" >/dev/null
+  cmp -s "$scratch/before" "$vhost"
+  cmp -s "$scratch/router" "$router"
+  probe_routes() {
+    local code
+    code=$(curl --noproxy '*' -sS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://staging.graviquest.com/forum.html) &&
+      [[ "$code" == 410 ]] &&
+      [[ "$(curl --noproxy '*' -sS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 -o /dev/null -w '%{http_code} %{redirect_url}' https://staging.graviquest.com/forum)" == '302 https://forum-staging.graviquest.com/' ]]
+  }
+  if ! cmp -s "$scratch/after" "$vhost" || [[ "$installed" != "$new_pin" ]]; then
+    restore_routes() {
+      cp -p "$scratch/before" "$vhost"
+      cp -p "$scratch/router" "$router"
+      nginx -t && systemctl reload nginx
+    }
+    trap restore_routes EXIT
+    install -m 0644 "$source_router" "$router"
+    install -m 0644 "$scratch/after" "$vhost"
+    nginx -t
+    systemctl reload nginx
+    for attempt in {1..10}; do
+      if probe_routes; then break; fi
+      sleep 1
+    done
+    require staging_routes probe_routes
+    trap - EXIT
+  else
+    require staging_routes probe_routes
+  fi
+  checkpoint=staging_rooms
+  # Preserve native discussions, author history and category permissions.
+  docker exec -i -u discourse -w /var/www/discourse "$stage" bundle exec rails runner - <<'RUBYROOMS'
+abort unless Discourse.base_url == "https://forum-staging.graviquest.com"
+Theme.transaction do
+  theme = Theme.lock.find(SiteSetting.default_theme_id)
+  raise "Unexpected staging theme" unless theme.name == "GraviQuest Community"
+  field = theme.theme_fields.find_by(target_id: Theme.targets[:common], name: "scss")
+  previous = field&.value.to_s
+  rules = <<~CSS
+    /* GraviQuest staging room navigation */
+    .gq-chips a[data-room="general"],
+    .gq-chips a[data-room="site-feedback"],
+    .gq-chips a[data-room^="gq-topic-"] { display: none !important; }
+  CSS
+  unless previous.include?(rules)
+    theme.set_field(target: :common, name: "scss", value: previous + "\n" + rules)
+    theme.save!
+    saved = theme.reload.theme_fields.find_by!(target_id: Theme.targets[:common], name: "scss")
+    saved.ensure_baked!
+    raise "Staging navigation styles failed" unless saved.error.blank? && saved.value.include?(rules)
+  end
+end
+RUBYROOMS
+  echo 'Staging webhook, plugin, worker and forum routes verified. Native import preserved.'
+else
 checkpoint=worker_install
 # Stable, root-owned launcher follows the running staging website revision on
 # every service restart. It never trusts a candidate-supplied path or env
@@ -859,6 +973,7 @@ fd,name=tempfile.mkstemp(dir=p.parent,prefix=".forum-protected-tree.")
 with os.fdopen(fd,"w") as f:json.dump(values,f); f.flush();os.fsync(f.fileno())
 os.chmod(name,0o600);os.replace(name,p)
 PY
+fi
 # Record event 117 independently, with booleans only (no email/name). Native
 # marker retry semantics are preserved; never verify an email administratively.
 diagnose=$(cat <<'PY'
@@ -876,8 +991,9 @@ if e:
           "profile_active",bool(u and (profile is None or profile.status=="active")),
           "publication_started",bool(e.publication_started_at))
 else: print("event117 absent")
-for topic_id in ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, status=ContentItem.Status.PUBLISHED).values_list('pk',flat=True):
-    schedule_topic(topic_id)
+if refresh_topics:
+    for topic_id in ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, status=ContentItem.Status.PUBLISHED).values_list('pk',flat=True):
+        schedule_topic(topic_id)
 for c in Comment.objects.filter(pk__in=(10,11,12),status=Comment.Status.PUBLISHED).select_related('author'):
     u=c.author
     profile=getattr(u,'gravitas_community_profile',None) if u else None
@@ -886,8 +1002,9 @@ for c in Comment.objects.filter(pk__in=(10,11,12),status=Comment.Status.PUBLISHE
 PY
 )
 checkpoint=annotation_backfill
-django "$candidate" shell --command "$diagnose"
-systemctl restart "$worker"
+django "$candidate" shell --command "refresh_topics=$([[ "$repair" == repair ]] && echo False || echo True)
+$diagnose"
+if [[ "$repair" != repair ]]; then systemctl restart "$worker"; fi
 systemctl is-active --quiet "$worker"
 # Poll actual target mappings (not a synthetic fixture) without leaking
 # comment content, sessions or user identifiers.
@@ -962,5 +1079,5 @@ https forum.graviquest.com /site.json >/dev/null
 if [[ "$(cat "$store/parity/branding-issues.json")" != '{}' ]]; then
   echo '::warning::Unresolved forum branding. See per-field diagnostics. Visual acceptance remains open.'
 fi
-echo "Stage import and worker checks finished. Visual and two-account acceptance still required."
+echo "Stage forum and worker checks finished. Visual and two-account acceptance still required."
 [[ "$output" != *"recovery eligible_pending"* ]]
