@@ -1,16 +1,21 @@
 import hashlib
 import json
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import mail
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from django.utils import timezone
 
-from .email_verification import EMAIL_VERIFIED_GROUP
-from .models import WorkspaceMembership
+from .annotation_forum_models import AnnotationForumEvent
+from .email_verification import EMAIL_VERIFIED_GROUP, STAGING_ORIGIN, _verification_link, send_account_verification
+from .models import Comment, WorkspaceMembership
 from .platform_models import WorkspaceProfile
 
 User = get_user_model()
@@ -51,6 +56,65 @@ class AccountEmailVerificationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()['sent'])
         self.assertEqual(len(mail.outbox), 1)
+
+
+@override_settings(PUBLIC_BASE_URL=STAGING_ORIGIN, GRAVITAS_FORUM_URL='https://forum-staging.graviquest.com',
+                   GRAVITAS_ANNOTATION_FORUM_ENABLED=True, GRAVITAS_ANNOTATION_FORUM_API_KEY='staging-test-api-key',
+                   GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET='staging-webhook-test-only-0123456789')
+class StagingEmailVerificationTests(TestCase):
+    def test_only_allowed_mailbox_uses_the_staging_transport(self):
+        author = User.objects.create_user(username='stage-author', email='stage-author@example.test')
+        other = User.objects.create_user(username='other-author', email='other-author@example.test')
+        with TemporaryDirectory() as directory, patch.dict('os.environ', {'CREDENTIALS_DIRECTORY': directory}):
+            self.assertFalse(send_account_verification(author))
+            (Path(directory) / 'forum-smtp.json').write_text(json.dumps({
+                'user': 'sender@example.test', 'password': 'test-only',
+                'recipients': [hashlib.sha256(author.email.encode()).hexdigest()],
+            }))
+            with patch('core.email_verification.EmailBackend') as smtp:
+                self.assertFalse(send_account_verification(other))
+                smtp.assert_not_called()
+                smtp.return_value.send_messages.return_value = 1
+                self.assertTrue(send_account_verification(author))
+                self.assertTrue(smtp.call_args.kwargs['use_ssl'])
+                messages, = smtp.return_value.send_messages.call_args.args
+                message, = messages
+                self.assertEqual(message.to, [author.email])
+                self.assertEqual(message.from_email, 'sender@example.test')
+                self.assertIn(f'{STAGING_ORIGIN}/api/auth/email-confirm/', message.body)
+        self.assertFalse(author.groups.filter(name=EMAIL_VERIFIED_GROUP).exists())
+
+    def test_valid_link_requeues_only_this_authors_published_annotation(self):
+        author = User.objects.create_user(username='stage-author', email='stage-author@example.test')
+        other = User.objects.create_user(username='other-author', email='other-author@example.test')
+        key = 'answer-that-looked-right-essay-1-annotations'
+        events = []
+        for user in (author, other):
+            comment = Comment.objects.create(author=user, content_key=key, body='Approved annotation',
+                                             status=Comment.Status.PUBLISHED)
+            event = AnnotationForumEvent.objects.get(key=f'post:{comment.pk}')
+            event.attempts = 15
+            event.error = 'website_author_unavailable'
+            event.finished_at = event.publication_started_at = timezone.now()
+            event.save(update_fields=['attempts', 'error', 'finished_at', 'publication_started_at'])
+            events.append(event)
+        own, independent = events
+        original_marker = own.publication_started_at
+        original_version = own.version
+        self.client.get('/api/auth/email-confirm/?token=invalid')
+        own.refresh_from_db()
+        self.assertEqual(own.attempts, 15)
+        link = urlparse(_verification_link(author))
+        self.client.get(f'{link.path}?{link.query}')
+        self.client.get(f'{link.path}?{link.query}')
+        own.refresh_from_db()
+        independent.refresh_from_db()
+        self.assertEqual(own.publication_started_at, original_marker)
+        self.assertIsNone(own.finished_at)
+        self.assertEqual(own.version, original_version + 1)
+        self.assertEqual(independent.attempts, 15)
+        self.assertTrue(author.groups.filter(name=EMAIL_VERIFIED_GROUP).exists())
+        self.assertFalse(other.groups.filter(name=EMAIL_VERIFIED_GROUP).exists())
 
 
 class CoreMemberHashProvisionTests(TestCase):

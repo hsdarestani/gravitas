@@ -53,6 +53,17 @@ class LoginTests(TestCase):
         self.assertEqual(get_user_model().objects.count(),count)
         self.assertNotIn('_auth_user_id',self.client.session)
 
+    def test_core_signin_resumes_existing_forum_challenge(self):
+        session = self.client.session
+        pending = {'sso': 'server-held-test-challenge', 'sig': 'server-held-test-signature'}
+        session['forum_pending_sso'] = pending
+        session.save()
+        response = self.complete()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], '/api/forum/resume/')
+        self.assertEqual(self.client.session['forum_pending_sso'], pending)
+        self.assertEqual(int(self.client.session['_auth_user_id']), self.member.pk)
+
     def test_member_and_revocation(self):
         self.assertEqual(self.complete().status_code,302)
         self.assertEqual(int(self.client.session['_auth_user_id']),self.member.pk)

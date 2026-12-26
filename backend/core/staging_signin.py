@@ -109,7 +109,11 @@ def callback(request):
     login(request, user, backend='django.contrib.auth.backends.ModelBackend')
     request.session['core_link'] = [sub, token, claims['exp'], int(time.time())]
     request.session.set_expiry(600)
-    response = HttpResponseRedirect('/')
+    # A DiscourseConnect challenge is held by Django before the one-way
+    # Core sign-in begins. Resume the signed challenge on the local server;
+    # do not accept a browser-supplied return URL or use the public homepage.
+    destination = '/api/forum/resume/' if request.session.get('forum_pending_sso') else '/'
+    response = HttpResponseRedirect(destination)
     response['Referrer-Policy'] = 'no-referrer'
     return response
 
