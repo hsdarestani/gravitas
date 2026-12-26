@@ -29,9 +29,8 @@ test('bookmark badge waits for coordinated forum state', () => {
   assert.match(source, /Saved items loading/);
 });
 
-test('published topic metadata uses a versioned absolute image URL', () => {
+test('static Topic shell does not supply competing social metadata', () => {
   const html = read('topic-answer-that-looked-right.html');
-  assert.match(html, /property="og:image" content="https:\/\/graviquest\.com\/assets\/img\/topic-01\/og-topic\.jpg\?v=20261226-production"/);
-  assert.match(html, /property="og:image:width" content="1200"/);
-  assert.match(html, /name="twitter:image" content="https:\/\/graviquest\.com\/assets\/img\/topic-01\/og-topic\.jpg\?v=20261226-production"/);
+  assert.doesNotMatch(html, /og-topic\.jpg|property="og:image"|name="twitter:image"/);
+  assert.match(read('assets/topic-01-live.js'), /searchParams\.set\('essay', essay\[1\]\)/);
 });

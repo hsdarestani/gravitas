@@ -1,0 +1,106 @@
+name: GraviQuest Platform CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify the exact candidate checkout
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          printf 'Validated checkout: `%s`\n' "$EXPECTED_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - name: Backend, APIs, permissions and migrations
+        env:
+          PYTHONPATH: backend
+          DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/platform-tests"
+          "$RUNNER_TEMP/platform-tests/bin/pip" install --disable-pip-version-check -q -r backend/requirements.txt
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django test core
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django makemigrations core --check --dry-run
+          "$RUNNER_TEMP/platform-tests/bin/python" -m django check
+      - name: Frontend and production release safeguards
+        run: |
+          set -euo pipefail
+          for module in assets/ws/*.js; do node --input-type=module --check < "$module"; done
+          node --test tests/science-evidence.test.cjs tests/science-evidence-integration.test.cjs tests/science-universe-original.test.cjs tests/science-pulsar-scenarios.test.cjs tests/internal-ux-regressions.test.cjs
+          node scripts/test-extensionless-urls.mjs
+          node scripts/check-api-coverage.mjs
+          bash -n ops/bootstrap-production.sh
+
+  postgres-social-preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gravitas_ci
+          POSTGRES_USER: gravitas_ci
+          POSTGRES_PASSWORD: gravitas_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gravitas_ci -d gravitas_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SECRET_KEY: ci-only-secret
+      DJANGO_DEBUG: '0'
+      DJANGO_SETTINGS_MODULE: exact_candidate_pg_settings
+      PYTHONPATH: backend
+      DJANGO_DB_NAME: gravitas_ci
+      DJANGO_DB_USER: gravitas_ci
+      DJANGO_DB_PASSWORD: gravitas_ci
+      DJANGO_DB_HOST: 127.0.0.1
+      DJANGO_DB_PORT: '5432'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact candidate and PostgreSQL migration
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 -m venv "$RUNNER_TEMP/platform-pg"
+          "$RUNNER_TEMP/platform-pg/bin/pip" install --disable-pip-version-check -q -r backend/requirements.txt
+          cat > "$RUNNER_TEMP/exact_candidate_pg_settings.py" <<'PYSETTINGS'
+          from gravitas_backend.test_settings import *
+          from gravitas_backend.settings import DATABASES as POSTGRES_DATABASES
+          DATABASES = POSTGRES_DATABASES
+          PYSETTINGS
+          export PYTHONPATH="$PWD/backend:$RUNNER_TEMP"
+          "$RUNNER_TEMP/platform-pg/bin/python" -m django makemigrations core --check --dry-run
+          "$RUNNER_TEMP/platform-pg/bin/python" -m django migrate --noinput
+          "$RUNNER_TEMP/platform-pg/bin/python" -m django check
+          "$RUNNER_TEMP/platform-pg/bin/python" -m django test core.test_social_metadata core.test_topic_essay_publication --noinput
+          printf 'PostgreSQL 18 exact candidate: `%s`\n' "$EXPECTED_SHA" >> "$GITHUB_STEP_SUMMARY"

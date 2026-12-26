@@ -740,7 +740,7 @@
     const stored = readStore();
     const linked = /^#essay-(\d+)(?:$|-)/.exec(location.hash);
     const state = {
-      essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : stored.essay))),
+      essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : new URLSearchParams(location.search).get('essay') || stored.essay))),
       mode: stored.mode === 'depth' ? 'depth' : 'overview',
       level: stored.level || '',
       /* On by default everywhere but a phone (2026-11-23, the owner). On a
@@ -1111,7 +1111,7 @@
         const hash = 'essay-' + essay.n;
         const feedback = window.GQTopicFeedback;
         if (feedback) feedback.share(event.currentTarget, feedback.pageUrl(hash), essay.title);
-        else copy(event.currentTarget, location.href.split('#')[0] + '#' + hash, 'Link copied');
+        else { const url = new URL(location.href); url.searchParams.set('essay', essay.n); url.hash = hash; copy(event.currentTarget, url.href, 'Link copied'); }
       });
       const holder = main.querySelector('[data-whole-notes]');
       if (window.GQTalk) {

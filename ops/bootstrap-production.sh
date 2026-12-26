@@ -449,6 +449,13 @@ server {
         try_files /workspace.html =404;
     }
 
+    # Generic Topic pages require the same published metadata as dedicated pages.
+    location = /topic {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-page/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+    }
+
     # Dedicated topic public aliases are resolved against its stable CMS record.
     location ~ ^/topic-([a-z0-9][a-z0-9-]*)$ {
         rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/\$1/ break;
@@ -602,6 +609,13 @@ server {
     location ^~ /workspace/ {
         rewrite ^/workspace/.+?/(assets/.*)$ /\$1 last;
         try_files /workspace.html =404;
+    }
+
+    # Generic Topic pages require the same published metadata as dedicated pages.
+    location = /topic {
+        proxy_pass http://127.0.0.1:8000/api/content/topic-page/;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-Proto \$scheme;
     }
 
     # Dedicated topic public aliases are resolved against its stable CMS record.

@@ -1,6 +1,5 @@
 """Public address for the dedicated Topic 01; its legacy integration key stays stable."""
 import re
-from pathlib import Path
 
 from django.conf import settings
 from django.http import Http404, HttpResponse, HttpResponsePermanentRedirect
@@ -52,7 +51,8 @@ def published_dedicated_topic():
 
 
 def topic_public_path(item):
-    return '/topic-' + public_slug(item)
+    slug = INTERNAL_SLUG if getattr(settings, 'GRAVIQUEST_STAGING', False) else public_slug(item)
+    return '/topic-' + slug
 
 
 def rewrite_topic_href(value, item):
@@ -66,11 +66,12 @@ def rewrite_topic_href(value, item):
 
 
 def _site_file(name):
-    # Source checkout for tests; static document root on the native deployment.
-    root = Path(getattr(settings, 'GRAVITAS_PUBLIC_ROOT', '/var/www/gravitas'))
-    candidate = root / name
-    if not candidate.is_file():
-        candidate = Path(settings.BASE_DIR).parent / name
+    # Resolve the current environment's own release root. Staging's prepared
+    # documents include its banner and isolation policy; never read Production.
+    from .social_metadata import public_root
+    root = public_root()
+    staged = root / '.staging-public' / name
+    candidate = staged if settings.PUBLIC_BASE_URL != 'https://graviquest.com' and staged.is_file() else root / name
     return candidate.read_text(encoding='utf-8')
 
 
@@ -91,39 +92,61 @@ def public_topic_link_page(request, page):
     return response
 
 
-def _version_topic_preview(html, item):
-    """Pin crawler metadata to the published revision, avoiding stale CDN snapshots."""
-    stamp = int((item.updated_at or item.published_at).timestamp()) if (item.updated_at or item.published_at) else 0
-    image = 'https://graviquest.com/assets/img/topic-01/og-topic.jpg?v=production-' + str(stamp)
-    html = re.sub(r'(property=\"og:image\"\s+content=\")[^\"]+', r'\1' + image, html)
-    if 'property=\"og:image:type\"' not in html:
-        html = html.replace('</head>', '<meta property=\"og:image:type\" content=\"image/jpeg\">\n<meta property=\"og:image:width\" content=\"1200\">\n<meta property=\"og:image:height\" content=\"630\">\n</head>', 1)
-    if 'name=\"twitter:image\"' not in html:
-        html = html.replace('</head>', '<meta name=\"twitter:card\" content=\"summary_large_image\">\n<meta name=\"twitter:image\" content=\"' + image + '\">\n</head>', 1)
-    else:
-        html = re.sub(r'(name=\"twitter:image\"\s+content=\")[^\"]+', r'\1' + image, html)
-    return html
+def _render_topic(request, item, filename):
+    from .social_metadata import essay_number, resolve, render_head
+    html = _site_file(filename)
+    if is_dedicated_topic(item):
+        html = html.replace('https://graviquest.com/topic-' + INTERNAL_SLUG,
+                            'https://graviquest.com/topic-' + public_slug(item))
+    response = HttpResponse(render_head(html, resolve(item, essay_number(request))),
+                            content_type='text/html; charset=utf-8')
+    response['Cache-Control'] = 'no-store'
+    return response
+
 
 @require_safe
 def dedicated_topic_page(request, slug):
     item = published_dedicated_topic()
+    if item is not None:
+        canonical = topic_public_path(item).removeprefix('/topic-')
+        aliases = set(item.topic_data.get('public_slug_aliases', [])) | {INTERNAL_SLUG, DEFAULT_PUBLIC_SLUG, public_slug(item)}
+        if slug == canonical:
+            return _render_topic(request, item, 'topic-answer-that-looked-right.html')
+        if slug in aliases:
+            query = request.META.get('QUERY_STRING', '')
+            response = HttpResponsePermanentRedirect('/topic-' + canonical + ('?' + query if query else ''))
+            response['Cache-Control'] = 'no-store'
+            return response
+    item = ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, slug=slug,
+                                      status=ContentItem.Status.PUBLISHED).first()
     if item is None:
         raise Http404
-    canonical = public_slug(item)
-    aliases = set(item.topic_data.get('public_slug_aliases', [])) | {INTERNAL_SLUG}
-    if slug != canonical:
-        if slug not in aliases:
-            raise Http404
-        query = request.META.get('QUERY_STRING', '')
-        response = HttpResponsePermanentRedirect('/topic-' + canonical + ('?' + query if query else ''))
-    else:
-        html = _site_file('topic-answer-that-looked-right.html')
-        html = html.replace('https://graviquest.com/topic-' + INTERNAL_SLUG,
-                            'https://graviquest.com/topic-' + canonical)
-        html = _version_topic_preview(html, item)
-        response = HttpResponse(html, content_type='text/html; charset=utf-8')
+    params = request.GET.copy()
+    params['slug'] = item.slug
+    response = HttpResponsePermanentRedirect('/topic?' + params.urlencode())
     response['Cache-Control'] = 'no-store'
     return response
+
+
+@require_safe
+def generic_topic_page(request):
+    slug = request.GET.get('slug', '')
+    if not SLUG_PATTERN.fullmatch(slug):
+        raise Http404
+    dedicated = published_dedicated_topic()
+    if dedicated and slug in ({INTERNAL_SLUG, DEFAULT_PUBLIC_SLUG, public_slug(dedicated)}
+                              | set(dedicated.topic_data.get('public_slug_aliases', []))):
+        params = request.GET.copy()
+        params.pop('slug', None)
+        response = HttpResponsePermanentRedirect(topic_public_path(dedicated) +
+                                                  ('?' + params.urlencode() if params else ''))
+        response['Cache-Control'] = 'no-store'
+        return response
+    item = ContentItem.objects.filter(kind=ContentItem.Kind.TOPIC, slug=slug,
+                                      status=ContentItem.Status.PUBLISHED).first()
+    if item is None:
+        raise Http404
+    return _render_topic(request, item, 'topic.html')
 
 
 @require_safe

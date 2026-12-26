@@ -270,7 +270,10 @@
 
   function pageUrl(hash) {
     var canonical = document.querySelector('link[rel="canonical"]');
-    var url = new URL('/' + PAGE, canonical ? canonical.href : location.href);
+    var url = new URL(canonical ? canonical.href : '/' + PAGE, location.href);
+    url.searchParams.delete('essay');
+    var essay = /^essay-(\d+)$/.exec(hash || '');
+    if (essay) url.searchParams.set('essay', essay[1]);
     url.hash = hash || '';
     return url.href;
   }
@@ -493,7 +496,7 @@
   }
 
   function route(scrollTop) {
-    var found = resolve(location.hash);
+    var found = resolve(location.hash || (new URLSearchParams(location.search).has('essay') ? '#essay-' + new URLSearchParams(location.search).get('essay') : ''));
     if (found.stay) return;
     show(found.id, found.target || (scrollTop && !found.reading ? 'top' : false));
   }
