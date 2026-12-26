@@ -456,7 +456,7 @@ jobs:
           GQ_FORUM_EVIDENCE: ${{ runner.temp }}/graviquest-staging-forum
         run: |
           set -euo pipefail
-          echo 'cafb7df031e7785f45745d54117588ebab4f99264f23a0889049681d2d038f82  ops/staging/services/forum-browser-acceptance.mjs' | sha256sum -c -
+          echo '7930352b399a3a9b037b96a54fb2a09123a1522a939a69c74045fc03ee4f7753  ops/staging/services/forum-browser-acceptance.mjs' | sha256sum -c -
           npm install --prefix "$RUNNER_TEMP/forum-browser" --no-audit --no-fund playwright@1.65.0
           "$RUNNER_TEMP/forum-browser/node_modules/.bin/playwright" install --with-deps chromium
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/forum-browser/node_modules/playwright/index.mjs"
