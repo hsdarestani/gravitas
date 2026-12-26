@@ -40,7 +40,17 @@ def health():
 def platform_routes():
     client = build_opener(NoRedirect())
     for path in ('/', '/site', '/lab', '/education', '/topics', '/forum', '/prelaunch-feedback'):
-        with client.open(ORIGIN + path, timeout=20) as response:
+        try:
+            response = client.open(ORIGIN + path, timeout=20)
+        except HTTPError as error:
+            # Native forum traffic intentionally leaves the website at this
+            # exact staging-only boundary. Keep rejecting every other
+            # redirect, including forum.html and production forum hosts.
+            if path == '/forum' and error.code in {301, 302, 307, 308} and                     error.headers.get('Location') == 'https://forum-staging.graviquest.com/':
+                print('Staging native forum redirect verified')
+                continue
+            raise
+        with response:
             if response.status != 200 or 'noindex' not in response.headers.get('X-Robots-Tag', '').lower():
                 raise RuntimeError(f'{path} is unavailable or indexable')
             page = response.read().decode()
