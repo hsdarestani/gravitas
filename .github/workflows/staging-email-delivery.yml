@@ -1,0 +1,174 @@
+name: Staging verification email delivery
+
+on:
+  push:
+    branches:
+      - ops/staging-release-control
+    paths:
+      - .github/workflows/staging-email-delivery.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gravitas-staging-email-delivery
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    if: github.repository == 'hsdarestani/gravitas'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com
+    steps:
+      - name: Trace and send the approved staging confirmation
+        env:
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+          APPROVED_RECIPIENTS: ${{ secrets.GQ_STAGING_VERIFICATION_RECIPIENTS }}
+          TARGET_RECIPIENT: hsdf7rb@gmail.com
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ ]]
+          [[ "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" == 22 && -n "$ADMIN_KEY" ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='sudo -n bash -s --'
+          ssh_opts=(-T -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
+            -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -o ConnectTimeout=10)
+          printf '%s\n' "$APPROVED_RECIPIENTS" | ssh "${ssh_opts[@]}" "$ADMIN_USER@$ADMIN_HOST" "$remote_command" \
+            "$TARGET_RECIPIENT" "$GITHUB_RUN_ID" <<'REMOTE'
+          set -Eeuo pipefail
+          umask 077
+          target=$1
+          run_id=$2
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          profile=$config/forum-smtp.json
+          identity=gq-workspace-stage
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          active=$(systemctl show "$service" -p WorkingDirectory --value)
+          [[ "$active" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/source/backend$ ]]
+          revision=$(git -C "$active/.." rev-parse HEAD)
+          test "$revision" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
+          test "$(systemctl show graviquest.service -p ActiveState --value)" = active
+          test -f "$profile" && test ! -L "$profile"
+          test "$(stat -c '%u:%a:%h' "$profile")" = 0:600:1
+
+          approved=$(cat)
+          python3 - "$profile" "$target" "$approved" <<'PYPROFILE'
+          import hashlib, json, re, sys
+          from pathlib import Path
+          profile_path, target, approved_text = sys.argv[1:]
+          profile = json.loads(Path(profile_path).read_text(encoding='utf-8'))
+          if set(profile) != {'user', 'password', 'recipients'}:
+              raise SystemExit('staging SMTP profile shape is invalid')
+          if not re.fullmatch(r'[^\\s@,]+@gravitasplus\\.com', str(profile['user']), re.I):
+              raise SystemExit('staging SMTP sender is outside the approved Strato domain')
+          if not profile['password']:
+              raise SystemExit('staging SMTP password is empty')
+          requested = {target.strip().lower()}
+          requested.update(x.strip().lower() for x in re.split(r'[,\\s]+', approved_text) if x.strip())
+          expected = {hashlib.sha256(x.encode()).hexdigest() for x in requested}
+          recipients = set(profile['recipients'])
+          if not expected <= recipients:
+              missing = sorted(expected - recipients)
+              raise SystemExit('staging recipient allowlist missing requested mailbox fingerprints: ' + ','.join(missing))
+          print('STAGING_ALLOWLIST_EFFECTIVE recipient_sha256=' + hashlib.sha256(target.encode()).hexdigest())
+          print('STAGING_STRATO_SENDER_DOMAIN=gravitasplus.com')
+          PYPROFILE
+
+          runtime=$(sed -n 's|^ExecStart=\\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\\{40\\}/venv\\)/bin/gunicorn --bind 127\\.0\\.0\\.1:18000 .*|\\1|p' "/etc/systemd/system/$service.service")
+          [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+          test -x "$runtime/bin/python"
+
+          started=$(date --iso-8601=seconds)
+          echo "DELIVERY_TRACE_START=$started"
+          systemd-run --quiet --wait --pipe --collect \
+            -p "User=$identity" \
+            -p "WorkingDirectory=$active" \
+            -p "EnvironmentFile=$config/application.env" \
+            -p "EnvironmentFile=$config/annotation-stage.env" \
+            -p "LoadCredential=forum-smtp.json:$profile" \
+            --setenv=DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+            "$runtime/bin/python" - "$target" <<'PYAPP'
+          import hashlib
+          import json
+          import sys
+          from django import setup
+          setup()
+          from django.contrib.auth import get_user_model
+          from django.test import RequestFactory
+          from django.contrib.auth.models import AnonymousUser
+          from core import email_verification
+          from core.email_verification import account_email_resend, is_email_verified
+          from django.http import QueryDict
+
+          target = sys.argv[1].strip().lower()
+          User = get_user_model()
+          user = User.objects.filter(email__iexact=target, is_active=True).first()
+          if user is None:
+              raise SystemExit('target staging account does not exist')
+          if is_email_verified(user):
+              raise SystemExit('target staging account is already verified, refusing to send')
+          profile_path = email_verification.Path(email_verification.environ['CREDENTIALS_DIRECTORY']) / 'forum-smtp.json'
+          profile = json.loads(profile_path.read_text(encoding='utf-8'))
+          digest = hashlib.sha256(target.encode()).hexdigest()
+          if digest not in profile['recipients']:
+              raise SystemExit('running systemd credential does not authorize target recipient')
+
+          observed = {}
+          original_send = email_verification.EmailMultiAlternatives.send
+          def traced_send(message, *args, **kwargs):
+              try:
+                  count = original_send(message, *args, **kwargs)
+              except Exception as exc:
+                  observed['exception'] = type(exc).__name__
+                  print('SMTP_EXCEPTION_TYPE=' + type(exc).__name__)
+                  raise
+              observed['count'] = count
+              print('STRATO_SMTP_ACCEPTED_MESSAGE_COUNT=' + str(count))
+              return count
+          email_verification.EmailMultiAlternatives.send = traced_send
+
+          request = RequestFactory().post(
+              '/api/auth/email-confirm/resend/',
+              data=json.dumps({'email': target}),
+              content_type='application/json',
+          )
+          request.user = AnonymousUser()
+          response = account_email_resend(request)
+          print('APPLICATION_RESEND_STATUS=' + str(response.status_code))
+          print('APPLICATION_RESEND_BODY=' + response.content.decode('utf-8'))
+          if response.status_code != 200:
+              raise SystemExit('application resend failed')
+          if observed.get('count') != 1:
+              raise SystemExit('application returned generic success without one accepted SMTP message')
+          print('VERIFICATION_REMAINED_PENDING=' + str(not is_email_verified(user)))
+          PYAPP
+          finished=$(date --iso-8601=seconds)
+          echo "DELIVERY_TRACE_END=$finished"
+          echo 'STAGING_SERVICE_JOURNAL:'
+          journalctl -u "$service" --since "$started" --until "$finished" --no-pager -o cat \
+            | grep -Ei 'verification|smtp|mail|exception|error' || true
+          echo 'NGINX_REQUEST_JOURNAL:'
+          journalctl -u nginx --since "$started" --until "$finished" --no-pager -o cat \
+            | grep -Ei 'email-confirm|resend|502|500' || true
+          echo 'STRATO_ACCEPTANCE_CONFIRMED=SMTP DATA returned one accepted message'
+          echo 'NO_VERIFICATION_BYPASS_PERFORMED=true'
+          REMOTE
