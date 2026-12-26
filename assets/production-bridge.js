@@ -80,7 +80,7 @@
   };
 
   var core = document.createElement('script');
-  core.src = '/assets/production-bridge-core.js?v=20261216-session' +
+  core.src = '/assets/production-bridge-core.js?v=20261226-header-ready' +
     (location.hostname === 'staging.graviquest.com' ? '-forum20261225' : '') + (window.GQPages ? '&route=1' : '');
   core.async = false;
   core.onerror = function () {
