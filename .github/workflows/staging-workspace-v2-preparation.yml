@@ -317,7 +317,7 @@ jobs:
           echo 'ef38a1a9517fbd0fcfdd03fb3a5a5bb50a009fe0f73cae8bfdc536ac89ded502  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '178e86a98dcdf3e77dabd0b176b63fb523a6d0bbf22db3f43d6bf185e0d69f25  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh prepare
       - name: Back up Staging and prepare only the reviewed Essay cover field for PR 790
         if: >-
@@ -441,7 +441,7 @@ jobs:
           echo 'ef38a1a9517fbd0fcfdd03fb3a5a5bb50a009fe0f73cae8bfdc536ac89ded502  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '178e86a98dcdf3e77dabd0b176b63fb523a6d0bbf22db3f43d6bf185e0d69f25  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh finalize
       - name: Verify native public forum parity on desktop and mobile
         if: needs.validate.outputs.forum_recovery == 'true'
@@ -491,5 +491,5 @@ jobs:
           echo 'ef38a1a9517fbd0fcfdd03fb3a5a5bb50a009fe0f73cae8bfdc536ac89ded502  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '178e86a98dcdf3e77dabd0b176b63fb523a6d0bbf22db3f43d6bf185e0d69f25  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh failed
