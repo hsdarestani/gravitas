@@ -379,6 +379,15 @@ ActiveRecord::Base.transaction do
     next unless File.file?(file) && file.match?(/\.(?:json|yml|yaml|js|gjs|hbs|html|scss|css|svg)$/)
     source = File.read(file)
     revised = remap.call(source)
+    # The visitor Saved control is computed by account-tools.gjs at runtime.
+    # Pin the website host in the isolated staging theme even when an older
+    # Discourse theme cache retains the pre-rewrite module. Production keeps
+    # its own theme unchanged, while every staging account-tool URL stays on
+    # the staging website.
+    if file.end_with?("/account-tools.gjs")
+      revised = revised.gsub(%r{^const SITE = .*;$}, 'const SITE = "https://staging.graviquest.com";')
+      revised = revised.gsub("https://graviquest.com", WEB)
+    end
     File.write(file,revised) if revised != source
   end
   scheme_ids = {}
