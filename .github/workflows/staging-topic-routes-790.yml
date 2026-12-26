@@ -43,9 +43,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$BEFORE" = ba483f7473fafe4329daaf3e24ffd565ff18cebc
-          expected=$(printf 'A\t.github/workflows/staging-topic-routes-790.yml')
+          test "$BEFORE" = 9ee0d2d6c7e08ad77845b1a97fcfcb5d7f538950
+          expected=$(printf 'M\t.github/workflows/staging-topic-routes-790.yml')
           test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$expected"
+          # The self-service deployment superseded the previous managed release.
+          baseline=1ed3b49c13d556732c50f9e5ce47cca652e1b678
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51869816678" | jq -e --arg baseline "$baseline" '
+            .conclusion == "success" and .event == "push" and
+            .path == ".github/workflows/staging-self-service.yml" and
+            .head_branch == "release/consolidated-staging" and .head_sha == $baseline
+          ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" |
+            jq -e --arg baseline "$baseline" '.object.sha == $baseline' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" | jq -e '
             .can_admins_bypass == false and
             any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))
@@ -93,20 +102,27 @@ jobs:
           remote=$(cat <<'REMOTE'
           set -euo pipefail
           umask 077
+          phase=staging-identity
+          trap 'rc=$?; echo "Staging verification failed at $phase (line $LINENO, exit $rc)" >&2; exit "$rc"' ERR
+          test "$(id -u)" = 0
           unit=gravitas-workspace-staging.service
           test "$(cat /etc/gravitas-workspace-staging/created-by)" = gravitas-workspace-staging
           test "$(systemctl show "$unit" -p FragmentPath --value)" = "/etc/systemd/system/$unit"
           test "$(systemctl show "$unit" -p User --value)" = gq-workspace-stage
           systemctl is-active --quiet "$unit"
+          phase=staging-lock
           exec 9>/run/lock/gravitas-workspace-staging.lock
           flock -n 9
+          phase=staging-checkout
           live=$(systemctl show "$unit" -p WorkingDirectory --value)
           [[ "$live" =~ ^/opt/gravitas-workspace-staging/releases/([0-9a-f]{40})/source/backend$ ]]
           expected=${BASH_REMATCH[1]}
           test "$(git -C "$live" rev-parse HEAD)" = "$expected"
-          test "$(id -u)" = 0
-          test "$expected" = 95c38e8b4b256749cd097570b8b54ab8a6927fbc
+          printf 'Checked staging revision %s\n' "$expected"
+          phase=staging-baseline
+          test "$expected" = 1ed3b49c13d556732c50f9e5ce47cca652e1b678
           test ! -e "$live/core/social_metadata.py"
+          phase=staging-router
           python3 -I -B - <<'PYTHON'
           # Only the Topic hunk of PR 790. Retain the installed About, Support
           # and Forum variant byte-for-byte. Refuse any unknown operator.
