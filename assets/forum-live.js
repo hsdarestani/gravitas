@@ -34,7 +34,7 @@
   }
   function forumURL(value) {
     var parsed = new URL(value, location.href);
-    if (parsed.protocol !== 'https:') throw new Error('unsafe_url');
+    if (parsed.protocol !== 'https:' || (location.hostname === 'staging.graviquest.com' && parsed.origin !== 'https://forum-staging.graviquest.com')) throw new Error('unsafe_url');
     return parsed.href;
   }
   function count(value) { return Number.isInteger(value) && value >= 0 ? String(value) : '—'; }
@@ -270,7 +270,7 @@
           if (host.closest('[data-forum-topic]')) replaceLegacyWriter(host, key);
         }).catch(function () {
           failure(host, load, 'This conversation is not available here yet.');
-          host.append(link('Open the Forum', location.hostname === 'staging.graviquest.com' ? '/forum.html' : 'https://forum.graviquest.com/'));
+          host.append(link('Open the Forum', location.hostname === 'staging.graviquest.com' ? 'https://forum-staging.graviquest.com/' : 'https://forum.graviquest.com/'));
         });
       }
       load();

@@ -100,7 +100,7 @@
      starts the Forum's sign-in through our own server, so the member lands
      there already signed in. */
   var staging = location.hostname === 'staging.graviquest.com';
-  var FORUM_HOME = staging ? '/forum.html' : '/api/forum/resume/';
+  var FORUM_HOME = '/api/forum/resume/';
 
   /* The Forum's mark (2026-11-19). A member's account control used to keep
      Join Us's figure-and-plus beside the word Forum, which put a sign-up
@@ -259,8 +259,8 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = staging ? null : 'https://forum.graviquest.com';
-  function forumLink(path) { return FORUM_ORIGIN ? FORUM_ORIGIN + path : '/forum.html'; }
+  var FORUM_ORIGIN = staging ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
+  function forumLink(path) { return FORUM_ORIGIN + path; }
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from

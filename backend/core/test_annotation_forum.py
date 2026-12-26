@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from .annotation_forum import schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
-from .annotation_forum_worker import _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
+from .annotation_forum_worker import _approve_website_review, _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
 from .email_verification import mark_email_verified
 from .models import Comment, ContentItem
 
@@ -170,6 +170,48 @@ class AnnotationForumTests(TestCase):
         _import_post(api, {'id': 9}, remote, category, self.topic, None)
         self.assertEqual(Comment.objects.filter(content_key=self.key).count(), 1)
         self.assertEqual(AnnotationForumPost.objects.get(discourse_post_id=42).comment_id, comment.pk)
+
+    def test_only_exact_website_approved_native_review_can_be_approved(self):
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Approved annotation',
+                                         status=Comment.Status.PUBLISHED)
+        raw = _raw(self.topic, comment, 'essay')
+        matching = {'id': 42, 'version': 0, 'type': 'ReviewableQueuedPost', 'target_created_by_id': 12,
+                    'topic_id': None, 'payload': {'raw': raw}}
+        queue = {'users': [{'id': 12, 'username': 'gq_author'}, {'id': 13, 'username': 'unrelated'}],
+                 'reviewables': [{**matching, 'id': 43, 'target_created_by_id': 13},
+                                 {**matching, 'id': 44, 'payload': {'raw': 'Unrelated'}},
+                                 {**matching, 'id': 45, 'topic_id': 900}, matching]}
+        api = Mock()
+        api.request.side_effect = [queue, {}]
+        self.assertTrue(_approve_website_review(api, self.topic, 'essay', comment, raw, 'gq_author', 31, None))
+        self.assertEqual(api.request.call_args.args, ('PUT', '/review/42/perform/approve_post.json'))
+        self.assertEqual(api.request.call_args.kwargs, {'payload': {'version': 0}})
+
+        # A website moderation change between dispatch and native approval
+        # must leave the queued native post untouched.
+        comment.status = Comment.Status.PENDING
+        comment.save(update_fields=['status', 'updated_at'])
+        api.reset_mock()
+        api.request.side_effect = [queue]
+        with self.assertRaisesRegex(SyncError, 'unpublished_website_origin'):
+            _approve_website_review(api, self.topic, 'essay', comment, raw, 'gq_author', 31, None)
+        api.request.assert_called_once()
+
+    def test_queued_website_post_is_reconciled_without_second_submission(self):
+        AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='', discourse_id=30)
+        AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='essay', discourse_id=31)
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Approved annotation',
+                                         status=Comment.Status.PUBLISHED)
+        api = Mock()
+        api.actor.return_value = 'gq_author'
+        api.request.side_effect = [None, {'reviewables': [], 'users': []}]
+        event = AnnotationForumEvent.objects.get(key=f'post:{comment.pk}')
+        event.error = 'forum_creation_requires_reconciliation'
+        event.publication_started_at = timezone.now()
+        with self.assertRaisesRegex(SyncError, 'forum_creation_requires_reconciliation'):
+            synchronize_post(api, event)
+        self.assertEqual([call.args[0] for call in api.request.call_args_list], ['GET', 'GET'])
+        self.assertFalse(AnnotationForumPost.objects.filter(comment_id=comment.pk).exists())
 
     def test_export_preserves_original_author_timestamp_passage_and_source(self):
         AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='', discourse_id=30)
