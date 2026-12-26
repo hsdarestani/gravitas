@@ -310,23 +310,20 @@
     return wrap;
   }
 
-  function firstIdentityCharacter(value) {
-    var text = String(value == null ? '' : value).trim();
-    if (!text) return '';
-    try {
-      if (window.Intl && Intl.Segmenter) {
-        var segment = new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text);
-        var first = segment[Symbol.iterator]().next().value;
-        return first ? first.segment : '';
-      }
-    } catch (ignore) {}
-    return Array.from(text)[0] || text.charAt(0) || '';
-  }
   function identityLabel(user) {
-    return String((user && (user.name || user.email || user.username)) || '').trim();
+    return user ? [user.name, user.email, user.username].map(function (value) {
+      return String(value || '').trim();
+    }).find(Boolean) || '' : '';
   }
+
   function identityInitial(user) {
-    return firstIdentityCharacter(identityLabel(user)).toLocaleUpperCase() || '?';
+    if (!user) return '';
+    var values = [user.name, user.email, user.username];
+    for (var index = 0; index < values.length; index++) {
+      var letter = String(values[index] || '').match(/\p{L}\p{M}*/u);
+      if (letter) return letter[0].toLocaleUpperCase();
+    }
+    return '';
   }
 
   function mountAccountControls(user) {
@@ -335,23 +332,23 @@
     if (!actions) return;
     var existing = actions.querySelector('.gh-account');
     if (existing) {
-      if (!user || !user.email) return;
-      var name = user.name || user.email;
+      var name = identityLabel(user);
+      if (!name) return;
       var avatar = existing.querySelector('.gh-avatar');
       avatar.title = name;
       var initial = avatar.querySelector('span');
-      if (initial) initial.textContent = firstIdentityCharacter(name).toLocaleUpperCase() || '?';
+      if (initial) initial.textContent = identityInitial(user);
       existing.querySelector('.gh-account__head b').textContent = user.name || '';
-      existing.querySelector('.gh-account__head span').textContent = user.email;
+      existing.querySelector('.gh-account__head span').textContent = user.email || '';
       var sheetName = document.querySelector('.g-nav__me-name');
       if (sheetName) sheetName.textContent = name;
       var sheetNames = document.querySelector('.g-nav__names');
       if (sheetNames) {
         sheetNames.querySelector('b').textContent = user.name || '';
-        sheetNames.querySelector('small').textContent = user.email;
+        sheetNames.querySelector('small').textContent = user.email || '';
       }
       document.querySelectorAll('.g-nav__face:not(.has-picture)').forEach(function (face) {
-        face.textContent = firstIdentityCharacter(name).toLocaleUpperCase() || '?';
+        face.textContent = identityInitial(user);
       });
       return;
     }
@@ -384,7 +381,7 @@
     });
 
     /* The avatar and its menu. */
-    var name = (user && (user.name || user.email)) || '';
+    var name = identityLabel(user);
     var accWrap = accountWrap('gh-account');
     var avatar = document.createElement('button');
     avatar.type = 'button';
@@ -394,7 +391,7 @@
     avatar.setAttribute('aria-label', 'Your account');
     avatar.title = name || 'Your account';
     var initial = document.createElement('span');
-    initial.textContent = firstIdentityCharacter(name).toLocaleUpperCase() || '?';
+    initial.textContent = identityInitial(user);
     avatar.append(initial);
 
     var menu = document.createElement('div');
@@ -477,11 +474,6 @@
       img.src = src;
       img.alt = '';
       img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
-      img.onerror = function () {
-        // A stale or broken Discourse URL must return to the same identity fallback.
-        el.classList.remove('has-picture');
-        el.textContent = identityInitial(window.__gqUser || {});
-      };
     });
   }
 
@@ -526,8 +518,8 @@
     bellRow.innerHTML = ACCOUNT_ICONS.bell + '<span>Notifications</span><b></b>';
     foot.appendChild(bellRow);
 
-    var name = (user && (user.name || user.email)) || '';
-    var letter = (name.trim().charAt(0) || '·').toUpperCase();
+    var name = identityLabel(user);
+    var letter = identityInitial(user);
     var accountRow = document.createElement('button');
     accountRow.type = 'button';
     accountRow.className = 'g-nav__tool g-nav__me';
@@ -932,9 +924,13 @@
     }
     if (state !== 'pending' || !sessionState) sessionState = state;
     if (state === 'guest') readerSignedOut();
-    if (state === 'member' && !sessionProfileLoaded) {
+    if (state === 'member' && !libAuthed) {
       markAccount();
-      adoptReaderLibrary().then(function () { forumSavedLoad(); libPaint(); });
+      adoptReaderLibrary().then(function () {
+        libMemberReady = true;
+        forumSavedLoad();
+        libPaint();
+      });
     }
   }
 
@@ -945,6 +941,7 @@
     return read.then(function (data) {
       if (!data) return;
       if (!data.authenticated) return applyPublicSession('guest');
+      if (sessionState !== 'member') applyPublicSession('member');
       sessionProfileLoaded = true;
       markAccount(data.user && data.user.email, data.user);
       var signupPanel = document.getElementById('p-up');
@@ -962,7 +959,7 @@
     }
     if (hint) sessionKey = hint.key;
     if (sessionState !== state) applyPublicSession(state);
-    if (state === 'pending' || document.getElementById('p-in')) validatePublicAccount();
+    if (state === 'pending' || (state === 'member' && !sessionProfileLoaded) || document.getElementById('p-in')) validatePublicAccount();
   }
 
   window.addEventListener('gq-public-session', initPublicSession);
@@ -1090,6 +1087,7 @@
      Claiming "kept on this device" and then correcting it to "kept in your
      Knowledge workspace" a moment later is a lie the reader watches happen. */
   var libAuthKnown = false;
+  var libMemberReady = false;
   /* Set when the server refused a write we had already applied locally. The
      drawer says so rather than pretending: a library that silently stops
      saving is worse than one that admits it is offline. */
@@ -1735,8 +1733,9 @@
      which left the Forum's threads out and, since the workspace left the
      public site, could never go down. */
   function libSavedTotal() {
+    if (!libAuthKnown) return null;
     if (!libAuthed) return libCount();
-    if (!forumSaved || forumSaved.state === 'idle' || (forumSaved.state === 'loading' && !forumSaved.verified)) return null;
+    if (!libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
     return libCount() + forumSaved.items.length;
   }
 
@@ -1745,16 +1744,19 @@
     var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
     if (total == null) {
+      var failed = libAuthed && libMemberReady && forumSaved.state === 'failed';
+      var status = failed ? 'Saved total unavailable' : 'Saved items loading';
       badge.textContent = '';
-      libTrigger.dataset.rlEmpty = 'loading';
-      libTrigger.setAttribute('aria-busy', 'true');
-      libTrigger.setAttribute('aria-label', 'Saved items loading');
-      libTrigger.title = 'Saved items loading';
+      libTrigger.dataset.rlEmpty = failed ? 'true' : 'loading';
+      if (failed) libTrigger.removeAttribute('aria-busy');
+      else libTrigger.setAttribute('aria-busy', 'true');
+      libTrigger.setAttribute('aria-label', status);
+      libTrigger.title = status;
       return;
     }
+    libTrigger.removeAttribute('aria-busy');
     badge.textContent = total > 99 ? '99+' : String(total);
     libTrigger.dataset.rlEmpty = total ? 'false' : 'true';
-    libTrigger.removeAttribute('aria-busy');
     var label = total ? 'Saved items (' + total + ')' : 'Saved items — nothing kept yet';
     libTrigger.setAttribute('aria-label', label);
     libTrigger.title = label;
@@ -2243,6 +2245,7 @@
     setAccountLink(false);
     libAuthed = false;
     libAuthKnown = true;
+    libMemberReady = false;
     var mirror = false;
     try { mirror = !!localStorage.getItem(LIB_MIRROR); } catch (err) {}
     if (mirror) {
