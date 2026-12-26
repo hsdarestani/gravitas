@@ -55,8 +55,26 @@ def render(current, previous, release, *, keep_workspace_routes=False):
             '    }',
             '    location = /support/ { return 308 /support; }',
         ])
+    # Older release checkouts must keep their original static routes on rollback.
+    social = (Path(release) / 'backend/core/social_metadata.py').is_file()
+    if social:
+        routes.extend([
+            '    location = /topic {',
+            '        proxy_set_header Host $host;',
+            '        proxy_set_header X-Forwarded-Proto https;',
+            '        proxy_pass http://127.0.0.1:18000/api/content/topic-page/;',
+            '    }',
+            '    location = /topic.html { return 308 /topic$is_args$args; }',
+            '    location ~ ^/topic-([a-z0-9][a-z0-9-]*)[.]html$ { return 308 /topic-$1$is_args$args; }',
+            '    location ~ ^/topic-([a-z0-9][a-z0-9-]*)$ {',
+            '        rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/$1/ break;',
+            '        proxy_set_header Host $host;',
+            '        proxy_set_header X-Forwarded-Proto https;',
+            '        proxy_pass http://127.0.0.1:18000;',
+            '    }',
+        ])
     for name in PAGES:
-        if name in ('account', 'workspace'):
+        if name in ('account', 'workspace') or (social and name in ('topic', 'topic-answer-that-looked-right')):
             continue
         if name == 'about':
             routes.extend([
