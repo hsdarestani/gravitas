@@ -222,6 +222,52 @@ topics = {21 => Node.new("research-question", 48)}
         self.assertIn('https://other.invalid/c/research/6', result)
         self.assertIn('https://staging.graviquest.com/topics.html', result)
 
+    def test_installed_isolated_homepage_and_preview_router(self):
+        # The Actions checkout is shallow. Recreate #704's isolated variant
+        # from the sole two-line notice change and verify the historical pin.
+        import hashlib
+        legacy=(ROOT.parent/"public_pages.py").read_text().replace(
+            """    '<p>The Forum is shared with the live website. Only post tests in a designated test category.</p>'
+    '<p><a href="/api/forum/resume/">Sign in to the shared Forum</a></p>'""",
+            """    '<p>An isolated Discourse instance is required to test forum accounts, posts and moderation.</p>'""")
+        self.assertEqual(hashlib.sha256(legacy.encode()).hexdigest(),
+                         "a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f")
+        script=(ROOT/"forum-recovery.sh").read_text()
+        functions=script[script.index('review_forum_helpers() {'):script.index('checkpoint=runtime_inventory')]
+        with tempfile.TemporaryDirectory() as tmp:
+            lib=Path(tmp)
+            page=lib/"public_pages.py"
+            router=lib/"site_config.py"
+            page.write_text(legacy)
+            shutil.copyfile(ROOT.parent/"site_config.py",router)
+            page.chmod(0o644)
+            router.chmod(0o644)
+            (lib/"vhost").write_text('server {\n    server_name staging.graviquest.com;\n'
+                                     '    root /previous;\n    location / { return 404; }\n}\n')
+            def verify():
+                return subprocess.run(['bash','-c','set -euo pipefail\n'+functions+'''
+lib=$1
+script_dir=$2
+previous=/previous
+candidate=$lib/candidate
+store=$lib
+review_forum_helpers
+preview_forum_routes "$lib/vhost"
+''','test',tmp,str(ROOT.resolve())],capture_output=True,text=True)
+            result=verify()
+            self.assertEqual(result.returncode,0,result.stderr)
+            self.assertIn("all four isolated forum redirects",result.stdout)
+            shutil.rmtree(lib/'route-check')
+            page.write_text(legacy+'\n')
+            self.assertIn("Unexpected installed public-page",verify().stderr)
+            page.write_text(legacy)
+            router.write_text(router.read_text()+'\n')
+            self.assertIn("Unexpected installed site-config",verify().stderr)
+            router.unlink()
+            router.symlink_to(ROOT.parent/"site_config.py")
+            self.assertIn("Unexpected staging helper metadata",verify().stderr)
+            self.assertFalse((lib/'route-check').exists())
+
     def test_candidate_path_repairs_traversal_and_preserves_private_files(self):
         script=(ROOT/"forum-recovery.sh").read_text()
         helper=script[script.index("prepare_candidate_path() {"):script.index("runtime() {")]
