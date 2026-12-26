@@ -4,8 +4,15 @@ The Topic editor persists the public projection directly in ContentItem: title,
 summary, videos[].poster_url (the dedicated Topic's teaser is preferred),
 essays[].title/overview_html/image_url and essay_covers[].image_url. Topic 01
 essay text comes from the environment-local TopicEssayPublication Markdown
-projection. The separate TopicEssayVersion history restores that Markdown;
-it does not historically snapshot the independent Topic cover fields.
+projection. Each new TopicEssayVersion also records the shared cover URL,
+alternate text and content digest. Saving a changed cover through Workspace
+records the previous published cover if missing from current history, then
+appends a revision for each published reading level of that essay. Versions
+with no recorded identity retain the current cover on Markdown restore.
+An empty snapshot restores the absence of a cover. Restoring a different
+cover requires Core admin access as well as the usual Essay permissions.
+A changed or missing original file blocks that restore without partial writes.
+Media files remain in the existing store. No old snapshots are backfilled.
 
 The public HTML and image endpoint resolve those same records, subject to
 published status. Images from the existing public upload names or deployed
