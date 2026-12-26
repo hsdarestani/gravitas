@@ -80,7 +80,7 @@
   };
 
   var core = document.createElement('script');
-  core.src = '/assets/production-bridge-core.js?v=20261216-session' + (window.GQPages ? '&route=1' : '');
+  core.src = '/assets/production-bridge-core.js?v=20261216-session' + '&header=1' + (window.GQPages ? '&route=1' : '');
   core.async = false;
   core.onerror = function () {
     console.error('Gravitas production bridge failed to load.');
