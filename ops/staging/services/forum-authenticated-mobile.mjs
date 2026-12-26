@@ -132,9 +132,16 @@ try {
       return route.abort();
     return route.continue();
   });
-  assert(devices['Pixel 7'].hasTouch && page.viewportSize().width < 500);
   await page.goto(website + '/login#in', { waitUntil: 'domcontentloaded' });
   assert.equal(new URL(page.url()).origin, website);
+  evidence.mobile = await page.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+  }));
+  assert.deepEqual(page.viewportSize(), devices['Pixel 7'].viewport);
+  assert(evidence.mobile.width === devices['Pixel 7'].viewport.width && evidence.mobile.coarsePointer,
+    'The browser is not using the Pixel 7 mobile layout and touch input');
   const login = page.locator('#p-in');
   await login.locator('#in-mail').fill(STAGING_ANNOTATION_QA_EMAIL);
   await login.locator('#in-pass').fill(STAGING_ANNOTATION_QA_PASSWORD);
@@ -157,49 +164,43 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(300);
+  // Heading controls are rendered only while the Annotation sheet is open.
+  // Place the button immediately above the sheet, clear of the mobile section picker.
+  const panel = page.locator('[data-apanel]:not([hidden])');
+  await panel.waitFor({ state: 'visible' });
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
-    // Scroll the reader to expose the button between the sticky header and
-  // the mobile annotations sheet before sending the touch action. The previous
-  // check aimed at `panel.top - 18` only. On a Pixel viewport that point can
-  // still be under the sticky header, so the loop then keeps checking the same
-  // obstructed point and reports a false reader failure. Place the button's
-  // centre in the actual unobstructed band and verify the hit target there.
-  let exposed = false;
   const exposure = [];
-  for (let attempt = 0; attempt < 8 && !exposed; attempt++) {
-    const result = await heading.evaluate(element => {
-      const box = element.getBoundingClientRect();
-      const rect = { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
-      const x = box.left + box.width / 2;
-      const y = box.top + box.height / 2;
-      const header = document.querySelector('.g-header');
-      const panel = document.querySelector('[data-apanel]:not([hidden])');
-      const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
-      const panelTop = panel ? panel.getBoundingClientRect().top : window.innerHeight;
-      const safeTop = Math.max(12, headerBottom + 12);
-      const safeBottom = Math.min(window.innerHeight - 12, panelTop - 12);
-      const point = document.elementFromPoint(x, y);
-      const hit = element.contains(point);
-      const inBand = x >= 0 && x <= window.innerWidth && y >= safeTop && y <= safeBottom;
-      if (hit && inBand) return { exposed: true, box: rect, safeTop, safeBottom, hit: point?.tagName };
-      const target = safeTop + Math.max(0, safeBottom - safeTop) / 2;
-      window.scrollBy({ top: y - target, behavior: 'instant' });
-      return {
-        exposed: false, box: rect, safeTop, safeBottom, hit: point?.tagName,
-        target, viewport: { width: window.innerWidth, height: window.innerHeight },
-      };
-    });
-    exposure.push({ attempt, ...result });
-    exposed = result.exposed;
-    if (!exposed) await new Promise(resolve => setTimeout(resolve, 200));
-  }
   evidence.headingExposure = exposure;
-  assert(exposed, 'The mobile reader could not expose the heading annotation control');
-await heading.tap();
+  let touchPoint;
+  for (const gap of [8, 4, 12, 16]) {
+    const result = await heading.evaluate((button, gap) => {
+      const sheet = document.querySelector('[data-apanel]:not([hidden])');
+      const original = button.getBoundingClientRect();
+      const sheetTop = sheet?.getBoundingClientRect().top;
+      if (!sheet || !sheet.getClientRects().length || sheetTop <= original.height) {
+        return { sheetTop, exposed: false };
+      }
+      const target = Math.min(window.innerHeight, sheetTop) - original.height / 2 - gap;
+      window.scrollBy({ top: original.top + original.height / 2 - target, behavior: 'instant' });
+      const rect = button.getBoundingClientRect();
+      const x = Math.floor(rect.left + rect.width / 2);
+      const y = Math.floor(rect.top + rect.height / 2);
+      const hit = document.elementFromPoint(x, y);
+      return {
+        gap, x, y, sheetTop, hit: hit?.tagName,
+        exposed: rect.bottom <= sheetTop && button.contains(hit),
+      };
+    }, gap);
+    exposure.push(result);
+    if (result.exposed) {
+      touchPoint = result;
+      break;
+    }
+  }
+  assert(touchPoint, 'The mobile reader could not expose the heading control above the open sheet');
+  await page.touchscreen.tap(touchPoint.x, touchPoint.y);
   const form = page.locator('form[data-an-form]');
   await form.getByRole('textbox', { name: 'Your note', exact: true }).fill(rootText);
   await currentRevision();
@@ -290,6 +291,8 @@ await heading.tap();
   replyId = synchronized.id;
   evidence.reply = replyId;
   await page.reload();
+  await firstPost.getByText(rootText, { exact: true }).waitFor();
+  assert.equal(await page.locator('.topic-post .cooked').getByText(rootText, { exact: true }).count(), 1);
   await nativeReply.getByText(replyText, { exact: true }).waitFor();
   assert.equal(await page.locator('.topic-post .cooked').getByText(replyText, { exact: true }).count(), 1);
   await page.goto(qaSource(), { waitUntil: 'domcontentloaded' });
@@ -305,7 +308,9 @@ await heading.tap();
   await currentRevision();
   evidence.bidirectional = true;
   evidence.authorAndSource = true;
+  evidence.author = nativeUsername;
   evidence.stableMappings = true;
+  evidence.duplicateFree = true;
 } catch (error) {
   failure = error;
   console.error('Authenticated mobile check failed at ' + checkpoint);

@@ -73,8 +73,10 @@ jobs:
           node ops/staging/services/forum-authenticated-mobile.mjs
           jq -e '
             .revision == "3fa62081b3315cf71a69a4a0decb3d22c769843c" and
-            .mobile.width == 412 and .existingVerifiedOwner and .bidirectional and
-            .authorAndSource and .stableMappings and .cleaned
+            .mobile.width == 412 and .mobile.coarsePointer and
+            any(.headingExposure[]; .exposed) and
+            .existingVerifiedOwner and .author == "gq_6" and .bidirectional and
+            .authorAndSource and .stableMappings and .duplicateFree and .cleaned
           ' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
       - name: Save mobile evidence and cleanup status
         if: always()
@@ -84,5 +86,3 @@ jobs:
           path: ${{ env.GQ_FORUM_EVIDENCE }}
           if-no-files-found: ignore
           retention-days: 7
-
-# Protected post-merge acceptance checkpoint for PR #845.\n# Close the initial mobile annotation sheet with Escape before heading validation.\n# Use the visible Close annotations role handler before heading validation.\n# Invoke the existing close handler and verify hidden state before heading validation.\n# Force the real close control and verify the sheet is hidden before touch validation.\n# Use the mobile sheet close control and verify it becomes hidden.\n# Reopen the reader after existing-owner verification before heading acceptance.\n# Close the initial mobile annotation sheet before heading hit-target validation.\n# Re-run after the targeted mobile reader exposure fix.
