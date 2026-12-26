@@ -1,6 +1,7 @@
 // Only the public, approved site projection. No editor session or draft ID.
 (() => {
-  const page = document.currentScript.dataset.copyPage;
+  const page = document.currentScript?.dataset.copyPage?.trim();
+  if (!page || /^(undefined|null)$/i.test(page) || !/^[a-z0-9_-]+$/i.test(page)) return;
   if (!['staging.graviquest.com','graviquest.com'].includes(location.hostname)) return;
   fetch(`/api/release-center/copy/${encodeURIComponent(page)}/`, {credentials: 'omit'})
     .then(response => response.ok ? response.json() : null)
