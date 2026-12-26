@@ -6,7 +6,7 @@ import { confirmMobileSignin } from './forum-mobile-signin.mjs';
 const website = 'https://staging.graviquest.com';
 const forum = 'https://forum-staging.graviquest.com';
 const essayPath = '/topic-answer-that-looked-right';
-const historical = website + essayPath + '?annotation=11&level=researcher#essay-1';
+const historical = website + essayPath + '?level=researcher#essay-1';
 const commentsPath = '/api/community/comments/answer-that-looked-right-essay-1-annotations/';
 const revision = '3fa62081b3315cf71a69a4a0decb3d22c769843c';
 const ownerId = 6;
