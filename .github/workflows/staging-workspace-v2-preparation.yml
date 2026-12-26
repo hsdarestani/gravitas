@@ -15,6 +15,7 @@ jobs:
       revision: ${{ steps.check.outputs.revision }}
       expected: ${{ steps.check.outputs.expected }}
       forum_recovery: ${{ steps.check.outputs.forum_recovery }}
+      checkpoint: ${{ steps.check.outputs.checkpoint }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -26,14 +27,15 @@ jobs:
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1 || { echo '::error::Submit a fresh reviewed request for each QA window.'; exit 1; }
           request=ops/staging/request.json
-          jq -e '.operation == "deploy" and .qa_window == "owner-review" and
+          jq -e '(.operation == "deploy" or .operation == "repair") and .qa_window == "owner-review" and
             (.application_pr | type == "number") and (.checks | type == "array" and length > 0)' "$request" >/dev/null
-          action=deploy
+          action=$(jq -er .operation "$request")
           revision=$(jq -er .revision "$request")
           current=$(jq -er .expected_current_sha "$request")
           ci=$(jq -er .ci_run "$request")
           pr=$(jq -er .application_pr "$request")
-          [[ "$pr" =~ ^[1-9][0-9]*$ && "$ci" =~ ^[1-9][0-9]*$ && "$current" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ && "$current" != "$revision" ]]
+          [[ "$pr" =~ ^[1-9][0-9]*$ && "$ci" =~ ^[1-9][0-9]*$ && "$current" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$action" == repair || "$current" != "$revision" ]]
           python3 ops/staging/audit-workflows.py | tail -1
           if [[ "$revision" == 2903795371f217b07803324a16de196d0158bd0f ]]; then
             test "$pr" = 790
@@ -50,19 +52,29 @@ jobs:
           case "$forum_recovery" in
             true)
               test "$pr" = 797
-              test "$current" = 0e92d9051ec49742eb8b0ed740cb8ad32637bb50
-              test "$revision" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
-              test "$(jq -er .forum_recovery_retry_of "$request")" = 51868498725
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51868498725" |
-                jq -e '.head_sha == "3fe7cc18dc8d534067f83768564b9adc99fcec47" and
-                  .head_branch == "ops/staging-release-control" and .status == "completed" and
-                  .conclusion == "failure"' >/dev/null
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51920492739" |
-                jq -e --arg baseline "$current" '.head_sha == $baseline and
-                  .head_branch == "release/consolidated-staging" and .conclusion == "success" and
-                  .path == ".github/workflows/staging-self-service.yml"' >/dev/null
-              gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" |
-                jq -e --arg baseline "$current" '.object.sha == $baseline' >/dev/null
+              if [[ "$action" == deploy ]]; then
+                test "$current" = 0e92d9051ec49742eb8b0ed740cb8ad32637bb50
+                test "$revision" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
+                test "$(jq -er .forum_recovery_retry_of "$request")" = 51868498725
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/51868498725" |
+                  jq -e '.head_sha == "3fe7cc18dc8d534067f83768564b9adc99fcec47" and
+                    .head_branch == "ops/staging-release-control" and .status == "completed" and
+                    .conclusion == "failure"' >/dev/null
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/51920492739" |
+                  jq -e --arg baseline "$current" '.head_sha == $baseline and
+                    .head_branch == "release/consolidated-staging" and .conclusion == "success" and
+                    .path == ".github/workflows/staging-self-service.yml"' >/dev/null
+                gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" |
+                  jq -e --arg baseline "$current" '.object.sha == $baseline' >/dev/null
+              else
+                test "$current" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
+                test "$revision" = "$current"
+                test "$(jq -er .forum_recovery_retry_of "$request")" = 51931264343
+                gh api "repos/$GITHUB_REPOSITORY/actions/runs/51931264343" |
+                  jq -e '.head_sha == "e74be5220da3c180e4129c8bd7b1057aac5cfe15" and
+                    .head_branch == "ops/staging-release-control" and .status == "completed" and
+                    .conclusion == "failure"' >/dev/null
+              fi
               bash -n ops/staging/services/forum-recovery.sh
               bash -n ops/staging/services/forum-recovery-ssh.sh
               ruby -c ops/staging/services/forum-parity.rb
@@ -71,7 +83,11 @@ jobs:
             false) ;;
             *) exit 2 ;;
           esac
-          printf 'forum_recovery=%s\n' "$forum_recovery" >> "$GITHUB_OUTPUT"
+          checkpoint=$GITHUB_RUN_ID
+          if [[ "$action" == repair ]]; then
+            checkpoint=$(jq -er '.forum_recovery_retry_of' "$request")
+          fi
+          printf 'forum_recovery=%s\ncheckpoint=%s\n' "$forum_recovery" "$checkpoint" >> "$GITHUB_OUTPUT"
           sha256sum -c <<< 'd09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd  ops/staging/release.sh'
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=ops%2Fstaging-release-control&per_page=100" > active-runs.json
           jq -e --argjson own "$GITHUB_RUN_ID" 'all(.workflow_runs[]; .id == $own or .status == "completed")' active-runs.json >/dev/null
@@ -286,7 +302,7 @@ jobs:
           STAGING
       - name: Back up isolated Staging and prepare reviewed forum runtime
         id: forum_prepare
-        if: needs.validate.outputs.forum_recovery == 'true'
+        if: needs.validate.outputs.forum_recovery == 'true' && needs.validate.outputs.operation == 'deploy'
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
           REVISION: ${{ needs.validate.outputs.revision }}
@@ -296,12 +312,12 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh prepare
       - name: Back up Staging and prepare only the reviewed Essay cover field for PR 790
         if: >-
@@ -335,6 +351,7 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
           "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID $EXPECTED $REVISION" < ops/staging/prepare-essay-cover-790.sh
       - name: Verify installed operator and renew one staging QA window
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
           REVISION: ${{ needs.validate.outputs.revision }}
@@ -363,6 +380,7 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
           "${admin_ssh[@]}" "$remote_command $EXPECTED $REVISION $GITHUB_RUN_ID" < ops/staging/qa_window.py
       - name: Execute the verified stage-only server command
+        if: needs.validate.outputs.operation == 'deploy'
         env:
           OPERATION: ${{ needs.validate.outputs.operation }}
           REVISION: ${{ needs.validate.outputs.revision }}
@@ -405,6 +423,8 @@ jobs:
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
           REVISION: ${{ needs.validate.outputs.revision }}
+          RECOVERY_RUN_ID: ${{ needs.validate.outputs.checkpoint }}
+          GQ_RECOVERY_REPAIR: ${{ needs.validate.outputs.operation == 'repair' && 'repair' || '' }}
           ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
           ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
@@ -416,12 +436,12 @@ jobs:
           GQ_STAGING_VERIFICATION_RECIPIENTS: ${{ secrets.GQ_STAGING_VERIFICATION_RECIPIENTS }}
         run: |
           set -euo pipefail
-          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh finalize
       - name: Verify native public forum parity on desktop and mobile
         if: needs.validate.outputs.forum_recovery == 'true'
@@ -458,16 +478,18 @@ jobs:
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
           REVISION: ${{ needs.validate.outputs.revision }}
+          RECOVERY_RUN_ID: ${{ needs.validate.outputs.checkpoint }}
+          GQ_RECOVERY_REPAIR: ${{ needs.validate.outputs.operation == 'repair' && 'repair' || '' }}
           ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
           ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh failed
