@@ -314,7 +314,7 @@ preview_forum_routes "$lib/vhost"
 ''','test',tmp,str(ROOT.resolve())],capture_output=True,text=True)
             result=verify()
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertIn("all four isolated forum redirects",result.stdout)
+            self.assertIn("isolated forum routes",result.stdout)
             shutil.rmtree(lib/'route-check')
             social.unlink()
             self.assertIn("Missing or duplicated published Topic route", verify().stderr)
@@ -408,6 +408,28 @@ prepare_candidate_path
         self.assertNotIn('999',text)
         self.assertNotIn('https://forum.graviquest.com',text)
         self.assertIn("connect-src 'self' https://forum-staging.graviquest.com",text)
+    def test_focused_repair_guards(self):
+        script=(ROOT/'forum-recovery.sh').read_text()
+        with tempfile.TemporaryDirectory() as folder:
+            src, dst = Path(folder)/'src', Path(folder)/'dst'
+            def run(label, ok):
+                code=script.split("<<'"+label+"'\n",1)[1].split("\n"+label+"\n",1)[0]
+                result=subprocess.run([sys.executable,'-c',code,src,dst],capture_output=True)
+                self.assertEqual(result.returncode == 0,ok,result.stderr)
+            src.write_text(json.dumps({'recipients':['a']}))
+            for recipients, ok in [(['a'],False), (['b','c'],False), (['a','b'],True)]:
+                dst.write_text(json.dumps({'recipients':recipients}))
+                run('PYMAIL',ok)
+            current=site.render('server {\n    server_name staging.graviquest.com;\n    root /previous;\n    location / { return 404; }\n}\n','/previous','/new')
+            prior=current.replace('/forum.html { return 410;', '/forum.html { return 302 https://forum-staging.graviquest.com/;')
+            for text in (prior,current):
+                src.write_text(text)
+                run('PYRETIRE',True)
+                self.assertEqual(dst.read_text(),current)
+            for text in (prior+prior,prior.replace('staging.graviquest.com','graviquest.com')):
+                src.write_text(text)
+                run('PYRETIRE',False)
+
     def test_homepage_verifier_preserved(self):
         page=b'<html><head></head><body>test</body></html>'
         self.assertTrue(public.homepage_matches(page,page))
@@ -422,7 +444,7 @@ prepare_candidate_path
             current=site.render(original,'/previous',release)
             self.assertIn('location = /support { alias ',current)
             self.assertIn('location = /about { alias ',current)
-            self.assertIn('location = /forum.html { return 302 https://forum-staging.graviquest.com/; }',current)
+            self.assertIn('location = /forum.html { return 410; }',current)
             self.assertIn('proxy_pass http://127.0.0.1:18000;',current)
             self.assertEqual(site.render(current,release,'/previous'),site.render(original,'/previous','/previous'))
         with self.assertRaises(ValueError):
