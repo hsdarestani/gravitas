@@ -44,16 +44,39 @@
     history.replaceState(history.state, '', url.href);
   }
   function runPageScripts(doc) {
+    var pendingScripts = [];
     Array.prototype.forEach.call(doc.querySelectorAll('script'), function (old) {
       var src = old.src;
       if (src && sharedScripts.test(src)) return;
       var script = document.createElement('script');
-      if (src && external(src)) script.src = src;
-      else if (!src) script.textContent = old.textContent;
+      // Preserve the execution contract of the source document. In
+      // particular, lab.html contains an inline module and copy-published.js
+      // carries data-copy-page. Dropping either attribute turns a module into
+      // a classic script or makes the public copy endpoint request
+      // `/copy/undefined/` during shell navigation.
+      Array.prototype.forEach.call(old.attributes, function (attr) {
+        if (!['src', 'async', 'defer'].includes(attr.name)) script.setAttribute(attr.name, attr.value);
+      });
+      if (src && external(src)) {
+        script.src = src;
+        script.async = false;
+        pendingScripts.push(new Promise(function (resolve) {
+          script.addEventListener('load', resolve, { once: true });
+          script.addEventListener('error', resolve, { once: true });
+        }));
+      } else if (!src) script.textContent = old.textContent;
       else return;
       script.async = false;
       document.body.appendChild(script);
     });
+    return Promise.all(pendingScripts);
+  }
+  function makeContentVisible() {
+    // Shell navigation replaces #main without rerunning the shared site.js.
+    // Reveal classes from the fetched document must never leave the new page
+    // blank while page-specific scripts start up.
+    if (window.gravitasRevealContent) window.gravitasRevealContent(main);
+    else main.querySelectorAll('.rv').forEach(function (element) { element.classList.add('in'); });
   }
   function load(url) {
     if (pending) pending.abort();
@@ -73,6 +96,7 @@
         Array.prototype.slice.call(next.attributes).forEach(function (attr) { if (attr.name !== 'id' && attr.name !== 'class') main.setAttribute(attr.name, attr.value); });
         syncHead(doc, url);
         document.querySelectorAll('.g-nav a').forEach(function (link) { link.toggleAttribute('aria-current', new URL(link.href, location.href).pathname === url.pathname); });
+        makeContentVisible();
         runPageScripts(doc);
         window.scrollTo({ top: url.hash ? (document.querySelector(url.hash)?.offsetTop || 0) : 0, behavior: 'instant' });
         window.dispatchEvent(new CustomEvent('gq:navigation', { detail: { url: url.href } }));

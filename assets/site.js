@@ -220,14 +220,24 @@
 
   /* ---- reveal on scroll ------------------------------------------------- */
   var rv = document.querySelectorAll('.rv');
+  // Keep the reveal effect optional. The page is readable before this script
+  // runs, and a failed observer can never make content disappear permanently.
+  window.gravitasRevealContent = function (root) {
+    var scope = root || document;
+    [].forEach.call(scope.querySelectorAll('.rv'), function (e) { e.classList.add('in'); });
+  };
   if (rv.length) {
     if (!('IntersectionObserver' in window) || reduce) {
-      [].forEach.call(rv, function (e) { e.classList.add('in'); });
+      window.gravitasRevealContent(document);
     } else {
+      document.documentElement.classList.add('gq-reveal-enabled');
       var io = new IntersectionObserver(function (es) {
         es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
       }, { threshold: 0.08, rootMargin: '0px 0px -5% 0px' });
       [].forEach.call(rv, function (e) { io.observe(e); });
+      // IntersectionObserver is an enhancement. If initialization or a later
+      // callback is broken, show every section instead of leaving blank space.
+      window.setTimeout(function () { window.gravitasRevealContent(document); }, 1400);
     }
   }
 

@@ -11,8 +11,26 @@ test('persistent navigation keeps the application shell mounted', () => {
   assert.match(source, /main\.replaceChildren/);
   assert.match(source, /gq:navigation/);
   for (const page of ['index.html', 'topics.html', 'learn.html', 'community.html', 'topic-answer-that-looked-right.html']) {
-    assert.match(read(page), /assets\/navigation\.js\?v=20261226-shell/);
+    assert.match(read(page), /assets\/navigation\.js\?v=20261226-p0-ux/);
   }
+});
+
+test('shell navigation preserves page script semantics and reveals replaced content', () => {
+  const source = read('assets/navigation.js');
+  assert.match(source, /old\.attributes/);
+  assert.match(source, /data-copy-page/);
+  assert.match(source, /type/);
+  assert.match(source, /gravitasRevealContent/);
+  assert.match(source, /classList\.add\('in'\)/);
+});
+
+test('scroll reveal is progressive enhancement with a visible fallback', () => {
+  const css = read('assets/site.css');
+  const source = read('assets/site.js');
+  assert.match(css, /\.rv \{ opacity: 1; transform: none;/);
+  assert.match(css, /html\.gq-reveal-enabled \.rv/);
+  assert.match(source, /window\.gravitasRevealContent/);
+  assert.match(source, /setTimeout\(function \(\) \{ window\.gravitasRevealContent/);
 });
 
 test('avatar fallback uses a grapheme and broken image recovery', () => {
