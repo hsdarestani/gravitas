@@ -62,6 +62,60 @@ runtime_inventory() {
 secure_root_file() {
   test -f "$1" && test ! -L "$1" && test "$(stat -c '%u:%a:%h' "$1")" = 0:600:1
 }
+# The active operator is installed independently of the application checkout.
+# Run 50613774625 checked the isolated homepage verifier (a783e2...) and
+# installed the canonical preview router (793e43...). Both predate #709.
+review_forum_helpers() {
+  local f public_hash site_hash site_pin
+  for f in public_pages.py site_config.py; do
+    [[ -f "$lib/$f" && ! -L "$lib/$f" && "$(stat -c '%u:%a:%h' "$lib/$f")" == "$EUID:644:1" ]] ||
+      { echo "Unexpected staging helper metadata: $f" >&2; return 1; }
+  done
+  public_hash=$(sha256sum "$lib/public_pages.py" | cut -d' ' -f1)
+  site_hash=$(sha256sum "$lib/site_config.py" | cut -d' ' -f1)
+  printf 'Staging operator public_pages.py=%s site_config.py=%s\n' "$public_hash" "$site_hash"
+  case "$site_hash" in
+    db7b421910f0fdac9733000f4c7d1af386ed97d39271f9836f68daed1c9f7ff8)
+      site_source="$candidate/ops/staging/site_config.py"
+      site_pin=1d9a392dfb6729dba4a4061e5598ce3c15d7022bd1176baf80b8d696ecf04b6b ;;
+    793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072)
+      site_source="$script_dir/forum-recovery-control-site_config.py"
+      site_pin=131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75 ;;
+    *) echo "Unexpected installed site-config helper" >&2; return 1 ;;
+  esac
+  case "$public_hash" in
+    a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f)
+      [[ "$site_hash" == 793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072 ]] ||
+        { echo 'Unreviewed homepage and router combination' >&2; return 1; } ;;
+    e8e14db31e576c1756f28a5ab3dbc28409fa88241dd3d52db6cb4d0ea291b250|18cbb3e095dd56f4956dd592be3215a528de4e6e5e0b77e205438d240ce08c46) ;;
+    *) echo "Unexpected installed public-page helper" >&2; return 1 ;;
+  esac
+  printf '%s  %s\n' c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d "$script_dir/forum-recovery-control-public_pages.py" | sha256sum -c -
+  printf '%s  %s\n' "$site_pin" "$site_source" | sha256sum -c -
+}
+
+# Exercise the exact renderer pair against the live vhost without installing
+# anything. No application modules or credentials are loaded by this check.
+preview_forum_routes() {
+  local preview="$store/route-check"
+  mkdir -m 0700 "$preview"
+  install -m 0600 "$script_dir/forum-recovery-control-public_pages.py" "$preview/public_pages.py"
+  install -m 0600 "$site_source" "$preview/site_config.py"
+  python3 -I -B - "$preview" "$1" "$previous" "$candidate" <<'PYROUTES'
+from pathlib import Path
+import sys
+preview, vhost, previous, candidate = sys.argv[1:]
+sys.path.insert(0,preview)
+import site_config
+routes = site_config.render(Path(vhost).read_text(), previous, candidate)
+for path in ('forum', 'forum.html', 'forum-thread', 'forum-thread.html'):
+    expected = f'location = /{path} {{ return 302 https://forum-staging.graviquest.com/; }}'
+    if routes.count(expected) != 1:
+        raise SystemExit('Missing or duplicated staging forum route')
+print('Reviewed staging renderer pair produced all four isolated forum redirects.')
+PYROUTES
+}
+
 checkpoint=runtime_inventory
 runtime_inventory
 
@@ -268,7 +322,7 @@ require forum_db_identity test "$(docker exec -u postgres "$stage" psql -U postg
 https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok";print("Staging application and database healthy")'
 https forum-staging.graviquest.com /site.json | python3 -c 'import json,sys;r=json.load(sys.stdin);print("Staging forum healthy, public category count:",len(r["categories"]))'
 checkpoint=previous_failed_run_checkpoint
-prior=/var/backups/gravitas-workspace-staging/forum-recovery/51864908204
+prior=/var/backups/gravitas-workspace-staging/forum-recovery/51866184027
 if [[ "$mode" == prepare ]]; then
   if test -e "$prior" || test -L "$prior"; then
     require prior_checkpoint_not_symlink test ! -L "$prior"
@@ -413,6 +467,10 @@ PYSPACE
   # The source guard in release.sh remains unchanged. Test the effective
   # environment of the candidate before replacing any installed helper.
   django "$candidate" shell --command 'from django.conf import settings; from core.annotation_forum import enabled; from django.db import connection; assert settings.PUBLIC_BASE_URL=="https://staging.graviquest.com" and settings.GRAVITAS_FORUM_URL=="https://forum-staging.graviquest.com" and enabled() and connection.settings_dict["NAME"]=="gravitas_workspace_staging"; print("Isolated application and worker configuration verified")'
+  checkpoint=review_installed_helpers
+  review_forum_helpers
+  checkpoint=preview_forum_routes
+  preview_forum_routes "/etc/nginx/sites-available/$service"
   checkpoint=read_only_production_export
   # Export Production's public content and theme via native Rails in a
   # read-only transaction. Only temporary files inside the container.
@@ -528,28 +586,11 @@ for key,entry in data["branding"].items():
 PYBRAND
   docker exec -u discourse "$prod" rm -rf -- "$native"
   trap - EXIT
+  # Fail closed if either helper changed after the verified snapshot.
   checkpoint=review_installed_helpers
-  # Preserve the currently installed non-forum semantics. The reviewed
-  # control renderer contains the homepage verification entry point missing
-  # from application source; the control site helper also has legacy preview
-  # routing. Select the corresponding exact reviewed variant, never replace
-  # an unexpected root-installed helper or alter the release guard.
-  for f in public_pages.py site_config.py; do
-    test -f "$lib/$f" && test ! -L "$lib/$f"
-  done
-  public_hash=$(sha256sum "$lib/public_pages.py" | cut -d' ' -f1)
-  site_hash=$(sha256sum "$lib/site_config.py" | cut -d' ' -f1)
-  case "$public_hash" in
-    e8e14db31e576c1756f28a5ab3dbc28409fa88241dd3d52db6cb4d0ea291b250|18cbb3e095dd56f4956dd592be3215a528de4e6e5e0b77e205438d240ce08c46) ;;
-    *) echo "Unexpected installed public-page helper; no root changes made"; exit 1 ;;
-  esac
-  case "$site_hash" in
-    db7b421910f0fdac9733000f4c7d1af386ed97d39271f9836f68daed1c9f7ff8) site_source="$candidate/ops/staging/site_config.py" ;;
-    793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072) site_source="$script_dir/forum-recovery-control-site_config.py" ;;
-    *) echo "Unexpected installed site-config helper; no root changes made"; exit 1 ;;
-  esac
-  printf '%s  %s\n' c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d "$script_dir/forum-recovery-control-public_pages.py" | sha256sum -c
-  printf '%s  %s\n' 131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75 "$script_dir/forum-recovery-control-site_config.py" | sha256sum -c
+  review_forum_helpers
+  cmp -s "$store/public_pages.py" "$lib/public_pages.py"
+  cmp -s "$store/site_config.py" "$lib/site_config.py"
   checkpoint=install_reviewed_helpers
   touch "$store/ready"
   if [[ "$(systemctl show "$worker" -p LoadState --value)" == loaded ]]; then
