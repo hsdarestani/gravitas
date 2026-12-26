@@ -270,7 +270,7 @@ reference_issues = []
                                           '<a href="https://forum.graviquest.com/t/removed/9">Removed</a>'], text=True)
         self.assertIn('https://forum-staging.graviquest.com/', result)
         self.assertNotIn('/t/removed/9', result)
-        self.assertIn(':reason=>"unavailable"', result)
+        self.assertIn('"reason"=>"unavailable"', result)
 
     def test_installed_isolated_homepage_and_preview_router(self):
         # The Actions checkout is shallow. Recreate #704's isolated variant
