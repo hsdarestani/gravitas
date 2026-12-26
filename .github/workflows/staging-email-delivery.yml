@@ -29,7 +29,6 @@ jobs:
           ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
           ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
-          APPROVED_RECIPIENTS: ${{ secrets.GQ_STAGING_VERIFICATION_RECIPIENTS }}
           TARGET_RECIPIENT: hsdf7rb@gmail.com
         shell: bash
         run: |
