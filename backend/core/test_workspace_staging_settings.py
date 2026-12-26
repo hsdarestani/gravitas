@@ -75,3 +75,10 @@ class WorkspaceStagingSettingsTests(SimpleTestCase):
         self.assertTrue(config['OPENEDX_ENABLED'])
         self.assertEqual(config['OPENEDX_CLIENT_ID'], 'stage-client')
         self.assertEqual(config['OPENEDX_CLIENT_SECRET'], 'stage-secret')
+
+    def test_readly_never_inherits_a_production_or_nextcloud_secret(self):
+        self.assertEqual(self.settings_for(READLY_OIDC_CLIENT_SECRET='p'*48)['READLY_OIDC_CLIENT_SECRET'], '')
+        for secret in ['short', 'p'*48, 's'*48, 'r'*48]:
+            config = self.settings_for(GQ_STAGING_READLY_OIDC_CLIENT_SECRET=secret,
+                                       GQ_STAGING_OIDC_CLIENT_SECRET='s'*48, READLY_OIDC_CLIENT_SECRET='p'*48)
+            self.assertEqual(config['READLY_OIDC_CLIENT_SECRET'], '')

@@ -258,6 +258,9 @@ def _course_json(course, user=None, *, include_structure=False):
         studio_url = f'{settings.OPENEDX_CMS_URL}/course/{course_key}' if is_openedx else ''
     else:
         learner_url = course.openedx_course_url or learner_url
+    if is_openedx and learner_url:
+        from . import openedx_sso
+        learner_url = openedx_sso.launch_url(course, approved_url=learner_url)
 
     data = {
         'id': course.pk,

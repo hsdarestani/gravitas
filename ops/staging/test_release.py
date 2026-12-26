@@ -68,6 +68,22 @@ class StagingPublicRoutes(unittest.TestCase):
         self.assertIn('/(checkout|payment-webhook)/?$', expanded)
         self.assertEqual(render(expanded, '/qa-release', '/qa-release', keep_workspace_routes=True), expanded)
 
+    def test_social_metadata_routes_only_for_compatible_release(self):
+        stub = ('server {\n    server_name staging.graviquest.com;\n    root /previous;\n'
+                '    location / { return 404; }\n}\n')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'backend/core').mkdir(parents=True)
+            (root / 'backend/core/social_metadata.py').touch()
+            updated = render(stub, '/previous', folder)
+            self.assertIn('proxy_pass http://127.0.0.1:18000/api/content/topic-page/;', updated)
+            self.assertIn('return 308 /topic$is_args$args;', updated)
+            self.assertIn('/api/content/topic-page/$1/ break;', updated)
+            self.assertNotIn('location = /topic { try_files', updated)
+            rollback = render(updated, folder, '/previous')
+            self.assertIn('location = /topic { try_files', rollback)
+            self.assertNotIn('/api/content/topic-page/$1/ break;', rollback)
+
     def test_production_and_unexpected_nginx_config_are_rejected(self):
         with self.assertRaises(ValueError):
             render('server_name graviquest.com;\n    root /production;', '/production', '/new')
@@ -79,7 +95,13 @@ class StagingPublicRoutes(unittest.TestCase):
                 '    location / { return 404; }\n}\n')
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / 'support.html').touch()
+            previews = Path(folder) / 'assets/staging-previews'
+            previews.mkdir(parents=True)
+            for name in ('about', 'support'):
+                (previews / (name + '.html')).touch()
             deployed = render(stub, '/previous', folder)
+            self.assertNotIn('alias ', deployed)
+            self.assertIn('location = /about { try_files /.staging-public/about.html =404; }', deployed)
             self.assertIn('location = /support {\n        proxy_set_header Host $host;', deployed)
             self.assertIn('location = /support/ { return 308 /support; }', deployed)
             self.assertNotIn('location = /support.html', deployed)

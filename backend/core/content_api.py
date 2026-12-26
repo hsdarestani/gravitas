@@ -107,7 +107,12 @@ def content_detail(request, slug):
     ).first()
     if item is None:
         return JsonResponse({'ok': False, 'error': 'not_found'}, status=404)
-    return JsonResponse({'ok': True, 'language': locale, 'item': _content_json(item, locale=locale, include_body=True)})
+    payload = _content_json(item, locale=locale, include_body=True)
+    if (getattr(settings, 'GRAVIQUEST_STAGING', False) and getattr(settings, 'RELEASE_CENTER_ENABLED', False)
+            and item.kind == 'topic' and payload['locale'] == 'en'):
+        from .release_center_api import copy_values
+        payload['title'] = copy_values(f'topic-{item.pk}', live=True).get('heading', payload['title'])
+    return JsonResponse({'ok': True, 'language': locale, 'item': payload})
 
 
 def _normalized_poll_options(raw):
@@ -360,4 +365,10 @@ def topic_media(request, name):
 
 def content_page(request, slug):
     item = get_object_or_404(ContentItem, slug=slug, status=ContentItem.Status.PUBLISHED)
-    return render(request, 'core/content_page.html', {'item': item})
+    response = render(request, 'core/content_page.html', {'item': item})
+    if item.kind != ContentItem.Kind.TOPIC:
+        return response
+    from .social_metadata import essay_number, resolve, render_head
+    response.content = render_head(response.content.decode(response.charset), resolve(item, essay_number(request)))
+    response['Cache-Control'] = 'no-store'
+    return response

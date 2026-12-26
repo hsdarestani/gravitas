@@ -1,13 +1,19 @@
+from . import staging_signin
 from core.release_center_api import published_copy, release_change, release_changes, release_status, visual_catalog, visual_preview
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
+from core.release_center_api import (destination_compatibility, production_compatibility, copy_access, import_staging_publication, production_transfer,
+    publication_history, promotion_source, remote_history, remote_history_detail,
+    remote_publication_detail, remote_publication_history, remote_restore, remote_restoration,
+    staging_publication)
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
-from core.topic_public_url import dedicated_topic_page, public_sitemap, public_topic_link_page
+from core.topic_public_url import dedicated_topic_page, generic_topic_page, public_sitemap, public_topic_link_page
+from core.social_metadata import social_image
 from core.core_links_api import task_cross_layer_links
 from core.email_verification import account_email_confirm, account_email_resend
 from core.kpi import kpi_summary
@@ -267,7 +273,12 @@ from .course_interest import course_interest, course_interest_confirm
 from .lab_learning import lab_access, lab_conversation, lab_scenario_comparison
 from .lab_usage import lab_usage, admin_lab_usage, admin_usage_visits, admin_usage_visit, admin_usage_saved
 
+from core.donation_checkout import donation_csrf, donation_checkout, donation_status
+
 urlpatterns = [
+    path('support/donation/csrf/', donation_csrf),
+    path('support/donation/checkout/', donation_checkout),
+    path('support/donation/status/', donation_status),
     path('nextcloud/essay-events/', nextcloud_essay_event),
     path('labs/<slug:slug>/access/', lab_access),
     path('labs/<slug:slug>/usage/', lab_usage),
@@ -287,6 +298,8 @@ urlpatterns = [
     path('health/', health),
     path('content/', content_list),
     path('content/topic-page/<slug:slug>/', dedicated_topic_page),
+    path('content/topic-page/', generic_topic_page),
+    path('content/social-image/<slug:slug>/<int:essay>/<str:digest>/', social_image),
     path('content/public-sitemap/', public_sitemap),
     path('content/topic-link-page/<slug:page>/', public_topic_link_page),
     path('content/<slug:slug>/', content_detail),
@@ -302,6 +315,8 @@ urlpatterns = [
     path('platform/admin/prelaunch-feedback/', admin_prelaunch_feedback),
     path('auth/csrf/', auth_csrf),
     path('auth/signup/', auth_signup),
+    path('auth/core/start/', staging_signin.start),
+    path('auth/core/callback/', staging_signin.callback),
     path('auth/login/', auth_login),
     path('auth/google/start/', auth_google_start),
     path('auth/google/callback/', auth_google_callback),
@@ -376,12 +391,26 @@ urlpatterns = [
     path('platform/admin/labs/<int:lab_id>/revisions/', admin_lab_revisions),
     path('platform/admin/labs/<int:lab_id>/preview/', preview_lab_file),
     path('platform/admin/labs/<int:lab_id>/preview/<path:file_path>', preview_lab_file),
+    path('release-center/history/<slug:page>/', publication_history),
+    path('release-center/promotion-source/', promotion_source),
     path('release-center/copy/<slug:page>/', published_copy),
     path('release-center/status/', release_status),
     path('release-center/changes/', release_changes),
     path('release-center/changes/<int:change_id>/', release_change),
     path('release-center/visual/', visual_catalog),
     path('release-center/visual/<slug:page>/preview/', visual_preview),
+    path('release-center/production-transfer/', production_transfer),
+    path('release-center/staging-publication/', staging_publication),
+    path('release-center/compatibility/<slug:page>/', destination_compatibility),
+    path('release-center/remote/compatibility/<slug:page>/', production_compatibility),
+    path('release-center/remote/history/<slug:page>/', remote_publication_history),
+    path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
+    path('release-center/remote/restore/', remote_restoration),
+    path('release-center/production-history/<slug:page>/', remote_history),
+    path('release-center/production-history/<slug:page>/<int:change_id>/<int:revision>/', remote_history_detail),
+    path('release-center/production-restore/', remote_restore),
+    path('release-center/promote/', import_staging_publication),
+    path('release-center/access/', copy_access),
     path('platform/team/', core_team),
     path('platform/team/storage/', team_storage),
     path('platform/team/<int:user_id>/', core_team_member),

@@ -93,6 +93,13 @@ GRAVITAS_OIDC_CLIENT_ID = 'gravitas-nextcloud-staging'
 GRAVITAS_OIDC_CLIENT_SECRET = _required('GQ_STAGING_OIDC_CLIENT_SECRET')
 GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 
+# Readly has only a production instance. Do not register it on this issuer.
+READLY_OIDC_CLIENT_SECRET = ''
+# The shared course API is not a staging identity provider.
+OPENEDX_OIDC_CLIENT_SECRET = os.getenv('GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET', '')
+if OPENEDX_OIDC_CLIENT_SECRET == os.getenv('OPENEDX_OIDC_CLIENT_SECRET'):
+    OPENEDX_OIDC_CLIENT_SECRET = ''
+
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
 GOOGLE_CALENDAR_OAUTH_CLIENT_ID = os.environ.get('GQ_STAGING_GOOGLE_CALENDAR_CLIENT_ID', '').strip()
@@ -179,3 +186,8 @@ GQ_PULSAR_CAPTURE_CONTENT = os.environ.get('GQ_PULSAR_CAPTURE_CONTENT') == '1'
 GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
 
 STUDIO_REMINDERS_ON_WORKER = True
+
+STAGING_RP_SECRET = os.getenv('GQ_STAGING_RP_SECRET', '')
+STAGING_RP_LINKS = os.getenv('GQ_STAGING_RP_LINKS', '[]')
+MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
+                  'core.staging_signin.check_session')

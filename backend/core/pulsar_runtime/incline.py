@@ -29,7 +29,9 @@ class Incline:
     def observe(self, p, data):
         from .demonstrations import number
         v = number(data['v'], 0, 20)
-        return dict(self.forces(p, v), speed=v, distance=number(data['x'], 0, 6),
+        forces = self.forces(p, v)
+        return dict(forces, static_limit=p['static']*forces['normal'],
+                    critical_angle=degrees(atan(p['static'])), speed=v, distance=number(data['x'], 0, 6),
                     seconds=number(data['t'], 0, 86400))
 
     def trial(self, p):
@@ -39,11 +41,11 @@ class Incline:
     def plan(self, p):
         f = self.forces(p)
         critical = degrees(atan(p['static']))
-        reason = ('Static friction can balance the downhill pull.' if f['held']
+        reason = ('Static friction balances the downhill pull.' if f['held']
                   else 'The downhill pull exceeds the limit of static friction.')
         yield p, 'block', False, (
             f"Will this {p['mass']:g} kg block slide? Watch it on a {p['angle']:g}° slope. "
-            f"We’ll measure how long it takes to travel six metres."), False
+            f"Predict the outcome, then compare it with the force arrows."), False
         yield p, 'weight', False, (
             f"Gravity pulls straight down with {f['weight']:.2f} N. Only part of that pull acts along the track."), False
         yield p, 'normal', False, (
@@ -87,10 +89,10 @@ class Incline:
             f"Acceleration is {b['acceleration']:.2f} m/s²."), True
         slow, fast = sorted([a, b], key=lambda row: row['acceleration'])
         yield rough, 'friction', False, (
-            f"Six metres took {slow['finish_seconds']:.2f} s with friction and {fast['finish_seconds']:.2f} s without. "
+            f"The model predicts a six-metre descent in {slow['finish_seconds']:.2f} s with friction and {fast['finish_seconds']:.2f} s without. "
             "Friction reduces the net force. Would changing the mass change the time?"), True
         other = dict(rough, mass=p['mass']*2 if p['mass'] <= 5 else max(.5, round(p['mass']) / 2))
         yield other, 'weight', True, (
-            f"At {other['mass']:g} kg the time is still {slow['finish_seconds']:.2f} s. "
+            f"At {other['mass']:g} kg the predicted time is {slow['finish_seconds']:.2f} s. "
             "Both the downhill force and sliding friction scale with mass, so mass cancels in F ÷ m. "
             "Try a different gravity in Explore."), True

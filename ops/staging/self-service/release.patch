@@ -1,0 +1,55 @@
+--- release.sh
++++ integration-release.sh
+@@ -3,7 +3,7 @@
+ umask 077
+ 
+ mode=${1:?Expected a staging operation}
+-case "$mode" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
++test "$mode" = deploy
+ revision=${2:?Expected an immutable Git revision}
+ expected=${3:?Expected the current staging revision}
+ run_id=${4:?Expected a staging Actions run}
+@@ -11,7 +11,7 @@
+ [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+ [[ "$expected" =~ ^[0-9a-f]{40}$ ]]
+ [[ "$run_id" =~ ^[0-9]{1,20}$ ]]
+-[[ "$reference" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]]
++test "$reference" = release/consolidated-staging
+ domain=staging.graviquest.com
+ service=gravitas-workspace-staging
+ worker=$service-team-folders
+@@ -67,15 +67,9 @@
+   exec /usr/local/lib/gravitas-staging/workspace-maintenance.sh "$mode" "$revision" "$run_id" "$previous/backend" "$runtime/bin/python"
+ fi
+ 
+-# An administrator grants a single release window for the live revision. The
+-# Actions identity cannot write this file or release an active QA session.
+-test -f "$config/qa-release"
+-test "$(stat -c '%u:%a' "$config/qa-release")" = '0:600'
+-test "$(cat "$config/qa-release")" = "$previous_revision"
+-if [ "$mode" = rollback ]; then
+-  test -f "$config/deployments/$revision.json"
+-  test -f "$release/source/backend/gravitas_backend/staging_metadata.py"
+-fi
++# The root-installed gate authorizes only the current, checked integration tip.
++# Legacy manual QA windows and holds remain exclusive.
++python3 -I /usr/local/lib/gravitas-staging/integration-gate.py "$revision" "$expected" "$run_id"
+ verify_health
+ 
+ install -d -m 0755 "$release"
+@@ -125,6 +119,9 @@
+     "$1" -m django collectstatic --noinput -v 0
+   ' staging "$deployment_runtime/bin/python"
+ 
++# Recheck after potentially slow preparation, still under the same staging lock.
++python3 -I /usr/local/lib/gravitas-staging/integration-gate.py "$revision" "$expected" "$run_id"
++
+ backup=$(mktemp -d "$config/release-backup.XXXXXX")
+ cp "$unit" "$backup/unit"
+ cp "$site" "$backup/site"
+@@ -230,5 +227,4 @@
+ pending.chmod(0o644)
+ pending.replace(pending.with_name('release.json'))
+ PY
+-rm -f "$config/qa-release"
+ echo "staging_live_revision=$revision"

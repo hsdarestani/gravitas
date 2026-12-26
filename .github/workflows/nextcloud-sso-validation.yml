@@ -2,9 +2,13 @@ name: Validate Nextcloud SSO
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/copy-studio-v9]
     paths:
       - 'backend/core/oidc_*.py'
+      - 'backend/core/test_oidc_sso.py'
+      - 'backend/core/openedx_sso.py'
+      - 'backend/core/readly_access.py'
+      - 'ops/openedx/**'
       - 'backend/core/migrations/0010_oidc_sso.py'
       - 'backend/gravitas_backend/**'
       - 'workspace.html'
@@ -14,18 +18,27 @@ on:
     branches: [main]
     paths:
       - 'backend/core/oidc_*.py'
+      - 'backend/core/test_oidc_sso.py'
+      - 'backend/core/openedx_sso.py'
+      - 'backend/core/readly_access.py'
+      - 'ops/openedx/**'
       - 'backend/core/migrations/0010_oidc_sso.py'
       - 'backend/gravitas_backend/**'
       - 'workspace.html'
       - 'ops/nextcloud/sso.sh'
       - '.github/workflows/nextcloud-sso-validation.yml'
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
 
       - name: Validate browser and provisioning syntax
         run: |
@@ -49,3 +62,19 @@ jobs:
           python -m django makemigrations core --check --dry-run
           python -m django check
           python -m django test core.test_oidc_sso -v 2
+
+      - name: Verify the Verawood login client, logout and binding protections
+        env:
+          PYTHONPATH: ${{ github.workspace }}/backend:${{ github.workspace }}/ops/openedx
+          DJANGO_SETTINGS_MODULE: gravitas_backend.test_settings
+        run: |
+          set -euo pipefail
+          python -m pip install 'social-auth-core==4.9.0' 'social-auth-app-django==5.4.1'
+          python -m django test exchange_test.EdxExchange.test_learner core.test_forum core.test_auth_account_flows
+      - name: Render isolated LMS settings with the installed Tutor versions
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/tutor"
+          export PATH="$RUNNER_TEMP/tutor/bin:$PATH"
+          python -m pip install 'tutor==22.0.2' 'tutor-indigo==22.0.0' 'tutor-mfe==22.1.0'
+          bash ops/openedx/render-test.sh

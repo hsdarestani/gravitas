@@ -609,6 +609,7 @@
     var t = current();
     // One question at a time per conversation; another tab is free to ask.
     if (!q || t.pending) return;
+    if (window.GraviLabSession) setOpen(true);
 
     var history = t.msgs.slice(-8).map(function (m) {
       return { role: m.who === 'me' ? 'user' : 'assistant', content: m.text.slice(0, 600), page: m.page || '', links: (m.links || []).slice(0, 2) };
@@ -660,7 +661,7 @@
     launcher.setAttribute('aria-expanded', 'false');
     // The launcher fades back in over ~200ms; focusing it before it is
     // visible puts the focus ring on something the reader cannot see.
-    if (hadFocus) setTimeout(function () { launcher.focus(); }, 210);
+    if (hadFocus && !window.GraviLabSession) setTimeout(function () { launcher.focus(); }, 210);
   }
 
   launcher.addEventListener('click', function () { setOpen(true); });

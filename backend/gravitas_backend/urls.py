@@ -14,6 +14,8 @@ from core.layer_guards import require_core, require_lms, require_research_or_cor
 from core.legacy_folder_cleanup import project_legacy_folders
 from core.nextcloud_notes_fast_api import native_notes_fast
 from core.nextcloud_public_api import nextcloud_client_credentials_canonical, nextcloud_status_canonical
+from core.readly_access import readly_scope
+from core.openedx_sso import session_status as openedx_session_status
 from core.oidc_provider import (
     nextcloud_sso,
     oidc_authorize,
@@ -209,6 +211,8 @@ urlpatterns = [
     path('api/oidc/token/', oidc_token),
     path('api/oidc/jwks/', oidc_jwks),
     path('api/oidc/userinfo/', oidc_userinfo),
+    path('api/oidc/readly/', readly_scope),
+    path('api/oidc/openedx/', openedx_session_status),
     path('api/operating/roadmap-sync/', roadmap_okr_sync),
     path('api/platform/mindmaps/<int:map_id>/ai/', require_research_or_core(generate_mindmap_ai)),
     path('api/labs/', public_labs),

@@ -39,13 +39,14 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="assets/site.css?v=20261215-stage-header">
-<link rel="stylesheet" href="assets/hero.css?v=20261213-hero-pan">
+<link rel="stylesheet" href="assets/hero.css?v=20261224-hold">
 <link rel="stylesheet" href="assets/landing.css?v=20261201-lp17">
 <link rel="stylesheet" href="assets/topic-rail.css?v=20261201-reel13">
 <link rel="stylesheet" href="assets/forum.css?v=20261118-fm11">
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
 <link rel="stylesheet" href="assets/production-overrides.css?v=20261216-session">
 <link rel="stylesheet" href="/assets/forum-live.css?v=20261215-skel1">
+<script src="/assets/website-analytics.js?v=20261226-ga1" defer></script>
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -117,12 +118,12 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
         <div class="lp-orbit__stage">
           <canvas id="lp-3body" role="img"
             aria-label="Animated two-body gravitational orbit; moving the pointer near it, or dragging on it, adds a third mass and disrupts the orbit"></canvas>
-          <!-- Touch play area. Only this patch swallows the gesture (touch-action:none),
-               so a drag here perturbs the orbit instead of scrolling the page, while the
-               rest of the hero still scrolls normally. -->
+          <!-- Touch play area. A swipe here scrolls the page like anywhere else;
+               holding for a moment first hands the drag to the orbit (hero.js). -->
           <div class="lp-orbit__hit" id="lp-orbit-hit" aria-hidden="true"></div>
         </div>
         <p class="lp-orbit__cap"><span id="lp-orbit-name">Two-body orbit</span>: <span id="lp-orbit-sub">closed, periodic, exactly solvable</span></p>
+        <p class="lp-orbit__cap lp-orbit__hint">Hold and drag to play</p>
       </div>
     </div>
   </div>
@@ -469,15 +470,15 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   </div>
 </footer>
 <script src="assets/site.js?v=20261215-stage-header"></script>
-<script src="assets/hero.js?v=20261109-stars2"></script>
+<script src="assets/hero.js?v=20261224-hold"></script>
 <script src="assets/landing.js?v=20261126-soon4" defer></script>
-<script src="assets/topic-01-live.js?v=20261213-topic-stability" defer></script>
-<script src="assets/topic-01-essay.js?v=20261216-annotations" defer></script>
+<script src="assets/topic-01-live.js?v=published-social-metadata-1" defer></script>
+<script src="assets/topic-01-essay.js?v=published-social-metadata-1" defer></script>
 <script src="assets/topic-rail.js?v=20261213-reel-wrap" defer></script>
 <script src="assets/chat.js?v=20261210-pulsar11" defer></script>
 <script src="/assets/public-session.js?v=20261216-session" defer></script>
 <script src="assets/production-bridge.js?v=20261216-session" defer></script>
 <script src="/assets/forum-live.js?v=20261215-skel1" defer></script>
-<script src="/assets/ws/copy-published.js" data-copy-page="home" defer></script>
+<script src="/assets/ws/copy-published.js?v=20261224f" data-copy-page="home" defer></script>
 </body>
 </html>
