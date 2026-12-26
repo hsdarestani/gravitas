@@ -4,7 +4,7 @@ import re
 
 import requests
 from django.conf import settings
-from django.contrib.auth import get_user_model, logout
+from django.contrib.auth import logout
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.http import HttpResponse
 from social_core.backends.open_id_connect import OpenIdConnectAuth
@@ -130,6 +130,7 @@ def protect_link(backend, uid, details, user=None, social=None, **kwargs):
             not user
             or not user.is_active
             or social.user_id != user.pk
+            or social.provider != "oidc"
             or social.uid != uid
         ):
             raise PermissionDenied
@@ -145,7 +146,7 @@ def protect_link(backend, uid, details, user=None, social=None, **kwargs):
             or kwargs.get("auth_entry") != "account_settings"
         ):
             raise PermissionDenied
-    elif get_user_model().objects.filter(email__iexact=email).exists():
+    else:
         raise PermissionDenied(
             "Sign in to your existing LMS account and link GraviQuest in Account Settings."
         )
@@ -189,6 +190,13 @@ class SessionCheck:
         ):
             raise PermissionDenied
         ending = request.path.rstrip("/") == "/logout"
+        if ending:
+            # Let the native logout view enforce CSRF and end its own session
+            # first. Never turn an arbitrary GET or a rejected POST into SLO.
+            native = self.get_response(request)
+            if (request.method != "POST" or not getattr(request, "csrf_processing_done", False)
+                    or request.user.is_authenticated or native.status_code >= 400):
+                return native
         try:
             response = requests.post(
                 settings.SOCIAL_AUTH_OIDC_OIDC_ENDPOINT + "/openedx/",
@@ -196,7 +204,7 @@ class SessionCheck:
                     "Authorization": "Bearer "
                     + settings.SOCIAL_AUTH_OAUTH_SECRETS["oidc"]
                 },
-                data={"session": sid, "scope": "logout" if ending else "session"},
+                data={"session": sid, "scope": "global_logout" if ending else "session"},
                 allow_redirects=False,
                 timeout=(2, 4),
             )
@@ -206,12 +214,14 @@ class SessionCheck:
             if not isinstance(result, dict):
                 raise ValueError("Unexpected identity response")
         except (requests.RequestException, ValueError):
-            if ending:
-                return self.get_response(request)
             return HttpResponse(
                 "Cannot verify your GraviQuest session. Please retry.", status=503
             )
-        if not ending and (
+        if ending:
+            if result.get("active") is not False:
+                return HttpResponse("Central sign-out unconfirmed.", status=503)
+            return native
+        if (
             result.get("active") is not True or result.get("sub") != subject
         ):
             logout(request)

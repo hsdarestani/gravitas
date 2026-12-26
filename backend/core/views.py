@@ -331,6 +331,8 @@ def auth_login(request):
     user = authenticate(request, username=email, password=password)
     if user is None:
         return JsonResponse({'ok': False, 'error': 'invalid_credentials'}, status=401)
+    if getattr(getattr(user, 'gravitas_community_profile', None), 'status', 'active') != 'active':
+        return JsonResponse({'ok': False, 'error': 'invalid_credentials'}, status=401)
     if _verification_required(user) and not is_email_verified(user):
         return JsonResponse(
             {'ok': False, 'error': 'email_not_verified', 'email': user.email},
@@ -434,7 +436,7 @@ def auth_google_callback(request):
         return error_redirect('provider')
 
     email = str(info.get('email') or '').strip().lower()
-    if not email or not bool(info.get('email_verified')):
+    if not email or info.get('email_verified') is not True:
         return error_redirect('email')
 
     if flow == 'calendar':
@@ -446,7 +448,10 @@ def auth_google_callback(request):
             return error_redirect('calendar_connection')
         return calendar_redirect('calendar_connected', '1')
 
-    user = User.objects.filter(email__iexact=email).first()
+    candidates = list(User.objects.filter(email__iexact=email)[:2])
+    if len(candidates) > 1 or (not candidates and User.objects.filter(username__iexact=email).exists()):
+        return error_redirect('account')
+    user = candidates[0] if candidates else None
     created = user is None
     if created:
         user = User(username=email, email=email, first_name=str(info.get('name') or '').strip()[:150])
@@ -455,7 +460,7 @@ def auth_google_callback(request):
         user.save()
         from core.workspace_api import provision_personal_workspace
         provision_personal_workspace(user)
-    elif not user.is_active:
+    elif not user.is_active or getattr(getattr(user, 'gravitas_community_profile', None), 'status', 'active') != 'active':
         return error_redirect('account')
 
     profile, _ = CommunityProfile.objects.get_or_create(user=user)
