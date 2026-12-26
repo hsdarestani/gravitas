@@ -6,7 +6,7 @@ import { confirmMobileSignin } from './forum-mobile-signin.mjs';
 const website = 'https://staging.graviquest.com';
 const forum = 'https://forum-staging.graviquest.com';
 const essayPath = '/topic-answer-that-looked-right';
-const historical = website + essayPath + '?level=researcher#essay-1';
+const historical = website + essayPath + '?annotation=11&level=researcher#essay-1';
 const commentsPath = '/api/community/comments/answer-that-looked-right-essay-1-annotations/';
 const revision = '3fa62081b3315cf71a69a4a0decb3d22c769843c';
 const ownerId = 6;
@@ -157,6 +157,7 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
+  await page.getByRole('button', { name: 'Close annotations', exact: true }).tap();
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
