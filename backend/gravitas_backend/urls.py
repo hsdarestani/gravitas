@@ -16,6 +16,7 @@ from core.nextcloud_notes_fast_api import native_notes_fast
 from core.nextcloud_public_api import nextcloud_client_credentials_canonical, nextcloud_status_canonical
 from core.readly_access import readly_scope
 from core.openedx_sso import session_status as openedx_session_status
+from core.nextcloud_oidc_logout import end_session as nextcloud_end_session
 from core.oidc_provider import (
     nextcloud_sso, workspace_signin,
     oidc_authorize,
@@ -212,6 +213,7 @@ urlpatterns = [
     path('api/oidc/authorize/', oidc_authorize),
     path('api/oidc/token/', oidc_token),
     path('api/oidc/jwks/', oidc_jwks),
+    path('api/oidc/end-session/', nextcloud_end_session),
     path('api/oidc/userinfo/', oidc_userinfo),
     path('api/oidc/readly/', readly_scope),
     path('api/oidc/openedx/', openedx_session_status),
