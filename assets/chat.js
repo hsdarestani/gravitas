@@ -527,6 +527,14 @@
 
   function currentSection() {
     var main = document.querySelector('main');
+    // A Topic shell initially shows its default section until its data arrives.
+    // Use the requested section for questions submitted during that interval.
+    if (main?.hasAttribute('data-topic-01-shell') && !window.GQTopicToc?.current()) {
+      var requested = location.hash.slice(1).replace(/^(essay|video)-\d+(?:-.*)?$/, '$1');
+      var target = document.getElementById(requested);
+      var section = target?.closest('.tq-sec');
+      if (section && main.contains(section)) return section.id;
+    }
     var active = main && main.querySelector('.tq-sec:not([hidden])');
     if (active) return active.id;
     if (location.hash) return location.hash.slice(1);
@@ -740,11 +748,10 @@
   /* The hero's orbit is a drag surface on touch. The launcher is fixed above
      it, so it steps aside while a drag is in progress rather than swallowing
      the gesture. */
-  var hit = document.getElementById('lp-orbit-hit');
-  if (hit) {
-    hit.addEventListener('pointerdown', function () { root.classList.add('is-dragging-hero'); });
-    ['pointerup', 'pointercancel'].forEach(function (ev) {
-      window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
-    });
-  }
+  document.addEventListener('pointerdown', function (event) {
+    if (event.target.closest?.('#lp-orbit-hit')) root.classList.add('is-dragging-hero');
+  });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
+  });
 })();

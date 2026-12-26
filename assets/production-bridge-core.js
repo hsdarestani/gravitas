@@ -966,6 +966,9 @@
   }
 
   window.addEventListener('gq-public-session', initPublicSession);
+  window.addEventListener('gq:navigation', function () {
+    if (sessionState === 'member' || sessionProfileLoaded) markHeroes();
+  });
   window.addEventListener('storage', function (event) {
     if (event.key === 'gq-session-change') location.reload();
   });

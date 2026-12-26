@@ -5,14 +5,17 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
-test('persistent navigation keeps the application shell mounted', () => {
-  const source = read('assets/navigation.js');
-  assert.match(source, /history\.pushState/);
-  assert.match(source, /main\.replaceChildren/);
-  assert.match(source, /gq:navigation/);
-  for (const page of ['index.html', 'topics.html', 'learn.html', 'community.html', 'topic-answer-that-looked-right.html']) {
-    assert.match(read(page), /assets\/navigation\.js\?v=20261226-shell/);
+test('public documents use native navigation and valid UTF-8', () => {
+  for (const page of fs.readdirSync(root).filter(name => name.endsWith('.html'))) {
+    const html = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(path.join(root, page)));
+    assert.doesNotMatch(html, /assets\/navigation\.js/);
   }
+  assert.doesNotMatch(read('assets/navigation.js'), /runPageScripts|pushState|replaceChildren/);
+});
+
+test('motion never gates content visibility', () => {
+  assert.match(read('assets/site.css'), /\.rv \{ opacity: 1; transform: none;/);
+  assert.doesNotMatch(read('assets/site.css'), /\.rv\b[^{]*\{[^}]*opacity:\s*0\b/);
 });
 
 test('avatar fallback uses a grapheme and broken image recovery', () => {

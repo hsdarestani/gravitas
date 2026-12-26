@@ -917,9 +917,12 @@ a.callout:hover { background: var(--g-surface); border-color: var(--g-border); b
 .callout h4 { font-size: var(--g-fs-body); margin: 0 0 var(--g-space-3xs); }
 .callout p { font-size: var(--g-fs-small); color: var(--g-text-muted); margin: 0; }
 
-.rv { opacity: 0; transform: translateY(14px); transition: opacity .6s var(--g-ease-orbit), transform .6s var(--g-ease-orbit); }
-.rv.in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) { .rv { opacity: 1; transform: none; } }
+/* Never hide content while waiting for JS, an observer or a timer. */
+.rv { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .rv.in { animation: gq-arrive .45s var(--g-ease-orbit); }
+  @keyframes gq-arrive { from { transform: translateY(10px); } to { transform: none; } }
+}
 
 /* ---- Footer social icons, uniform circular buttons, one visual weight ---- */
 /* The Follow column needs a little more room than the others so all five

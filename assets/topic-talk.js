@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-talk', function (pageLife) {
+  const { fetch, setTimeout, clearTimeout } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC · CONVERSATION
    One way of drawing and running a conversation on a Topic page, for every
@@ -142,9 +146,9 @@
 
   // A user can sign out or switch accounts in another tab without reloading
   // this Topic. Revalidate identity when the tab becomes active again.
-  window.addEventListener('gq-public-session', function () { me(true); });
-  window.addEventListener('focus', function () { if (!window.GQPublicSession) me(true); });
-  document.addEventListener('visibilitychange', function () {
+  listen(window, 'gq-public-session', function () { me(true); });
+  listen(window, 'focus', function () { if (!window.GQPublicSession) me(true); });
+  listen(document, 'visibilitychange', function () {
     if (!document.hidden && !window.GQPublicSession) me(true);
   });
 
@@ -191,7 +195,7 @@
       toastNode.className = 'tk-toast';
       toastNode.setAttribute('role', 'status');
       toastNode.setAttribute('aria-live', 'polite');
-      document.body.append(toastNode);
+      appendOverlay(toastNode);
     }
     clearTimeout(toastTimer);
     toastNode.innerHTML = '<span>' + esc(text) + '</span>' +
@@ -581,3 +585,4 @@
     readDraft: readDraft, writeDraft: writeDraft
   };
 })();
+});

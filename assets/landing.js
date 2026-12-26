@@ -1,3 +1,5 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('landing', function (pageLife) {
+  const { fetch } = pageLife || globalThis;
 // The home page's two chapters that are still being built: Lab (02) and
 // Learn (03). Both have been shown as under construction since 2026-11-17, at
 // the owner's request, while /lab and /learn keep their own heroes.
@@ -109,3 +111,4 @@
       });
   });
 })();
+});
