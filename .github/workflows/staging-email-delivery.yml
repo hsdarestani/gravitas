@@ -110,7 +110,13 @@ jobs:
           chown root:root "$profile"
           chmod 600 "$profile"
           systemctl daemon-reload
-          systemctl restart "$service"
+          if ! systemctl restart "$service"; then
+            echo 'STAGING_SERVICE_RESTART_FAILED=true'
+            systemctl --no-pager -l status "$service" || true
+            echo 'STAGING_SERVICE_JOURNAL_ON_RESTART_FAILURE:'
+            journalctl -u "$service" -n 200 --no-pager -o cat || true
+            exit 1
+          fi
           health_ok=0
           for attempt in $(seq 1 15); do
             if health_body=$(curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ 2>/dev/null); then
