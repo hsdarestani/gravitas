@@ -155,7 +155,7 @@
         aside = '<aside class="aside"><div class="callout"><h4>' + esc(essay.aside_title || 'Try It Yourself') + '</h4><p>' +
           (essay.aside_text ? esc(essay.aside_text) : '') + '</p></div></aside>';
       }
-      html += '<article class="topic-live__item topic-essay-item" data-topic-essay>' +
+      html += '<article class="topic-live__item topic-essay-item" data-topic-essay id="essay-' + (index + 1) + '">' +
         (essay.title ? '<h3 class="topic-live__item-title">' + esc(essay.title) + '</h3>' : '') +
         '<div class="depthbar"><p class="depthbar__note">This essay reads two ways. Pick one.</p>' +
         '<div class="depth" role="group" aria-label="Reading depth for essay ' + esc(index + 1) + '">' +
@@ -699,6 +699,11 @@
         if (canonicalPage !== location.pathname) { location.replace(canonicalPage + location.hash); return []; }
       }
       renderTopic(item);
+      var selectedEssay = new URLSearchParams(location.search).get('essay');
+      if (/^[1-9][0-9]{0,3}$/.test(selectedEssay || '') && !location.hash) {
+        var selected = document.getElementById('essay-' + selectedEssay);
+        if (selected) selected.scrollIntoView();
+      }
       setupTopicProgress(slug);
       return Promise.all([
         loadPolls(slug),
