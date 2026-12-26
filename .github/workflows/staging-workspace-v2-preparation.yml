@@ -313,7 +313,7 @@ jobs:
         run: |
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo 'd21daad6834d4d69c939bd1f1ca87f11d133a88095ab8d5a2062c99fe4bbad88  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '2f676827a4a09ccf807d417efacdcd01feee78021e27c1d95a029149fb285554  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '356cb9b26ab013a9498d820d9fa72b290e1de610d675a709c425fa883a112bb3  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'a32fe75bd9e7dcd69da28f93d3da8bdeda8880eafd23e9807987c37d5f80e69a  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
@@ -437,7 +437,7 @@ jobs:
         run: |
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo 'd21daad6834d4d69c939bd1f1ca87f11d133a88095ab8d5a2062c99fe4bbad88  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '2f676827a4a09ccf807d417efacdcd01feee78021e27c1d95a029149fb285554  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '356cb9b26ab013a9498d820d9fa72b290e1de610d675a709c425fa883a112bb3  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'a32fe75bd9e7dcd69da28f93d3da8bdeda8880eafd23e9807987c37d5f80e69a  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
@@ -449,7 +449,7 @@ jobs:
           GQ_FORUM_EVIDENCE: ${{ runner.temp }}/graviquest-staging-forum
         run: |
           set -euo pipefail
-          echo '36cebc91e46030882f44cf46795593245c52a4e37b1731567d15a9ef7e250f99  ops/staging/services/forum-browser-acceptance.mjs' | sha256sum -c -
+          echo '42e0612de183d304cda09567b0b67451b8fc0120e1da0f0f2b883b6256e689c6  ops/staging/services/forum-browser-acceptance.mjs' | sha256sum -c -
           npm install --prefix "$RUNNER_TEMP/forum-browser" --no-audit --no-fund playwright@1.65.0
           "$RUNNER_TEMP/forum-browser/node_modules/.bin/playwright" install --with-deps chromium
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/forum-browser/node_modules/playwright/index.mjs"
@@ -487,7 +487,7 @@ jobs:
         run: |
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo 'd21daad6834d4d69c939bd1f1ca87f11d133a88095ab8d5a2062c99fe4bbad88  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '2f676827a4a09ccf807d417efacdcd01feee78021e27c1d95a029149fb285554  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '356cb9b26ab013a9498d820d9fa72b290e1de610d675a709c425fa883a112bb3  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'a32fe75bd9e7dcd69da28f93d3da8bdeda8880eafd23e9807987c37d5f80e69a  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -

@@ -809,6 +809,30 @@ if [[ "$repair" == repair ]]; then
   else
     require staging_routes probe_routes
   fi
+  checkpoint=staging_rooms
+  # Preserve native discussions, author history and category permissions.
+  docker exec -i -u discourse -w /var/www/discourse "$stage" bundle exec rails runner - <<'RUBYROOMS'
+abort unless Discourse.base_url == "https://forum-staging.graviquest.com"
+Theme.transaction do
+  theme = Theme.lock.find(SiteSetting.default_theme_id)
+  raise "Unexpected staging theme" unless theme.name == "GraviQuest Community"
+  field = theme.theme_fields.find_by(target_id: Theme.targets[:common], name: "scss")
+  previous = field&.value.to_s
+  rules = <<~CSS
+    /* GraviQuest staging room navigation */
+    .gq-chips a[data-room="general"],
+    .gq-chips a[data-room="site-feedback"],
+    .gq-chips a[data-room^="gq-topic-"] { display: none !important; }
+  CSS
+  unless previous.include?(rules)
+    theme.set_field(target: :common, name: "scss", value: previous + "\n" + rules)
+    theme.save!
+    saved = theme.reload.theme_fields.find_by!(target_id: Theme.targets[:common], name: "scss")
+    saved.ensure_baked!
+    raise "Staging navigation styles failed" unless saved.error.blank? && saved.value.include?(rules)
+  end
+end
+RUBYROOMS
   echo 'Staging webhook, plugin, worker and forum routes verified. Native import preserved.'
 else
 checkpoint=worker_install
