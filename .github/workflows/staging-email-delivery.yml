@@ -132,12 +132,14 @@ jobs:
             exit 1
           fi
 
-          release_root=${active%/source/backend}
+          main_pid=$(systemctl show "$service" -p MainPID --value)
+          [[ "$main_pid" =~ ^[0-9]+$ && "$main_pid" != 0 ]]
+          python_exe=$(readlink -f "/proc/$main_pid/exe")
+          [[ "$python_exe" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv/bin/python$ ]]
+          runtime=${python_exe%/bin/python}
           echo "STAGING_ACTIVE_WORKDIR=$active"
-          echo "STAGING_RELEASE_ROOT=$release_root"
-          [[ "$release_root" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}$ ]]
-          runtime=$release_root/venv
-          echo "STAGING_RUNTIME=$runtime"
+          echo "STAGING_RUNNING_PID=$main_pid"
+          echo "STAGING_RUNNING_RUNTIME=$runtime"
           test -x "$runtime/bin/python"
 
           started=$(date --iso-8601=seconds)
