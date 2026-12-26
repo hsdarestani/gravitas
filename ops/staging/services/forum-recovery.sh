@@ -12,7 +12,7 @@ expected=${3:?active revision}
 revision=${4:?candidate revision}
 repair=${5:-}
 [[ "$run" =~ ^[1-9][0-9]{0,19}$ ]]
-if [[ "$repair" == repair ]]; then
+if [[ "$repair" == repair || "$repair" == confirmation ]]; then
   [[ "$expected" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd && "$revision" == "$expected" ]]
 else
   [[ "$expected" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$revision" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]]
@@ -90,7 +90,7 @@ review_forum_helpers() {
     e8e14db31e576c1756f28a5ab3dbc28409fa88241dd3d52db6cb4d0ea291b250|18cbb3e095dd56f4956dd592be3215a528de4e6e5e0b77e205438d240ce08c46) ;;
     *) echo "Unexpected installed public-page helper" >&2; return 1 ;;
   esac
-  printf '%s  %s\n' c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d "$script_dir/forum-recovery-control-public_pages.py" | sha256sum -c -
+  printf '%s  %s\n' c5f46fb4b57d5cc49ee2d2d928d9538f104604dc747aef1e780504f5ad7d33ac "$script_dir/forum-recovery-control-public_pages.py" | sha256sum -c -
   printf '%s  %s\n' "$site_pin" "$site_source" | sha256sum -c -
 }
 
@@ -621,6 +621,59 @@ test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/ba
 test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
 https staging.graviquest.com /api/forum/config/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
 verify_native_secrets
+if [[ "$repair" == confirmation ]]; then
+  checkpoint=staging_confirmation_prompt
+  systemctl is-active --quiet "$worker"
+  require installed_smtp_profile secure_root_file "$config/forum-smtp.json"
+  # Change only the staged renderer and its generated account page. Keep
+  # services, mail settings, queues, content and native mappings untouched.
+  helper=$lib/public_pages.py
+  renderer=$script_dir/forum-recovery-control-public_pages.py
+  page=$candidate/.staging-public/account.html
+  [[ ! -L "$candidate/.staging-public" && "$(realpath "$page")" == "$page" ]]
+  for f in "$helper" "$page"; do
+    [[ -f "$f" && ! -L "$f" && "$(stat -c '%u:%a:%h' "$f")" == 0:644:1 ]]
+  done
+  new_pin=c5f46fb4b57d5cc49ee2d2d928d9538f104604dc747aef1e780504f5ad7d33ac
+  printf '%s  %s\n' "$new_pin" "$renderer" | sha256sum -c -
+  current=$(sha256sum "$helper" | cut -d' ' -f1)
+  [[ "$current" == "$new_pin" || "$current" == c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d ]]
+  work=$(mktemp -d "$store/confirmation.XXXXXXXX")
+  cp -p "$helper" "$work/prior-helper"
+  cp -p "$page" "$work/prior-page"
+  python3 -I -B - "$renderer" "$work" <<'PYLOGIN'
+from pathlib import Path
+import hashlib, runpy, sys
+renderer, work = map(Path, sys.argv[1:])
+upgrade = runpy.run_path(str(renderer))['forum_confirmation_prompt']
+before = (work / 'prior-page').read_text()
+if hashlib.sha256(before.encode()).hexdigest() not in {
+    'ea624588b71176d1df90c5f5edbdf081c3013b97203f5a4df3af56e55192a3b6',
+    '88de768286e4f47116db83e6769e3e2ed396107a709ae4a944523afadb637d38',
+}:
+    raise SystemExit('Unexpected staging account page')
+after = upgrade(before)
+if hashlib.sha256(after.encode()).hexdigest() != '88de768286e4f47116db83e6769e3e2ed396107a709ae4a944523afadb637d38':
+    raise SystemExit('Staging confirmation output differs from reviewed page')
+(work / 'next-page').write_text(after)
+PYLOGIN
+  cmp -s "$helper" "$work/prior-helper"
+  cmp -s "$page" "$work/prior-page"
+  restore_confirmation() {
+    install -m 0644 "$work/prior-helper" "$helper"
+    install -m 0644 "$work/prior-page" "$page"
+  }
+  trap restore_confirmation EXIT
+  install -m 0644 "$renderer" "$helper"
+  install -m 0644 "$work/next-page" "$page"
+  https staging.graviquest.com '/login?forum_email_verification=required' |
+    python3 -I -B "$renderer" --verify-homepage "$page"
+  https staging.graviquest.com '/assets/production-bridge-core.js?v=20261216-session-forum20261225' |
+    grep -F 'data-resend-verification>Send confirmation email' >/dev/null
+  trap - EXIT
+  echo 'Verified the staging login page and existing confirmation handler. No service or forum restart.'
+  exit 0
+fi
 checkpoint=verification_smtp
 configure_verification_smtp() {
   local profile="$script_dir/forum-smtp.json" destination="$config/forum-smtp.json"

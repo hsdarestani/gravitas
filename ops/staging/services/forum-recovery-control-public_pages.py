@@ -47,7 +47,25 @@ def staging_forum_link(match):
     return STAGING_FORUM + '/'
 
 
+def forum_confirmation_prompt(content):
+    # The account tabs run before the deferred bridge consumes this flag.
+    # Retain exactly one public UI hint. Never forward a signed SSO payload.
+    old = "    if (history.replaceState) history.replaceState(null, '', which === 'up' ? '/signup' : (which === 'in' ? '/login' : '/login#reset'));"
+    new = """    var loginPath = '/login';
+    if (!focus && which === 'in' && new URLSearchParams(location.search).get('forum_email_verification') === 'required') {
+      loginPath += '?forum_email_verification=required';
+    }
+    if (history.replaceState) history.replaceState(null, '', which === 'up' ? '/signup' : (which === 'in' ? loginPath : '/login#reset'));"""
+    if new in content:
+        return content
+    if content.count(old) != 1:
+        raise ValueError('unexpected staging login tab script')
+    return content.replace(old, new)
+
+
 def staging_html(content):
+    if 'id="auth-status"' in content and 'id="p-in"' in content:
+        content = forum_confirmation_prompt(content)
     content = re.sub(
         r"""(?i)(\bhref=["'])(?:https?://(?:www[.])?graviquest[.]com)?/(?:index[.]html)?(?=["'])""",
         lambda match: match[1] + '/site', content,

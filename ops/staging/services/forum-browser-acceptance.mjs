@@ -56,6 +56,12 @@ try {
       await context.route(`${production}/**`, route => {
         return route.request().method() === 'GET' ? route.continue() : route.abort();
       });
+      const login = await context.newPage();
+      await login.goto(website + '/login?forum_email_verification=required#in', { waitUntil: 'domcontentloaded' });
+      await login.getByRole('button', { name: 'Send confirmation email', exact: true }).waitFor();
+      await login.screenshot({path: join(output, 'verification-prompt-' + layout + '.png')});
+      await login.close();
+      console.log(layout + ': confirmation control visible, no email sent by probe');
       const [reference, preview] = await Promise.all([openHome(context, production), openHome(context, staging)]);
       const [referenceCategories, previewCategories] = await Promise.all([
         publicCategories(context, production), publicCategories(context, staging),
