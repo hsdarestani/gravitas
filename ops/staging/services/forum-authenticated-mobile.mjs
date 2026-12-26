@@ -160,24 +160,44 @@ try {
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
-  // Scroll the reader to expose the button between the sticky header and
-  // the mobile annotations sheet before sending the touch action.
+    // Scroll the reader to expose the button between the sticky header and
+  // the mobile annotations sheet before sending the touch action. The previous
+  // check aimed at `panel.top - 18` only. On a Pixel viewport that point can
+  // still be under the sticky header, so the loop then keeps checking the same
+  // obstructed point and reports a false reader failure. Place the button's
+  // centre in the actual unobstructed band and verify the hit target there.
   let exposed = false;
+  const exposure = [];
   for (let attempt = 0; attempt < 8 && !exposed; attempt++) {
-    exposed = await heading.evaluate(element => {
+    const result = await heading.evaluate(element => {
       const box = element.getBoundingClientRect();
+      const rect = { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
       const x = box.left + box.width / 2;
       const y = box.top + box.height / 2;
-      if (element.contains(document.elementFromPoint(x, y))) return true;
+      const header = document.querySelector('.g-header');
       const panel = document.querySelector('[data-apanel]:not([hidden])');
-      const target = panel.getBoundingClientRect().top - 18;
+      const headerBottom = header ? header.getBoundingClientRect().bottom : 0;
+      const panelTop = panel ? panel.getBoundingClientRect().top : window.innerHeight;
+      const safeTop = Math.max(12, headerBottom + 12);
+      const safeBottom = Math.min(window.innerHeight - 12, panelTop - 12);
+      const point = document.elementFromPoint(x, y);
+      const hit = element.contains(point);
+      const inBand = x >= 0 && x <= window.innerWidth && y >= safeTop && y <= safeBottom;
+      if (hit && inBand) return { exposed: true, box: rect, safeTop, safeBottom, hit: point?.tagName };
+      const target = safeTop + Math.max(0, safeBottom - safeTop) / 2;
       window.scrollBy({ top: y - target, behavior: 'instant' });
-      return false;
+      return {
+        exposed: false, box: rect, safeTop, safeBottom, hit: point?.tagName,
+        target, viewport: { width: window.innerWidth, height: window.innerHeight },
+      };
     });
+    exposure.push({ attempt, ...result });
+    exposed = result.exposed;
     if (!exposed) await new Promise(resolve => setTimeout(resolve, 200));
   }
+  evidence.headingExposure = exposure;
   assert(exposed, 'The mobile reader could not expose the heading annotation control');
-  await heading.tap();
+await heading.tap();
   const form = page.locator('form[data-an-form]');
   await form.getByRole('textbox', { name: 'Your note', exact: true }).fill(rootText);
   await currentRevision();
