@@ -42,6 +42,26 @@ async function json(url) {
 }
 
 async function currentRevision() {
+  assert(process.env.GITHUB_REPOSITORY === 'hsdarestani/gravitas' && process.env.GH_TOKEN,
+    'Missing the read-only workflow status check');
+  const mutatingWorkflows = new Set([
+    'staging-managed.yml',
+    'staging-self-service.yml',
+    'platform-staging.yml',
+    'staging-email-delivery.yml',
+    'staging-sso-runtime-inspection.yml',
+  ]);
+  const workflowRuns = await fetch('https://api.github.com/repos/hsdarestani/gravitas/actions/runs?event=push&per_page=100', {
+    headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + process.env.GH_TOKEN },
+    redirect: 'error',
+    signal: AbortSignal.timeout(10000),
+  });
+  assert.equal(workflowRuns.status, 200, 'Could not check the active Staging workflows');
+  const active = (await workflowRuns.json()).workflow_runs.some(run => {
+    const file = run.path.split('@')[0].split('/').at(-1);
+    return mutatingWorkflows.has(file) && run.status !== 'completed';
+  });
+  assert(!active, 'Staging maintenance is active. The mobile browser test yields to that operation.');
   const release = await json(website + '/api/staging/release/');
   assert(release.environment === 'staging' && release.status === 'healthy' && release.revision === revision,
     'The reviewed Staging revision is no longer active');
@@ -250,7 +270,11 @@ try {
   await localReply.getByText(replyText, { exact: true }).waitFor();
   await localReply.locator('.tk-body').screenshot({ path: join(GQ_FORUM_EVIDENCE, 'annotation-mobile-reply.png'), scale: 'css' });
   assert.equal(await localReply.getByRole('link', { name: 'Open in Forum', exact: true }).getAttribute('href'), synchronized.discourse_url);
-  assert.equal((await websiteNotes()).filter(item => item.body === replyText && item.id === replyId).length, 1);
+  const finalRows = await websiteNotes();
+  assert.deepEqual(finalRows.filter(item => item.body === replyText).map(item => item.id), [replyId]);
+  const finalRoots = finalRows.filter(item => item.body === rootText);
+  assert.deepEqual(finalRoots.map(item => item.id), [rootId]);
+  assert.equal(finalRoots[0].discourse_url, link);
   await currentRevision();
   evidence.bidirectional = true;
   evidence.authorAndSource = true;
