@@ -78,14 +78,34 @@ try {
       await native.scrollIntoViewIfNeeded();
       await native.click({trial: true});
       await reader.screenshot({path: join(output, 'annotation-' + layout + '.png')});
-      await native.click();
-      await reader.locator('.topic-post').first().waitFor();
-      assert.equal(new URL(reader.url()).origin, staging);
-      const original = reader.getByRole('link', {name: 'Original annotation on GraviQuest', exact: true}).first();
-      await original.waitFor();
-      assert.equal(new URL(await original.getAttribute('href'), staging).href, source);
-      await original.click({trial: true});
-      await reader.screenshot({path: join(output, 'forum-annotation-' + layout + '.png')});
+      try {
+        await native.click();
+        const body = reader.locator('.topic-post #post_1 .cooked');
+        await body.waitFor({state: 'visible'});
+        const topicURL = new URL(reader.url());
+        assert.equal(topicURL.origin, staging);
+        assert.match(topicURL.pathname, /^\/t\/(?:[^/]+\/)?71(?:\/1)?\/?$/);
+        // Discourse adds a localized click count to the accessible name after
+        // the first visit. Keep the visible label and exact destination strict.
+        const label = 'Original annotation on GraviQuest';
+        const original = body.getByRole('link', {name: /^Original annotation on GraviQuest(?:\s|$)/})
+          .and(body.locator('a[href="' + source + '"]'));
+        await original.waitFor({state: 'visible'});
+        assert.equal((await original.innerText()).trim(), label);
+        assert.equal(await original.getAttribute('href'), source);
+        assert.equal(await body.getByRole('link').filter({hasText: label}).count(), 1);
+        await original.click({trial: true});
+        await reader.screenshot({path: join(output, 'forum-annotation-' + layout + '.png')});
+        await original.click();
+        await reader.waitForURL(source, {waitUntil: 'domcontentloaded'});
+        await note.waitFor({state: 'visible'});
+        assert.equal(await native.getAttribute('href'), staging + '/t/71/1');
+        assert.equal(await note.locator('[data-tk-edit], [data-tk-del]').count(), 0);
+      } catch (error) {
+        await reader.screenshot({path: join(output, 'annotation-failure-' + layout + '.png')})
+          .catch(() => console.warn('Unable to capture the failing page'));
+        throw error;
+      }
       await reader.close();
       console.log(layout + ': SSO entry, anonymous annotation permissions, topic 71 and essay return URL verified');
       const [reference, preview] = await Promise.all([openHome(context, production), openHome(context, staging)]);
