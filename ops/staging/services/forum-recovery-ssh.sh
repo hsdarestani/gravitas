@@ -36,7 +36,7 @@ main() {
   local cleanup
   trap 'rc=$?; printf "forum SSH bridge failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
   [[ "$phase" == prepare || "$phase" == finalize || "$phase" == failed ]] || { echo 'invalid forum phase' >&2; exit 1; }
-  [[ "$EXPECTED" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$REVISION" == 8a8174546211c0ae684a9e4e8b44f1b85a339163 ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
+  [[ "$EXPECTED" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$REVISION" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
   [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && -n "$ADMIN_KEY" ]] || { echo 'invalid protected maintenance SSH configuration' >&2; exit 1; }
   port=${ADMIN_PORT:-22}
   test "$port" = 22 || { echo 'unexpected maintenance port' >&2; exit 1; }
