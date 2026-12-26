@@ -1,0 +1,85 @@
+name: Staging authenticated mobile Annotation acceptance
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-annotation-mobile-acceptance.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+jobs:
+  verify-protection:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm the existing Staging protection and browser script
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
+          python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
+          jq -e '
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
+              (.reviewers | length) == 1)
+          ' environment.json >/dev/null
+          node --check ops/staging/services/forum-authenticated-mobile.mjs
+          printf '%s\n' 'Approve workspace-staging with the comment: Mobile QA 52ada04' >> "$GITHUB_STEP_SUMMARY"
+  browser:
+    needs: verify-protection
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/topic-answer-that-looked-right#essay-1
+    env:
+      GQ_FORUM_EVIDENCE: ${{ runner.temp }}/annotation-authenticated-mobile
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the owner approval for this specific QA run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+              .comment == "Mobile QA 52ada04" and
+              any(.environments[]; .name == "workspace-staging"))' >/dev/null
+      - name: Prepare Playwright and Chromium
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/annotation-browser" --ignore-scripts --no-audit --no-fund playwright@1.65.0
+          "$RUNNER_TEMP/annotation-browser/node_modules/.bin/playwright" install --with-deps chromium
+          printf 'PLAYWRIGHT_MODULE=%s/annotation-browser/node_modules/playwright/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Verify the deployed Annotation lifecycle on Pixel 7 with the existing account
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node ops/staging/services/forum-authenticated-mobile.mjs
+          jq -e '
+            .revision == "52ada044ecd9fb311eff8647fcd2797790f6210b" and
+            .mobile.width == 412 and .existingVerifiedOwner and .bidirectional and
+            .authorAndSource and .stableMappings and .cleaned
+          ' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
+      - name: Save mobile evidence and cleanup status
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: authenticated-mobile-annotation-acceptance
+          path: ${{ env.GQ_FORUM_EVIDENCE }}
+          if-no-files-found: ignore
+          retention-days: 7
