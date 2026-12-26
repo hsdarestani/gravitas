@@ -41,8 +41,6 @@ jobs:
     environment:
       name: workspace-staging
       url: https://staging.graviquest.com/topic-answer-that-looked-right#essay-1
-    env:
-      GQ_FORUM_EVIDENCE: ${{ runner.temp }}/annotation-authenticated-mobile
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -63,6 +61,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/annotation-browser" --ignore-scripts --no-audit --no-fund playwright@1.65.0
           "$RUNNER_TEMP/annotation-browser/node_modules/.bin/playwright" install --with-deps chromium
           printf 'PLAYWRIGHT_MODULE=%s/annotation-browser/node_modules/playwright/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'GQ_FORUM_EVIDENCE=%s/annotation-authenticated-mobile\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Verify the deployed Annotation lifecycle on Pixel 7 with the existing account
         env:
           GH_TOKEN: ${{ github.token }}
