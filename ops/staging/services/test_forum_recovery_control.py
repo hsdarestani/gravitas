@@ -239,7 +239,15 @@ topics = {21 => Node.new("research-question", 48)}
             page=lib/"public_pages.py"
             router=lib/"site_config.py"
             page.write_text(legacy)
-            shutil.copyfile(ROOT.parent/"site_config.py",router)
+            # Remove only the new forum hunk to reproduce the installed #790 operator.
+            combined=(ROOT/"forum-recovery-control-site_config.py").read_text()
+            previous=combined[:combined.index("        if name in ('forum',")] + combined[combined.index("        if name == 'about' and new_public_pages:"):]
+            self.assertEqual(hashlib.sha256(previous.encode()).hexdigest(),
+                             "d582e04d80893dd47b78289b6d6a3a77c6447f70a077a3b782552bad0f3c384c")
+            router.write_text(previous)
+            social=lib/"candidate/backend/core/social_metadata.py"
+            social.parent.mkdir(parents=True)
+            social.touch()
             page.chmod(0o644)
             router.chmod(0o644)
             (lib/"vhost").write_text('server {\n    server_name staging.graviquest.com;\n'
@@ -258,6 +266,10 @@ preview_forum_routes "$lib/vhost"
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn("all four isolated forum redirects",result.stdout)
             shutil.rmtree(lib/'route-check')
+            social.unlink()
+            self.assertIn("Missing or duplicated published Topic route", verify().stderr)
+            shutil.rmtree(lib/'route-check')
+            social.touch()
             page.write_text(legacy+'\n')
             self.assertIn("Unexpected installed public-page",verify().stderr)
             page.write_text(legacy)

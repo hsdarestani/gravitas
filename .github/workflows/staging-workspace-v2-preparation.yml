@@ -49,14 +49,20 @@ jobs:
           forum_recovery=$(jq -r '.forum_recovery // false' "$request")
           case "$forum_recovery" in
             true)
-              test "$pr" = 778
-              test "$current" = 95c38e8b4b256749cd097570b8b54ab8a6927fbc
-              test "$revision" = 8a8174546211c0ae684a9e4e8b44f1b85a339163
-              test "$(jq -er .forum_recovery_retry_of "$request")" = 51866184027
-              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51866184027" |
-                jq -e '.head_sha == "e2a23300907334c005ca6865544b9f3fb6d8092e" and
+              test "$pr" = 797
+              test "$current" = 0e92d9051ec49742eb8b0ed740cb8ad32637bb50
+              test "$revision" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
+              test "$(jq -er .forum_recovery_retry_of "$request")" = 51868498725
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51868498725" |
+                jq -e '.head_sha == "3fe7cc18dc8d534067f83768564b9adc99fcec47" and
                   .head_branch == "ops/staging-release-control" and .status == "completed" and
                   .conclusion == "failure"' >/dev/null
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/51920492739" |
+                jq -e --arg baseline "$current" '.head_sha == $baseline and
+                  .head_branch == "release/consolidated-staging" and .conclusion == "success" and
+                  .path == ".github/workflows/staging-self-service.yml"' >/dev/null
+              gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" |
+                jq -e --arg baseline "$current" '.object.sha == $baseline' >/dev/null
               bash -n ops/staging/services/forum-recovery.sh
               bash -n ops/staging/services/forum-recovery-ssh.sh
               ruby -c ops/staging/services/forum-parity.rb
@@ -290,12 +296,12 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '9049ad26751a10400a47c58453a2d13b600dd3f38e03d57042d218a3009c6055  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '85e4f6eda93276d9adf69fef7e4e998c147243e81c712a756c66970f6b4bf0a9  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
-          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'fc5e69aa32e0d0ee2b55d345de83c3265341a670c400a15a5aef4adc89b93333  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh prepare
       - name: Back up Staging and prepare only the reviewed Essay cover field for PR 790
         if: >-
@@ -410,12 +416,12 @@ jobs:
           GQ_STAGING_VERIFICATION_RECIPIENTS: ${{ secrets.GQ_STAGING_VERIFICATION_RECIPIENTS }}
         run: |
           set -euo pipefail
-          echo '9049ad26751a10400a47c58453a2d13b600dd3f38e03d57042d218a3009c6055  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '85e4f6eda93276d9adf69fef7e4e998c147243e81c712a756c66970f6b4bf0a9  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
-          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'fc5e69aa32e0d0ee2b55d345de83c3265341a670c400a15a5aef4adc89b93333  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh finalize
       - name: Verify native public forum parity on desktop and mobile
         if: needs.validate.outputs.forum_recovery == 'true'
@@ -458,10 +464,10 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          echo '9049ad26751a10400a47c58453a2d13b600dd3f38e03d57042d218a3009c6055  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
-          echo '85e4f6eda93276d9adf69fef7e4e998c147243e81c712a756c66970f6b4bf0a9  ops/staging/services/forum-recovery.sh' | sha256sum -c -
+          echo '608614519db1462573fa3b11b84dc0621becf296940c58716197f24f46deab80  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
+          echo '4bda7ba85d75c5b40d216c39f236b95932759f50548159ac93c519e33aa4bdcc  ops/staging/services/forum-recovery.sh' | sha256sum -c -
           echo '83acefe0043772abfb09092992bbd7b16c5d6f34307281a8aec3cf06815f269f  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
-          echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
-          echo 'fc5e69aa32e0d0ee2b55d345de83c3265341a670c400a15a5aef4adc89b93333  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
+          echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
+          echo 'ed9cdfca40d342fcac27633c7bd40a02653a85380c1f5a18aefb1d1800514639  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh failed

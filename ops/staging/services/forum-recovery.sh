@@ -10,7 +10,7 @@ trap 'rc=$?; printf "forum recovery phase=%s checkpoint=%s line=%s exit=%s\n" "$
 run=${2:?run ID}
 expected=${3:?active revision}
 revision=${4:?candidate revision}
-[[ "$run" =~ ^[1-9][0-9]{0,19}$ && "$expected" == 95c38e8b4b256749cd097570b8b54ab8a6927fbc && "$revision" == 8a8174546211c0ae684a9e4e8b44f1b85a339163 ]]
+[[ "$run" =~ ^[1-9][0-9]{0,19}$ && "$expected" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$revision" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]]
 [[ "$mode" == prepare || "$mode" == finalize || "$mode" == failed ]]
 test "$(id -u)" -eq 0
 service=gravitas-workspace-staging
@@ -74,19 +74,13 @@ review_forum_helpers() {
   public_hash=$(sha256sum "$lib/public_pages.py" | cut -d' ' -f1)
   site_hash=$(sha256sum "$lib/site_config.py" | cut -d' ' -f1)
   printf 'Staging operator public_pages.py=%s site_config.py=%s\n' "$public_hash" "$site_hash"
-  case "$site_hash" in
-    db7b421910f0fdac9733000f4c7d1af386ed97d39271f9836f68daed1c9f7ff8)
-      site_source="$candidate/ops/staging/site_config.py"
-      site_pin=1d9a392dfb6729dba4a4061e5598ce3c15d7022bd1176baf80b8d696ecf04b6b ;;
-    793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072)
-      site_source="$script_dir/forum-recovery-control-site_config.py"
-      site_pin=131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75 ;;
-    *) echo "Unexpected installed site-config helper" >&2; return 1 ;;
-  esac
+  # Exact preview router installed by run 51918529129, including #790.
+  [[ "$site_hash" == d582e04d80893dd47b78289b6d6a3a77c6447f70a077a3b782552bad0f3c384c ]] ||
+    { echo "Unexpected installed site-config helper" >&2; return 1; }
+  site_source="$script_dir/forum-recovery-control-site_config.py"
+  site_pin=d84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f
   case "$public_hash" in
-    a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f)
-      [[ "$site_hash" == 793e4312d884c938d555cf9e02da8275774a8e6b95c8c464738b6fa8b7b46072 ]] ||
-        { echo 'Unreviewed homepage and router combination' >&2; return 1; } ;;
+    a783e2bb14ae204eac754ac70a903cf6e0eae2a8c7cc8ae157b0ea39081d038f) ;;
     e8e14db31e576c1756f28a5ab3dbc28409fa88241dd3d52db6cb4d0ea291b250|18cbb3e095dd56f4956dd592be3215a528de4e6e5e0b77e205438d240ce08c46) ;;
     *) echo "Unexpected installed public-page helper" >&2; return 1 ;;
   esac
@@ -112,6 +106,10 @@ for path in ('forum', 'forum.html', 'forum-thread', 'forum-thread.html'):
     expected = f'location = /{path} {{ return 302 https://forum-staging.graviquest.com/; }}'
     if routes.count(expected) != 1:
         raise SystemExit('Missing or duplicated staging forum route')
+for route in ('location = /topic {', 'location = /topic.html { return 308 /topic$is_args$args; }',
+              'rewrite ^/topic-([a-z0-9][a-z0-9-]*)$ /api/content/topic-page/$1/ break;'):
+    if routes.count(route) != 1:
+        raise SystemExit('Missing or duplicated published Topic route')
 print('Reviewed staging renderer pair produced all four isolated forum redirects.')
 PYROUTES
 }
@@ -384,7 +382,7 @@ PYINVENTORY
   test -d "$previous/backend" && test ! -L "$root/releases/$revision"
   # Fetch exact reviewed commit. Never execute arbitrary candidate operations
   # as root: the only installed candidate files are two reviewed renderers.
-  test "$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git refs/heads/fix/staging-forum-navigation-parity)" = "$(printf '%s\trefs/heads/fix/staging-forum-navigation-parity' "$revision")"
+  test "$(git ls-remote --exit-code https://github.com/hsdarestani/gravitas.git refs/heads/fix/forum-on-social-staging-51868498725)" = "$(printf '%s\trefs/heads/fix/forum-on-social-staging-51868498725' "$revision")"
   checkpoint=candidate_directory_setup
   prepare_candidate_path
   checkpoint=candidate_checkout
@@ -392,6 +390,7 @@ PYINVENTORY
   git -C "$candidate" fetch --quiet --no-tags --depth=1 https://github.com/hsdarestani/gravitas.git "$revision"
   git -C "$candidate" checkout --quiet --detach FETCH_HEAD
   test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
+  test "$(git -C "$candidate" rev-parse 'HEAD^{tree}')" = 79e29139f3e9459118da615a887d15ed0a6a8e8c
   test -z "$(git -C "$candidate" status --porcelain --untracked-files=all)"
   if git -C "$candidate" ls-tree -r HEAD | awk '$1 == 120000 || $1 == 160000 {invalid=1} END{exit !invalid}'; then exit 1; fi
   cmp "$previous/backend/requirements.txt" "$candidate/backend/requirements.txt"
