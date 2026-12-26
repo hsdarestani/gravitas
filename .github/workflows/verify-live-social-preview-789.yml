@@ -1,0 +1,122 @@
+name: Independent anonymous Production social preview verification for PR 789
+on:
+  push:
+    branches: [ops/verify-live-social-preview-789]
+    paths: [.github/workflows/verify-live-social-preview-789.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-live:
+    if: github.repository == 'hsdarestani/gravitas' && github.actor == 'hsdarestani' && github.ref == 'refs/heads/ops/verify-live-social-preview-789'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Confirm exact deployed main revision and successful approved release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          sha=07475484784a85f66326c751578bb06851bf0ac9
+          gh api "$api/git/ref/heads/main" | jq -e --arg sha "$sha" '.object.sha==$sha' >/dev/null
+          gh api "$api/actions/runs/51928765438" | jq -e --arg sha "$sha" '
+            .head_sha==$sha and .path==".github/workflows/deploy.yml" and .head_branch=="main" and .status=="completed" and .conclusion=="success"
+          ' >/dev/null
+          gh api "$api/actions/runs/51928765433" | jq -e --arg sha "$sha" '
+            .head_sha==$sha and .status=="completed" and .conclusion=="success"
+          ' >/dev/null
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Anonymous TelegramBot HTTP and independent image byte / dimensions verification
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -q 'Pillow==11.3.0' 'lxml>=5,<7'
+          cat > /tmp/verify-live.py <<'PY'
+          import hashlib, io, json
+          from urllib.parse import urljoin, urlsplit
+          from pathlib import Path
+          import subprocess, tempfile
+          from email.parser import BytesParser
+          from types import SimpleNamespace
+          from lxml import html
+          from PIL import Image
+          
+          BASE='https://graviquest.com'
+          TOPIC='/topic-is-ai-reliable-in-research'
+          UA='TelegramBot (like TwitterBot)'
+          
+          def same_origin(url):
+              resolved=urljoin(BASE+'/',url)
+              assert urlsplit(resolved).scheme=='https' and urlsplit(resolved).netloc=='graviquest.com',resolved
+              return resolved
+          
+          def get(url,status=200):
+              url=same_origin(url)
+              with tempfile.TemporaryDirectory() as tmp:
+                  body=Path(tmp)/'body'
+                  header=Path(tmp)/'headers'
+                  actual=subprocess.check_output(['curl','-sS','--max-time','30','-A',UA,
+                    '-D',str(header),'-o',str(body),'-w','%{http_code}',url],text=True).strip()
+                  content=body.read_bytes()
+                  assert int(actual)==status,(url,actual,content[:200])
+                  blocks=header.read_bytes().replace(b'\r\n',b'\n').strip().split(b'\n\n')
+                  block=blocks[-1]
+                  headers=BytesParser().parsebytes(block.split(b'\n',1)[1]+b'\n\n')
+                  return SimpleNamespace(content=content,headers=headers,json=lambda:json.loads(content))
+          
+          item=get('/api/content/answer-that-looked-right/').json()['item']
+          data=item['topic_data']
+          videos=data['videos']
+          teaser=next((v for v in videos if v.get('role')=='teaser'), videos[0])
+          sources=[teaser['poster_url']]+[x['image_url'] for x in data['essay_covers'][:2]]
+          assert len(sources)==3
+          results=[]
+          for i,src in enumerate(sources):
+              path=TOPIC+(f'?essay={i}' if i else '')
+              r=get(path)
+              doc=html.fromstring(r.content)
+              meta={}
+              for tag in doc.xpath('//head/meta[starts-with(@property,"og:") or starts-with(@name,"twitter:")]'):
+                  key=tag.get('property') or tag.get('name')
+                  assert key not in meta,(path,key)
+                  meta[key]=tag.get('content')
+              assert meta['og:image']==meta['twitter:image'],path
+              assert meta['og:url']==BASE+path,path
+              assert doc.xpath('//head/link[@rel="canonical"]/@href')==[BASE+path],path
+              image=get(meta['og:image'])
+              original=get(src)
+              digest=hashlib.sha256(image.content).hexdigest()
+              assert image.content==original.content,(path,digest,hashlib.sha256(original.content).hexdigest())
+              with Image.open(io.BytesIO(image.content)) as im:
+                  size=im.size
+                  mime=Image.MIME[im.format]
+                  im.verify()
+              actual_type=image.headers['content-type'].split(';')[0]
+              source_type=original.headers['content-type'].split(';')[0]
+              assert actual_type==source_type==meta['og:image:type']==mime,(path,actual_type,source_type,meta['og:image:type'],mime)
+              assert size==(int(meta['og:image:width']),int(meta['og:image:height'])),path
+              assert urlsplit(meta['og:image']).path.endswith(digest+'/'),meta['og:image']
+              alias='/topic-answer-that-looked-right'+(f'?essay={i}' if i else '')
+              redirect=get(alias,301)
+              assert urljoin(BASE,redirect.headers['location'])==BASE+path,(alias,redirect.headers['location'])
+              results.append({'page':BASE+path,'published_source':same_origin(src),'og_image':meta['og:image'],
+                              'twitter_image':meta['twitter:image'],'sha256':digest,'width':size[0],'height':size[1],
+                              'mime':mime,'bytes':len(image.content),'canonical':meta['og:url'],'legacy_redirect':'pass'})
+          print(json.dumps({'status':'pass','anonymous_user_agent':UA,'pages':results},indent=2))
+          PY
+          python /tmp/verify-live.py | tee live-verification.json
+          cat live-verification.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Reconfirm main did not change during the read-only verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" | jq -e '.object.sha=="07475484784a85f66326c751578bb06851bf0ac9"' >/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-production-social-previews-789
+          path: live-verification.json
+          if-no-files-found: error
+          retention-days: 30
