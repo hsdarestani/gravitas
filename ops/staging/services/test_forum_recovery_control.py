@@ -430,6 +430,16 @@ prepare_candidate_path
                 src.write_text(text)
                 run('PYRETIRE',False)
 
+    def test_forum_confirmation_prompt(self):
+        old = "    if (history.replaceState) history.replaceState(null, '', which === 'up' ? '/signup' : (which === 'in' ? '/login' : '/login#reset'));"
+        page = '<form id="p-in"></form><div id="auth-status"></div>\n' + old
+        repaired = public.staging_html(page)
+        self.assertIn("loginPath += '?forum_email_verification=required'", repaired)
+        self.assertEqual(public.forum_confirmation_prompt(repaired), repaired)
+        self.assertEqual(public.staging_html(old), old)
+        with self.assertRaises(ValueError):
+            public.forum_confirmation_prompt(page + old)
+
     def test_homepage_verifier_preserved(self):
         page=b'<html><head></head><body>test</body></html>'
         self.assertTrue(public.homepage_matches(page,page))
