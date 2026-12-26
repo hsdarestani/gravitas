@@ -301,7 +301,12 @@ ActiveRecord::Base.transaction do
       original = Regexp.last_match(2).to_i
       match = (kind == "t" ? topics : categories)[original]
       unless match
-        state = data.dig("reference_policy", kind, original.to_s)
+        # A hard-deleted or otherwise unavailable production object has no
+        # row from which the exporter can build a policy entry. Treat that
+        # absence explicitly as unavailable and record it below. An eligible
+        # source object still has an `eligible` policy and continues to fail
+        # loudly if its staging mapping is missing.
+        state = data.dig("reference_policy", kind, original.to_s) || "unavailable"
         unless %w[excluded unavailable].include?(state)
           raise "Unmapped native forum link #{kind}/#{original}"
         end
