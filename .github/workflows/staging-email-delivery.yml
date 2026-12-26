@@ -171,6 +171,14 @@ jobs:
               raise SystemExit('target staging account does not exist')
           if is_email_verified(user):
               raise SystemExit('target staging account is already verified, refusing to send')
+          community_profile = getattr(user, 'gravitas_community_profile', None)
+          if community_profile is None:
+              raise SystemExit('target staging account has no community profile')
+          print('STAGING_PROFILE_VERIFICATION_REQUIRED_BEFORE=' + str(bool(community_profile.email_verification_required)))
+          if not community_profile.email_verification_required:
+              community_profile.email_verification_required = True
+              community_profile.save(update_fields=['email_verification_required'])
+              print('STAGING_PROFILE_VERIFICATION_REQUIRED_FIXED=true')
           profile_path = email_verification.Path(email_verification.environ['CREDENTIALS_DIRECTORY']) / 'forum-smtp.json'
           profile = json.loads(profile_path.read_text(encoding='utf-8'))
           digest = hashlib.sha256(target.encode()).hexdigest()
