@@ -317,17 +317,32 @@
     }).find(Boolean) || '' : '';
   }
 
+  var picturePending = true;
+  var firstForumSession;
+
+  function firstIdentityCharacter(value) {
+    var text = String(value || '');
+    if (window.Intl && Intl.Segmenter) {
+      for (var entry of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+        if (/\p{L}/u.test(entry.segment)) return entry.segment;
+      }
+    }
+    var letter = text.match(/\p{L}\p{M}*/u);
+    return letter ? letter[0] : '';
+  }
+
   function identityInitial(user) {
-    if (!user) return '';
+    if (!user || picturePending) return '';
     var values = [user.name, user.email, user.username];
     for (var index = 0; index < values.length; index++) {
-      var letter = String(values[index] || '').match(/\p{L}\p{M}*/u);
-      if (letter) return letter[0].toLocaleUpperCase();
+      var letter = firstIdentityCharacter(values[index]);
+      if (letter) return letter.toLocaleUpperCase();
     }
     return '';
   }
 
   function mountAccountControls(user) {
+    window.__gqUser = user || {};
     var actions = document.querySelector('.gh-actions');
     if (!actions) return;
     var existing = actions.querySelector('.gh-account');
@@ -464,32 +479,50 @@
   /* Discourse's letter avatars are generated (a coloured letter); only an
      uploaded picture replaces the brand's initial, on this header and the
      Forum's alike (account-tools.gjs, avatarFor). */
-  function setAccountPicture(template) {
-    if (!template || /letter_avatar/.test(template)) return;
-    var src = template.replace('{size}', '96');
-    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
-    [].forEach.call(document.querySelectorAll('.gh-avatar, .g-nav__face'), function (el) {
-      if (el.querySelector('img')) return;
-      var img = new Image();
-      img.src = src;
-      img.alt = '';
-      img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+  // Resolve the photo before showing a fallback, even when /me wins the race.
+  function showAccountInitial() {
+    picturePending = false;
+    var letter = identityInitial(window.__gqUser);
+    document.querySelectorAll('.gh-avatar:not(.has-picture) span, .g-nav__face:not(.has-picture)').forEach(function (el) {
+      el.textContent = letter;
     });
   }
 
+  function setAccountPicture(template) {
+    if (!template || /letter_avatar/.test(template)) return showAccountInitial();
+    var src = template.replace('{size}', '96');
+    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
+    var img = new Image();
+    img.alt = '';
+    img.onload = function () {
+      document.querySelectorAll('.gh-avatar, .g-nav__face').forEach(function (el) {
+        if (el.querySelector('img')) return;
+        el.replaceChildren(img.cloneNode());
+        el.classList.add('has-picture');
+      });
+    };
+    img.onerror = showAccountInitial;
+    img.src = src;
+  }
+
   function loadBellCount(bell) {
-    if (!FORUM_ORIGIN) return;
-    fetch(FORUM_ORIGIN + '/session/current.json', {
-      credentials: 'include',
-      headers: { 'Accept': 'application/json' }
+    // Share only the first read. Reopening Saved still refreshes the session.
+    firstForumSession = fetch(FORUM_ORIGIN + '/session/current.json', {
+      credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }
     }).then(function (res) {
-      if (!res.ok) throw new Error('forum ' + res.status);
+      if (!res.ok) {
+        var error = new Error('forum ' + res.status);
+        error.status = res.status;
+        throw error;
+      }
       return res.json();
-    }).then(function (data) {
+    });
+    firstForumSession.then(function (data) {
       var user = data && data.current_user;
       setBellCount(bell, (user && user.all_unread_notifications_count) || 0);
       setAccountPicture(user && user.avatar_template);
     }).catch(function () {
+      showAccountInitial();
       setBellCount(bell, 0);
     });
   }
@@ -1744,7 +1777,7 @@
   function libSavedTotal() {
     if (!libAuthKnown) return null;
     if (!libAuthed) return libCount();
-    if (!libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
+    if (libOffline || !libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
     return libCount() + forumSaved.items.length;
   }
 
@@ -1753,7 +1786,7 @@
     var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
     if (total == null) {
-      var failed = libAuthed && libMemberReady && forumSaved.state === 'failed';
+      var failed = libAuthed && libMemberReady && (libOffline || forumSaved.state === 'failed');
       var status = failed ? 'Saved total unavailable' : 'Saved items loading';
       badge.textContent = '';
       libTrigger.dataset.rlEmpty = failed ? 'true' : 'loading';
@@ -1829,7 +1862,9 @@
           return res.json();
         });
     };
-    getJson('/session/current.json').catch(notFound).then(function (data) {
+    var session = firstForumSession || getJson('/session/current.json');
+    firstForumSession = null;
+    session.catch(notFound).then(function (data) {
       var name = data && data.current_user && data.current_user.username;
       if (!name) { forumSaved.signedOut = true; return NONE; }
       forumSaved.signedOut = false;
@@ -2278,6 +2313,7 @@
 
   function libLoad() {
     return fetch(LIB_API, {
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' },
     }).then(function (res) {
