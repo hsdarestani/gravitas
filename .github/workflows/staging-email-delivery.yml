@@ -93,7 +93,7 @@ jobs:
               if len(discovered) != 2:
                   raise SystemExit('established Strato sender unavailable')
               profile['user'], profile['password'] = discovered
-          if not re.fullmatch(r'[^\\s@,]+@gravitasplus\\.com', str(profile['user']), re.I):
+          if '@' not in str(profile['user']) or not str(profile['user']).lower().endswith('@gravitasplus.com'):
               raise SystemExit('staging SMTP sender is outside the approved Strato domain')
           if not profile['password']:
               raise SystemExit('staging SMTP password is empty')
