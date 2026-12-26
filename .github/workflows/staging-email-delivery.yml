@@ -144,7 +144,7 @@ jobs:
 
           started=$(date --iso-8601=seconds)
           echo "DELIVERY_TRACE_START=$started"
-          if ! systemd-run --wait --pipe --collect \
+          systemd-run --wait --pipe --collect \
             -p "User=$identity" \
             -p "WorkingDirectory=$active" \
             -p "EnvironmentFile=$config/application.env" \
@@ -205,10 +205,6 @@ jobs:
           if observed.get('count') != 1:
               raise SystemExit('application returned generic success without one accepted SMTP message')
           print('VERIFICATION_REMAINED_PENDING=' + str(not is_email_verified(user)))
-          then
-            echo 'STAGING_TRANSIENT_APP_FAILED=true'
-            exit 1
-          fi
           PYAPP
           finished=$(date --iso-8601=seconds)
           echo "DELIVERY_TRACE_END=$finished"
