@@ -240,8 +240,10 @@ ActiveRecord::Base.transaction do
   category_specs.each do |row|
     source_id = row["definition_topic_id"]
     category = categories.fetch(row.fetch("id"))
-    next unless source_id && category.topic && category.topic.visible &&
-      Guardian.new(nil).can_see?(category.topic)
+    # Category definition topics are public through their category even when
+    # the native Topic visibility flag is stale during recovery. Resolve them
+    # by the local category topic identity before any link rewrite.
+    next unless source_id && category.topic
     topics[source_id] = category.topic
   end
   # First create/find every opening post; then rewrite internal numeric links.
