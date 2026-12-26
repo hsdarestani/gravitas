@@ -1,0 +1,111 @@
+name: Staging SSO runtime inspection
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [.github/workflows/staging-sso-runtime-inspection.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+jobs:
+  verify-protection:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
+          python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
+          jq -e '
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
+              (.reviewers | length) == 1)
+          ' environment.json >/dev/null
+  inspect:
+    needs: verify-protection
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com/
+    steps:
+      - name: Confirm owner approval of this inspection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/ops/staging-release-control" |
+            jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+              .comment == "SSO inspect 52ada04" and
+              any(.environments[]; .name == "workspace-staging"))' >/dev/null
+      - name: Inspect the pinned Staging runtime and configured client capabilities
+        env:
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST" \
+            "$remote_command $GITHUB_RUN_ID" <<'STAGING'
+          set -euo pipefail
+          expected=52ada044ecd9fb311eff8647fcd2797790f6210b
+          service=gravitas-workspace-staging
+          config=/etc/$service
+          test "$(id -u)" -eq 0
+          test "$(cat "$config/created-by")" = "$service"
+          /usr/local/lib/gravitas-staging/release.sh inspect "$expected" "$expected" "$1" ops/staging-release-control
+          exec 9>"/run/lock/$service.lock"
+          flock -sn 9
+          test "$(systemctl show "$service" -p WorkingDirectory --value)" = "/opt/$service/releases/$expected/source/backend"
+          cloud=$service-nextcloud
+          test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$cloud")" \
+            = "/var/lib/$service/nextcloud"
+          occ() { docker exec -u www-data "$cloud" php /var/www/html/occ "$@"; }
+          occ app:list --enabled --output=json 2>/dev/null |
+            python3 -c 'import json,re,sys; v=json.load(sys.stdin)["enabled"]["user_oidc"]; assert re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,40}",v); print("nextcloud_user_oidc="+v)'
+          options=$(occ user_oidc:provider --help 2>/dev/null)
+          for option in backchannel-logout end-session-endpoint; do
+            if [[ "$options" == *"$option"* ]]; then printf 'provider_option_%s=true\n' "$option"; fi
+          done
+          for flag in single_logout auto_provision soft_auto_provision disable_account_creation; do
+            value=$(occ config:system:get user_oidc "$flag" 2>/dev/null || true)
+            case "$value" in true|false|1|0) ;; *) value=unset ;; esac
+            printf 'nextcloud_%s=%s\n' "$flag" "$value"
+          done
+          occ user_oidc:provider gravitas-staging --output=json 2>/dev/null |
+            python3 -c 'import json,sys; d=json.load(sys.stdin); s=json.dumps(d); print("nextcloud_staging_issuer="+str("https://staging.graviquest.com/api/oidc" in s).lower()); print("nextcloud_provider_field_names="+",".join(sorted(k for k in d if k.lower() in {"id","identifier","settings","discoveryendpoint","endsessionendpoint"})))'
+          curl -fsS --max-time 10 https://staging.graviquest.com/api/oidc/.well-known/openid-configuration |
+            jq -c '{issuer,end_session_endpoint,backchannel_logout_supported,backchannel_logout_session_supported}'
+          for name in learn-staging.graviquest.com studio-staging.graviquest.com apps.learn-staging.graviquest.com; do
+            resolved=false
+            if getent ahosts "$name" >/dev/null; then resolved=true; fi
+            code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' "https://$name/" 2>/dev/null) && status=0 || status=$?
+            printf '%s dns=%s https_status=%s curl_exit=%s\n' "$name" "$resolved" "$code" "$status"
+          done
+          STAGING
