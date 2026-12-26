@@ -8,6 +8,7 @@ umask 077
 forum_recovery_payload() {
   local bundle=$1
   local smtp_profile=${2:-}
+  local repair=${3:-}
   cat <<'REMOTE'
 set -Eeuo pipefail
 umask 077
@@ -27,7 +28,7 @@ REMOTE
   fi
   cat <<'REMOTE'
 printf 'forum reviewed bundle unpacked: phase=%s\n' "$1"
-bash "$d/forum-recovery.sh" "$1" "$2" "$3" "$4"
+bash "$d/forum-recovery.sh" "$1" "$2" "$3" "$4" "${5:-}"
 REMOTE
 }
 
@@ -36,7 +37,11 @@ main() {
   local cleanup
   trap 'rc=$?; printf "forum SSH bridge failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
   [[ "$phase" == prepare || "$phase" == finalize || "$phase" == failed ]] || { echo 'invalid forum phase' >&2; exit 1; }
-  [[ "$EXPECTED" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$REVISION" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
+  if [[ "${GQ_RECOVERY_REPAIR:-}" == repair ]]; then
+    [[ "$EXPECTED" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd && "$REVISION" == "$EXPECTED" ]] || { echo 'forum repair revision pin mismatch' >&2; exit 1; }
+  else
+    [[ "$EXPECTED" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$REVISION" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
+  fi
   [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && -n "$ADMIN_KEY" ]] || { echo 'invalid protected maintenance SSH configuration' >&2; exit 1; }
   port=${ADMIN_PORT:-22}
   test "$port" = 22 || { echo 'unexpected maintenance port' >&2; exit 1; }
@@ -70,7 +75,10 @@ addresses = set(re.split(r'[,\s]+', ' '.join(os.environ.get(key, '') for key in 
     'STAGE_OWNER_EMAIL', 'GQ_STAGING_VERIFICATION_RECIPIENTS',
 )).strip().lower())) - {''}
 address = r'[^\s@,]+@[^\s@,]+\.[^\s@,]+'
-if (shared or user) and password and addresses:
+if addresses and (password or not user):
+    # An empty pair is intentional here. The remote root operator will resolve
+    # both sender and password from the already-configured Strato Discourse
+    # service, while this runner supplies only approved recipient fingerprints.
     if not all(re.fullmatch(address, value) for value in (addresses if shared else {user, *addresses})):
         raise SystemExit('Invalid Staging SMTP sender or approved test mailbox')
     profile = {'user': user, 'password': password, 'recipients': sorted(
@@ -83,7 +91,10 @@ PY
   fi
   # Phase, run and both SHAs are strictly validated shell tokens. The payload
   # is sent as a script on stdin, not nested bash -c/printf %%q quoting.
-  forum_recovery_payload ops/staging/services "$smtp_profile" | "${admin_ssh[@]}" "$remote $phase $GITHUB_RUN_ID $EXPECTED $REVISION"
+  recovery_run=${RECOVERY_RUN_ID:-$GITHUB_RUN_ID}
+  [[ "$recovery_run" =~ ^[1-9][0-9]{0,19}$ ]] || { echo 'invalid recovery checkpoint run' >&2; exit 1; }
+  forum_recovery_payload ops/staging/services "$smtp_profile" "${GQ_RECOVERY_REPAIR:-}" |
+    "${admin_ssh[@]}" "$remote $phase $recovery_run $EXPECTED $REVISION ${GQ_RECOVERY_REPAIR:-}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

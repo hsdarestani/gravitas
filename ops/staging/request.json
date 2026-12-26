@@ -1,7 +1,7 @@
 {
-  "operation": "deploy",
+  "operation": "repair",
   "revision": "cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd",
-  "expected_current_sha": "0e92d9051ec49742eb8b0ed740cb8ad32637bb50",
+  "expected_current_sha": "cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd",
   "ci_run": 51930733669,
   "qa_window": "owner-review",
   "application_pr": 797,
@@ -18,5 +18,5 @@
     51930733844
   ],
   "forum_recovery": true,
-  "forum_recovery_retry_of": 51868498725
+  "forum_recovery_retry_of": 51931264343
 }

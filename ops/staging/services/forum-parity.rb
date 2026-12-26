@@ -121,7 +121,9 @@ if mode == "export"
       about = description && !description.hidden && !description.deleted_at && Guardian.new(nil).can_see?(description) ? description.raw.to_s : ""
       assert_source_text(about)
       fields = c.attributes.slice(*CATEGORY_FIELDS)
-      fields.merge("id" => c.id, "parent_id" => c.parent_category_id, "permissions" => category_acl(c),
+      fields.merge("id" => c.id, "parent_id" => c.parent_category_id,
+        "definition_topic_id" => c.topic_id,
+        "permissions" => category_acl(c),
         "restricted" => c.read_restricted, "about" => about,
         "public" => public_room, "enable_topic_voting" => c.custom_fields["enable_topic_voting"] == true)
     end
@@ -153,9 +155,23 @@ if mode == "export"
     branding = BRAND_FIELDS.to_h do |key|
       [key, public_brand(key, read_setting(key))]
     end.compact
+    # Keep an explicit reference policy for every native numeric target. This
+    # lets import distinguish an eligible public target from private, deleted
+    # or otherwise unavailable content without copying private data.
+    eligible_topic_ids = topics.map { |row| row["id"] }
+    definition_topic_ids = categories.filter_map do |row|
+      row["definition_topic_id"] if row["public"] && row["definition_topic_id"]
+    end
+    topic_policy = Topic.pluck(:id).to_h do |id|
+      [id.to_s, (eligible_topic_ids.include?(id) || definition_topic_ids.include?(id)) ? "eligible" : "excluded"]
+    end
+    category_policy = Category.pluck(:id).to_h do |id|
+      [id.to_s, public_ids.include?(id) ? "eligible" : "excluded"]
+    end
     data = {"categories" => categories, "topics" => topics, "settings" => settings,
       "group_settings" => groups, "navigation" => nav, "schemes" => schemes,
-      "theme_topics" => theme_topics, "branding" => branding}
+      "theme_topics" => theme_topics, "branding" => branding,
+      "reference_policy" => {"t" => topic_policy, "c" => category_policy}}
     File.write(root.join("manifest.json"), JSON.pretty_generate(data))
     puts "Readonly native export: #{categories.size} categories / #{topics.size} public opening posts."
   end
@@ -172,6 +188,7 @@ data = JSON.parse(root.join("manifest.json").read)
 existing_links = JSON.parse(root.join("stage-links.json").read)
 user = Discourse.system_user
 categories, topics, links = {}, {}, []
+reference_issues = []
 topic_specs = data.fetch("topics")
 category_specs = data.fetch("categories")
 raise "Source taxonomy incomplete" if category_specs.empty? || topic_specs.empty?
@@ -216,6 +233,16 @@ ActiveRecord::Base.transaction do
       categories[row.fetch("id")] = category
       pending.delete(row)
     end
+  end
+  # Category definition topics are created by Category itself and were
+  # intentionally excluded from the regular topic export. They still need a
+  # source-to-local mapping so links such as /t/9 can be rewritten safely.
+  category_specs.each do |row|
+    source_id = row["definition_topic_id"]
+    category = categories.fetch(row.fetch("id"))
+    next unless source_id && category.topic && category.topic.visible &&
+      Guardian.new(nil).can_see?(category.topic)
+    topics[source_id] = category.topic
   end
   # First create/find every opening post; then rewrite internal numeric links.
   # Native markers are stored solely on staging; existing content-key links
@@ -271,7 +298,16 @@ ActiveRecord::Base.transaction do
       kind = Regexp.last_match(1)
       original = Regexp.last_match(2).to_i
       match = (kind == "t" ? topics : categories)[original]
-      raise "Unmapped native forum link #{kind}/#{original}" unless match
+      unless match
+        state = data.dig("reference_policy", kind, original.to_s)
+        unless %w[excluded unavailable].include?(state)
+          raise "Unmapped native forum link #{kind}/#{original}"
+        end
+        reference_issues << {"kind" => kind, "source_id" => original, "reason" => state}
+        # Preserve readable content while ensuring the imported document never
+        # points to Production or to a missing Staging object.
+        next STAGE + "/"
+      end
       slugs = kind == "c" && match.parent_category ? "#{match.parent_category.slug}/#{match.slug}" : match.slug
       "#{STAGE}/#{kind}/#{slugs}/#{match.id}"
     end
@@ -386,4 +422,9 @@ ActiveRecord::Base.transaction do
   raise "Stage native email isolation changed" unless SiteSetting.disable_emails.to_s == "yes"
   File.write(root.join("links.json"), JSON.pretty_generate(links: links, topic_ids: topics.transform_values(&:id), category_ids: categories.transform_values(&:id)))
   puts "Staging native import: #{categories.size} categories / #{topics.size} public opening posts / #{links.size} discussion keys."
+end
+unless reference_issues.empty?
+  unique = reference_issues.uniq { |issue| [issue["kind"], issue["source_id"], issue["reason"]] }
+  File.write(root.join("reference-issues.json"), JSON.pretty_generate(unique))
+  puts "Neutralized #{unique.size} excluded or unavailable native forum references."
 end

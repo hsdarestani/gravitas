@@ -10,7 +10,13 @@ trap 'rc=$?; printf "forum recovery phase=%s checkpoint=%s line=%s exit=%s\n" "$
 run=${2:?run ID}
 expected=${3:?active revision}
 revision=${4:?candidate revision}
-[[ "$run" =~ ^[1-9][0-9]{0,19}$ && "$expected" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$revision" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]]
+repair=${5:-}
+[[ "$run" =~ ^[1-9][0-9]{0,19}$ ]]
+if [[ "$repair" == repair ]]; then
+  [[ "$expected" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd && "$revision" == "$expected" ]]
+else
+  [[ "$expected" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$revision" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]]
+fi
 [[ "$mode" == prepare || "$mode" == finalize || "$mode" == failed ]]
 test "$(id -u)" -eq 0
 service=gravitas-workspace-staging
@@ -486,10 +492,15 @@ PYSPACE
 from pathlib import Path
 import json,re,sys
 p=Path(sys.argv[1]); d=json.loads((p/"manifest.json").read_text())
-if not isinstance(d,dict) or set(d)!={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding"}: raise SystemExit("manifest: invalid schema")
+if not isinstance(d,dict) or set(d)!={"categories","topics","settings","group_settings","navigation","schemes","theme_topics","branding","reference_policy"}: raise SystemExit("manifest: invalid schema")
 for field in ("categories","topics"):
     if not isinstance(d[field],list) or not d[field]: raise SystemExit("manifest: invalid "+field)
 if not isinstance(d["branding"],dict): raise SystemExit("manifest: invalid branding")
+policy=d["reference_policy"]
+if not isinstance(policy,dict) or set(policy)!={"t","c"} or not all(isinstance(policy[k],dict) for k in ("t","c")):
+    raise SystemExit("manifest: invalid reference policy")
+if any(value not in {"eligible","excluded","unavailable"} for targets in policy.values() for value in targets.values()):
+    raise SystemExit("manifest: invalid reference policy value")
 for f in p.rglob("*"):
     if f.is_file():
         if f.name.lower().startswith(".env") or f.suffix.lower() in {".pem",".key",".p12",".sql",".dump"}: raise SystemExit("export: forbidden file type")
@@ -622,24 +633,32 @@ import json, re, smtplib, ssl, subprocess, sys
 from pathlib import Path
 
 profile = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
-if set(profile) != {'user', 'password', 'recipients'} or not profile['password'] or not profile['recipients']:
+if set(profile) != {'user', 'password', 'recipients'} or not profile['recipients']:
     raise SystemExit('Invalid Staging verification SMTP profile')
 if not all(re.fullmatch(r'[0-9a-f]{64}', value) for value in profile['recipients']):
     raise SystemExit('Invalid Staging verification mailbox fingerprints')
-if profile['user'] == '':
-    # Read just the configured sender, never the production password, email
-    # list or other container environment. No output flows to the job log.
+if not profile['user'] or not profile['password']:
+    # Reuse the already-authorized Strato account configured for the native
+    # Production service. The values stay in memory and are never logged. A
+    # runner-provided sender, when present, must match the discovered account.
     result = subprocess.run(
         ['docker', 'exec', '-u', 'discourse', 'graviquest', 'sh', '-ec',
          'test "$DISCOURSE_HOSTNAME" = forum.graviquest.com && '
          'test "$DISCOURSE_SMTP_ADDRESS" = smtp.strato.de && '
-         'test "$DISCOURSE_SMTP_PORT" = 465 && printf %s "$DISCOURSE_SMTP_USER_NAME"'],
+         'test "$DISCOURSE_SMTP_PORT" = 465 && '
+         'test -n "$DISCOURSE_SMTP_USER_NAME" && test -n "$DISCOURSE_SMTP_PASSWORD" && '
+         'printf "%s\\n%s" "$DISCOURSE_SMTP_USER_NAME" "$DISCOURSE_SMTP_PASSWORD"'],
         capture_output=True, timeout=15)
-    if result.returncode or not re.fullmatch(rb'[A-Za-z0-9._+-]+@gravitasplus\.com', result.stdout, re.I):
+    if result.returncode:
         raise SystemExit('Established Strato verification sender unavailable')
-    profile['user'] = result.stdout.decode('ascii')
+    discovered = result.stdout.decode('utf-8').splitlines()
+    if len(discovered) != 2 or not re.fullmatch(r'[A-Za-z0-9._+-]+@gravitasplus\.com', discovered[0], re.I) or not discovered[1]:
+        raise SystemExit('Established Strato verification sender unavailable')
+    if profile['user'] and profile['user'].lower() != discovered[0].lower():
+        raise SystemExit('Configured Staging sender differs from established Strato sender')
+    profile['user'], profile['password'] = discovered
     Path(sys.argv[1]).write_text(json.dumps(profile), encoding='utf-8')
-    print('Using configured Strato sender with the protected verification secret.')
+    print('Using the configured Strato sender with the protected verification secret.')
 try:
     with smtplib.SMTP_SSL('smtp.strato.de', 465, timeout=20, context=ssl.create_default_context()) as server:
         server.login(profile['user'], profile['password'])

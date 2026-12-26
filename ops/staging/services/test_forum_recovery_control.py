@@ -135,6 +135,11 @@ printf '200 image/png'
             self.assertNotIn("member@",path.read_text())
             self.assertNotIn("webmaster@",script)
             path.unlink()
+            prepare(STAGE_OWNER_EMAIL="member@example.org")
+            profile=json.loads(path.read_text())
+            self.assertEqual(profile["user"],"")
+            self.assertEqual(profile["password"],"")
+            path.unlink()
             prepare(SMTP_PASSWORD="test",STAGE_OWNER_EMAIL="member@example.org",GQ_STAGING_SMTP_USER="other@example.org")
             self.assertFalse(path.exists())
 
@@ -144,6 +149,7 @@ printf '200 image/png'
             root=Path(tmp)
             data=dict.fromkeys("categories topics settings group_settings navigation schemes theme_topics".split(),[{}])
             data["branding"]={}
+            data["reference_policy"]={"t":{},"c":{}}
             def check():
                 (root/"manifest.json").write_text(json.dumps(data))
                 return subprocess.run([sys.executable,"-I","-O","-c",script,tmp],capture_output=True,text=True)
@@ -210,6 +216,8 @@ WEB = "https://staging.graviquest.com"
 Node = Struct.new(:slug, :id, :parent_category)
 categories = {6 => Node.new("research", 15), 8 => Node.new("essays", 24, Node.new("research", 15))}
 topics = {21 => Node.new("research-question", 48)}
+data = {"reference_policy" => {"t" => {"9" => "excluded"}, "c" => {}}}
+reference_issues = []
 '''
         sample = ('<a href="https://forum.graviquest.com/c/research/6?sort=recent">A</a> '
                   '[/c/research/essays/8](/t/research-question/21/2) '
@@ -221,6 +229,26 @@ topics = {21 => Node.new("research-question", 48)}
         self.assertIn('https://forum-staging.graviquest.com/t/research-question/48/2', result)
         self.assertIn('https://other.invalid/c/research/6', result)
         self.assertIn('https://staging.graviquest.com/topics.html', result)
+
+    @unittest.skipUnless(shutil.which("ruby"), "Ruby is checked in Platform CI")
+    def test_native_link_exclusion_is_explicit_and_safe(self):
+        ruby = (ROOT / "forum-parity.rb").read_text()
+        rewrite = ruby.split('def rewrite_web(text)', 1)[1].split('\ndef assert_source_text', 1)[0]
+        remap = ruby.split('  remap = lambda do |raw|', 1)[1].split('\n  category_specs.each', 1)[0]
+        setup = '''
+STAGE = "https://forum-staging.graviquest.com"
+WEB = "https://staging.graviquest.com"
+Node = Struct.new(:slug, :id, :parent_category)
+categories = {}
+topics = {}
+data = {"reference_policy" => {"t" => {"9" => "excluded"}, "c" => {}}}
+reference_issues = []
+'''
+        result = subprocess.check_output(['ruby', '-e', setup + 'def rewrite_web(text)' + rewrite
+                                          + 'remap = lambda do |raw|' + remap + '\nputs remap.call(ARGV.first)',
+                                          '<a href="https://forum.graviquest.com/t/private/9">Private</a>'], text=True)
+        self.assertIn('https://forum-staging.graviquest.com/', result)
+        self.assertNotIn('/t/private/9', result)
 
     def test_installed_isolated_homepage_and_preview_router(self):
         # The Actions checkout is shallow. Recreate #704's isolated variant
