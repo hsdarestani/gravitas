@@ -1,0 +1,316 @@
+name: Enroll reviewed Staging integration manifest for PR 790
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/staging-integration-manifest-790.yml]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+jobs:
+  verify-protection:
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' && github.actor == 'hsdarestani' &&
+      github.triggering_actor == 'hsdarestani' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm the existing protected owner gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-staging-bootstrap"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and
+            .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
+          ' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-production" | jq -e '
+            .can_admins_bypass == false and
+            any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length > 0))
+          ' >/dev/null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the exact one-file registration and reviewed infrastructure delta
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$BEFORE" = 0e3e50e93bc83060c2fea6f4fb87a4ae18a712c9
+          test "$(git diff --name-status --no-renames "$BEFORE" "$GITHUB_SHA")" = "$(printf 'A\t.github/workflows/staging-integration-manifest-790.yml')"
+          baseline=1ed3b49c13d556732c50f9e5ce47cca652e1b678
+          candidate=2903795371f217b07803324a16de196d0158bd0f
+          merged=0e92d9051ec49742eb8b0ed740cb8ad32637bb50
+          tree=09309931bd3d7164fbe420d2687d43d692b4eb2a
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/pulls/790" | jq -e --arg c "$candidate" --arg m "$merged" '
+            .merged == true and .head.sha == $c and .merge_commit_sha == $m and
+            .base.ref == "release/consolidated-staging" and .head.repo.full_name == "hsdarestani/gravitas"
+          ' >/dev/null
+          gh api "$api/git/ref/heads/release/consolidated-staging" |
+            jq -e --arg m "$merged" '.object.sha == $m' >/dev/null
+          gh api "$api/actions/runs/51869816678" | jq -e --arg s "$baseline" '
+            .head_sha == $s and .conclusion == "success" and .event == "push" and
+            .path == ".github/workflows/staging-self-service.yml" and .head_branch == "release/consolidated-staging"
+          ' >/dev/null
+          gh api "$api/actions/runs/51918529129" | jq -e '
+            .conclusion == "success" and .path == ".github/workflows/staging-topic-routes-790.yml"
+          ' >/dev/null
+          gh api "$api/actions/runs/51919606034" | jq -e '
+            .conclusion == "success" and .head_branch == "ops/staging-release-control" and
+            .path == ".github/workflows/staging-managed.yml"
+          ' >/dev/null
+          gh api "$api/actions/runs/51920492739" | jq -e --arg m "$merged" '
+            .head_sha == $m and .head_branch == "release/consolidated-staging" and
+            .event == "push" and .path == ".github/workflows/staging-self-service.yml" and .conclusion == "failure"
+          ' >/dev/null
+          gh api "$api/actions/runs/51920492739/jobs?per_page=100" | jq -e '
+            any(.jobs[]; .name == "integration-checks" and .conclusion == "success") and
+            any(.jobs[]; .name == "deploy" and .conclusion == "failure")
+          ' >/dev/null
+          gh api "$api/actions/runs/51920500343" | jq -e --arg m "$merged" '
+            .head_sha == $m and .path == ".github/workflows/platform-ci.yml" and .conclusion == "success"
+          ' >/dev/null
+          git fetch --no-tags --depth=1 origin "$baseline" "$candidate" "$merged"
+          test "$(git rev-parse "$baseline^{tree}")" = 78137f4acacf2a5bf4384070c68e0f4114d3b2ea
+          test "$(git rev-parse "$candidate^{tree}")" = "$tree"
+          test "$(git rev-parse "$merged^{tree}")" = "$tree"
+          changes=$(git diff --name-status --no-renames "$baseline" "$merged" -- .github ops backend/requirements.txt backend/gravitas_backend/workspace_staging_settings.py scripts/test-prelaunch-public-browser.cjs)
+          expected=$(printf 'M\tops/staging/site_config.py\nM\tops/staging/test_release.py\nM\tscripts/test-prelaunch-public-browser.cjs')
+          test "$changes" = "$expected"
+          test "$(git rev-parse "$baseline:ops")" = 310e240657c9e83cbbec530666110db30254d83d
+          test "$(git rev-parse "$merged:ops")" = 9c516909195e45d7db164488013d403c2d9c034c
+          test "$(git rev-parse "$baseline:scripts/test-prelaunch-public-browser.cjs")" = 980535266200fa43daaaaaf218fabc16ae075e76
+          test "$(git rev-parse "$merged:scripts/test-prelaunch-public-browser.cjs")" = 3b9fc12f484e66b84f4b3e01125eba15909abbfd
+          for p in .github backend/requirements.txt backend/gravitas_backend/workspace_staging_settings.py; do
+            test "$(git rev-parse "$baseline:$p")" = "$(git rev-parse "$merged:$p")"
+          done
+          echo 'Owner: approve only the reviewed two-object manifest update for integration tip 0e92d90. This is not a production or application deployment, QA release, credential rotation, or gate change.' >> "$GITHUB_STEP_SUMMARY"
+
+  enroll-manifest:
+    needs: verify-protection
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' && github.actor == 'hsdarestani' &&
+      github.triggering_actor == 'hsdarestani' && github.run_attempt == '1' &&
+      needs.verify-protection.result == 'success'
+    concurrency:
+      group: gravitas-production
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: workspace-staging-bootstrap
+    steps:
+      - name: Recheck immutable release evidence after owner approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          merged=0e92d9051ec49742eb8b0ed740cb8ad32637bb50
+          gh api "$api/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          gh api "$api/git/ref/heads/release/consolidated-staging" | jq -e --arg merged "$merged" '.object.sha == $merged' >/dev/null
+          gh api "$api/actions/runs/51920492739" | jq -e --arg merged "$merged" '
+            .head_sha == $merged and .conclusion == "failure" and .run_attempt == 1
+          ' >/dev/null
+          gh api "$api/actions/workflows/deploy.yml/runs?branch=main&per_page=100" |
+            jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
+          gh api "$api/environments/workspace-staging-bootstrap" | jq -e '
+            .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$api/environments/workspace-staging-bootstrap/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
+          ' >/dev/null
+      - name: Atomically enroll only the approved Git object changes
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -Eeuo pipefail
+          port="${SSH_PORT:-22}"
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$SSH_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$SSH_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$credentials/key"
+          unset SSH_KEY
+          printf '%s ssh-ed25519 %s\n' "$SSH_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          opts=(-F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null
+            -o UserKnownHostsFile="$credentials/known_hosts" -o ConnectTimeout=10)
+          remote='bash -s --'
+          if [[ "$SSH_USER" != root ]]; then remote='sudo -n bash -s --'; fi
+          ssh "${opts[@]}" "$SSH_USER@$SSH_HOST" "$remote $GITHUB_RUN_ID" <<'REMOTE'
+          set -Eeuo pipefail
+          umask 077
+          phase=identity
+          trap 'rc=$?; echo "Manifest enrollment stopped at $phase (line $LINENO, exit $rc)" >&2; exit "$rc"' ERR
+          run=$1
+          [[ "$run" =~ ^[1-9][0-9]{0,19}$ ]]
+          test "$(id -u)" = 0
+          config=/etc/gravitas-workspace-staging
+          operator=/usr/local/lib/gravitas-staging
+          unit=gravitas-workspace-staging.service
+          candidate=2903795371f217b07803324a16de196d0158bd0f
+          tree=09309931bd3d7164fbe420d2687d43d692b4eb2a
+          test "$(cat "$config/created-by")" = gravitas-workspace-staging
+          test "$(systemctl show "$unit" -p FragmentPath --value)" = "/etc/systemd/system/$unit"
+          test "$(systemctl show "$unit" -p User --value)" = gq-workspace-stage
+          systemctl is-active --quiet "$unit"
+          phase=lock
+          exec 9>/run/lock/gravitas-workspace-staging.lock
+          flock -n 9
+          phase=live-receipt
+          live=/opt/gravitas-workspace-staging/releases/$candidate/source
+          test "$(systemctl show "$unit" -p WorkingDirectory --value)" = "$live/backend"
+          test "$(git -C "$live" rev-parse HEAD)" = "$candidate"
+          test "$(git -C "$live" rev-parse 'HEAD^{tree}')" = "$tree"
+          test -f "$config/deployments/$candidate.json"
+          python3 -I - "$config/deployments/$candidate.json" "$candidate" <<'PY'
+          import json, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          d = json.loads(p.read_bytes())
+          assert not p.is_symlink() and p.stat().st_uid == 0
+          assert d["revision"] == sys.argv[2] and str(d["run_id"]) == "51919606034"
+          assert d["status"] == "healthy" and d["operation"] == "deploy"
+          PY
+          # Never remove or consume a QA hold or manual release marker.
+          for marker in "$config/qa-hold" "$config/qa-release"; do
+            test ! -e "$marker" && test ! -L "$marker" || { echo 'Staging QA slot occupied; no manifest change'; exit 1; }
+          done
+          phase=operator
+          printf '%s  %s\n' d09b884b7870f7163636e34b9391749c263211080357934468ee516ee38966bd "$operator/release.sh" | sha256sum -c -
+          printf '%s  %s\n' d582e04d80893dd47b78289b6d6a3a77c6447f70a077a3b782552bad0f3c384c "$operator/site_config.py" | sha256sum -c -
+          printf '%s  %s\n' 2593f8b9452a98ebd1ccd4249ab412c1378f27515a2ff7464ce9a8831d7bfdef "$operator/integration-gate.py" | sha256sum -c -
+          phase=health
+          curl --noproxy '*' -fsS --max-time 8 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ |
+            python3 -c 'import json,sys; d=json.load(sys.stdin); assert (d["status"],d["database"]) == ("ok","ok")'
+          phase=manifest
+          python3 -I -B - "$live" "$run" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import stat
+          import subprocess
+          import sys
+          import tempfile
+
+          live, run = sys.argv[1:]
+          config = Path("/etc/gravitas-workspace-staging")
+          manifest = config / "integration-protected-tree.json"
+          workflow = config / "integration-workflow-blob"
+          old = {
+              ".github": "fd360d28eb35e50219645ed592e3b5e19ed88b52",
+              "ops": "310e240657c9e83cbbec530666110db30254d83d",
+              "backend/requirements.txt": "0ce0c76fdb78dba9ababd1f6f1c798559759f879",
+              "backend/gravitas_backend/workspace_staging_settings.py": "d1769a84f6d61874484bb4be6c62017a8d86f3b0",
+              "scripts/test-prelaunch-public-browser.cjs": "980535266200fa43daaaaaf218fabc16ae075e76",
+          }
+          new = dict(old, ops="9c516909195e45d7db164488013d403c2d9c034c")
+          new["scripts/test-prelaunch-public-browser.cjs"] = "3b9fc12f484e66b84f4b3e01125eba15909abbfd"
+
+          def require(ok, message):
+              if not ok:
+                  raise SystemExit(message)
+
+          def read_root_file(path):
+              meta = path.lstat()
+              require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and
+                      (meta.st_uid, meta.st_gid, stat.S_IMODE(meta.st_mode)) == (0, 0, 0o600),
+                      "Unsafe root file: " + path.name)
+              return path.read_bytes()
+
+          def unique_json(payload):
+              def pairs(items):
+                  d = {}
+                  for k, v in items:
+                      require(k not in d, "Duplicate protected manifest key")
+                      d[k] = v
+                  return d
+              return json.loads(payload, object_pairs_hook=pairs)
+
+          def atomic_write(path, payload):
+              with tempfile.NamedTemporaryFile(dir=config, prefix=".integration-manifest-790.", delete=False) as f:
+                  tmp = Path(f.name)
+                  f.write(payload)
+                  os.fchmod(f.fileno(), 0o600)
+                  f.flush()
+                  os.fsync(f.fileno())
+              try:
+                  require(tmp.read_bytes() == payload, "Incomplete temporary write")
+                  os.replace(tmp, path)
+                  fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+                  try:
+                      os.fsync(fd)
+                  finally:
+                      os.close(fd)
+              finally:
+                  tmp.unlink(missing_ok=True)
+
+          meta = config.lstat()
+          require(config.resolve() == config and stat.S_ISDIR(meta.st_mode) and
+                  meta.st_uid == 0 and not meta.st_mode & 0o022, "Unsafe staging config directory")
+          marker = read_root_file(workflow)
+          require(marker.decode().strip() == "95b7a70d715bba512a1f02f2bc56c8f8acbb1d7c",
+                  "Unknown root-reviewed workflow registration")
+          require({p for p in old if old[p] != new[p]} ==
+                  {"ops", "scripts/test-prelaunch-public-browser.cjs"}, "Unexpected manifest scope")
+          for p, sha in new.items():
+              actual = subprocess.check_output(["git", "-C", live, "rev-parse", "HEAD:" + p], text=True).strip()
+              require(actual == sha, "Reviewed live tree differs at " + p)
+          original = read_root_file(manifest)
+          require(unique_json(original) == old, "Installed manifest differs from the verified prior baseline; no change")
+          updated = (json.dumps(new, sort_keys=True) + "\n").encode()
+          backup = config / ("integration-protected-tree.before-790." + run + ".json")
+          flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+          with os.fdopen(os.open(backup, flags, 0o600), "wb") as f:
+              f.write(original)
+              f.flush()
+              os.fsync(f.fileno())
+          require(read_root_file(backup) == original, "Manifest backup verification failed")
+          require(read_root_file(manifest) == original and read_root_file(workflow) == marker,
+                  "Concurrent manifest change; stop")
+          try:
+              atomic_write(manifest, updated)
+              require(unique_json(read_root_file(manifest)) == new and read_root_file(workflow) == marker,
+                      "Manifest verification failed")
+          except BaseException:
+              # Restore only this manifest; leave the original backup intact.
+              atomic_write(manifest, original)
+              raise
+          print("manifest_before_sha256=" + hashlib.sha256(original).hexdigest())
+          print("manifest_after_sha256=" + hashlib.sha256(updated).hexdigest())
+          print("manifest_backup=" + str(backup))
+          print("manifest_enrolled_revision=0e92d9051ec49742eb8b0ed740cb8ad32637bb50")
+          PY
+          phase=postcheck
+          test "$(systemctl show "$unit" -p WorkingDirectory --value)" = "$live/backend"
+          systemctl is-active --quiet "$unit"
+          echo "staging_live_revision=$candidate"
+          REMOTE
+          echo 'Manifest enrolled for 0e92d90. No app switch, schema change, QA marker change, credential change, or production operation. Retry the existing integrated Staging run through its normal restricted gate.' >> "$GITHUB_STEP_SUMMARY"
