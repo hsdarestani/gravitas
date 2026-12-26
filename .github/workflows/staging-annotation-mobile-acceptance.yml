@@ -34,6 +34,14 @@ jobs:
           ' environment.json >/dev/null
           node --check ops/staging/services/forum-authenticated-mobile.mjs
           node --test ops/staging/services/test-forum-mobile-signin.mjs
+      - name: Verify the Pixel 7 heading tap as a guest before requesting approval
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/annotation-browser" --ignore-scripts --no-audit --no-fund playwright@1.65.0
+          "$RUNNER_TEMP/annotation-browser/node_modules/.bin/playwright" install --with-deps chromium
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/annotation-browser/node_modules/playwright/index.mjs"
+          export GQ_FORUM_EVIDENCE="$RUNNER_TEMP/annotation-reader-preflight"
+          node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight
           printf '%s\n' 'Approve workspace-staging with the comment: Mobile QA 3fa6208' >> "$GITHUB_STEP_SUMMARY"
   browser:
     needs: verify-protection
