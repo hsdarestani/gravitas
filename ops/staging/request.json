@@ -1,7 +1,7 @@
 {
   "operation": "deploy",
   "revision": "2903795371f217b07803324a16de196d0158bd0f",
-  "expected_current_sha": "95c38e8b4b256749cd097570b8b54ab8a6927fbc",
+  "expected_current_sha": "1ed3b49c13d556732c50f9e5ce47cca652e1b678",
   "ci_run": 51878168212,
   "qa_window": "owner-review",
   "application_pr": 790,
