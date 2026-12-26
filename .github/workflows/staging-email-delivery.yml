@@ -65,7 +65,7 @@ jobs:
           [[ "$active" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/source/backend$ ]]
           revision=$(git -C "$active/.." rev-parse HEAD)
           test "$revision" = cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd
-          test "$(systemctl show graviquest.service -p ActiveState --value)" = active
+          test "$(docker inspect -f '{{.State.Running}}' graviquest)" = true
           test -f "$profile" && test ! -L "$profile"
           test "$(stat -c '%u:%a:%h' "$profile")" = 0:600:1
           backup="/var/backups/gravitas-workspace-staging/email-delivery-$run_id"
