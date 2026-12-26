@@ -314,7 +314,7 @@ jobs:
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
           echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '4a34558b59732ab159e8cb349d39ac78060471be55ea8ceace720d74100d8116  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
           echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
@@ -438,7 +438,7 @@ jobs:
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
           echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '4a34558b59732ab159e8cb349d39ac78060471be55ea8ceace720d74100d8116  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
           echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
@@ -488,7 +488,7 @@ jobs:
           set -euo pipefail
           echo 'd18dd216e1d5a7f41a8e399f885ed3a6d540f41415d4d0421b9b4c8fee21becc  ops/staging/services/forum-recovery-ssh.sh' | sha256sum -c -
           echo '2dc89049e7619971862dbd35850933069c9b39c24d7533911a63aa4441c08f40  ops/staging/services/forum-recovery.sh' | sha256sum -c -
-          echo 'e5ca29a3af811ed7371e203a91a252273951681f789e8c484839a231e455a1b0  ops/staging/services/forum-parity.rb' | sha256sum -c -
+          echo '4a34558b59732ab159e8cb349d39ac78060471be55ea8ceace720d74100d8116  ops/staging/services/forum-parity.rb' | sha256sum -c -
           echo 'c01d6d0b7c99d533ec53821a848aef089c22882f84d606933bca610242f92a2d  ops/staging/services/forum-recovery-control-public_pages.py' | sha256sum -c -
           echo 'd84ab580b13c1e32d3175236ca1471a31c090c3fce2d8c7009708ee739f8247f  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
           echo '3a5af021004288ed5028a8954a7f6e875295effdb74a15bd3f88fcbd6cc1e5e6  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
