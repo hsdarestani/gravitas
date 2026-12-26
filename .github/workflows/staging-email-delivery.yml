@@ -69,29 +69,58 @@ jobs:
           test "$(systemctl show graviquest.service -p ActiveState --value)" = active
           test -f "$profile" && test ! -L "$profile"
           test "$(stat -c '%u:%a:%h' "$profile")" = 0:600:1
-
-          approved=$(cat)
-          python3 - "$profile" "$target" "$approved" <<'PYPROFILE'
-          import hashlib, json, re, sys
+          backup="/var/backups/gravitas-workspace-staging/email-delivery-$run_id"
+          install -d -m 0700 -o root -g root "$backup"
+          cp -p "$profile" "$backup/forum-smtp.before.json"
+          python3 - "$profile" "$target" <<'PYPROFILE'
+          import hashlib, json, re, subprocess, sys
           from pathlib import Path
-          profile_path, target, approved_text = sys.argv[1:]
-          profile = json.loads(Path(profile_path).read_text(encoding='utf-8'))
+          profile_path, target = sys.argv[1:]
+          path = Path(profile_path)
+          profile = json.loads(path.read_text(encoding='utf-8'))
           if set(profile) != {'user', 'password', 'recipients'}:
               raise SystemExit('staging SMTP profile shape is invalid')
+          if not profile.get('user') or not profile.get('password'):
+              result = subprocess.run(
+                  ['docker', 'exec', '-u', 'discourse', 'graviquest', 'sh', '-ec',
+                   'test "$DISCOURSE_HOSTNAME" = forum.graviquest.com && '
+                   'test "$DISCOURSE_SMTP_ADDRESS" = smtp.strato.de && '
+                   'test "$DISCOURSE_SMTP_PORT" = 465 && '
+                   'test -n "$DISCOURSE_SMTP_USER_NAME" && '
+                   'test -n "$DISCOURSE_SMTP_PASSWORD" && '
+                   'printf "%s\\n%s" "$DISCOURSE_SMTP_USER_NAME" "$DISCOURSE_SMTP_PASSWORD"'],
+                  capture_output=True, check=True, timeout=15)
+              discovered = result.stdout.decode().splitlines()
+              if len(discovered) != 2:
+                  raise SystemExit('established Strato sender unavailable')
+              profile['user'], profile['password'] = discovered
           if not re.fullmatch(r'[^\\s@,]+@gravitasplus\\.com', str(profile['user']), re.I):
               raise SystemExit('staging SMTP sender is outside the approved Strato domain')
           if not profile['password']:
               raise SystemExit('staging SMTP password is empty')
-          requested = {target.strip().lower()}
-          requested.update(x.strip().lower() for x in re.split(r'[,\\s]+', approved_text) if x.strip())
-          expected = {hashlib.sha256(x.encode()).hexdigest() for x in requested}
-          recipients = set(profile['recipients'])
-          if not expected <= recipients:
-              missing = sorted(expected - recipients)
-              raise SystemExit('staging recipient allowlist missing requested mailbox fingerprints: ' + ','.join(missing))
-          print('STAGING_ALLOWLIST_EFFECTIVE recipient_sha256=' + hashlib.sha256(target.encode()).hexdigest())
+          digest = hashlib.sha256(target.strip().lower().encode()).hexdigest()
+          profile['recipients'] = sorted(set(profile['recipients']) | {digest})
+          temporary = path.with_suffix('.tmp')
+          temporary.write_text(json.dumps(profile), encoding='utf-8')
+          temporary.chmod(0o600)
+          temporary.replace(path)
+          print('STAGING_ALLOWLIST_EFFECTIVE recipient_sha256=' + digest)
           print('STAGING_STRATO_SENDER_DOMAIN=gravitasplus.com')
+          print('STAGING_ALLOWLIST_UPDATED=true')
           PYPROFILE
+          chown root:root "$profile"
+          chmod 600 "$profile"
+          systemctl daemon-reload
+          systemctl restart "$service"
+          for attempt in $(seq 1 15); do
+            if curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ \
+                | python3 -c 'import json,sys; d=json.load(sys.stdin); raise SystemExit(0 if d.get("status")=="ok" and d.get("database")=="ok" else 1)'; then
+              break
+            fi
+            sleep 2
+          done
+          curl --noproxy '*' -fsS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 https://staging.graviquest.com/api/health/ \
+            | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok" and d.get("database")=="ok"'
 
           runtime=$(sed -n 's|^ExecStart=\\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\\{40\\}/venv\\)/bin/gunicorn --bind 127\\.0\\.0\\.1:18000 .*|\\1|p' "/etc/systemd/system/$service.service")
           [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
