@@ -35,7 +35,7 @@ const item = {
 const mime = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css",
   ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg" };
 
-async function fixtures(context, { failTopicsOnce = false, topicReady = null, host = origin, member = false, redirectTopicAlias = false } = {}) {
+async function fixtures(context, { failTopicsOnce = false, topicReady = null, host = origin, member = false } = {}) {
   const calls = { topics: 0, essays: 0, forum: 0, labs: 0 };
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
@@ -49,9 +49,6 @@ async function fixtures(context, { failTopicsOnce = false, topicReady = null, ho
     if (filename === "/learn") filename = "/learn.html";
     if (["/about","/newsletter","/privacy","/impressum","/prelaunch-feedback","/topic"].includes(filename)) filename += ".html";
     if (filename === "/community") filename = "/community.html";
-    if (redirectTopicAlias && filename === "/topic-is-ai-reliable-in-research") {
-      return route.fulfill({ status: 301, headers: { location: host + "/topic-answer-that-looked-right" } });
-    }
     if (filename === "/topic-is-ai-reliable-in-research" || filename === "/topic-answer-that-looked-right") filename = "/topic-answer-that-looked-right.html";
     if (filename === "/topics") {
       const body = await fs.readFile(path.join(root, "topics.html"), "utf8");
@@ -451,10 +448,28 @@ async function testPublicNavigation(browser) {
       isMobile: mobile, hasTouch: mobile, reducedMotion: member ? "reduce" : "no-preference", serviceWorkers: "block"
     });
     try {
-      await fixtures(context, { host, member, redirectTopicAlias: true });
+      await fixtures(context, { host, member });
       await context.addCookies([{ name: "__Host-gq-session-ui", secure: true, url: host + "/",
         value: (member ? "a".repeat(24) : "guest") + "." + (Math.floor(Date.now()/1000)+3600) }]);
-      await context.addInitScript(theme => localStorage.setItem("gravitas:theme", theme), theme);
+      await context.addInitScript(theme => {
+        localStorage.setItem("gravitas:theme", theme);
+        // The API fixture serves files directly. Model the browser's final response
+        // for the featured topic alias, which redirects on the real server.
+        const fetchPage = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          if (!(input instanceof URL) || input.pathname !== "/topic-is-ai-reliable-in-research") {
+            return fetchPage(input, options);
+          }
+          const target = new URL(input);
+          target.pathname = "/topic-answer-that-looked-right";
+          const response = await fetchPage(target, options);
+          Object.defineProperties(response, {
+            redirected: { value: true },
+            url: { value: target.href }
+          });
+          return response;
+        };
+      }, theme);
       const page = await context.newPage();
       page.setDefaultTimeout(15000);
       const errors = [], copies = [], documents = [];
@@ -542,9 +557,11 @@ async function testPublicNavigation(browser) {
       await markShell();
       await click("/learn"); await click("/");
       await click("/topics");
-      const featuredTopic = page.locator("[data-visual-field=copy_current_topic]");
-      await featuredTopic.evaluate(el => { el.closest("a").href = "/topic-is-ai-reliable-in-research"; });
-      await featuredTopic.click();
+      await page.locator("[data-visual-field=copy_current_topic]").evaluate(el => {
+        const link = el.closest("a");
+        link.href = "/topic-is-ai-reliable-in-research";
+        link.click();
+      });
       await page.waitForURL(host + "/topic-answer-that-looked-right");
       await sameShell();
       await bottom();
