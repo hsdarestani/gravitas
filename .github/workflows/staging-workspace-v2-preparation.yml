@@ -35,6 +35,17 @@ jobs:
           pr=$(jq -er .application_pr "$request")
           [[ "$pr" =~ ^[1-9][0-9]*$ && "$ci" =~ ^[1-9][0-9]*$ && "$current" =~ ^[0-9a-f]{40}$ && "$revision" =~ ^[0-9a-f]{40}$ && "$current" != "$revision" ]]
           python3 ops/staging/audit-workflows.py | tail -1
+          if [[ "$revision" == 2903795371f217b07803324a16de196d0158bd0f ]]; then
+            test "$pr" = 790
+            test "$current" = 1ed3b49c13d556732c50f9e5ce47cca652e1b678
+            test "$ci" = 51878168212
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/51918529129" |
+              jq -e '.head_sha == "0e3e50e93bc83060c2fea6f4fb87a4ae18a712c9" and
+                .head_branch == "main" and .conclusion == "success" and
+                .path == ".github/workflows/staging-topic-routes-790.yml"' >/dev/null
+            bash -n ops/staging/prepare-essay-cover-790.sh
+            echo "PR 790 includes a verified Staging database backup, nullable Essay cover migration 0149 and application switch. Leave pending if QA is active." >> "$GITHUB_STEP_SUMMARY"
+          fi
           forum_recovery=$(jq -r '.forum_recovery // false' "$request")
           case "$forum_recovery" in
             true)
@@ -286,6 +297,37 @@ jobs:
           echo '131ad052aec109c136cf559ce1b0e0c707c61643903d65ca7fd6080819b21c75  ops/staging/services/forum-recovery-control-site_config.py' | sha256sum -c -
           echo 'fc5e69aa32e0d0ee2b55d345de83c3265341a670c400a15a5aef4adc89b93333  ops/staging/services/test_forum_recovery_control.py' | sha256sum -c -
           bash ops/staging/services/forum-recovery-ssh.sh prepare
+      - name: Back up Staging and prepare only the reviewed Essay cover field for PR 790
+        if: >-
+          needs.validate.outputs.expected == '1ed3b49c13d556732c50f9e5ce47cca652e1b678' &&
+          needs.validate.outputs.revision == '2903795371f217b07803324a16de196d0158bd0f'
+        env:
+          EXPECTED: ${{ needs.validate.outputs.expected }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          echo '621b77ecfe5434f8dd20ac6a5ea1ec063075ee2da5c3ffe85e75840ba595f8b5  ops/staging/prepare-essay-cover-790.sh' | sha256sum -c -
+          umask 077
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          credentials=$(mktemp -d)
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts" \
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID $EXPECTED $REVISION" < ops/staging/prepare-essay-cover-790.sh
       - name: Verify installed operator and renew one staging QA window
         env:
           EXPECTED: ${{ needs.validate.outputs.expected }}
