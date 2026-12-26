@@ -49,7 +49,7 @@ jobs:
             -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes
             -o UserKnownHostsFile="$credentials/known_hosts" -o GlobalKnownHostsFile=/dev/null
             -o ConnectTimeout=10)
-          printf '%s\n' "$APPROVED_RECIPIENTS" | ssh "${ssh_opts[@]}" "$ADMIN_USER@$ADMIN_HOST" "$remote_command" \
+          ssh "${ssh_opts[@]}" "$ADMIN_USER@$ADMIN_HOST" "$remote_command" \
             "$TARGET_RECIPIENT" "$GITHUB_RUN_ID" <<'REMOTE'
           set -Eeuo pipefail
           umask 077
