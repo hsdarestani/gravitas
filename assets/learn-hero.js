@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('learn-hero', function (pageLife) {
+  const { requestAnimationFrame, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 // Learn hero: many sources, one order.
 //
 // The page's own first sentence is the brief: the archive is searchable but
@@ -325,9 +328,9 @@
 
   seed();
   size();
-  window.addEventListener('resize', size);
+  listen(window, 'resize', size);
   if (window.ResizeObserver) new ResizeObserver(size).observe(canvas);
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk(); buildSprites();
     if (reduce || !running) render(t0);
   });
@@ -343,6 +346,7 @@
       start();
     }).observe(canvas);
   }
-  document.addEventListener('visibilitychange', start);
+  listen(document, 'visibilitychange', start);
   start();
 })();
+});

@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('lab-learning-workspace', function (pageLife) {
+  const { fetch, setTimeout, clearTimeout } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 /* Learning workspace: real paired atlas evidence, a skippable tutor, and account continuity. */
 (function(root){
 'use strict';
@@ -130,7 +133,8 @@ function mount(options){
  notice=el('section','lab-access-strip');notice.setAttribute('aria-label','Pulsar guest access');options.accessHost.append(notice);
  refreshAccess();
 }
-window.addEventListener('focus',()=>{if(config&&root.document.querySelector('#lab-experiences[data-lab-slug="science-universe"]'))refreshAccess();});
+listen(window, 'focus',()=>{if(config&&root.document.querySelector('#lab-experiences[data-lab-slug="science-universe"]'))refreshAccess();});
 function hideGuide(){if(guide&&!guide.hidden){guide.hidden=true;host.dataset.mode='chat';}}
 root.GraviLabLearning={hideGuide,POLICIES,METRICS,mount,startGuide,prepare,updateLesson,mountAtlas,atlasContext,updateAccess,mayAsk,sync,refreshAccess,replyActions,requestSave:()=>{saveRequested=true;renderAccess();config.openChat();},access:()=>access};
 })(window);
+});

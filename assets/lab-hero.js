@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('lab-hero', function (pageLife) {
+  const { requestAnimationFrame, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 // Lab hero: same start, one condition changed.
 //
 // The home hero is two bodies and a cursor; the community hero is many
@@ -276,9 +279,9 @@
 
   integrate(BX, BY, BLEN, 0, 0, 0);
   size();
-  window.addEventListener('resize', size);
+  listen(window, 'resize', size);
   if (window.ResizeObserver) new ResizeObserver(size).observe(canvas);
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk(); buildSprites();
     if (reduce || !running) render(t0);
   });
@@ -294,6 +297,7 @@
       start();
     }).observe(canvas);
   }
-  document.addEventListener('visibilitychange', start);
+  listen(document, 'visibilitychange', start);
   start();
 })();
+});

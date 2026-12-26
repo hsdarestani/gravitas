@@ -218,6 +218,10 @@
     onWide();
   }
 
+(globalThis.GQPages?.define || ((name, mount) => mount()))('site-content', function (pageLife) {
+  const { requestAnimationFrame, setTimeout, setInterval, clearInterval, IntersectionObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  applyDepth(readDepth());
   /* ---- reveal on scroll ------------------------------------------------- */
   var rv = document.querySelectorAll('.rv');
   if (rv.length && !reduce && window.IntersectionObserver) {
@@ -274,7 +278,7 @@
     var fit = function () { verb.style.width = sizer.getBoundingClientRect().width + 'px'; };
     fit();
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
-    window.addEventListener('resize', fit);
+    listen(window, 'resize', fit);
     requestAnimationFrame(function () { verb.classList.add('is-live'); });
 
     var next = function () {
@@ -299,7 +303,7 @@
     new IntersectionObserver(function (es) {
       visible = es[0].isIntersecting; run();
     }).observe(verb);
-    document.addEventListener('visibilitychange', run);
+    listen(document, 'visibilitychange', run);
   });
 
   /* ---- archive filtering ------------------------------------------------
@@ -396,10 +400,10 @@
       var p = (window.scrollY - startY) / span;
       fill.style.width = Math.max(0, Math.min(1, p)) * 100 + '%';
     }
-    window.addEventListener('scroll', function () {
+    listen(window, 'scroll', function () {
       if (!ticking) { ticking = true; requestAnimationFrame(update); }
     }, { passive: true });
-    window.addEventListener('resize', update);
+    listen(window, 'resize', update);
     update();
   }
 
@@ -465,7 +469,7 @@
       requestAnimationFrame(function () { card.classList.add('has-thumb'); });
     });
   });
-
+});
   /* ---- auth completion safety -------------------------------------------
      production-bridge owns the real signup/login request and reader-library
      adoption. Authentication itself must not depend on that auxiliary work,

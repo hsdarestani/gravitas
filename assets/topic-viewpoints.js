@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-viewpoints', function (pageLife) {
+  const { setTimeout } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC · VIEWPOINTS
    Say where you stand, then see where everyone else does and why.
@@ -83,7 +87,7 @@
     tip.className = 'tq-dtip';
     tip.setAttribute('role', 'tooltip');
     tip.hidden = true;
-    document.body.append(tip);
+    appendOverlay(tip);
 
     /* ---- What a poll is made of ----------------------------------------- */
     function sidesOf(poll) {
@@ -559,13 +563,13 @@
     host.addEventListener('pointerout', hideTip);
     host.addEventListener('focusin', showTip);
     host.addEventListener('focusout', hideTip);
-    window.addEventListener('scroll', function () { tip.hidden = true; }, { passive: true });
+    listen(window, 'scroll', function () { tip.hidden = true; }, { passive: true });
 
     function railFor() {
       if (!window.GQTopicToc || !several) return;
       window.GQTopicToc.set('views', polls.length, polls.map(function (p, k) { return { label: p.short || p.question, href: '#viewpoint-' + (k + 1), current: k === at }; }));
     }
-    window.addEventListener('hashchange', function () {
+    listen(window, 'hashchange', function () {
       var asked = /^#viewpoint-(\d+)$/.exec(location.hash);
       if (!asked) return;
       var index = Math.min(polls.length - 1, Math.max(0, Number(asked[1]) - 1));
@@ -574,7 +578,7 @@
     // The same browser can sign in as another member in a second tab.
     // Drop the previous member's selected answer, pending reasons and reactions
     // before drawing the newly authenticated account's data.
-    window.addEventListener('gq-talk-account-changed', function () {
+    listen(window, 'gq-talk-account-changed', function () {
       live = {}; reasons = {}; ui = {};
       if (dialog.open) dialog.close();
       if (addDialog.open) addDialog.close();
@@ -591,3 +595,4 @@
 
   window.GQViewpoints = { render: render };
 })();
+});

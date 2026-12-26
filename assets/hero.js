@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('hero', function (pageLife) {
+  const { requestAnimationFrame, setTimeout, clearTimeout, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 // Reveal on scroll, no-op under reduced motion (system CSS zeroes transitions)
 (function () {
   var els = document.querySelectorAll('.reveal');
@@ -33,7 +36,7 @@
     INK.body = [ch('body-a', '241,239,236'), ch('body-b', '212,201,190'), ch('body-c', '111,169,206')];
   }
   readInk();
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk();
     themeHooks.forEach(function (fn) { try { fn(); } catch (e) {} });
   });
@@ -173,7 +176,7 @@
       SPACING = GW < 640 ? 40 : 52;
     }
     sizeGrid();
-    window.addEventListener('resize', function () { sizeGrid(); gridDirty = true; });
+    listen(window, 'resize', function () { sizeGrid(); gridDirty = true; });
 
     // displacement: pull a point toward a well centre, strongest near it,
     // falling off smoothly with distance (an inverse-square-ish curve).
@@ -311,7 +314,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     sizeCanvas();
-    window.addEventListener('resize', sizeCanvas);
+    listen(window, 'resize', sizeCanvas);
 
     var head = { x: -100, y: -100 };   // where the comet is drawn (eased)
     var target = { x: -100, y: -100 }; // actual pointer position
@@ -443,7 +446,7 @@
       mctx.setTransform(mdpr, 0, 0, mdpr, 0, 0);
     };
     sizeMeteors();
-    window.addEventListener('resize', sizeMeteors);
+    listen(window, 'resize', sizeMeteors);
 
     var meteors = [];
     var nextMeteorAt = performance.now() + 2500 + Math.random() * 4000;
@@ -868,7 +871,7 @@
       sizeOrbit();
       seed();
       sizeOrbit();
-      window.addEventListener('resize', sizeOrbit);
+      listen(window, 'resize', sizeOrbit);
     // The canvas can change size without the window doing so, fonts arriving,
     // the grid reflowing. Watch the element itself rather than guessing.
     if (window.ResizeObserver) {
@@ -890,3 +893,4 @@
   })();
 
 })();
+});

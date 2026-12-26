@@ -47,9 +47,6 @@
 #experiment summary{cursor:pointer;font-weight:500}
 #experiment details :is(ol,p){max-width:76ch;color:var(--g-text-muted);margin-top:.7rem}
 #experiment ol{padding-left:1.4rem}
-.loading-lesson main{min-height:75vh}
-.loading-lesson main>*{display:none}
-.loading-lesson main:before{content:'Preparing the experiment…';display:block;text-align:center;padding:5rem}
 @media(max-width:900px){
 #experiment .lesson{grid-template-columns:100%}
 #experiment .controls{grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem}

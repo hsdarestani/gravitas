@@ -1,20 +1,9 @@
 import {incline,forces} from './incline.js?v=20261220a';
 
-const slug=new URLSearchParams(location.search).get('lab') || 'inclined-plane';
-const model=slug==='inclined-plane'?incline:null;
-const key='gq:experiment:2:'+slug;
-async function load(settings){
-  const query=settings?'?settings='+encodeURIComponent(JSON.stringify(settings)):'';
-  const response=await fetch('/api/labs/'+slug+'/demonstration/'+query,{cache:'no-store',signal:AbortSignal.timeout(8000)});
-  if(!response.ok) throw Error('Lesson unavailable');
-  const plan=await response.json();
-  if(plan.slug!==slug || !plan.steps.length) throw Error('Unexpected lesson');
-  return plan;
-}
-
 // Run each registered step against a fresh state. Do not display or narrate a
 // caption until every command has produced its own matching execution receipt.
-export function executeStep(plan,index){
+export function executeStep(plan,index,slug = "inclined-plane"){
+  const model = slug === "inclined-plane" ? incline : null;
   const state={};
   let revision=plan.steps.slice(0,index).reduce((n,s)=>n+s.commands.length,0);
   const receipts=[];
@@ -46,6 +35,21 @@ export function executeStep(plan,index){
       status:'succeeded',observed_state:structuredClone(state)});
   }
   return {state,receipts};
+}
+
+export function mountExperiment(pageLife) {
+  const { fetch, requestAnimationFrame } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+const slug=new URLSearchParams(location.search).get('lab') || 'inclined-plane';
+const model=slug==='inclined-plane'?incline:null;
+const key='gq:experiment:2:'+slug;
+async function load(settings){
+  const query=settings?'?settings='+encodeURIComponent(JSON.stringify(settings)):'';
+  const response=await fetch('/api/labs/'+slug+'/demonstration/'+query,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+  if(!response.ok) throw Error('Lesson unavailable');
+  const plan=await response.json();
+  if(plan.slug!==slug || !plan.steps.length) throw Error('Unexpected lesson');
+  return plan;
 }
 
 function teach(plan,checkpoint){
@@ -270,7 +274,7 @@ function teach(plan,checkpoint){
     }
     requestAnimationFrame(frame);
   }
-  document.addEventListener('visibilitychange',()=>document.hidden?silence():narrate());
+  listen(document, 'visibilitychange',()=>document.hidden?silence():narrate());
   if(checkpoint && Number.isInteger(checkpoint.index)&&plan.steps[checkpoint.index] &&
      Array.isArray(checkpoint.trials)&&checkpoint.trials.every(row=>row?.settings&&Object.keys(fields).every(k=>Number.isFinite(row.settings[k]))&&Number.isFinite(row.t))){
     index=checkpoint.index;
@@ -281,22 +285,28 @@ function teach(plan,checkpoint){
   const catalog=document.getElementById('lab-experiences');
   main.replaceChildren(root);
   if(catalog) main.append(catalog);
+  const origin = chat.parentNode;
+  pageLife?.cleanup(() => {
+    silence();
+    origin.append(chat);
+    window.GravitasChat.configure({openers:null, placeholder:null, greeting:null});
+    delete window.GraviLabSession;
+  });
   q('.questions').append(chat);
   window.GravitasChat.configure({openers:[],placeholder:'Ask about this trial…',greeting:'What would you like to investigate?'});
-  chat.querySelector('textarea').addEventListener('focus',interrupt);
+  listen(chat.querySelector('textarea'), 'focus',interrupt);
   requestAnimationFrame(frame);
 }
 
 if(model){
-  document.documentElement.classList.add('loading-lesson');
+
   let checkpoint;
   try{checkpoint=JSON.parse(sessionStorage.getItem(key));}catch{}
   load(checkpoint?.origin).catch(error=>{
     if(checkpoint){checkpoint=null;return load();}
     throw error;
-  }).then(plan=>teach(plan,checkpoint)).finally(()=>{
-    document.documentElement.classList.remove('loading-lesson');
-  }).catch(()=>{
+  }).then(plan=>{ if (!pageLife?.signal.aborted) teach(plan,checkpoint); }).catch(()=>{
+    if (pageLife?.signal.aborted) return;
     const retry=document.createElement('a');
     retry.className='g-btn g-btn--primary';
     retry.textContent='Retry guided Lab';
@@ -304,3 +314,7 @@ if(model){
     document.querySelector('main').prepend(retry);
   });
 }
+}
+
+if (!globalThis.GQPages) mountExperiment();
+else globalThis.GQPages.define("experiment", mountExperiment);
