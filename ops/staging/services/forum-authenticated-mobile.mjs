@@ -13,8 +13,9 @@ const ownerId = 6;
 const nativeUsername = 'gq_' + ownerId;
 const sectionId = 'essay-1-a-rate-not-a-scandal';
 const sectionTitle = 'A rate, not a scandal';
+const preflight = process.argv[2] === '--reader-preflight';
 const { STAGING_ANNOTATION_QA_EMAIL, STAGING_ANNOTATION_QA_PASSWORD, GITHUB_RUN_ID, GQ_FORUM_EVIDENCE } = process.env;
-assert(STAGING_ANNOTATION_QA_EMAIL && STAGING_ANNOTATION_QA_PASSWORD, 'Missing the protected credential pair for the existing verified Staging Annotation author');
+assert(preflight || (STAGING_ANNOTATION_QA_EMAIL && STAGING_ANNOTATION_QA_PASSWORD), 'Missing the protected credential pair for the existing verified Staging Annotation author');
 assert(/^[1-9][0-9]{0,19}$/.test(GITHUB_RUN_ID ?? ''), 'Missing the GitHub Actions run ID');
 assert(GQ_FORUM_EVIDENCE, 'Missing the evidence folder');
 const marker = 'QA mobile run ' + GITHUB_RUN_ID;
@@ -124,6 +125,84 @@ async function clean() {
   evidence.cleaned = true;
 }
 
+async function confirmMobileViewport() {
+  evidence.mobile = await page.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    coarsePointer: window.matchMedia('(pointer: coarse)').matches,
+  }));
+  assert.deepEqual(page.viewportSize(), devices['Pixel 7'].viewport);
+  assert(evidence.mobile.width === devices['Pixel 7'].viewport.width && evidence.mobile.coarsePointer,
+    'The browser is not using the Pixel 7 mobile layout and touch input');
+}
+
+async function openMobileHeadingComposer() {
+  // The Annotation sheet must stay open because it renders the heading buttons.
+  const panel = page.locator('[data-apanel]:not([hidden])');
+  await panel.waitFor({ state: 'visible' });
+  const heading = page.locator('#' + sectionId).getByRole('button', {
+    name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
+  });
+  const exposure = [];
+  evidence.headingExposure = exposure;
+  for (const fraction of [0.5, 0.8, 0.2]) {
+    const result = await heading.evaluate(async (button, fraction) => {
+      const rail = document.querySelector('.tq-toc');
+      const header = document.querySelector('.g-header');
+      const sheet = document.querySelector('[data-apanel]:not([hidden])');
+      const bounds = () => ({
+        top: Math.max(0, rail?.getBoundingClientRect().bottom ?? 0, header?.getBoundingClientRect().bottom ?? 0),
+        bottom: Math.min(window.innerHeight, sheet.getBoundingClientRect().top),
+      });
+      const { top, bottom } = bounds();
+      const original = button.getBoundingClientRect();
+      const target = top + (bottom - top) * fraction;
+      window.scrollBy({ top: original.top + original.height / 2 - target, behavior: 'instant' });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+      const band = bounds();
+      const rect = button.getBoundingClientRect();
+      const visibleTop = Math.max(band.top, rect.top);
+      const visibleBottom = Math.min(band.bottom, rect.bottom);
+      const visibleLeft = Math.max(0, rect.left);
+      const visibleRight = Math.min(window.innerWidth, rect.right);
+      const hits = new Set();
+      for (const row of [0.5, 0.75, 0.25]) {
+        if (visibleBottom - visibleTop < 2 || visibleRight - visibleLeft < 2) break;
+        const y = Math.floor(visibleTop + (visibleBottom - visibleTop) * row);
+        for (const column of [0.5, 0.25, 0.75]) {
+          const x = Math.floor(visibleLeft + (visibleRight - visibleLeft) * column);
+          const hit = document.elementFromPoint(x, y);
+          if (button.contains(hit)) return { exposed: true, x, y, band };
+          hits.add(hit?.tagName ?? 'none');
+        }
+      }
+      return { exposed: false, band, visibleTop, visibleBottom, hits: [...hits] };
+    }, fraction);
+    exposure.push(result);
+    if (!result.exposed) continue;
+    await page.touchscreen.tap(result.x, result.y);
+    const form = panel.locator('form[data-an-form]');
+    await form.getByText(sectionTitle, { exact: true }).waitFor();
+    return form;
+  }
+  throw new Error('The mobile reader could not expose a touch target between the navigation and the open sheet');
+}
+
+if (preflight) {
+  try {
+    await page.goto(historical, { waitUntil: 'domcontentloaded' });
+    await page.locator('#tk-c-11.is-on').waitFor();
+    await confirmMobileViewport();
+    await openMobileHeadingComposer();
+    evidence.composerOpened = true;
+  } finally {
+    console.log(JSON.stringify(evidence, null, 2));
+    await browser.close();
+  }
+  process.exit(0);
+}
+
 try {
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
@@ -134,14 +213,7 @@ try {
   });
   await page.goto(website + '/login#in', { waitUntil: 'domcontentloaded' });
   assert.equal(new URL(page.url()).origin, website);
-  evidence.mobile = await page.evaluate(() => ({
-    width: window.innerWidth,
-    height: window.innerHeight,
-    coarsePointer: window.matchMedia('(pointer: coarse)').matches,
-  }));
-  assert.deepEqual(page.viewportSize(), devices['Pixel 7'].viewport);
-  assert(evidence.mobile.width === devices['Pixel 7'].viewport.width && evidence.mobile.coarsePointer,
-    'The browser is not using the Pixel 7 mobile layout and touch input');
+  await confirmMobileViewport();
   const login = page.locator('#p-in');
   await login.locator('#in-mail').fill(STAGING_ANNOTATION_QA_EMAIL);
   await login.locator('#in-pass').fill(STAGING_ANNOTATION_QA_PASSWORD);
@@ -164,44 +236,7 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  // Heading controls are rendered only while the Annotation sheet is open.
-  // Place the button immediately above the sheet, clear of the mobile section picker.
-  const panel = page.locator('[data-apanel]:not([hidden])');
-  await panel.waitFor({ state: 'visible' });
-  const heading = page.locator('#' + sectionId).getByRole('button', {
-    name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
-  });
-  const exposure = [];
-  evidence.headingExposure = exposure;
-  let touchPoint;
-  for (const gap of [8, 4, 12, 16]) {
-    const result = await heading.evaluate((button, gap) => {
-      const sheet = document.querySelector('[data-apanel]:not([hidden])');
-      const original = button.getBoundingClientRect();
-      const sheetTop = sheet?.getBoundingClientRect().top;
-      if (!sheet || !sheet.getClientRects().length || sheetTop <= original.height) {
-        return { sheetTop, exposed: false };
-      }
-      const target = Math.min(window.innerHeight, sheetTop) - original.height / 2 - gap;
-      window.scrollBy({ top: original.top + original.height / 2 - target, behavior: 'instant' });
-      const rect = button.getBoundingClientRect();
-      const x = Math.floor(rect.left + rect.width / 2);
-      const y = Math.floor(rect.top + rect.height / 2);
-      const hit = document.elementFromPoint(x, y);
-      return {
-        gap, x, y, sheetTop, hit: hit?.tagName,
-        exposed: rect.bottom <= sheetTop && button.contains(hit),
-      };
-    }, gap);
-    exposure.push(result);
-    if (result.exposed) {
-      touchPoint = result;
-      break;
-    }
-  }
-  assert(touchPoint, 'The mobile reader could not expose the heading control above the open sheet');
-  await page.touchscreen.tap(touchPoint.x, touchPoint.y);
-  const form = page.locator('form[data-an-form]');
+  const form = await openMobileHeadingComposer();
   await form.getByRole('textbox', { name: 'Your note', exact: true }).fill(rootText);
   await currentRevision();
   created = true;
