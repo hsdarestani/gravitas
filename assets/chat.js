@@ -527,6 +527,14 @@
 
   function currentSection() {
     var main = document.querySelector('main');
+    // A Topic shell initially shows its default section until its data arrives.
+    // Use the requested section for questions submitted during that interval.
+    if (main?.hasAttribute('data-topic-01-shell') && !window.GQTopicToc?.current()) {
+      var requested = location.hash.slice(1).replace(/^(essay|video)-\d+(?:-.*)?$/, '$1');
+      var target = document.getElementById(requested);
+      var section = target?.closest('.tq-sec');
+      if (section && main.contains(section)) return section.id;
+    }
     var active = main && main.querySelector('.tq-sec:not([hidden])');
     if (active) return active.id;
     if (location.hash) return location.hash.slice(1);
