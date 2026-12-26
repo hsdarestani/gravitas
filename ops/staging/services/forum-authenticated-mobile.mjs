@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { confirmMobileSignin } from './forum-mobile-signin.mjs';
 
 const website = 'https://staging.graviquest.com';
 const forum = 'https://forum-staging.graviquest.com';
 const essayPath = '/topic-answer-that-looked-right';
 const historical = website + essayPath + '?annotation=11&level=researcher#essay-1';
 const commentsPath = '/api/community/comments/answer-that-looked-right-essay-1-annotations/';
-const revision = '52ada044ecd9fb311eff8647fcd2797790f6210b';
+const revision = '3fa62081b3315cf71a69a4a0decb3d22c769843c';
 const ownerId = 6;
 const nativeUsername = 'gq_' + ownerId;
 const sectionId = 'essay-1-a-rate-not-a-scandal';
 const sectionTitle = 'A rate, not a scandal';
-const { STAGE_OWNER_EMAIL, STAGE_OWNER_PASSWORD, GITHUB_RUN_ID, GQ_FORUM_EVIDENCE } = process.env;
-assert(STAGE_OWNER_EMAIL && STAGE_OWNER_PASSWORD, 'Missing the existing protected Staging owner credentials');
+const { STAGING_ANNOTATION_QA_EMAIL, STAGING_ANNOTATION_QA_PASSWORD, GITHUB_RUN_ID, GQ_FORUM_EVIDENCE } = process.env;
+assert(STAGING_ANNOTATION_QA_EMAIL && STAGING_ANNOTATION_QA_PASSWORD, 'Missing the protected credential pair for the existing verified Staging Annotation author');
 assert(/^[1-9][0-9]{0,19}$/.test(GITHUB_RUN_ID ?? ''), 'Missing the GitHub Actions run ID');
 assert(GQ_FORUM_EVIDENCE, 'Missing the evidence folder');
 const marker = 'QA mobile run ' + GITHUB_RUN_ID;
@@ -135,16 +136,20 @@ try {
   await page.goto(website + '/login#in', { waitUntil: 'domcontentloaded' });
   assert.equal(new URL(page.url()).origin, website);
   const login = page.locator('#p-in');
-  await login.locator('#in-mail').fill(STAGE_OWNER_EMAIL);
-  await login.locator('#in-pass').fill(STAGE_OWNER_PASSWORD);
+  await login.locator('#in-mail').fill(STAGING_ANNOTATION_QA_EMAIL);
+  await login.locator('#in-pass').fill(STAGING_ANNOTATION_QA_PASSWORD);
   await login.getByRole('checkbox', { name: 'Keep me signed in' }).uncheck();
-  const loginResponse = page.waitForResponse(response =>
-    response.url() === website + '/api/auth/login/' && response.request().method() === 'POST');
-  await login.getByRole('button', { name: 'Sign in', exact: true }).tap();
-  assert.equal((await loginResponse).status(), 200, 'Staging sign-in failed');
-  const me = await json(website + '/api/auth/me/');
-  assert(me.authenticated && me.user.id === ownerId && me.user.email_verified,
-    'The protected credentials did not sign in as the same verified account');
+  const [response] = await Promise.all([
+    page.waitForResponse(item =>
+      item.url() === website + '/api/auth/login/' && item.request().method() === 'POST'),
+    login.getByRole('button', { name: 'Sign in', exact: true }).tap(),
+  ]);
+  evidence.login = {};
+  await confirmMobileSignin({
+    response, context, website, expectedId: ownerId,
+    readSession: () => json(website + '/api/auth/me/'),
+    evidence: evidence.login,
+  });
   await currentRevision();
   evidence.existingVerifiedOwner = true;
 
