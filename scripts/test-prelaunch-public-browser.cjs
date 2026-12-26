@@ -166,11 +166,11 @@ async function testDesktop(browser) {
   await assertAnchor(page, "essay-1-first-section-3");
   await page.getByRole("button", { name: "Share this essay" }).click();
   assert.equal(await page.evaluate(() => window.shareCalls[0].url),
-    "https://graviquest.com/topic-is-ai-reliable-in-research#essay-1");
+    topicUrl + "?essay=1#essay-1");
   await page.evaluate(() => { window.shareFailure = true; });
   await page.getByRole("button", { name: "Link shared" }).click();
   assert.equal(await page.evaluate(() => window.clipboardValue),
-    "https://graviquest.com/topic-is-ai-reliable-in-research#essay-1");
+    topicUrl + "?essay=1#essay-1");
 
   const direct = await context.newPage();
   direct.on("pageerror", error => errors.push(error.message));
@@ -180,6 +180,10 @@ async function testDesktop(browser) {
   await direct.getByRole("link", { name: /Videos Watch the story/ }).click();
   assert.match(await direct.locator('#video .tq-pick__item[aria-disabled=true]').innerText(), /Planned for a future release/i);
   assert.equal(calls.forum, 3, "The Timeline and Forum room share one main thread request per document");
+  // The fragment is optional for clients: the server-visible selector must
+  // open the same Essay even when the link is fetched with no hash.
+  await direct.goto(topicUrl + "?essay=2");
+  await direct.locator('#essay [data-essay-pick="1"][aria-current="true"]').waitFor({ state: "visible" });
   assert.deepEqual(errors, []);
   await context.close();
 }
