@@ -408,6 +408,33 @@ prepare_candidate_path
         self.assertNotIn('999',text)
         self.assertNotIn('https://forum.graviquest.com',text)
         self.assertIn("connect-src 'self' https://forum-staging.graviquest.com",text)
+    def test_resume_only_route(self):
+        script=(ROOT/'forum-recovery.sh').read_text()
+        code=script.split("<<'PYRESUME'\n",1)[1].split("\nPYRESUME\n",1)[0]
+        self.assertIn('BEGIN READ ONLY;',script)
+        with tempfile.TemporaryDirectory() as tmp:
+            src,dst=Path(tmp)/'before',Path(tmp)/'after'
+            original='server {\n    server_name staging.graviquest.com;\n    root /previous;\n    location / { return 404; }\n}\n'
+            base=site.render(original,'/previous','/new')
+            def patch(body,ok=True):
+                src.write_text(body)
+                p=subprocess.run([sys.executable,'-c',code,src,dst],capture_output=True)
+                self.assertEqual(p.returncode==0,ok,p.stderr)
+                if ok:
+                    result=dst.read_text()
+                    self.assertEqual(result.count('location = /api/forum/resume/ {'),1)
+                    self.assertIn('proxy_pass http://127.0.0.1:18000;',result)
+                    self.assertEqual(site.render(result,'/new','/new'),result)
+                    return result
+            patched=patch(base)
+            self.assertEqual(patched[patched.index(site.START):],base[base.index(site.START):])
+            old='    location = /api/forum/resume/ { return 302 /workspace-v2; }\n'
+            self.assertNotIn(old,patch(base.replace(site.START,old+site.START)))
+            patch(base.replace(site.START,old+old+site.START),False)
+            patch(base.replace('server_name staging.', 'server_name '),False)
+            patch(base.replace(site.START,'    location = /api/forum/resume/ { deny all; }\n'+site.START),False)
+            patch(base+base,False)
+
     def test_focused_repair_guards(self):
         script=(ROOT/'forum-recovery.sh').read_text()
         with tempfile.TemporaryDirectory() as folder:

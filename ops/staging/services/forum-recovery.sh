@@ -12,7 +12,7 @@ expected=${3:?active revision}
 revision=${4:?candidate revision}
 repair=${5:-}
 [[ "$run" =~ ^[1-9][0-9]{0,19}$ ]]
-if [[ "$repair" == repair || "$repair" == confirmation ]]; then
+if [[ "$repair" == repair || "$repair" == confirmation || "$repair" == resume ]]; then
   [[ "$expected" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd && "$revision" == "$expected" ]]
 else
   [[ "$expected" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$revision" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]]
@@ -621,6 +621,117 @@ test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$candidate/ba
 test "$(git -C "$candidate" rev-parse HEAD)" = "$revision"
 https staging.graviquest.com /api/forum/config/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["ok"] and r["url"]=="https://forum-staging.graviquest.com"'
 verify_native_secrets
+if [[ "$repair" == resume ]]; then
+  # The application and native integration are already deployed. No email,
+  # queue operations, member writes, reimport or application restart here.
+  checkpoint=resume_database
+  test "$mode" = finalize
+  systemctl is-active --quiet "$worker"
+  require checkpoint_root test "$(stat -c '%u:%a' "$store")" = 0:700
+  require checkpoint_not_symlink test ! -L "$store"
+  # Prove the website actor and all three existing links. Only the numeric
+  # key crosses between these two isolated, read-only staging queries.
+  actor=$(docker exec -i -u postgres "$pg" psql -XqAt -v ON_ERROR_STOP=1 -U postgres -d gravitas_workspace_staging <<'WEBSITE'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT c.author_id
+FROM (VALUES (10,112,70),(11,117,71),(12,121,72)) AS expected(cid,eid,tid)
+JOIN core_comment c ON c.id=cid AND c.status='published' AND c.parent_id IS NULL
+JOIN auth_user u ON u.id=c.author_id AND u.is_active
+JOIN auth_user_groups ug ON ug.user_id=u.id
+JOIN auth_group g ON g.id=ug.group_id AND g.name='gravitas-email-verified'
+JOIN core_annotationforumpost p ON p.comment_id=cid AND p.discourse_topic_id=tid
+    AND p.root AND p.post_number=1 AND NOT p.withdrawn
+JOIN core_annotationforumevent e ON e.id=eid AND e.key='post:'||cid::text
+    AND e.kind='post' AND e.finished_at IS NOT NULL AND e.error='' AND e.lease IS NULL
+GROUP BY c.author_id HAVING count(*)=3 AND count(DISTINCT p.discourse_post_id)=3;
+COMMIT;
+WEBSITE
+)
+  [[ "$actor" =~ ^[1-9][0-9]*$ ]]
+  echo 'Staging database: verified active author, completed events 112/117/121 and mapped roots 10/11/12.'
+  checkpoint=resume_native_identity
+  identities=$(docker exec -i -u postgres "$stage" psql -XqAt -v ON_ERROR_STOP=1 -v actor="$actor" -U postgres -d discourse <<'NATIVE'
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SELECT count(*) FROM single_sign_on_records s
+JOIN users u ON u.id=s.user_id AND u.active
+WHERE s.external_id='graviquest:'||:'actor' AND u.username='gq_'||:'actor'
+AND (SELECT count(*) FROM posts p JOIN topics t ON t.id=p.topic_id
+     WHERE t.id IN (70,71,72) AND t.deleted_at IS NULL AND p.post_number=1
+       AND p.deleted_at IS NULL AND p.user_id=u.id)=3;
+COMMIT;
+NATIVE
+)
+  test "$identities" = 1
+  echo 'Staging Discourse: one matching Connect identity owns all three first posts.'
+  checkpoint=resume_route
+  vhost=/etc/nginx/sites-available/$service
+  test "$(readlink "/etc/nginx/sites-enabled/$service")" = "$vhost"
+  [[ -f "$vhost" && ! -L "$vhost" && "$(stat -c '%u:%a:%h' "$vhost")" == 0:644:1 ]]
+  grep -Fxq '# Managed by Workspace V2 staging operations' "$vhost"
+  grep -Fxq "    root $candidate;" "$vhost"
+  probe_resume() {
+    curl --noproxy '*' -sS --max-time 10 --resolve staging.graviquest.com:443:127.0.0.1 \
+      -o /dev/null -w '%{http_code} %{redirect_url}' https://staging.graviquest.com/api/forum/resume/
+  }
+  desired='302 https://forum-staging.graviquest.com/session/sso'
+  actual=$(probe_resume)
+  if [[ "$actual" == "$desired" ]]; then echo 'Resume route already healthy.'; exit 0; fi
+  test "$actual" = '302 https://staging.graviquest.com/workspace-v2'
+  upstream=$(curl --noproxy '*' -sS --max-time 10 -H 'Host: staging.graviquest.com' \
+    -H 'X-Forwarded-Proto: https' -o /dev/null -w '%{http_code} %{redirect_url}' \
+    http://127.0.0.1:18000/api/forum/resume/)
+  test "$upstream" = "$desired"
+  echo 'Confirmed staging ingress redirects to Workspace while Django starts native SSO.'
+  work=$(mktemp -d "$store/resume.XXXXXXXX")
+  cp -p "$vhost" "$work/before"
+  (cd "$work"; sha256sum before > before.sha256; sha256sum --strict -c before.sha256)
+  python3 -I -B - "$work/before" "$work/after" <<'PYRESUME'
+import re,sys
+from pathlib import Path
+src,dst=map(Path,sys.argv[1:])
+text=src.read_text()
+anchor='    # START MANAGED GRAVIQUEST STAGING PUBLIC\n'
+if (text.count(anchor)!=1 or '    server_name staging.graviquest.com;' not in text.splitlines()
+        or text.count('    location = /forum { return 302 https://forum-staging.graviquest.com/; }')!=1):
+    raise SystemExit('Unexpected staging host or managed routes')
+# Keep this exact Django route adjacent to, and outside, the generated page
+# section so rendering another release preserves the existing login flow.
+legacy=r'(?m)^    location (?:= )?/api/forum/resume/\s*\{\s*return 302 (?:https://staging\.graviquest\.com)?/workspace-v2;\s*\}\s*?$'
+text,n=re.subn(legacy,'',text)
+if n>1 or re.search(r'(?m)^\s*location\s+(?:=\s+)?/api/forum/resume/\s*\{',text):
+    raise SystemExit('Unknown or duplicate exact resume directive')
+route="""    location = /api/forum/resume/ {
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_pass http://127.0.0.1:18000;
+    }
+"""
+dst.write_text(text.replace(anchor,route+anchor))
+PYRESUME
+  nginx -t
+  cmp "$vhost" "$work/before"
+  restore_resume() {
+    (cd "$work" && sha256sum --strict -c before.sha256) &&
+      install -m 0644 "$work/before" "$vhost" && nginx -t && systemctl reload nginx
+  }
+  trap restore_resume EXIT
+  install -m 0644 "$work/after" "$vhost"
+  nginx -t
+  systemctl reload nginx
+  for attempt in {1..10}; do
+    if [[ "$(probe_resume)" == "$desired" ]]; then break; fi
+    sleep 1
+  done
+  test "$(probe_resume)" = "$desired"
+  https staging.graviquest.com /api/health/ | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["status"]==r["database"]=="ok"'
+  https forum-staging.graviquest.com /site.json >/dev/null
+  systemctl is-active --quiet "$worker"
+  trap - EXIT
+  echo "Verified isolated forum resume. Staging vhost backup: $work/before"
+  exit 0
+fi
 if [[ "$repair" == confirmation ]]; then
   checkpoint=staging_confirmation_prompt
   systemctl is-active --quiet "$worker"

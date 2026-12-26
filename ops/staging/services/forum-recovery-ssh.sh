@@ -37,7 +37,7 @@ main() {
   local cleanup
   trap 'rc=$?; printf "forum SSH bridge failed at line %s (exit %s)\n" "$LINENO" "$rc" >&2; exit "$rc"' ERR
   [[ "$phase" == prepare || "$phase" == finalize || "$phase" == failed ]] || { echo 'invalid forum phase' >&2; exit 1; }
-  if [[ "${GQ_RECOVERY_REPAIR:-}" == repair || "${GQ_RECOVERY_REPAIR:-}" == confirmation ]]; then
+  if [[ "${GQ_RECOVERY_REPAIR:-}" == repair || "${GQ_RECOVERY_REPAIR:-}" == confirmation || "${GQ_RECOVERY_REPAIR:-}" == resume ]]; then
     [[ "$EXPECTED" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd && "$REVISION" == "$EXPECTED" ]] || { echo 'forum repair revision pin mismatch' >&2; exit 1; }
   else
     [[ "$EXPECTED" == 0e92d9051ec49742eb8b0ed740cb8ad32637bb50 && "$REVISION" == cd0f4286f2ec48950a47ed6f9c4972fb47c6bdbd ]] || { echo 'forum revision pin mismatch' >&2; exit 1; }
@@ -59,7 +59,7 @@ main() {
     -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/known_hosts"
     -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
   printf 'forum verified pinned SSH configuration: phase=%s\n' "$phase"
-  if [[ "$phase" == finalize && "${GQ_RECOVERY_REPAIR:-}" != confirmation ]]; then
+  if [[ "$phase" == finalize && "${GQ_RECOVERY_REPAIR:-}" != confirmation && "${GQ_RECOVERY_REPAIR:-}" != resume ]]; then
     python3 - "$dir" <<'PY'
 import hashlib, json, os, re, sys
 from pathlib import Path

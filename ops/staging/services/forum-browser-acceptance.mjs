@@ -62,6 +62,32 @@ try {
       await login.screenshot({path: join(output, 'verification-prompt-' + layout + '.png')});
       await login.close();
       console.log(layout + ': confirmation control visible, no email sent by probe');
+      // Exercise the real historical annotation, its guest permissions and
+      // both native links at each viewport. No account data or writes.
+      const resume = await context.request.get(website + '/api/forum/resume/', {maxRedirects: 0});
+      assert.equal(resume.status(), 302);
+      assert.equal(resume.headers().location, staging + '/session/sso');
+      const reader = await context.newPage();
+      const source = website + '/topic-answer-that-looked-right?annotation=11&level=researcher#essay-1';
+      await reader.goto(source, {waitUntil: 'domcontentloaded'});
+      const note = reader.locator('#tk-c-11.is-on');
+      await note.waitFor({state: 'visible'});
+      assert.equal(await note.locator('[data-tk-edit], [data-tk-del]').count(), 0);
+      const native = note.getByRole('link', {name: 'Open in Forum', exact: true});
+      assert.equal(await native.getAttribute('href'), staging + '/t/71/1');
+      await native.scrollIntoViewIfNeeded();
+      await native.click({trial: true});
+      await reader.screenshot({path: join(output, 'annotation-' + layout + '.png')});
+      await native.click();
+      await reader.locator('.topic-post').first().waitFor();
+      assert.equal(new URL(reader.url()).origin, staging);
+      const original = reader.getByRole('link', {name: 'Original annotation on GraviQuest', exact: true}).first();
+      await original.waitFor();
+      assert.equal(new URL(await original.getAttribute('href'), staging).href, source);
+      await original.click({trial: true});
+      await reader.screenshot({path: join(output, 'forum-annotation-' + layout + '.png')});
+      await reader.close();
+      console.log(layout + ': SSO entry, anonymous annotation permissions, topic 71 and essay return URL verified');
       const [reference, preview] = await Promise.all([openHome(context, production), openHome(context, staging)]);
       const [referenceCategories, previewCategories] = await Promise.all([
         publicCategories(context, production), publicCategories(context, staging),
