@@ -11,9 +11,9 @@ Updated 2026-12-26. Supersedes the pending approval in #806.
 
 ## Next protected window
 
-PR #810 changes only future protected operations. Local checks covered the 29 integrity pins, focused workflow audit, shell and Node syntax, 12 recovery tests (4 local Ruby skips), and simulated route success and rollback. Recheck CI and deployed behavior before acceptance.
+PR #810 merged as e0a9168297b5f62eeae27e89e0c3cb3d0b96e45a. CI 51964943729 and 51964943733 passed. Local checks covered the 29 integrity pins, focused workflow audit, shell and Node syntax, 12 recovery tests (4 local Ruby skips), and simulated route success and rollback. Recheck CI and deployed behavior before acceptance.
 
-1. Confirm workspace-staging GQ_STAGING_VERIFICATION_RECIPIENTS contains the additional owner-approved address privately, preserving prior entries. WORKSPACE_STAGING_OWNER_EMAIL is unioned independently. Do not publish mailbox values. No new SMTP credentials needed.
-2. Use focused post-import controls only after checking the exact control revision, review pins, active deployment, QA availability and recipient configuration. No new request in this change. A new approved window requires workspace-staging review comment `QA released cd0f428`. Do not reimport or rerun historical jobs.
+1. The workspace-staging GQ_STAGING_VERIFICATION_RECIPIENTS secret was created on Dec 26 and confirmed in GitHub. WORKSPACE_STAGING_OWNER_EMAIL remains unchanged. Do not overwrite or add further addresses. The service must still load the new profile. No SMTP credential change.
+2. Attempt 7 requests the focused controls. Find its GraviQuest Managed Staging run by the merge SHA of this request on ops/staging-release-control. Do not trigger another attempt. The QA owner must personally release workspace-staging with review comment `QA released cd0f428`. Verify SMTP recipient eligibility, /forum.html 410, /forum 302, active webhook and worker, Rooms parity and screenshots after approval.
 3. Each author should request and follow their own staging confirmation. The account confirmation handler requeues published unmapped comments. Confirm actual worker delivery, IDs, authors, exact source and forum links. Check signed webhook deliveries, independent SSO identities, moderation, both directions, edits, replies, likes/unlikes, reactions, deletion, retry, deduplication, loop and unrelated topic isolation. Record browser evidence before acceptance.
 4. Production sync remains gated by explicit final owner approval. Leave #575 untouched.
