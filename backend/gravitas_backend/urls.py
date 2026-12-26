@@ -17,7 +17,7 @@ from core.nextcloud_public_api import nextcloud_client_credentials_canonical, ne
 from core.readly_access import readly_scope
 from core.openedx_sso import session_status as openedx_session_status
 from core.oidc_provider import (
-    nextcloud_sso,
+    nextcloud_sso, workspace_signin,
     oidc_authorize,
     oidc_discovery,
     oidc_jwks,
@@ -120,6 +120,7 @@ from core.workspace_studio_activity import studio_admin_activity
 urlpatterns = [
     path('support', support_page),
     path('support/', support_page),
+    path('api/workspace-v2/studio/', studio_shell),
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
@@ -207,6 +208,7 @@ urlpatterns = [
     path('api/forum/signed-out/', forum.forum_logout_landing),
     path('admin/', admin.site.urls),
     path('api/oidc/.well-known/openid-configuration', oidc_discovery),
+    path('api/auth/workspace/start/', workspace_signin),
     path('api/oidc/authorize/', oidc_authorize),
     path('api/oidc/token/', oidc_token),
     path('api/oidc/jwks/', oidc_jwks),
@@ -307,7 +309,7 @@ urlpatterns = [
     # routes with the same URLs.
     path('api/platform/nextcloud/', require_research_or_core(nextcloud_status_canonical)),
     path('api/platform/nextcloud/client-credentials/', require_research_or_core(nextcloud_client_credentials_canonical)),
-    path('api/platform/nextcloud/sso/', require_research_or_core(nextcloud_sso)),
+    path('api/platform/nextcloud/sso/', nextcloud_sso),
     # Notes first paint is local-only. The existing sync endpoint still performs
     # the full conflict-safe reconciliation after the page has rendered.
     path('api/platform/nextcloud/notes/', require_research_or_core(native_notes_fast)),

@@ -27,7 +27,9 @@ def links():
     if (not getattr(settings, 'GRAVIQUEST_STAGING', False) or settings.PUBLIC_BASE_URL != SITE
             or settings.SESSION_COOKIE_DOMAIN or not settings.SESSION_COOKIE_SECURE
             or settings.SESSION_ENGINE != 'django.contrib.sessions.backends.db'
-            or len(key) < 48 or key in (settings.SECRET_KEY, settings.GRAVITAS_OIDC_CLIENT_SECRET)):
+            or len(key) < 48 or key in (settings.SECRET_KEY, settings.GRAVITAS_OIDC_CLIENT_SECRET,
+                                        settings.OPENEDX_OIDC_CLIENT_SECRET, settings.OPENEDX_CLIENT_SECRET,
+                                        settings.GRAVITAS_DISCOURSE_CONNECT_SECRET)):
         return {}
     try:
         pairs = json.loads(settings.STAGING_RP_LINKS)
@@ -74,7 +76,9 @@ def active(token, sub):
 
 def allowed(user):
     profile = getattr(user, 'gravitas_community_profile', None)
-    return user.is_active and getattr(profile, 'status', 'active') == 'active'
+    from .email_verification import is_email_verified
+    return (user.is_active and bool(user.email) and is_email_verified(user)
+            and getattr(profile, 'status', 'active') == 'active')
 
 
 @require_GET
@@ -112,7 +116,8 @@ def callback(request):
     # A DiscourseConnect challenge is held by Django before the one-way
     # Core sign-in begins. Resume the signed challenge on the local server;
     # do not accept a browser-supplied return URL or use the public homepage.
-    destination = '/api/forum/resume/' if request.session.get('forum_pending_sso') else '/'
+    pending = request.session.get('forum_pending_sso') or request.session.get('pending_oidc')
+    destination = '/api/forum/resume/' if pending else '/'
     response = HttpResponseRedirect(destination)
     response['Referrer-Policy'] = 'no-referrer'
     return response

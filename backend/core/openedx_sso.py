@@ -5,8 +5,6 @@ import secrets
 from urllib.parse import urlencode, urlsplit
 
 from django.conf import settings
-from django.contrib.auth.signals import user_logged_out
-from django.dispatch import receiver
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
@@ -14,7 +12,8 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from .email_verification import is_email_verified
-from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
+from .oidc_models import OIDCAccessToken
+from .oidc_sessions import end_login, parent_session
 
 
 def registration():
@@ -49,7 +48,9 @@ def registration():
 
 
 def eligible(user):
-    return bool(user.is_active and user.email and is_email_verified(user))
+    profile = getattr(user, "gravitas_community_profile", None)
+    return bool(user.is_active and user.email and is_email_verified(user)
+                and getattr(profile, "status", "active") == "active")
 
 
 def claims(user):
@@ -100,17 +101,6 @@ def launch_url(course, *, approved_url=None):
     )
 
 
-@receiver(user_logged_out, dispatch_uid="openedx.revoke")
-def revoke(sender, user, **kwargs):
-    if user is not None and (client := registration()):
-        OIDCAccessToken.objects.filter(client_id=client[0], user=user).update(
-            expires_at=timezone.now()
-        )
-        OIDCAuthorizationCode.objects.filter(
-            client_id=client[0], user=user, used_at=None
-        ).update(used_at=timezone.now())
-
-
 @csrf_exempt
 @never_cache
 @require_POST
@@ -134,6 +124,12 @@ def session_status(request):
         .first()
     )
     if not token or not eligible(token.user):
+        return JsonResponse({"active": False})
+    parent = parent_session(token.token_hash, token.user)
+    if not parent:
+        return JsonResponse({"active": False})
+    if request.POST.get("scope") == "global_logout":
+        end_login(token, parent)
         return JsonResponse({"active": False})
     if request.POST.get("scope") == "logout":
         token.expires_at = timezone.now()
