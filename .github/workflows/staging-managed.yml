@@ -34,14 +34,14 @@ jobs:
           action=$(jq -er .operation "$request")
           case "$action" in
             idle) exit 0 ;;
-            inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;;
+            inspect|deploy|repair|rollback|cleanup-inventory|cleanup-apply) ;;
             *) exit 2 ;;
           esac
           window=$(jq -er '.qa_window // "manual"' "$request")
           case "$window" in
             manual) ;;
             owner-review)
-              test "$action" = deploy
+              test "$action" = deploy -o "$action" = repair
               jq -e 'has("performance") == false and has("acceptance") == false' "$request" >/dev/null
               ;;
             *) exit 2 ;;
@@ -50,7 +50,7 @@ jobs:
           performance=$(jq -er '.performance // ""' "$request")
           case "$performance" in ""|workspace-452|workspace-area-471|workspace-startup|workspace-saves) ;; *) exit 2 ;; esac
           if [ -n "$performance" ]; then
-            case "$action" in inspect|deploy) ;; *) exit 2 ;; esac
+            case "$action" in inspect|deploy|repair) ;; *) exit 2 ;; esac
           fi
           acceptance=$(jq -er '.acceptance // ""' "$request")
           case "$acceptance" in "") ;; pulsar-feedback) test "$action" = deploy ;; *) exit 2 ;; esac
@@ -65,6 +65,7 @@ jobs:
           [[ "$revision" =~ ^[a-f0-9]{40}$ && "$current" =~ ^[a-f0-9]{40}$ && "$ci" =~ ^[1-9][0-9]{0,19}$ ]]
           case "$action" in
             inspect|cleanup-*) test "$revision" = "$current" ;;
+            repair) test "$revision" = "$current" ;;
             *) test "$revision" != "$current" ;;
           esac
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ci" > ci.json
@@ -176,7 +177,7 @@ jobs:
           port=${SSH_PORT:-22}
           [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]]
           [[ "$REVISION" =~ ^[a-f0-9]{40}$ && "$EXPECTED" =~ ^[a-f0-9]{40}$ && "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ ]]
-          case "$OPERATION" in inspect|deploy|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
+          case "$OPERATION" in inspect|deploy|repair|rollback|cleanup-inventory|cleanup-apply) ;; *) exit 2 ;; esac
           umask 077
           keydir=$(mktemp -d)
           trap 'rm -rf -- "$keydir"' EXIT
