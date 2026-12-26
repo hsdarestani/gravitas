@@ -157,7 +157,8 @@ try {
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
   await page.locator('#tk-c-11.is-mine.is-on').waitFor();
   safeToCapture = true;
-  await page.goto(website + essayPath + '?level=researcher#essay-1', { waitUntil: 'domcontentloaded' });
+  await page.locator('[data-an-close]').click();
+  await page.locator('[data-apanel]').waitFor({ state: 'hidden' });
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
