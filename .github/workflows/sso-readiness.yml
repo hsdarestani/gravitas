@@ -5,7 +5,7 @@ on:
       operation:
         description: Check settings or activate one existing login client
         type: choice
-        options: [inspect, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
+        options: [inspect, inspect-lms-owner, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
         default: inspect
       staging_sha:
         description: Exact reviewed, currently healthy Staging SHA for activate-staging
@@ -94,6 +94,60 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == inspect-lms-owner ]]; then
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
+          import json, re, subprocess
+          def query(args, source, tag):
+              result=subprocess.run(args,input=source,text=True,capture_output=True,timeout=90)
+              rows=[line[len(tag):] for line in result.stdout.splitlines() if line.startswith(tag)]
+              if result.returncode or len(rows)!=1:
+                  raise RuntimeError('No unique result for '+tag)
+              return rows[0]
+          # Only the verified Production operator. No user-supplied lookup keys.
+          core="""import django,json
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from core.openedx_sso import eligible, registration
+          owner=get_user_model().objects.get(pk=18)
+          if registration() and eligible(owner):
+              print('OWNER='+json.dumps(owner.email.strip()))
+          """
+          address=json.loads(query(['systemd-run','--quiet','--collect','--wait','--pipe',
+              '-p','User=gravitas','-p','EnvironmentFile=/etc/gravitas/backend.env',
+              '-p','EnvironmentFile=/etc/gravitas/openedx.env','-p','WorkingDirectory=/opt/gravitas-backend',
+              '-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings',
+              '/opt/gravitas-backend/.venv/bin/python','-'],core,'OWNER='))
+          if not isinstance(address,str) or not re.fullmatch(r'[^@\s]+@[^@\s]+',address):
+              raise RuntimeError('Missing verified owner address')
+          ids=subprocess.check_output(['docker','ps','--filter','label=com.docker.compose.project=gravitas_openedx_local',
+              '--filter','label=com.docker.compose.service=lms','--format','{{.ID}}'],text=True,timeout=15).splitlines()
+          if len(ids)!=1 or not re.fullmatch('[a-f0-9]{12,64}',ids[0]):
+              raise RuntimeError('Expected one live LMS')
+          lms="""import json
+          from django.conf import settings
+          from django.contrib.auth import get_user_model
+          from social_django.models import UserSocialAuth
+          if settings.LMS_ROOT_URL!='https://learn.graviquest.com': raise RuntimeError('Wrong LMS')
+          matches=list(get_user_model().objects.filter(email__iexact=address)[:2])
+          state='missing' if not matches else 'ambiguous'
+          if len(matches)==1:
+              user=matches[0]
+              state=('inactive' if not user.is_active else 'privileged' if user.is_staff or user.is_superuser
+                     else 'password' if user.has_usable_password() else 'external')
+          linked=UserSocialAuth.objects.filter(provider='oidc',uid='gravitas:18').exists()
+          smtp=settings.EMAIL_BACKEND=='django.core.mail.backends.smtp.EmailBackend'
+          print('RESULT='+json.dumps([state,linked,smtp]))
+          """
+          # Keep the verified email on the host, off process arguments and out of logs.
+          output=query(['docker','exec','-i',ids[0],'./manage.py','lms','shell','-c',
+              'import sys;exec(sys.stdin.read())'],'address='+repr(address)+chr(10)+lms,'RESULT=')
+          state,linked,smtp=json.loads(output)
+          if state not in ('missing','ambiguous','inactive','privileged','password','external') or type(linked)!=bool or type(smtp)!=bool:
+              raise RuntimeError('Unexpected learner result')
+          print('Owner learner status:',state,'OIDC linked:',linked,'SMTP backend:',smtp)
+          PY
+            exit 0
+          fi
           if [[ "$OPERATION" == activate-nextcloud-logout ]]; then
             [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
             python3 -m py_compile ops/nextcloud/activate-logout.py
