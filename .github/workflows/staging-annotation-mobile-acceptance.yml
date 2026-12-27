@@ -7,7 +7,7 @@ permissions:
   contents: read
   actions: read
 env:
-  STAGING_ANNOTATION_QA_REVISION: d057cad7a05c34d7925deccbf71bf5adacb29e91
+  STAGING_ANNOTATION_QA_REVISION: ec2b81b9983845d6262c2ef6b0bab37746749836
 concurrency:
   group: gravitas-staging-annotation-mobile-acceptance
   cancel-in-progress: false
@@ -53,7 +53,7 @@ jobs:
       name: workspace-staging
       url: https://staging.graviquest.com/topic-answer-that-looked-right#essay-1
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73c1d44eff65
         with:
           persist-credentials: false
       - name: Verify the owner approval for this specific QA run
