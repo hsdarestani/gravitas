@@ -44,6 +44,7 @@ jobs:
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/annotation-browser/node_modules/playwright/index.mjs"
           export GQ_FORUM_EVIDENCE="$RUNNER_TEMP/annotation-reader-preflight"
           node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight
+          GQ_FORUM_EVIDENCE="$GQ_FORUM_EVIDENCE/desktop" node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight --desktop
           printf 'Approve workspace-staging with the comment: Mobile QA %s\n' "${STAGING_ANNOTATION_QA_REVISION:0:7}" >> "$GITHUB_STEP_SUMMARY"
   browser:
     needs: verify-protection
@@ -72,7 +73,7 @@ jobs:
           "$RUNNER_TEMP/annotation-browser/node_modules/.bin/playwright" install --with-deps chromium
           printf 'PLAYWRIGHT_MODULE=%s/annotation-browser/node_modules/playwright/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'GQ_FORUM_EVIDENCE=%s/annotation-authenticated-mobile\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Verify the deployed Annotation lifecycle on Pixel 7 with the existing account
+      - name: Verify the deployed Annotation lifecycle on Pixel 7 and desktop with the existing account
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_ANNOTATION_QA_EMAIL: ${{ secrets.STAGING_ANNOTATION_QA_EMAIL }}
@@ -87,7 +88,15 @@ jobs:
             .existingVerifiedOwner and .author == "gq_6" and .bidirectional and
             .authorAndSource and .stableMappings and .duplicateFree and .cleaned
           ' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
-      - name: Save mobile evidence and cleanup status
+          jq -e '.nativeSession and .topic > 1' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
+          export GQ_FORUM_EVIDENCE="$GQ_FORUM_EVIDENCE/desktop"
+          node ops/staging/services/forum-authenticated-mobile.mjs --desktop
+          jq -e --arg revision "$STAGING_ANNOTATION_QA_REVISION" '
+            .revision == $revision and .desktop.width == 1440 and .desktop.finePointer and
+            .nativeSession and .topic > 1 and .existingVerifiedOwner and .author == "gq_6" and
+            .bidirectional and .authorAndSource and .stableMappings and .duplicateFree and .cleaned
+          ' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
+      - name: Save desktop and mobile evidence and cleanup status
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

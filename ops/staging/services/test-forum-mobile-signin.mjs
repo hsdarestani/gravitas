@@ -48,3 +48,19 @@ test('rejects missing verification, a missing session cookie, and an anonymous s
   await assert.rejects(confirmMobileSignin(input({ cookies: [] })), /protected Staging session cookie/);
   await assert.rejects(confirmMobileSignin(input({ session: { authenticated: false } })), /did not recognize/);
 });
+
+import { qaTopic } from './forum-qa-topic.mjs';
+
+test('numeric topic and post are distinct, with or without a slug', () => {
+  for (const prefix of ['/t/', '/t/a-topic/']) {
+    assert.equal(qaTopic(website + prefix + '42', website, 1), 42);
+    for (const post of [1, 2])
+      assert.equal(qaTopic(website + prefix + '42/' + post, website, post), 42);
+  }
+});
+
+test('rejects system topic, wrong post, unsafe IDs and cross-environment links', () => {
+  for (const suffix of ['1', '1/1', 'system/1/1', '42/2', '42/1/1', '0', '9007199254740993'])
+    assert.throws(() => qaTopic(website + '/t/' + suffix, website, 1));
+  assert.throws(() => qaTopic('https://other.invalid/t/42/1', website, 1));
+});
