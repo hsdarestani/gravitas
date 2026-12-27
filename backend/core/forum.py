@@ -382,7 +382,7 @@ def forum_resume(request):
         if pending_oidc:
             target, started = pending_oidc
             route = target.split('?', 1)[0]
-            if (route in {'/api/oidc/authorize/', '/api/platform/nextcloud/sso/'}
+            if (route in {'/api/oidc/authorize/', '/api/platform/nextcloud/sso/', '/api/auth/workspace/start/'}
                     and 0 <= timezone.now().timestamp() - started < 300):
                 return HttpResponseRedirect(target)
     pending = request.session.get('forum_pending_sso')

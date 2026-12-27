@@ -251,10 +251,52 @@ def _first_post(topic_data):
     return next((post for post in topic_data.get('post_stream', {}).get('posts', []) if post.get('post_number') == 1), None)
 
 
+def _validate_remote_post(forum, remote, *, comment, username, category, root, native_topic=None):
+    """Verify a Discourse create response before persisting its identity.
+
+    A successful HTTP response is not enough to establish the mapping. The
+    remote post must be the post we sent, in the expected topic and category,
+    with the signed origin marker. This prevents an unrelated native topic
+    from becoming the durable destination after an ambiguous API response.
+    """
+    post_id = _positive_id(remote.get('id'))
+    topic_id = _positive_id(remote.get('topic_id'))
+    post_number = _positive_id(remote.get('post_number'))
+    if root and post_number != 1:
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if not root and native_topic is not None and topic_id != native_topic:
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    verified = _post(forum, post_id)
+    if not _visible(verified):
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if (verified.get('id') != post_id or verified.get('topic_id') != topic_id
+            or verified.get('post_number') != post_number
+            or verified.get('username') != username
+            or _marker(comment.pk).strip() not in (verified.get('raw') or '')):
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if root:
+        topic_data = _topic(forum, topic_id)
+        if (not _public_topic(topic_data) or topic_data.get('category_id') != category
+                or _first_post(topic_data) is None):
+            raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    return {**remote, **verified, 'id': post_id, 'topic_id': topic_id, 'post_number': post_number}
+
+
 def _withdraw(forum, mapping):
     if mapping.withdrawn:
         return
     # Keep the mapping and the remote reply history for moderation reversals.
+    remote = _post(forum, mapping.discourse_post_id)
+    if remote is None:
+        AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
+        return
+    # Never let a malformed or stale mapping delete an unrelated native post.
+    # The signed marker is the durable ownership proof that survives local
+    # comment deletion. Topic 1 is a system-owned topic and has no marker.
+    if (remote.get('topic_id') != mapping.discourse_topic_id
+            or _marker(mapping.comment_id).strip() not in (remote.get('raw') or '')):
+        AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
+        return
     path = f'/t/{mapping.discourse_topic_id}.json' if mapping.root else f'/posts/{mapping.discourse_post_id}.json'
     forum.request('DELETE', path, missing=True)
     AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
@@ -277,6 +319,43 @@ def _locate_reply(forum, topic_id, comment):
     return None
 
 
+def _approve_website_review(forum, topic, section, comment, raw, username, category, native_topic):
+    """Continue the one exact native review of an already website-approved post.
+
+    Native-origin submissions remain subject to Discourse review. The bridge
+    must never approve an arbitrary queued post or infer an author from text.
+    """
+    queue = forum.request('GET', f'/review.json?status=pending&category_id={category}')
+    identities = {u['id'] for u in queue.get('users', [])
+                  if u.get('username') == username and type(u.get('id')) is int}
+    matches = [item for item in queue.get('reviewables', [])
+               if item.get('type') == 'ReviewableQueuedPost'
+               and item.get('target_created_by_id') in identities
+               and item.get('topic_id') == native_topic
+               and (item.get('payload') or {}).get('raw') == raw]
+    if not matches:
+        return False
+    if len(matches) != 1:
+        raise SyncError('forum_review_identity_conflict', permanent=True)
+    # This is the same website publication and signed marker, not a second
+    # moderator decision about an unrelated native post. Recheck the latest
+    # eligible row immediately before sending the versioned native approval.
+    current = Comment.objects.filter(pk=comment.pk, author_id=comment.author_id,
+                                     status=Comment.Status.PUBLISHED).first()
+    if not current or not public_reply_chain(current):
+        raise SyncError('unpublished_website_origin', permanent=True)
+    current_topic, current_section = content_target(current.content_key)
+    if not current_topic or current_topic.pk != topic.pk or current_section != section or _raw(topic, current, section) != raw:
+        raise SyncError('concurrent_website_edit', permanent=True)
+    item = matches[0]
+    version = item.get('version')
+    if type(version) is not int or version < 0:
+        raise SyncError('unexpected_forum_review_version', permanent=True)
+    forum.request('PUT', f"/review/{_positive_id(item.get('id'))}/perform/approve_post.json",
+                  payload={'version': version})
+    return True
+
+
 def _ensure_post(forum, topic, section, comment, raw, event):
     username = forum.actor(comment.author_id)
     body = {'raw': raw, 'created_at': comment.created_at.isoformat(), 'auto_track': False}
@@ -286,21 +365,41 @@ def _ensure_post(forum, topic, section, comment, raw, event):
             raise SyncError('waiting_for_parent', delay=1)
         if event.publication_started_at and (existing := _locate_reply(forum, parent.discourse_topic_id, comment)):
             return existing
-        body.update(topic_id=parent.discourse_topic_id, reply_to_post_number=parent.post_number)
+        category = _category(forum, topic, section, _category(forum, topic, ''))
+        native_topic = parent.discourse_topic_id
+        body.update(topic_id=native_topic, reply_to_post_number=parent.post_number)
     else:
         identity = f'gq-annotation-{comment.pk}'
         if event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
+                parent_category = _category(forum, topic, '')
+                category = _category(forum, topic, section, parent_category)
                 topic_data = _topic(forum, _positive_id(existing.get('id'))) or existing
                 first = _first_post(topic_data)
                 if first and first.get('username') == username:
-                    return first
+                    verified = _post(forum, _positive_id(first.get('id')))
+                    if verified:
+                        return _validate_remote_post(
+                            forum, verified, comment=comment, username=username,
+                            category=category, root=True,
+                        )
                 raise SyncError('topic_identity_conflict', permanent=True)
         parent_category = _category(forum, topic, '')
         category = _category(forum, topic, section, parent_category)
+        native_topic = None
         body.update(title=f'{SECTIONS[section]} — GraviQuest annotation {comment.pk}',
                     category=category, external_id=identity)
+    if event.publication_started_at:
+        if _approve_website_review(forum, topic, section, comment, raw, username, category, native_topic):
+            # The signed native webhook binds the resulting post to its
+            # original comment. Retry allows recovery if delivery is delayed.
+            raise SyncError('forum_approval_pending', delay=5)
+        # A known queued submission must never be resubmitted. Other retries
+        # retain native external-id/marker reconciliation and the existing
+        # bounded retry contract for transient transport errors.
+        if event.error in {'forum_creation_requires_reconciliation', 'forum_approval_pending'}:
+            raise SyncError('forum_creation_requires_reconciliation', delay=30)
     # Keep this marker across lease failures, admin retries and coalesced
     # updates. Next time, reconcile any authoritative remote identity first.
     AnnotationForumEvent.objects.filter(pk=event.pk, publication_started_at__isnull=True).update(
@@ -310,8 +409,13 @@ def _ensure_post(forum, topic, section, comment, raw, event):
     if not result.get('id'):
         # Discourse may accept the submission into its review queue instead of
         # publishing it. Preserve that decision and avoid submitting it twice.
-        raise SyncError('forum_creation_requires_reconciliation', permanent=True)
-    return result
+        if _approve_website_review(forum, topic, section, comment, raw, username, category, native_topic):
+            raise SyncError('forum_approval_pending', delay=5)
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    return _validate_remote_post(
+        forum, result, comment=comment, username=username, category=category,
+        root=not comment.parent_id, native_topic=native_topic,
+    )
 
 
 def synchronize_post(forum, event):

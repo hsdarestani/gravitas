@@ -100,7 +100,7 @@
      starts the Forum's sign-in through our own server, so the member lands
      there already signed in. */
   var staging = location.hostname === 'staging.graviquest.com';
-  var FORUM_HOME = staging ? '/forum.html' : '/api/forum/resume/';
+  var FORUM_HOME = '/api/forum/resume/';
 
   /* The Forum's mark (2026-11-19). A member's account control used to keep
      Join Us's figure-and-plus beside the word Forum, which put a sign-up
@@ -259,8 +259,8 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = staging ? null : 'https://forum.graviquest.com';
-  function forumLink(path) { return FORUM_ORIGIN ? FORUM_ORIGIN + path : '/forum.html'; }
+  var FORUM_ORIGIN = staging ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
+  function forumLink(path) { return FORUM_ORIGIN + path; }
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from
@@ -311,28 +311,59 @@
     return wrap;
   }
 
+  function identityLabel(user) {
+    return user ? [user.name, user.email, user.username].map(function (value) {
+      return String(value || '').trim();
+    }).find(Boolean) || '' : '';
+  }
+
+  var picturePending = true;
+  var firstForumSession;
+
+  function firstIdentityCharacter(value) {
+    var text = String(value || '');
+    if (window.Intl && Intl.Segmenter) {
+      for (var entry of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+        if (/\p{L}/u.test(entry.segment)) return entry.segment;
+      }
+    }
+    var letter = text.match(/\p{L}\p{M}*/u);
+    return letter ? letter[0] : '';
+  }
+
+  function identityInitial(user) {
+    if (!user || picturePending) return '';
+    var values = [user.name, user.email, user.username];
+    for (var index = 0; index < values.length; index++) {
+      var letter = firstIdentityCharacter(values[index]);
+      if (letter) return letter.toLocaleUpperCase();
+    }
+    return '';
+  }
+
   function mountAccountControls(user) {
+    window.__gqUser = user || {};
     var actions = document.querySelector('.gh-actions');
     if (!actions) return;
     var existing = actions.querySelector('.gh-account');
     if (existing) {
-      if (!user || !user.email) return;
-      var name = user.name || user.email;
+      var name = identityLabel(user);
+      if (!name) return;
       var avatar = existing.querySelector('.gh-avatar');
       avatar.title = name;
       var initial = avatar.querySelector('span');
-      if (initial) initial.textContent = name.trim().charAt(0).toUpperCase();
+      if (initial) initial.textContent = identityInitial(user);
       existing.querySelector('.gh-account__head b').textContent = user.name || '';
-      existing.querySelector('.gh-account__head span').textContent = user.email;
+      existing.querySelector('.gh-account__head span').textContent = user.email || '';
       var sheetName = document.querySelector('.g-nav__me-name');
       if (sheetName) sheetName.textContent = name;
       var sheetNames = document.querySelector('.g-nav__names');
       if (sheetNames) {
         sheetNames.querySelector('b').textContent = user.name || '';
-        sheetNames.querySelector('small').textContent = user.email;
+        sheetNames.querySelector('small').textContent = user.email || '';
       }
       document.querySelectorAll('.g-nav__face:not(.has-picture)').forEach(function (face) {
-        face.textContent = name.trim().charAt(0).toUpperCase();
+        face.textContent = identityInitial(user);
       });
       return;
     }
@@ -365,7 +396,7 @@
     });
 
     /* The avatar and its menu. */
-    var name = (user && (user.name || user.email)) || '';
+    var name = identityLabel(user);
     var accWrap = accountWrap('gh-account');
     var avatar = document.createElement('button');
     avatar.type = 'button';
@@ -375,7 +406,7 @@
     avatar.setAttribute('aria-label', 'Your account');
     avatar.title = name || 'Your account';
     var initial = document.createElement('span');
-    initial.textContent = (name.trim().charAt(0) || '·').toUpperCase();
+    initial.textContent = identityInitial(user);
     avatar.append(initial);
 
     var menu = document.createElement('div');
@@ -448,32 +479,50 @@
   /* Discourse's letter avatars are generated (a coloured letter); only an
      uploaded picture replaces the brand's initial, on this header and the
      Forum's alike (account-tools.gjs, avatarFor). */
-  function setAccountPicture(template) {
-    if (!template || /letter_avatar/.test(template)) return;
-    var src = template.replace('{size}', '96');
-    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
-    [].forEach.call(document.querySelectorAll('.gh-avatar, .g-nav__face'), function (el) {
-      if (el.querySelector('img')) return;
-      var img = new Image();
-      img.src = src;
-      img.alt = '';
-      img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+  // Resolve the photo before showing a fallback, even when /me wins the race.
+  function showAccountInitial() {
+    picturePending = false;
+    var letter = identityInitial(window.__gqUser);
+    document.querySelectorAll('.gh-avatar:not(.has-picture) span, .g-nav__face:not(.has-picture)').forEach(function (el) {
+      el.textContent = letter;
     });
   }
 
+  function setAccountPicture(template) {
+    if (!template || /letter_avatar/.test(template)) return showAccountInitial();
+    var src = template.replace('{size}', '96');
+    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
+    var img = new Image();
+    img.alt = '';
+    img.onload = function () {
+      document.querySelectorAll('.gh-avatar, .g-nav__face').forEach(function (el) {
+        if (el.querySelector('img')) return;
+        el.replaceChildren(img.cloneNode());
+        el.classList.add('has-picture');
+      });
+    };
+    img.onerror = showAccountInitial;
+    img.src = src;
+  }
+
   function loadBellCount(bell) {
-    if (!FORUM_ORIGIN) return;
-    fetch(FORUM_ORIGIN + '/session/current.json', {
-      credentials: 'include',
-      headers: { 'Accept': 'application/json' }
+    // Share only the first read. Reopening Saved still refreshes the session.
+    firstForumSession = fetch(FORUM_ORIGIN + '/session/current.json', {
+      credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }
     }).then(function (res) {
-      if (!res.ok) throw new Error('forum ' + res.status);
+      if (!res.ok) {
+        var error = new Error('forum ' + res.status);
+        error.status = res.status;
+        throw error;
+      }
       return res.json();
-    }).then(function (data) {
+    });
+    firstForumSession.then(function (data) {
       var user = data && data.current_user;
       setBellCount(bell, (user && user.all_unread_notifications_count) || 0);
       setAccountPicture(user && user.avatar_template);
     }).catch(function () {
+      showAccountInitial();
       setBellCount(bell, 0);
     });
   }
@@ -503,8 +552,8 @@
     bellRow.innerHTML = ACCOUNT_ICONS.bell + '<span>Notifications</span><b></b>';
     foot.appendChild(bellRow);
 
-    var name = (user && (user.name || user.email)) || '';
-    var letter = (name.trim().charAt(0) || '·').toUpperCase();
+    var name = identityLabel(user);
+    var letter = identityInitial(user);
     var accountRow = document.createElement('button');
     accountRow.type = 'button';
     accountRow.className = 'g-nav__tool g-nav__me';
@@ -913,9 +962,13 @@
     }
     if (state !== 'pending' || !sessionState) sessionState = state;
     if (state === 'guest') readerSignedOut();
-    if (state === 'member' && !sessionProfileLoaded) {
+    if (state === 'member' && !libAuthed) {
       markAccount();
-      adoptReaderLibrary().then(function () { libPaint(); forumSavedLoad(); });
+      adoptReaderLibrary().then(function () {
+        libMemberReady = true;
+        forumSavedLoad();
+        libPaint();
+      });
     }
   }
 
@@ -930,6 +983,7 @@
         return;
       }
       if (!data.authenticated) return applyPublicSession('guest');
+      if (sessionState !== 'member') applyPublicSession('member');
       sessionProfileLoaded = true;
       markAccount(data.user && data.user.email, data.user);
       var signupPanel = document.getElementById('p-up');
@@ -947,10 +1001,13 @@
     }
     if (hint) sessionKey = hint.key;
     if (sessionState !== state) applyPublicSession(state);
-    if (state === 'pending' || document.getElementById('p-in')) validatePublicAccount();
+    if (state === 'pending' || (state === 'member' && !sessionProfileLoaded) || document.getElementById('p-in')) validatePublicAccount();
   }
 
   window.addEventListener('gq-public-session', initPublicSession);
+  window.addEventListener('gq:navigation', function () {
+    if (sessionState === 'member' || sessionProfileLoaded) markHeroes();
+  });
   window.addEventListener('storage', function (event) {
     if (event.key === 'gq-session-change') location.reload();
   });
@@ -1072,6 +1129,7 @@
      Claiming "kept on this device" and then correcting it to "kept in your
      Knowledge workspace" a moment later is a lie the reader watches happen. */
   var libAuthKnown = false;
+  var libMemberReady = false;
   /* Set when the server refused a write we had already applied locally. The
      drawer says so rather than pretending: a library that silently stops
      saving is worse than one that admits it is offline. */
@@ -1717,13 +1775,28 @@
      which left the Forum's threads out and, since the workspace left the
      public site, could never go down. */
   function libSavedTotal() {
-    return libCount() + (libAuthed && forumSaved && forumSaved.state !== 'failed' ? forumSaved.items.length : 0);
+    if (!libAuthKnown) return null;
+    if (!libAuthed) return libCount();
+    if (libOffline || !libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
+    return libCount() + forumSaved.items.length;
   }
 
   function libPaintTrigger() {
     if (!libTrigger) return;
     var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
+    if (total == null) {
+      var failed = libAuthed && libMemberReady && (libOffline || forumSaved.state === 'failed');
+      var status = failed ? 'Saved total unavailable' : 'Saved items loading';
+      badge.textContent = '';
+      libTrigger.dataset.rlEmpty = failed ? 'true' : 'loading';
+      if (failed) libTrigger.removeAttribute('aria-busy');
+      else libTrigger.setAttribute('aria-busy', 'true');
+      libTrigger.setAttribute('aria-label', status);
+      libTrigger.title = status;
+      return;
+    }
+    libTrigger.removeAttribute('aria-busy');
     badge.textContent = total > 99 ? '99+' : String(total);
     libTrigger.dataset.rlEmpty = total ? 'false' : 'true';
     var label = total ? 'Saved items (' + total + ')' : 'Saved items — nothing kept yet';
@@ -1773,7 +1846,7 @@
      counts. Saving a thread happens only on the Forum. Reloaded on each
      open; a failure says so in the group's place instead of leaving it out,
      so "no threads" is never shown for "could not ask". */
-  var forumSaved = { state: 'idle', items: [] };
+  var forumSaved = { state: 'idle', items: [], verified: false };
   function forumSavedLoad() {
     if (!FORUM_ORIGIN) return;
     if (forumSaved.state === 'loading') return;
@@ -1789,7 +1862,9 @@
           return res.json();
         });
     };
-    getJson('/session/current.json').catch(notFound).then(function (data) {
+    var session = firstForumSession || getJson('/session/current.json');
+    firstForumSession = null;
+    session.catch(notFound).then(function (data) {
       var name = data && data.current_user && data.current_user.username;
       if (!name) { forumSaved.signedOut = true; return NONE; }
       forumSaved.signedOut = false;
@@ -1812,6 +1887,7 @@
         };
       });
       forumSaved.state = 'ready';
+      forumSaved.verified = true;
     }).catch(function () {
       forumSaved.state = 'failed';
     }).then(function () { libPaintTrigger(); libPaintDrawer(); });
@@ -2212,6 +2288,7 @@
     setAccountLink(false);
     libAuthed = false;
     libAuthKnown = true;
+    libMemberReady = false;
     var mirror = false;
     try { mirror = !!localStorage.getItem(LIB_MIRROR); } catch (err) {}
     if (mirror) {
@@ -2236,6 +2313,7 @@
 
   function libLoad() {
     return fetch(LIB_API, {
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' },
     }).then(function (res) {

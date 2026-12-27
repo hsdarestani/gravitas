@@ -16,7 +16,9 @@ from . import staging_signin as s
                    MIDDLEWARE=[*settings.MIDDLEWARE,'core.staging_signin.check_session'])
 class LoginTests(TestCase):
     def setUp(self):
-        self.member = get_user_model().objects.create_user(username='member')
+        from .email_verification import mark_email_verified
+        self.member = get_user_model().objects.create_user(username='member',email='member@example.test')
+        mark_email_verified(self.member)
         self.sub = 'gravitas:700'
         self.config = override_settings(STAGING_RP_LINKS=json.dumps([[self.sub,self.member.pk]]))
         self.config.enable()
@@ -53,6 +55,17 @@ class LoginTests(TestCase):
         self.assertEqual(get_user_model().objects.count(),count)
         self.assertNotIn('_auth_user_id',self.client.session)
 
+    def test_core_signin_resumes_existing_forum_challenge(self):
+        session = self.client.session
+        pending = {'sso': 'server-held-test-challenge', 'sig': 'server-held-test-signature'}
+        session['forum_pending_sso'] = pending
+        session.save()
+        response = self.complete()
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response['Location'], '/api/forum/resume/')
+        self.assertEqual(self.client.session['forum_pending_sso'], pending)
+        self.assertEqual(int(self.client.session['_auth_user_id']), self.member.pk)
+
     def test_member_and_revocation(self):
         self.assertEqual(self.complete().status_code,302)
         self.assertEqual(int(self.client.session['_auth_user_id']),self.member.pk)
@@ -61,6 +74,18 @@ class LoginTests(TestCase):
         with patch.object(s.time,'time',return_value=time.time()+40),patch.object(s,'active',return_value=False):
             self.client.get('/api/auth/me/')
         self.assertNotIn('_auth_user_id',self.client.session)
+
+    def test_unverified_local_account_cannot_be_linked(self):
+        self.member.groups.clear()
+        self.assertEqual(self.complete().status_code,403)
+        self.assertNotIn('_auth_user_id',self.client.session)
+
+    def test_return_to_original_workspace_after_core_login(self):
+        self.client.get('/api/auth/workspace/start/', {'target':'/workspace-v2#task=42'})
+        response = self.complete()
+        self.assertEqual(response['Location'], '/api/forum/resume/')
+        resume = self.client.get(response['Location'])
+        self.assertEqual(self.client.get(resume['Location'])['Location'], '/workspace-v2#task=42')
 
     def test_unlink(self):
         self.assertEqual(self.complete().status_code,302)

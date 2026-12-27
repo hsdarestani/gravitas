@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('forum-live', function (pageLife) {
+  const { fetch, MutationObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 /* Public conversations are anonymous Discourse reads through Django. We never
    copy the redesign's fixtures or make a local vote look persisted. Reading
    private rooms and every write use Discourse's own authenticated application.
@@ -34,7 +37,7 @@
   }
   function forumURL(value) {
     var parsed = new URL(value, location.href);
-    if (parsed.protocol !== 'https:') throw new Error('unsafe_url');
+    if (parsed.protocol !== 'https:' || (location.hostname === 'staging.graviquest.com' && parsed.origin !== 'https://forum-staging.graviquest.com')) throw new Error('unsafe_url');
     return parsed.href;
   }
   function count(value) { return Number.isInteger(value) && value >= 0 ? String(value) : '—'; }
@@ -270,7 +273,7 @@
           if (host.closest('[data-forum-topic]')) replaceLegacyWriter(host, key);
         }).catch(function () {
           failure(host, load, 'This conversation is not available here yet.');
-          host.append(link('Open the Forum', location.hostname === 'staging.graviquest.com' ? '/forum.html' : 'https://forum.graviquest.com/'));
+          host.append(link('Open the Forum', location.hostname === 'staging.graviquest.com' ? 'https://forum-staging.graviquest.com/' : 'https://forum.graviquest.com/'));
         });
       }
       load();
@@ -290,7 +293,7 @@
     }
     if (!move()) {
       observer = new MutationObserver(move); observer.observe(main, {childList:true, subtree:true});
-      addEventListener('pagehide', function () { observer.disconnect(); }, {once:true});
+      listen(window, 'pagehide', function () { observer.disconnect(); }, {once:true});
     }
   }
   function earlierCommunityResponses() {
@@ -326,3 +329,4 @@
   }
   feed(); peeks(); discussions(); drafts(); earlierCommunityResponses();
 })();
+});

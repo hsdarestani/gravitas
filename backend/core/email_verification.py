@@ -1,5 +1,8 @@
+import hashlib
 import json
 import logging
+from os import environ
+from pathlib import Path
 from urllib.parse import quote
 
 from django.conf import settings
@@ -7,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core import signing
 from django.core.mail import EmailMultiAlternatives
+from django.core.mail.backends.smtp import EmailBackend
 from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
@@ -19,6 +23,7 @@ logger = logging.getLogger(__name__)
 EMAIL_VERIFIED_GROUP = 'gravitas-email-verified'
 EMAIL_VERIFICATION_SALT = 'gravitas-account-email-confirm-v1'
 EMAIL_VERIFICATION_MAX_AGE = 60 * 60 * 48
+STAGING_ORIGIN = 'https://staging.graviquest.com'
 
 
 def is_email_verified(user):
@@ -46,6 +51,25 @@ def send_account_verification(user):
     email = (user.email or '').strip().lower()
     if not email:
         raise ValueError('email_required')
+    staging = settings.PUBLIC_BASE_URL == STAGING_ORIGIN
+    sender = settings.DEFAULT_FROM_EMAIL
+    connection = None
+    if staging:
+        # The isolated service receives this profile from systemd. Keep other
+        # Staging mail on its existing backend and require an opted-in mailbox.
+        directory = environ.get('CREDENTIALS_DIRECTORY')
+        if not directory:
+            return False
+        try:
+            profile = json.loads((Path(directory) / 'forum-smtp.json').read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return False
+        address_sha256 = hashlib.sha256(email.encode()).hexdigest()
+        if address_sha256 not in profile['recipients']:
+            return False
+        sender = profile['user']
+        connection = EmailBackend(host='smtp.strato.de', port=465, use_ssl=True, use_tls=False,
+                                  username=sender, password=profile['password'], timeout=20)
     link = _verification_link(user)
     text = (
         'Confirm your GraviQuest email address\n\n'
@@ -64,13 +88,21 @@ def send_account_verification(user):
         '</div></div>'
     )
     message = EmailMultiAlternatives(
-        subject='Confirm your GraviQuest email',
+        subject='Confirm your GraviQuest Staging email' if staging else 'Confirm your GraviQuest email',
         body=text,
-        from_email=settings.DEFAULT_FROM_EMAIL,
+        from_email=sender,
         to=[email],
+        connection=connection,
     )
     message.attach_alternative(html, 'text/html')
-    return bool(message.send(fail_silently=False))
+    try:
+        return bool(message.send(fail_silently=False))
+    except Exception:
+        if staging:
+            # SMTP responses can contain mailbox addresses. Keep them out of
+            # logs, including the exception chain above the resend handler.
+            raise RuntimeError('Staging confirmation delivery failed') from None
+        raise
 
 
 def _send_new_account_verification(user_id):
@@ -99,6 +131,7 @@ def account_verification_on_create(sender, instance, created, **kwargs):
 
 
 @require_http_methods(['GET'])
+@transaction.atomic
 def account_email_confirm(request):
     token = request.GET.get('token', '')
     try:
@@ -107,14 +140,27 @@ def account_email_confirm(request):
             salt=EMAIL_VERIFICATION_SALT,
             max_age=EMAIL_VERIFICATION_MAX_AGE,
         )
-        user = User.objects.get(pk=data.get('uid'), is_active=True)
+        user = User.objects.select_for_update().get(pk=data.get('uid'), is_active=True)
         signed_email = str(data.get('email') or '').strip().lower()
         if not signed_email or signed_email != (user.email or '').strip().lower():
             raise User.DoesNotExist
     except (signing.BadSignature, signing.SignatureExpired, User.DoesNotExist, TypeError, ValueError):
         return HttpResponseRedirect(f'{settings.PUBLIC_BASE_URL}/account.html?email_verified=0')
 
-    mark_email_verified(user)
+    if not is_email_verified(user):
+        mark_email_verified(user)
+        if settings.PUBLIC_BASE_URL == STAGING_ORIGIN:
+            from .annotation_forum import enabled, queue_comment
+            from .annotation_forum_models import AnnotationForumPost
+            from .models import Comment
+
+            if enabled():
+                # The durable queue retains publication markers and any
+                # active lease when retrying after an identity is confirmed.
+                comments = Comment.objects.filter(author=user, status=Comment.Status.PUBLISHED)
+                mapped = AnnotationForumPost.objects.filter(comment_id__in=comments.values('pk')).values('comment_id')
+                for comment in comments.exclude(pk__in=mapped).iterator():
+                    queue_comment(comment)
     return HttpResponseRedirect(f'{settings.PUBLIC_BASE_URL}/account.html?email_verified=1')
 
 
@@ -138,11 +184,18 @@ def account_email_resend(request):
     # endpoint cannot be used to discover which email addresses have accounts.
     if user is None:
         return JsonResponse({'ok': True, 'pending_confirmation': True})
+    anonymous_staging = not request.user.is_authenticated and settings.PUBLIC_BASE_URL == STAGING_ORIGIN
     if is_email_verified(user):
+        if anonymous_staging:
+            return JsonResponse({'ok': True, 'pending_confirmation': True})
         return JsonResponse({'ok': True, 'already_verified': True})
     try:
         sent = send_account_verification(user)
     except Exception:
         logger.exception('Could not resend account verification for user_id=%s', user.pk)
+        if anonymous_staging:
+            return JsonResponse({'ok': True, 'pending_confirmation': True})
         return JsonResponse({'ok': False, 'error': 'email_delivery_failed'}, status=502)
+    if anonymous_staging:
+        return JsonResponse({'ok': True, 'pending_confirmation': True})
     return JsonResponse({'ok': True, 'sent': sent, 'pending_confirmation': True})
