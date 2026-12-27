@@ -1,0 +1,21 @@
+name: Offline Forum header regression
+on:
+  push:
+    branches: [fix/staging-forum-mobile-session-evidence-fixture]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -eu
+          npm install --prefix "$RUNNER_TEMP/fixture" --ignore-scripts --no-audit --no-fund playwright@1.65.0
+          "$RUNNER_TEMP/fixture/node_modules/.bin/playwright" install --with-deps chromium
+          cd ops/staging/services
+          node --check forum-authenticated-mobile.mjs
+          NODE_PATH="$RUNNER_TEMP/fixture/node_modules" node test-forum-native-session.mjs
