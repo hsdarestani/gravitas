@@ -1,3 +1,4 @@
+import { qaTopic } from './forum-qa-topic.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,22 +15,25 @@ const ownerId = 6;
 const nativeUsername = 'gq_' + ownerId;
 const sectionId = 'essay-1-a-rate-not-a-scandal';
 const sectionTitle = 'A rate, not a scandal';
+const desktop = process.argv.includes('--desktop');
+const layout = desktop ? 'desktop' : 'mobile';
+const activate = target => desktop ? target.click() : target.tap();
 const preflight = process.argv[2] === '--reader-preflight';
 const { STAGING_ANNOTATION_QA_EMAIL, STAGING_ANNOTATION_QA_PASSWORD, GITHUB_RUN_ID, GQ_FORUM_EVIDENCE } = process.env;
 assert(preflight || (STAGING_ANNOTATION_QA_EMAIL && STAGING_ANNOTATION_QA_PASSWORD), 'Missing the protected credential pair for the existing verified Staging Annotation author');
 assert(/^[1-9][0-9]{0,19}$/.test(GITHUB_RUN_ID ?? ''), 'Missing the GitHub Actions run ID');
 assert(GQ_FORUM_EVIDENCE, 'Missing the evidence folder');
-const marker = 'QA mobile run ' + GITHUB_RUN_ID;
+const marker = 'QA ' + layout + ' run ' + GITHUB_RUN_ID;
 const rootText = marker + ' | Which evidence distinguishes source-checking from citation formatting?';
 const replyText = marker + ' reply | Compare each cited claim with the original paper.';
 await mkdir(GQ_FORUM_EVIDENCE, { recursive: true });
 
 const { chromium, devices } = await import(process.env.PLAYWRIGHT_MODULE);
 const browser = await chromium.launch();
-const context = await browser.newContext({ ...devices['Pixel 7'], reducedMotion: 'reduce' });
+const context = await browser.newContext({ ...(desktop ? { viewport: { width: 1440, height: 1000 } } : devices['Pixel 7']), reducedMotion: 'reduce' });
 context.setDefaultTimeout(20000);
 const page = await context.newPage();
-const evidence = { revision, mobile: devices['Pixel 7'].viewport, run: GITHUB_RUN_ID };
+const evidence = { revision, layout, run: GITHUB_RUN_ID };
 let checkpoint = 'open login';
 let created = false;
 let rootId;
@@ -48,6 +52,7 @@ async function currentRevision() {
   assert(process.env.GITHUB_REPOSITORY === 'hsdarestani/gravitas' && process.env.GH_TOKEN,
     'Missing the read-only workflow status check');
   const mutatingWorkflows = new Set([
+    'staging-annotation-worker.yml',
     'staging-managed.yml',
     'staging-self-service.yml',
     'platform-staging.yml',
@@ -89,11 +94,7 @@ function qaSource() {
 }
 
 function nativeURL(value, post) {
-  const url = new URL(value);
-  assert.equal(url.origin, forum);
-  const match = url.pathname.match(/^\/t\/(?:[^/]+\/)?([1-9]\d*)(?:\/([1-9]\d*))?\/?$/);
-  assert(match && Number(match[2] ?? 1) === post, 'Unexpected native topic URL');
-  return Number(match[1]);
+  return qaTopic(value, forum, post);
 }
 
 async function clean() {
@@ -102,7 +103,11 @@ async function clean() {
   assert(roots.every(item => Number.isSafeInteger(item.id)), 'The QA row is missing a valid ID');
   if (rootId) assert(roots.every(item => item.id === rootId), 'The browser submission and cleanup IDs disagreed');
   for (const root of roots) {
-    if (root.discourse_url) topicId = nativeURL(root.discourse_url, 1);
+    if (root.discourse_url) {
+      const current = nativeURL(root.discourse_url, 1);
+      if (topicId) assert.equal(current, topicId, 'Topic changed before cleanup');
+      topicId = current;
+    } else assert(!topicId, 'Published mapping disappeared before cleanup');
     const csrf = (await context.cookies(website)).find(cookie =>
       cookie.name === 'gravitas_staging_csrftoken' && cookie.domain === new URL(website).hostname);
     assert(csrf, 'Missing Staging CSRF for test cleanup');
@@ -127,6 +132,12 @@ async function clean() {
 }
 
 async function confirmMobileViewport() {
+  if (desktop) {
+    assert.deepEqual(page.viewportSize(), { width: 1440, height: 1000 });
+    evidence.desktop = await page.evaluate(() => ({ width: innerWidth, finePointer: matchMedia('(pointer: fine)').matches }));
+    assert(evidence.desktop.width === 1440 && evidence.desktop.finePointer);
+    return;
+  }
   evidence.mobile = await page.evaluate(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -144,6 +155,12 @@ async function openMobileHeadingComposer() {
   const heading = page.locator('#' + sectionId).getByRole('button', {
     name: /^(Annotate this section|\d+ annotations? on this section\. Add yours\.)$/,
   });
+  if (desktop) {
+    await heading.click();
+    const form = panel.locator('form[data-an-form]');
+    await form.getByText(sectionTitle, { exact: true }).waitFor();
+    return form;
+  }
   const exposure = [];
   evidence.headingExposure = exposure;
   for (const fraction of [0.5, 0.8, 0.2]) {
@@ -222,7 +239,7 @@ try {
   const [response] = await Promise.all([
     page.waitForResponse(item =>
       item.url() === website + '/api/auth/login/' && item.request().method() === 'POST'),
-    login.getByRole('button', { name: 'Sign in', exact: true }).tap(),
+    activate(login.getByRole('button', { name: 'Sign in', exact: true })),
   ]);
   evidence.login = {};
   await confirmMobileSignin({
@@ -232,6 +249,25 @@ try {
   });
   await currentRevision();
   evidence.existingVerifiedOwner = true;
+
+  checkpoint = 'native Forum SSO redirect';
+  await page.goto(website + '/api/forum/resume/', { waitUntil: 'domcontentloaded' });
+  await page.waitForURL(url => url.origin === forum && !url.pathname.startsWith('/session/'));
+  checkpoint = 'native Forum authenticated identity';
+  await poll('Forum session', async () => {
+    const response = await context.request.get(forum + '/session/current.json', { maxRedirects: 0 });
+    if (response.status() === 403 || response.status() === 404) return false;
+    assert.equal(response.status(), 200);
+    const user = (await response.json()).current_user;
+    if (!user) return false;
+    assert(user.username === nativeUsername, 'Unexpected native identity');
+    return true;
+  });
+  await page.goto(forum + '/', { waitUntil: 'domcontentloaded' });
+  await page.waitForURL(forum + '/');
+  await page.getByRole('button', { name: 'Your account', exact: true }).waitFor();
+  evidence.nativeSession = true;
+  await currentRevision();
 
   checkpoint = 'create mobile annotation';
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
@@ -243,7 +279,7 @@ try {
   created = true;
   const createResponse = page.waitForResponse(response =>
     response.url() === website + commentsPath && response.request().method() === 'POST');
-  await form.getByRole('button', { name: 'Annotate', exact: true }).tap();
+  await activate(form.getByRole('button', { name: 'Annotate', exact: true }));
   const createdResponse = await createResponse;
   assert.equal(createdResponse.status(), 201, 'The mobile annotation did not save');
   const comment = (await createdResponse.json()).comment;
@@ -267,7 +303,7 @@ try {
     const review = moderation.waitForResponse(response =>
       response.url() === website + '/api/platform/admin/site/comments/' + rootId + '/' &&
       response.request().method() === 'PATCH');
-    await row.getByRole('button', { name: 'Publish', exact: true }).tap();
+    await activate(row.getByRole('button', { name: 'Publish', exact: true }));
     const reviewed = await review;
     assert.equal(reviewed.status(), 200, 'The moderator action did not save');
     assert.equal((await reviewed.json()).comment.status, 'published');
@@ -280,14 +316,11 @@ try {
   topicId = nativeURL(link, 1);
   evidence.topic = topicId;
 
-  checkpoint = 'sign in to the native Forum from the mobile session';
-  await page.goto(website + '/api/forum/resume/', { waitUntil: 'domcontentloaded' });
-  await page.waitForURL(forum + '/');
-  await page.getByRole('button', { name: 'Your account', exact: true }).waitFor();
+  checkpoint = 'verify original annotation and native destination';
   await page.goto(qaSource(), { waitUntil: 'domcontentloaded' });
   const open = root.getByRole('link', { name: 'Open in Forum', exact: true });
   assert.equal(await open.getAttribute('href'), link);
-  await open.tap();
+  await activate(open);
   const firstPost = page.locator('#post_1');
   await firstPost.getByText(rootText, { exact: true }).waitFor();
   assert.equal(nativeURL(page.url(), 1), topicId);
@@ -299,18 +332,22 @@ try {
   assert.equal((await original.innerText()).trim(), 'Original annotation on GraviQuest');
   assert.equal(await original.getAttribute('href'), qaSource());
   await firstPost.locator('.cooked').screenshot({ path: join(GQ_FORUM_EVIDENCE, 'forum-mobile-source.png'), scale: 'css' });
-  await original.tap();
+  await activate(original);
   await page.waitForURL(qaSource());
   await page.locator('#tk-c-' + rootId + '.is-mine.is-on').waitFor();
-  await open.tap();
+  assert.equal(await open.getAttribute('href'), link);
+  await activate(open);
+  await firstPost.getByText(rootText, { exact: true }).waitFor();
+  assert.equal(nativeURL(page.url(), 1), topicId);
+  await currentRevision();
 
   checkpoint = 'submit the native reply from the mobile composer';
-  await page.locator('#post_1').getByRole('button', { name: /^Reply to post #1 by @gq_6$/ }).tap();
+  await activate(page.locator('#post_1').getByRole('button', { name: /^Reply to post #1 by @gq_6$/ }));
   const composer = page.getByRole('dialog', { name: 'Reply to topic' });
   const editor = composer.locator('[contenteditable="true"], textarea.d-editor-input').filter({ visible: true });
   await editor.fill(replyText);
   await currentRevision();
-  await composer.getByRole('button', { name: 'Reply', exact: true }).tap();
+  await activate(composer.getByRole('button', { name: 'Reply', exact: true }));
   const nativeReply = page.locator('#post_2');
   await nativeReply.getByText(replyText, { exact: true }).waitFor();
   assert(await nativeReply.getByRole('link', { name: nativeUsername + "'s profile", exact: true }).first().isVisible(),
