@@ -5,7 +5,7 @@ on:
       operation:
         description: Check settings or activate one existing login client
         type: choice
-        options: [inspect, activate-lms, activate-staging, activate-nextcloud-logout]
+        options: [inspect, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
         default: inspect
       staging_sha:
         description: Exact reviewed, currently healthy Staging SHA for activate-staging
@@ -51,7 +51,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
+        if: inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -205,9 +205,14 @@ jobs:
             ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/action"
             exit 0
           fi
-          if [[ "$OPERATION" == activate-lms ]]; then
+          if [[ "$OPERATION" == activate-lms || "$OPERATION" == validate-lms ]]; then
             echo '8226d8c2a0faa05a6cbe28623f645ef3d2db2c9c643332c754267d26c2666c79  ops/openedx/graviquest_identity.py' | sha256sum -c -
             python3 -c 'from pathlib import Path; print("adapter="+repr(Path("ops/openedx/graviquest_identity.py").read_text()))' > "$work/action"
+            if [[ "$OPERATION" == validate-lms ]]; then
+              echo 'validate_only=True' >> "$work/action"
+            else
+              echo 'validate_only=False' >> "$work/action"
+            fi
             cat >> "$work/action" <<'PY'
           import os, sys, json, time, subprocess, secrets, tempfile, shutil, re, fcntl
           from pathlib import Path
@@ -292,19 +297,38 @@ jobs:
           from social_django.models import UserSocialAuth
           from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig
           from django.contrib.sites.models import Site
-          assert settings.LMS_ROOT_URL == 'https://learn.graviquest.com'
-          assert Site.objects.filter(domain='learn.graviquest.com').count()==1
-          assert not UserSocialAuth.objects.filter(provider='oidc').exists()
-          assert not OAuth2ProviderConfig.objects.filter(backend_name='oidc').exists()
+          if settings.LMS_ROOT_URL != 'https://learn.graviquest.com': raise RuntimeError('host')
+          if Site.objects.filter(domain='learn.graviquest.com').count()!=1: raise RuntimeError('site')
+          if UserSocialAuth.objects.filter(provider='oidc').exists(): raise RuntimeError('links')
+          if OAuth2ProviderConfig.objects.filter(backend_name='oidc').exists(): raise RuntimeError('provider')
           ns={k:getattr(settings,k) for k in dir(settings) if k.isupper()}
-          exec(ADAPTER,globals())
-          configure(ns,**INPUT)
+          module={'__name__':'graviquest_identity'}
+          exec(compile(ADAPTER,'<gq-adapter>','exec'),module)
+          module['configure'](ns,**INPUT)
           print('pipeline-ok')
           """
           def shell(code):
               return run('docker','exec','-i',container('lms'),'./manage.py','lms','shell','-c','import sys;exec(sys.stdin.read())',data=code)
-          require('pipeline-ok' in shell('ADAPTER='+repr(adapter)+'\nINPUT='+repr(settings)+'\n'+check),'Pipeline validation failed')
+          # Never log Django exceptions, request data, settings or shell source.
+          probe="""import sys, traceback
+          try:
+              exec(compile(CHECK,'<gq-check>','exec'),dict(ADAPTER=ADAPTER,INPUT=INPUT))
+          except Exception as exc:
+              frames=traceback.extract_tb(exc.__traceback__)
+              for label in ('<gq-check>', '<gq-adapter>'):
+                  print('GQ_LINE',label,next((f.lineno for f in reversed(frames) if f.filename==label),0))
+              print('GQ_TYPE',type(exc).__name__)
+          """
+          result=shell('ADAPTER='+repr(adapter)+'\nINPUT='+repr(settings)+'\nCHECK='+repr(check)+'\n'+probe)
+          if 'pipeline-ok' not in result.splitlines():
+              for line in result.splitlines():
+                  if re.fullmatch(r'GQ_LINE <gq-(check|adapter)> [0-9]{1,4}|GQ_TYPE [A-Za-z]{1,48}',line):
+                      print(line,flush=True)
+              raise RuntimeError('Pipeline validation failed before configuration')
           print('Existing account and authentication pipeline checks passed',flush=True)
+          if validate_only:
+              print('Read-only LMS validation complete')
+              sys.exit(0)
           module="""from lms.envs.tutor.production import *
           import json
           import graviquest_identity
