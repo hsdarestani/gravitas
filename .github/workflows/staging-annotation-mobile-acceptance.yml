@@ -6,6 +6,8 @@ on:
 permissions:
   contents: read
   actions: read
+env:
+  STAGING_ANNOTATION_QA_REVISION: d057cad7a05c34d7925deccbf71bf5adacb29e91
 concurrency:
   group: gravitas-staging-annotation-mobile-acceptance
   cancel-in-progress: false
@@ -42,7 +44,7 @@ jobs:
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/annotation-browser/node_modules/playwright/index.mjs"
           export GQ_FORUM_EVIDENCE="$RUNNER_TEMP/annotation-reader-preflight"
           node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight
-          printf '%s\n' 'Approve workspace-staging with the comment: Mobile QA 3fa6208' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Approve workspace-staging with the comment: Mobile QA %s\n' "${STAGING_ANNOTATION_QA_REVISION:0:7}" >> "$GITHUB_STEP_SUMMARY"
   browser:
     needs: verify-protection
     runs-on: ubuntu-latest
@@ -61,8 +63,8 @@ jobs:
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
-              .comment == "Mobile QA 3fa6208" and
+            jq -e --arg note "Mobile QA ${STAGING_ANNOTATION_QA_REVISION:0:7}" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+              .comment == $note and
               any(.environments[]; .name == "workspace-staging"))' >/dev/null
       - name: Prepare Playwright and Chromium
         run: |
@@ -79,8 +81,8 @@ jobs:
         run: |
           set -euo pipefail
           node ops/staging/services/forum-authenticated-mobile.mjs
-          jq -e '
-            .revision == "3fa62081b3315cf71a69a4a0decb3d22c769843c" and
+          jq -e --arg revision "$STAGING_ANNOTATION_QA_REVISION" '
+            .revision == $revision and
             .mobile.width == 412 and .mobile.coarsePointer and
             any(.headingExposure[]; .exposed) and
             .existingVerifiedOwner and .author == "gq_6" and .bidirectional and
