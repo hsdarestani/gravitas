@@ -1,3 +1,4 @@
+import { verifyNative } from './forum-native-session.mjs';
 import { qaTopic } from './forum-qa-topic.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -250,23 +251,7 @@ try {
   await currentRevision();
   evidence.existingVerifiedOwner = true;
 
-  checkpoint = 'native Forum SSO redirect';
-  await page.goto(website + '/api/forum/resume/', { waitUntil: 'domcontentloaded' });
-  await page.waitForURL(url => url.origin === forum && !url.pathname.startsWith('/session/'));
-  checkpoint = 'native Forum authenticated identity';
-  await poll('Forum session', async () => {
-    const response = await context.request.get(forum + '/session/current.json', { maxRedirects: 0 });
-    if (response.status() === 403 || response.status() === 404) return false;
-    assert.equal(response.status(), 200);
-    const user = (await response.json()).current_user;
-    if (!user) return false;
-    assert(user.username === nativeUsername, 'Unexpected native identity');
-    return true;
-  });
-  await page.goto(forum + '/', { waitUntil: 'domcontentloaded' });
-  await page.waitForURL(forum + '/');
-  await page.getByRole('button', { name: 'Your account', exact: true }).waitFor();
-  evidence.nativeSession = true;
+  await verifyNative(page, nativeUsername, desktop, evidence, step => { checkpoint = step; }, poll);
   await currentRevision();
 
   checkpoint = 'create mobile annotation';
