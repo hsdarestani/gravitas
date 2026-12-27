@@ -5,7 +5,7 @@ on:
       operation:
         description: Check settings or activate one existing login client
         type: choice
-        options: [inspect, activate-lms, activate-staging]
+        options: [inspect, activate-lms, activate-staging, activate-nextcloud-logout]
         default: inspect
       staging_sha:
         description: Exact reviewed, currently healthy Staging SHA for activate-staging
@@ -51,10 +51,12 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'activate-lms'
+        if: inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
         with:
           persist-credentials: false
-          sparse-checkout: ops/openedx
+          sparse-checkout: |
+            ops/openedx
+            ops/nextcloud
       - name: Run reviewed identity operation
         env:
           STAGE_SHA: ${{ inputs.staging_sha }}
@@ -92,6 +94,12 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == activate-nextcloud-logout ]]; then
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            python3 -m py_compile ops/nextcloud/activate-logout.py
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote $GITHUB_SHA" < ops/nextcloud/activate-logout.py
+            exit 0
+          fi
           if [[ "$OPERATION" == activate-staging ]]; then
             test -n "$PAIRS" || { echo "Missing protected GQ_STAGING_RP_LINKS"; exit 1; }
             [[ "$STAGE_SHA" =~ ^[0-9a-f]{40}$ ]]

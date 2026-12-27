@@ -20,14 +20,23 @@ def _key(digest):
     return 'oidc:' + salted_hmac('gq.oidc.binding.v1', digest, algorithm='sha256').hexdigest()[:35]
 
 
-def bind(digest, parent, expires):
+def bind(digest, parent, expires, *, nextcloud_sid=None):
     if settings.SESSION_ENGINE != 'django.contrib.sessions.backends.db' or not parent:
         raise ImproperlyConfigured('OIDC requires a database-backed login')
+    data = {'oidc_parent': parent, 'issuer': settings.GRAVITAS_OIDC_ISSUER}
+    if nextcloud_sid is not None:
+        data['nextcloud_sid'] = nextcloud_sid
     Session.objects.create(
         session_key=_key(digest),
-        session_data=SessionStore().encode({'oidc_parent': parent, 'issuer': settings.GRAVITAS_OIDC_ISSUER}),
+        session_data=SessionStore().encode(data),
         expire_date=expires,
     )
+
+
+def login_binding(digest):
+    child = Session.objects.filter(session_key=_key(digest), expire_date__gt=timezone.now()).first()
+    data = child.get_decoded() if child else {}
+    return data if data.get('issuer') == settings.GRAVITAS_OIDC_ISSUER else {}
 
 
 def parent_session(digest, user):
@@ -35,11 +44,8 @@ def parent_session(digest, user):
         return None
     if getattr(getattr(user, 'gravitas_community_profile', None), 'status', 'active') != 'active':
         return None
-    child = Session.objects.filter(session_key=_key(digest), expire_date__gt=timezone.now()).first()
-    if not child:
-        return None
-    data = child.get_decoded()
-    if data.get('issuer') != settings.GRAVITAS_OIDC_ISSUER or not data.get('oidc_parent'):
+    data = login_binding(digest)
+    if not data.get('oidc_parent'):
         return None
     parent = SessionStore(session_key=data['oidc_parent'])
     if (parent.get(SESSION_KEY) != str(user.pk)

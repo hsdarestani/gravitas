@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 
-from .oidc_models import OIDCAuthorizationCode
+from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
 
 User = get_user_model()
 
@@ -524,3 +524,158 @@ class NextcloudOIDCSSOTests(TestCase):
                 self.assertTrue(other.get('/api/auth/me/').json()['authenticated'])
                 for app in sessions:
                     self.assertFalse(status(app,'session')['active'])
+
+
+@override_settings(
+    GRAVIQUEST_STAGING=False,
+    PUBLIC_BASE_URL='https://graviquest.com',
+    GRAVITAS_OIDC_ISSUER='https://graviquest.com/api/oidc',
+    GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud',
+    GRAVITAS_OIDC_CLIENT_SECRET='test-cloud-client',
+    NEXTCLOUD_PUBLIC_URL='https://cloud.graviquest.com',
+    NEXTCLOUD_OIDC_PROVIDER_ID='7',
+    NEXTCLOUD_OIDC_LOGOUT_ENABLED=True,
+    GRAVITAS_FORUM_URL='',
+)
+class NextcloudLogoutTests(TestCase):
+    issuer = 'https://graviquest.com/api/oidc'
+    origin = 'https://cloud.graviquest.com'
+    end = '/api/oidc/end-session/'
+    client_id = 'gravitas-nextcloud'
+
+    def setUp(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+        config = override_settings(GRAVITAS_OIDC_PRIVATE_KEY_B64=base64.b64encode(pem).decode())
+        config.enable()
+        self.addCleanup(config.disable)
+        self.user = User.objects.create_user(username='researcher', email='researcher@example.com')
+        from .email_verification import mark_email_verified
+        from .layer_models import ModuleGrant
+        mark_email_verified(self.user)
+        ModuleGrant.objects.update_or_create(user=self.user, module='research', defaults={'enabled': True})
+        identity = patch('core.oidc_provider.nextcloud_bridge.ensure_user',
+                         return_value=SimpleNamespace(username='existing-nextcloud-user'))
+        identity.start()
+        self.addCleanup(identity.stop)
+        self.client.force_login(self.user)
+
+    def issue_hint(self, browser):
+        callback = self.origin + '/apps/user_oidc/code'
+        response = browser.get('/api/oidc/authorize/', {
+            'client_id': self.client_id, 'redirect_uri': callback, 'response_type': 'code',
+            'scope': 'openid', 'nonce': 'nextcloud-nonce', 'state': 'nextcloud-state',
+        })
+        self.assertEqual(response.status_code, 302)
+        code = parse_qs(urlparse(response['Location']).query)['code'][0]
+        response = browser.post('/api/oidc/token/', {
+            'client_id': self.client_id, 'client_secret': 'test-cloud-client',
+            'redirect_uri': callback, 'grant_type': 'authorization_code', 'code': code,
+        })
+        self.assertEqual(response.status_code, 200)
+        return response.json()['id_token']
+
+    def test_core_logout_targets_only_the_issuing_nextcloud_session(self):
+        from django.test import Client
+        from .nextcloud_oidc_logout import EVENT, retry_pending
+
+        other = Client()
+        other.force_login(self.user)
+        hint = self.issue_hint(self.client)
+        other_hint = self.issue_hint(other)
+        sid = _decode_part(hint.split('.')[1])['sid']
+        self.assertNotEqual(sid, _decode_part(other_hint.split('.')[1])['sid'])
+        with patch('core.nextcloud_oidc_logout.requests.post',
+                   side_effect=[SimpleNamespace(status_code=503), SimpleNamespace(status_code=200)]) as post:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post('/api/auth/logout/')
+            retry_pending()
+            self.assertEqual(post.call_count, 2)
+        url = post.call_args.args[0]
+        self.assertEqual(url, self.origin + '/index.php/apps/user_oidc/backchannel-logout/gravitas')
+        self.assertFalse(post.call_args.kwargs['allow_redirects'])
+        claims = _decode_part(post.call_args.kwargs['data']['logout_token'].split('.')[1])
+        self.assertEqual((claims['aud'], claims['iss'], claims['sid'], claims['events']),
+                         (self.client_id, self.issuer, sid, {EVENT: {}}))
+        self.assertNotIn('nonce', claims)
+        self.assertTrue(other.get('/api/auth/me/').json()['authenticated'])
+
+    def test_nextcloud_hint_only_ends_its_bound_core_login(self):
+        from django.test import Client
+
+        external = Client()
+        external.force_login(self.user)
+        hint = self.issue_hint(self.client)
+        params = {'client_id': self.client_id, 'id_token_hint': hint,
+                  'post_logout_redirect_uri': self.origin + '/'}
+        discovery = self.client.get('/api/oidc/.well-known/openid-configuration').json()
+        self.assertEqual(discovery['end_session_endpoint'], self.issuer + '/end-session/')
+        self.assertEqual(external.get(self.end, params).status_code, 303)
+        self.assertTrue(external.get('/api/auth/me/').json()['authenticated'])
+        self.assertEqual(self.client.get(self.end, {**params, 'post_logout_redirect_uri':
+                                                   'https://staging.graviquest.com/nextcloud/'}).status_code, 400)
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.assertEqual(self.client.get(self.end, params).status_code, 303)
+        self.assertFalse(self.client.get('/api/auth/me/').json()['authenticated'])
+        self.assertTrue(external.get('/api/auth/me/').json()['authenticated'])
+        self.client.force_login(self.user)
+        self.assertEqual(self.client.get(self.end, params).status_code, 303)
+        self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+
+    def test_explicit_flag_and_production_issuer_are_required(self):
+        for overrides in (
+            {'GRAVIQUEST_STAGING': True},
+            {'NEXTCLOUD_OIDC_PROVIDER_ID': ''},
+            {'NEXTCLOUD_PUBLIC_URL': 'https://staging.graviquest.com/nextcloud'},
+            {'GRAVITAS_OIDC_CLIENT_ID': 'gravitas-nextcloud-staging'},
+            {'NEXTCLOUD_OIDC_LOGOUT_ENABLED': False},
+            {'GRAVITAS_OIDC_ISSUER': 'https://staging.graviquest.com/api/oidc'},
+        ):
+            with self.subTest(**overrides), override_settings(**overrides):
+                discovery = self.client.get('/api/oidc/.well-known/openid-configuration').json()
+                self.assertNotIn('end_session_endpoint', discovery)
+                self.assertEqual(self.client.get(self.end).status_code, 404)
+
+    def test_retry_attempts_other_pending_sessions_after_a_failure(self):
+        from .nextcloud_oidc_logout import PENDING, retry_pending
+
+        self.issue_hint(self.client)
+        self.issue_hint(self.client)
+        self.client.post('/api/auth/logout/')
+        with patch('core.nextcloud_oidc_logout.requests.post',
+                   side_effect=[SimpleNamespace(status_code=503), SimpleNamespace(status_code=200)]) as post:
+            retry_pending()
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(OIDCAccessToken.objects.filter(scope=PENDING).count(), 1)
+
+    def test_hint_is_not_a_bearer_or_a_cross_user_logout(self):
+        from django.test import Client
+
+        hint = self.issue_hint(self.client)
+        response = self.client.get('/api/oidc/userinfo/', HTTP_AUTHORIZATION='Bearer ' + hint)
+        self.assertEqual(response.status_code, 401)
+        other = Client()
+        other.force_login(User.objects.create_user(username='other'))
+        params = {'client_id': self.client_id, 'id_token_hint': hint,
+                  'post_logout_redirect_uri': self.origin + '/'}
+        self.assertEqual(other.get(self.end, params).status_code, 303)
+        self.assertTrue(other.get('/api/auth/me/').json()['authenticated'])
+        self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+        params['client_id'] = [self.client_id, self.client_id]
+        self.assertEqual(self.client.get(self.end, params).status_code, 400)
+
+    def test_existing_logout_job_retries_only_relevant_session(self):
+        from django.core.management import call_command
+        from .nextcloud_oidc_logout import PENDING
+
+        self.issue_hint(self.client)
+        self.client.post('/api/auth/logout/')
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with override_settings(GRAVIQUEST_STAGING=True):
+                call_command('process_forum_logouts')
+            send.assert_not_called()
+            call_command('process_forum_logouts')
+            send.assert_called_once()
+            self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())
