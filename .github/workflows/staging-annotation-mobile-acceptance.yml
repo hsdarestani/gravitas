@@ -133,7 +133,11 @@ jobs:
             rm -f -- "$tmp"
             changed=1
           done
-          test "$changed" = 1
+          resolved_before=$(systemctl show "$worker.service" -p WorkingDirectory --value)
+          if [[ "$changed" != 1 && "$resolved_before" != "$source/backend" ]]; then
+            printf 'worker_repoint_failed unit=%s resolved_working_directory=%s expected=%s\n' "$unit" "$resolved_before" "$source/backend" >&2
+            exit 1
+          fi
           systemctl daemon-reload
           systemctl restart "$worker.service"
           state=$(systemctl show "$worker.service" -p ActiveState --value)
