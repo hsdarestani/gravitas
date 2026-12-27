@@ -1,0 +1,24 @@
+[Unit]
+Description=GraviQuest staging-only annotation synchronization worker
+After=gravitas-workspace-staging.service network-online.target
+PartOf=gravitas-workspace-staging.service
+
+[Service]
+User=gq-workspace-stage
+Group=gq-workspace-stage
+WorkingDirectory=/opt/gravitas-workspace-staging/releases/SOURCE/source/backend
+EnvironmentFile=/etc/gravitas-workspace-staging/application.env
+EnvironmentFile=/etc/gravitas-workspace-staging/annotation-stage.env
+ExecCondition=/usr/bin/bash -c 'test "$(systemctl show gravitas-workspace-staging -p WorkingDirectory --value)" = "/opt/gravitas-workspace-staging/releases/SOURCE/source/backend"'
+ExecStart=/opt/gravitas-workspace-staging/releases/RUNTIME/venv/bin/python -m django process_annotation_forum --watch --expected-origin=https://staging.graviquest.com
+Restart=on-failure
+RestartSec=10
+CPUQuota=30%
+MemoryMax=300M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

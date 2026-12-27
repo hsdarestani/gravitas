@@ -1,0 +1,22 @@
+[Unit]
+Description=GraviQuest isolated staging annotation synchronization
+After=gravitas-workspace-staging.service network-online.target
+PartOf=gravitas-workspace-staging.service
+
+[Service]
+User=gq-workspace-stage
+Group=gq-workspace-stage
+EnvironmentFile=/etc/gravitas-workspace-staging/application.env
+EnvironmentFile=/etc/gravitas-workspace-staging/annotation-stage.env
+ExecStart=/usr/local/lib/gravitas-staging/annotation-forum-runner
+Restart=on-failure
+RestartSec=5
+CPUQuota=30%
+MemoryMax=300M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

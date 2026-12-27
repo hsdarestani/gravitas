@@ -2,7 +2,7 @@ name: Staging authenticated mobile Annotation acceptance
 on:
   push:
     branches: [ops/staging-release-control]
-    paths: [.github/workflows/staging-annotation-mobile-acceptance.yml]
+    paths: [ops/staging/annotation-mobile-qa.request]
 permissions:
   contents: read
   actions: read
@@ -65,87 +65,6 @@ jobs:
           approvals=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")
           jq -e --arg note "Mobile QA ${STAGING_ANNOTATION_QA_REVISION:0:7}" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
               .comment == $note and any(.environments[]; .name == "workspace-staging"))' <<<"$approvals" >/dev/null
-      - name: Repoint and restart the Annotation Forum worker on the deployed revision
-        env:
-          EXPECTED: ${{ env.STAGING_ANNOTATION_QA_REVISION }}
-          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
-          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
-          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
-          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
-        run: |
-          set -euo pipefail
-          umask 077
-          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
-          port=${ADMIN_PORT:-22}
-          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
-          credentials=$(mktemp -d)
-          chmod 700 "$credentials"
-          trap 'rm -rf -- "$credentials"' EXIT
-          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
-          chmod 600 "$credentials/key"
-          unset ADMIN_KEY
-          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
-          chmod 600 "$credentials/known_hosts"
-          test "$(stat -c '%a' "$credentials/key")" = 600
-          test "$(stat -c '%a' "$credentials/known_hosts")" = 600
-          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
-          remote_command='bash -s --'
-          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
-          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
-            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts"
-            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
-          "${admin_ssh[@]}" "$remote_command $GITHUB_RUN_ID $EXPECTED" <<'STAGING'
-          set -euo pipefail
-          run_id=$1
-          expected=$2
-          command -v systemctl >/dev/null
-          command -v git >/dev/null
-          command -v sed >/dev/null
-          command -v install >/dev/null
-          command -v stat >/dev/null
-          command -v grep >/dev/null
-          service=gravitas-workspace-staging
-          worker=gravitas-staging-annotation-forum
-          systemctl list-unit-files "$worker.service" >/dev/null
-          source=/opt/$service/releases/$expected/source
-          test "$(id -u)" -eq 0
-          test "$(cat /etc/$service/created-by)" = "$service"
-          [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
-          test "$(systemctl show "$service.service" -p WorkingDirectory --value)" = "$source/backend"
-          test "$(git -C "$source" rev-parse HEAD)" = "$expected"
-          unit=$(systemctl show "$worker.service" -p FragmentPath --value)
-          test -n "$unit" && test -f "$unit" && test ! -L "$unit"
-          test "$(stat -c '%u' "$unit")" -eq 0
-          files=("$unit")
-          dropin_dir="/etc/systemd/system/$worker.service.d"
-          if [[ -d "$dropin_dir" ]]; then
-            while IFS= read -r file; do files+=("$file"); done < <(find "$dropin_dir" -maxdepth 1 -type f -name '*.conf' -print | sort)
-          fi
-          changed=0
-          for file in "${files[@]}"; do
-            test "$(stat -c '%u' "$file")" -eq 0
-            if ! grep -Eq '/opt/$service/releases/[0-9a-f]{40}' "$file"; then continue; fi
-            tmp=$(mktemp)
-            chmod 600 "$tmp"
-            sed -E "s|/opt/$service/releases/[0-9a-f]{40}|/opt/$service/releases/$expected|g" "$file" > "$tmp"
-            grep -Fq "/opt/$service/releases/$expected/source/backend" "$tmp"
-            install -o root -g root -m 0644 "$tmp" "$file"
-            rm -f -- "$tmp"
-            changed=1
-          done
-          resolved_before=$(systemctl show "$worker.service" -p WorkingDirectory --value)
-          if [[ "$changed" != 1 && "$resolved_before" != "$source/backend" ]]; then
-            printf 'worker_repoint_failed unit=%s resolved_working_directory=%s expected=%s\n' "$unit" "$resolved_before" "$source/backend" >&2
-            exit 1
-          fi
-          systemctl daemon-reload
-          systemctl restart "$worker.service"
-          state=$(systemctl show "$worker.service" -p ActiveState --value)
-          result=$(systemctl show "$worker.service" -p Result --value)
-          [[ "$state" == active || "$state" == activating || ( "$state" == inactive && "$result" == success ) ]]
-          test "$(systemctl show "$worker.service" -p WorkingDirectory --value)" = "$source/backend"
-          printf 'annotation_worker_revision=%s\n' "$expected"
-          STAGING
       - name: Prepare Playwright and Chromium
         run: |
           set -euo pipefail

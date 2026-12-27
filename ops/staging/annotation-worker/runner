@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+service=gravitas-workspace-staging.service
+path=$(systemctl show "$service" -p WorkingDirectory --value)
+[[ "$path" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/source/backend$ ]]
+runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' /etc/systemd/system/gravitas-workspace-staging.service)
+[[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+test -d "$path" && test -x "$runtime/bin/python"
+cd "$path"
+exec "$runtime/bin/python" -m django process_annotation_forum --watch --expected-origin=https://staging.graviquest.com

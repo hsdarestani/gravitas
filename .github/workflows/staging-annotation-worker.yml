@@ -1,0 +1,104 @@
+name: Staging Annotation worker maintenance
+on:
+  push:
+    branches: [ops/staging-release-control]
+    paths: [ops/staging/annotation-worker.request]
+permissions:
+  contents: read
+  actions: read
+env:
+  STAGING_WORKER_REVISION: ec2b81b9983845d6262c2ef6b0bab37746749836
+concurrency:
+  group: gravitas-workspace-staging
+  cancel-in-progress: false
+
+jobs:
+  verify-protection:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/ops/staging-release-control' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm the existing Staging protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > environment.json
+          gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > branches.json
+          python3 ops/staging/release_gate.py environment environment.json branches.json ops/staging-release-control
+          jq -e '
+            ([.protection_rules[] | select(.type == "required_reviewers")] | length) == 1 and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              [.reviewers[] | select(.type == "User") | .reviewer.login] == ["hsdarestani"] and
+              (.reviewers | length) == 1)
+          ' environment.json >/dev/null
+          cd ops/staging/annotation-worker
+          bash -n runner
+          python3 -m unittest -v
+          grep -Ex '(inspect|apply|verify)' ../annotation-worker.request
+  maintenance:
+    needs: verify-protection
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    environment:
+      name: workspace-staging
+      url: https://staging.graviquest.com
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the owner approval for this specific maintenance run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          mode=$(cat ops/staging/annotation-worker.request)
+          [[ "$mode" =~ ^(inspect|apply|verify)$ ]]
+          approvals=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")
+          jq -e --arg note "Worker $mode $STAGING_WORKER_REVISION $GITHUB_RUN_ID" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+              .comment == $note and any(.environments[]; .name == "workspace-staging"))' <<<"$approvals" >/dev/null
+      - name: Run the approved Staging worker operation
+        env:
+          EXPECTED: ${{ env.STAGING_WORKER_REVISION }}
+          ADMIN_HOST: ${{ secrets.GQ_STAGING_MAINTENANCE_HOST }}
+          ADMIN_USER: ${{ secrets.GQ_STAGING_MAINTENANCE_USER }}
+          ADMIN_PORT: ${{ vars.GQ_STAGING_MAINTENANCE_PORT }}
+          ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          port=${ADMIN_PORT:-22}
+          [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
+          credentials=$(mktemp -d)
+          chmod 700 "$credentials"
+          trap 'rm -rf -- "$credentials"' EXIT
+          printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          chmod 600 "$credentials/key"
+          unset ADMIN_KEY
+          printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          chmod 600 "$credentials/known_hosts"
+          test "$(stat -c '%a' "$credentials/key")" = 600
+          test "$(stat -c '%a' "$credentials/known_hosts")" = 600
+          test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote_command='bash -s --'
+          if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
+          admin_ssh=(ssh -F /dev/null -p "$port" -i "$credentials/key" -o IdentityAgent=none -o IdentitiesOnly=yes
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$credentials/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10 "$ADMIN_USER@$ADMIN_HOST")
+          mode=$(cat ops/staging/annotation-worker.request)
+          [[ "$mode" =~ ^(inspect|apply|verify)$ ]]
+          cd ops/staging/annotation-worker
+          {
+            echo 'set -euo pipefail'
+            echo 'umask 077'
+            echo 'bundle=$(mktemp -d /root/staging-worker.XXXXXXXX)'
+            echo "trap 'rm -rf -- \$bundle' EXIT"
+            for file in maintain.py legacy runner worker.service; do
+              printf 'base64 -d > "$bundle/%s" <<< %s\n' "$file" "$(base64 -w0 "$file")"
+            done
+            echo 'python3 -I "$bundle/maintain.py" "$1" "$2"'
+          } | "${admin_ssh[@]}" "$remote_command $mode $EXPECTED"
