@@ -20,6 +20,7 @@ on:
       - 'ops/studio_resolution.py'
       - 'ops/studio_owner_decision_report.py'
       - 'ops/studio_blocker_reconciliation.py'
+      - 'ops/staging/orchestration/**'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:
