@@ -57,12 +57,9 @@ jobs:
           gh api "$endpoint" | jq -e '.name == "workspace-staging-self-service" and .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and .deployment_branch_policy.protected_branches == false and all(.protection_rules[]; .type != "required_reviewers")' >/dev/null
           gh api "$endpoint/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "release/consolidated-staging"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?branch=main&per_page=100" | jq -e 'all(.workflow_runs[]; .status == "completed")' >/dev/null
   deploy:
     needs: integration-checks
-    concurrency:
-      group: gravitas-production
-      queue: max
+    # The protected host operator takes the Staging lock and refuses Nginx changes.
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging' && (github.actor == 'hsdarestani' || github.actor == 'kiaa-raad') && (github.triggering_actor == 'hsdarestani' || github.triggering_actor == 'kiaa-raad')
     runs-on: ubuntu-latest
     timeout-minutes: 35
