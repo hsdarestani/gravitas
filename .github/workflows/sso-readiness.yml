@@ -298,13 +298,24 @@ jobs:
           from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig
           from django.contrib.sites.models import Site
           if settings.LMS_ROOT_URL != 'https://learn.graviquest.com': raise RuntimeError('host')
-          if Site.objects.filter(domain='learn.graviquest.com').count()!=1: raise RuntimeError('site')
+          host='learn.graviquest.com'
+          exact=Site.objects.filter(domain=host).count()
+          sites=Site.objects.all()
+          default=sites.filter(pk=getattr(settings,'SITE_ID',None))
+          print('GQ_SITES', exact, sites.count(), int(default.exists()),
+                int(default.filter(domain='example.com').exists()),
+                int(sites.filter(domain__iexact=host).exists()),
+                int(OAuth2ProviderConfig.objects.exists()))
+          # Only the single unconfigured Django placeholder may be normalized.
+          placeholder=(exact==0 and sites.count()==1 and default.filter(domain='example.com').exists()
+                       and not OAuth2ProviderConfig.objects.exists())
           if UserSocialAuth.objects.filter(provider='oidc').exists(): raise RuntimeError('links')
           if OAuth2ProviderConfig.objects.filter(backend_name='oidc').exists(): raise RuntimeError('provider')
           ns={k:getattr(settings,k) for k in dir(settings) if k.isupper()}
           module={'__name__':'graviquest_identity'}
           exec(compile(ADAPTER,'<gq-adapter>','exec'),module)
           module['configure'](ns,**INPUT)
+          if exact!=1 and not placeholder: raise RuntimeError('site')
           print('pipeline-ok')
           """
           def shell(code):
@@ -320,6 +331,19 @@ jobs:
               print('GQ_TYPE',type(exc).__name__)
           """
           result=shell('ADAPTER='+repr(adapter)+'\nINPUT='+repr(settings)+'\nCHECK='+repr(check)+'\n'+probe)
+          if validate_only:
+              for line in result.splitlines():
+                  if re.fullmatch(r'GQ_SITES(?: [0-9]{1,6}){6}',line):
+                      print(line,flush=True)
+              # Check the interrupted Readly load locally, never pull or run an image.
+              try:
+                  raw=run('docker','image','inspect','readly-web:readly-web-v0.4.0')
+              except RuntimeError:
+                  raw='[{}]'
+              record,=json.loads(raw)
+              for key,value in [('id',record.get('Id')),('descriptor',(record.get('Descriptor') or {}).get('digest'))]:
+                  print('Readly',key,value if re.fullmatch('sha256:[0-9a-f]{64}',value or '') else 'absent')
+              print('Readly backup exists:', Path('/etc/readly-pilot/before-oidc').exists())
           if 'pipeline-ok' not in result.splitlines():
               for line in result.splitlines():
                   if re.fullmatch(r'GQ_LINE <gq-(check|adapter)> [0-9]{1,4}|GQ_TYPE [A-Za-z]{1,48}',line):
@@ -374,7 +398,16 @@ jobs:
           from django.db import transaction
           import graviquest_identity
           assert settings.SOCIAL_AUTH_OIDC_KEY=='graviquest-openedx'
+          from django.contrib.sites.models import Site
+          from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig
           with transaction.atomic():
+              host='learn.graviquest.com'
+              if not Site.objects.filter(domain=host).exists():
+                  site=Site.objects.select_for_update().get(pk=settings.SITE_ID,domain='example.com')
+                  if Site.objects.count()!=1 or OAuth2ProviderConfig.objects.exists():
+                      raise RuntimeError('Refusing to change an existing site binding')
+                  site.domain=host
+                  site.save(update_fields=['domain'])
               graviquest_identity.provision()
               print('provider-ok')
           """),'Provider validation failed')
