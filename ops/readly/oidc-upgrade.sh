@@ -52,7 +52,24 @@ lines.extend(['READLY_OIDC_CLIENT_ID=readly-web','READLY_OIDC_CLIENT_SECRET='+se
 (bundle/'web.env').write_text('\n'.join(lines)+'\n')
 PY
 docker load -i "$bundle/release/readly-web-image.tar" >/dev/null
-[[ $(docker image inspect "$image" --format '{{.Id}}') == sha256:88824f4ed91f84b310bca7f16458bb2132a92a6a5d3d066c4b42140d982aea93 ]]
+# As in provision.sh, verify the loaded configuration bytes. Docker's
+# image ID can denote the OCI manifest instead of its configuration.
+loaded="$bundle/loaded.tar"
+docker save -o "$loaded" "$image"
+python3 - "$loaded" "$bundle/release/readly-web-release.json" <<'PYTHON'
+import hashlib, json, sys, tarfile
+pin = "sha256:88824f4ed91f84b310bca7f16458bb2132a92a6a5d3d066c4b42140d982aea93"
+with open(sys.argv[2]) as source:
+    if json.load(source)["config_digest"] != pin:
+        raise SystemExit("Unexpected release configuration")
+with tarfile.open(sys.argv[1]) as archive:
+    record, = json.load(archive.extractfile("manifest.json"))
+    config = archive.getmember(record["Config"])
+    if not config.isfile() or "sha256:" + hashlib.file_digest(archive.extractfile(config), "sha256").hexdigest() != pin:
+        raise SystemExit("Loaded Readly configuration does not match the reviewed release")
+print("Loaded Readly configuration verified")
+PYTHON
+rm -- "$loaded"
 mkdir -m 700 "$etc/before-oidc"
 backup="$etc/before-oidc"
 cp -p "$etc"/{web.env,release.json,release-SHA256SUMS} "$backup/"
