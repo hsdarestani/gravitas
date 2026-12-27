@@ -2,5 +2,13 @@
   "operation": "deploy",
   "revision": "d057cad7a05c34d7925deccbf71bf5adacb29e91",
   "expected_current_sha": "3fa62081b3315cf71a69a4a0decb3d22c769843c",
-  "ci_run": 52029592353
+  "ci_run": 52029592353,
+  "qa_window": "owner-review",
+  "application_pr": 858,
+  "checks": [
+    52029592306,
+    52029592327,
+    52029592353,
+    52029592354
+  ]
 }
