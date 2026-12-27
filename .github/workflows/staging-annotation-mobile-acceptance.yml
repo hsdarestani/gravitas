@@ -63,7 +63,8 @@ jobs:
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e --arg note "Mobile QA ${STAGING_ANNOTATION_QA_REVISION:0:7}" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
+            # The protected assertion intentionally requires the exact unpunctuated QA comment.
+          jq -e --arg note "Mobile QA ${STAGING_ANNOTATION_QA_REVISION:0:7}" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
               .comment == $note and
               any(.environments[]; .name == "workspace-staging"))' >/dev/null
       - name: Repoint and restart the Annotation Forum worker on the deployed revision
