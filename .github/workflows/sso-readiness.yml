@@ -278,6 +278,41 @@ jobs:
           require(env.is_file() and not env.is_symlink() and env.stat().st_uid==0,'Unexpected Core environment')
           original=env.read_bytes()
           require(b'OPENEDX_OIDC_CLIENT_SECRET=' not in original,'Existing client requires reconciliation')
+          # Exercise the deployed registration predicate in a fresh, unprivileged
+          # Django process. Never persist its disposable client or log settings.
+          unit_files=run('systemctl','show','-p','EnvironmentFiles','--value','gravitas-backend.service')
+          require(str(env) in unit_files,'Missing Core EnvironmentFile')
+          edx_env='/etc/gravitas/openedx.env'
+          linked=edx_env in unit_files
+          print('Core LMS environment linked, present:',linked,Path(edx_env).is_file(),flush=True)
+          probe_core="""import django, secrets
+          django.setup()
+          from django.conf import settings as s
+          from core.openedx_sso import registration
+          from django.test import override_settings
+          with override_settings(OPENEDX_OIDC_CLIENT_SECRET=secrets.token_urlsafe(48)):
+              print('GQ_CORE',*(int(bool(x)) for x in (
+                  s.OPENEDX_ENABLED,s.PUBLIC_BASE_URL.rstrip('/')=='https://graviquest.com',
+                  s.GRAVITAS_OIDC_ISSUER.rstrip('/')=='https://graviquest.com/api/oidc',
+                  s.OPENEDX_LMS_URL.rstrip('/')=='https://learn.graviquest.com',
+                  not getattr(s,'GRAVIQUEST_STAGING',False),registration())))
+          """
+          def core_check(include):
+              args=['systemd-run','--quiet','--collect','--wait','--pipe','-p','User=gravitas',
+                    '-p','EnvironmentFile='+str(env)]
+              if include: args+=['-p','EnvironmentFile='+edx_env]
+              output=run(*args,'-p','WorkingDirectory=/opt/gravitas-backend',
+                  '-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings',
+                  '/opt/gravitas-backend/.venv/bin/python','-',data=probe_core)
+              rows=[line for line in output.splitlines() if re.fullmatch(r'GQ_CORE( [01]){6}',line)]
+              require(len(rows)==1,'Missing registration result')
+              print(rows[0],flush=True)
+              return rows[0]=='GQ_CORE 1 1 1 1 1 1'
+          present=Path(edx_env).is_file()
+          registered=core_check(linked and present)
+          if not registered and present and not linked:
+              print('Additional LMS environment sufficient:',core_check(True),flush=True)
+          require(registered,'Core deployment does not permit LMS registration')
           require(run(*dc[:2],'config','printvalue','LOCAL_PROJECT_NAME')=='gravitas_openedx_local','Wrong Tutor project')
           lms=container('lms')
           cms=container('cms')
