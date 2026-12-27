@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Check settings or activate one existing login client
+        description: Inspect identity, activate a client, or repair LMS delivery via Core SMTP
         type: choice
-        options: [inspect, inspect-lms-owner, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
+        options: [inspect, inspect-lms-owner, repair-lms-mail, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
         default: inspect
       staging_sha:
         description: Exact reviewed, currently healthy Staging SHA for activate-staging
@@ -51,12 +51,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
+        if: inputs.operation == 'inspect-lms-owner' || inputs.operation == 'repair-lms-mail' || inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
         with:
           persist-credentials: false
           sparse-checkout: |
             ops/openedx
             ops/nextcloud
+            .github/workflows/sso-mail
       - name: Run reviewed identity operation
         env:
           STAGE_SHA: ${{ inputs.staging_sha }}
@@ -94,86 +95,10 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
-          if [[ "$OPERATION" == inspect-lms-owner ]]; then
-            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
-          import json, re, subprocess
-          def query(args, source, tag):
-              result=subprocess.run(args,input=source,text=True,capture_output=True,timeout=90)
-              rows=[line[len(tag):] for line in result.stdout.splitlines() if line.startswith(tag)]
-              if result.returncode or len(rows)!=1:
-                  raise RuntimeError('No unique result for '+tag)
-              return rows[0]
-          # Only the verified Production operator. No user-supplied lookup keys.
-          core="""import django,json
-          django.setup()
-          from django.contrib.auth import get_user_model
-          from core.openedx_sso import eligible, registration
-          owner=get_user_model().objects.get(pk=18)
-          if registration() and eligible(owner):
-              print('OWNER='+json.dumps(owner.email.strip()))
-          """
-          address=json.loads(query(['systemd-run','--quiet','--collect','--wait','--pipe',
-              '-p','User=gravitas','-p','EnvironmentFile=/etc/gravitas/backend.env',
-              '-p','EnvironmentFile=/etc/gravitas/openedx.env','-p','WorkingDirectory=/opt/gravitas-backend',
-              '-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings',
-              '/opt/gravitas-backend/.venv/bin/python','-'],core,'OWNER='))
-          if not isinstance(address,str) or not re.fullmatch(r'[^@\s]+@[^@\s]+',address):
-              raise RuntimeError('Missing verified owner address')
-          ids=subprocess.check_output(['docker','ps','--filter','label=com.docker.compose.project=gravitas_openedx_local',
-              '--filter','label=com.docker.compose.service=lms','--format','{{.ID}}'],text=True,timeout=15).splitlines()
-          if len(ids)!=1 or not re.fullmatch('[a-f0-9]{12,64}',ids[0]):
-              raise RuntimeError('Expected one live LMS')
-          lms="""import json
-          from django.conf import settings
-          from django.contrib.auth import get_user_model
-          from social_django.models import UserSocialAuth
-          if settings.LMS_ROOT_URL!='https://learn.graviquest.com': raise RuntimeError('Wrong LMS')
-          matches=list(get_user_model().objects.filter(email__iexact=address)[:2])
-          state='missing' if not matches else 'ambiguous'
-          if len(matches)==1:
-              user=matches[0]
-              state=('inactive' if not user.is_active else 'privileged' if user.is_staff or user.is_superuser
-                     else 'password' if user.has_usable_password() else 'external')
-          linked=UserSocialAuth.objects.filter(provider='oidc',uid='gravitas:18').exists()
-          from common.djangoapps.student.models import Registration
-          flags=[linked,settings.EMAIL_BACKEND=='django.core.mail.backends.smtp.EmailBackend',
-                 settings.EMAIL_HOST=='smtp',bool(settings.EMAIL_HOST_USER)]
-          if len(matches)==1:
-              flags.extend([user.has_usable_password(),user.last_login is not None,
-                  Registration.objects.filter(user=user,activation_timestamp__isnull=True).exists(),
-                  Registration.objects.filter(user=user,activation_timestamp__isnull=False).exists(),
-                  user.is_staff or user.is_superuser])
-          print('RESULT='+json.dumps([state,flags]))
-          """
-          # Keep the verified email on the host, off process arguments and out of logs.
-          output=query(['docker','exec','-i',ids[0],'./manage.py','lms','shell','-c',
-              'import sys;exec(sys.stdin.read())'],'address='+repr(address)+chr(10)+lms,'RESULT=')
-          state,flags=json.loads(output)
-          if state not in ('missing','ambiguous','inactive','privileged','password','external'):
-              raise RuntimeError('Unexpected learner result')
-          if not isinstance(flags,list) or len(flags)!=(4 if state in ('missing','ambiguous') else 9) or any(type(f)!=bool for f in flags):
-              raise RuntimeError('Unexpected learner flags')
-          print('Owner learner status:',state,'linked,smtp,local_relay,authenticated_mail,password,prior_login,pending,activated,privileged:',flags)
-          # Only classify delivery metadata for this address. Never emit raw mail logs.
-          def classify(lines):
-              result=set()
-              for line in lines:
-                  if address.casefold() not in line.casefold(): continue
-                  for label,needle in [('accepted',' <= '),('delivered',' => '),('deferred',' == '),
-                      ('failed',' ** '),('timeout','timed out'),('denied','rejected'),
-                      ('sender_policy','5.7.'),('unreachable','unreachable'),('dns','dns lookup')]:
-                      if needle in line.casefold(): result.add(label)
-              return sorted(result)
-          if flags[2]:
-              relay=subprocess.check_output(['docker','ps','--filter','label=com.docker.compose.project=gravitas_openedx_local',
-                  '--filter','label=com.docker.compose.service=smtp','--format','{{.ID}}'],text=True,timeout=15).splitlines()
-              if len(relay)==1 and re.fullmatch('[a-f0-9]{12,64}',relay[0]):
-                  logs=subprocess.run(['docker','logs','--since','4h','--tail','3000',relay[0]],
-                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',timeout=20)
-                  print('Owner SMTP events:',classify(logs.stdout.splitlines()) if not logs.returncode else 'unavailable')
-              else:
-                  print('Expected one SMTP relay, found',len(relay))
-          PY
+          if [[ "$OPERATION" == inspect-lms-owner || "$OPERATION" == repair-lms-mail ]]; then
+            cd .github/workflows/sso-mail
+            python3 -m unittest -q test_delivery
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote $OPERATION" < delivery.py
             exit 0
           fi
           if [[ "$OPERATION" == activate-nextcloud-logout ]]; then
