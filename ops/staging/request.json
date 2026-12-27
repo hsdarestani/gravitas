@@ -1,14 +1,14 @@
 {
   "operation": "deploy",
-  "revision": "d057cad7a05c34d7925deccbf71bf5adacb29e91",
-  "expected_current_sha": "3fa62081b3315cf71a69a4a0decb3d22c769843c",
-  "ci_run": 52029592353,
+  "revision": "ec2b81b9983845d6262c2ef6b0bab37746749836",
+  "expected_current_sha": "d057cad7a05c34d7925deccbf71bf5adacb29e91",
+  "ci_run": 52080976729,
   "qa_window": "owner-review",
   "application_pr": 858,
   "checks": [
-    52029592306,
-    52029592327,
-    52029592353,
-    52029592354
+    52080976650,
+    52080977019,
+    52080976729,
+    52080976678
   ]
 }
