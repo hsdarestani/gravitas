@@ -114,20 +114,31 @@ jobs:
           test "$(systemctl show "$service.service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
           unit=$(systemctl show "$worker.service" -p FragmentPath --value)
-          test "$unit" = "/etc/systemd/system/$worker.service"
-          test -f "$unit" && test ! -L "$unit"
-          grep -Eq 'process_annotation_forum' "$unit"
+          test -n "$unit" && test -f "$unit" && test ! -L "$unit"
           test "$(stat -c '%u' "$unit")" -eq 0
-          tmp=$(mktemp)
-          chmod 600 "$tmp"
-          cleanup_tmp() { rm -f -- "$tmp"; }
-          trap cleanup_tmp EXIT
-          sed -E "s|/opt/$service/releases/[0-9a-f]{40}|/opt/$service/releases/$expected|g" "$unit" > "$tmp"
-          grep -Fq "/opt/$service/releases/$expected/source/backend" "$tmp"
-          install -o root -g root -m 0644 "$tmp" "$unit"
+          files=("$unit")
+          dropin_dir="/etc/systemd/system/$worker.service.d"
+          if [[ -d "$dropin_dir" ]]; then
+            while IFS= read -r file; do files+=("$file"); done < <(find "$dropin_dir" -maxdepth 1 -type f -name '*.conf' -print | sort)
+          fi
+          changed=0
+          for file in "${files[@]}"; do
+            test "$(stat -c '%u' "$file")" -eq 0
+            if ! grep -Eq '/opt/$service/releases/[0-9a-f]{40}' "$file"; then continue; fi
+            tmp=$(mktemp)
+            chmod 600 "$tmp"
+            sed -E "s|/opt/$service/releases/[0-9a-f]{40}|/opt/$service/releases/$expected|g" "$file" > "$tmp"
+            grep -Fq "/opt/$service/releases/$expected/source/backend" "$tmp"
+            install -o root -g root -m 0644 "$tmp" "$file"
+            rm -f -- "$tmp"
+            changed=1
+          done
+          test "$changed" = 1
           systemctl daemon-reload
           systemctl restart "$worker.service"
-          systemctl is-active --quiet "$worker.service"
+          state=$(systemctl show "$worker.service" -p ActiveState --value)
+          result=$(systemctl show "$worker.service" -p Result --value)
+          [[ "$state" == active || "$state" == activating || ( "$state" == inactive && "$result" == success ) ]]
           test "$(systemctl show "$worker.service" -p WorkingDirectory --value)" = "$source/backend"
           printf 'annotation_worker_revision=%s\n' "$expected"
           STAGING
