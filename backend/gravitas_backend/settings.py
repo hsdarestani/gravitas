@@ -353,6 +353,7 @@ GOOGLE_MEETINGS_CALENDAR_ID = os.getenv('GOOGLE_MEETINGS_CALENDAR_ID', '').strip
 OPENEDX_OIDC_CLIENT_SECRET = os.getenv('OPENEDX_OIDC_CLIENT_SECRET', '')
 READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
 STAGING_RP_SECRET = os.getenv('STAGING_RP_SECRET', '')
+READLY_ALLOWED_CORE_IDS = frozenset(filter(None, os.getenv('READLY_ALLOWED_CORE_IDS', '').split(',')))
 
 # Local, copy-only projection. No application deployment authority.
 COPY_STAGING_URL = os.environ.get('COPY_STAGING_URL', 'https://staging.graviquest.com').rstrip('/')

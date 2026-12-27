@@ -11,6 +11,14 @@ export function nextcloudSsoUrl(url) {
   try {
     const parsed = new URL(String(url || ''), location.href);
     if (parsed.protocol !== 'https:') return url;
+    if (location.hostname === 'staging.graviquest.com') {
+      const local = parsed.origin === location.origin && /^\/nextcloud(?:\/|$)/.test(parsed.pathname);
+      if (local || parsed.hostname === CLOUD_HOST || parsed.hostname === 'cloud-staging.graviquest.com') {
+        const path = local ? parsed.pathname.slice('/nextcloud'.length) : parsed.pathname;
+        return `${SSO_PATH}?next=${encodeURIComponent((path || '/') + parsed.search + parsed.hash)}`;
+      }
+      return url;
+    }
     if (parsed.hostname === CLOUD_HOST) return `${SSO_PATH}?next=${encodeURIComponent(parsed.href)}`;
     if (parsed.origin === location.origin && (parsed.pathname === '/nextcloud' || parsed.pathname.startsWith('/nextcloud/'))) {
       const canonical = `https://${CLOUD_HOST}${parsed.pathname.slice('/nextcloud'.length) || '/'}${parsed.search}${parsed.hash}`;
