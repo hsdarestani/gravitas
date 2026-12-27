@@ -1,3 +1,4 @@
+import {returnToTopic} from './forum-return.mjs';
 import assert from 'node:assert/strict';
 import {qaTopic} from './forum-qa-topic.mjs';
 const {chromium,devices}=await import(process.env.PLAYWRIGHT_MODULE);
@@ -14,7 +15,7 @@ await context.route('**/*',route=>{
  return route.continue();
 });
 page.on('framenavigated', f=>{if(f===page.mainFrame())console.log('nav',new URL(f.url()).pathname)});
-const root=page.locator('#tk-c-11'),open=root.getByRole('link',{name:'Open in Forum',exact:true});
+const root=page.locator('#tk-c-11'),open=root.getByRole('link',{name:'Open in Forum',exact:true}).and(page.locator('a[href="'+link+'"]'));
 const first=page.locator('#post_1'), original=first.getByRole('link',{name:/^Original annotation on GraviQuest(?:\s|$)/});
 let step;
 try {
@@ -27,14 +28,14 @@ try {
  assert.equal(qaTopic(page.url(),forum,1),71);
  assert.equal(await original.getAttribute('href'),source);
  await first.locator('.cooked').screenshot();
- step='backlink tap';await original.tap();
- step='waitForURL';await page.waitForURL(source);
- step='active';await page.locator('#tk-c-11.is-on').waitFor();
- step='href';assert.equal(await open.getAttribute('href'),link);
- step='second tap';await open.tap();
- step='second post';await first.waitFor();
- assert.equal(qaTopic(page.url(),forum,1),71);
+ const evidence={};
+ await returnToTopic({page,source,root:page.locator('#tk-c-11.is-on'),open,firstPost:first,original,
+   activate:target=>target.tap(),forum,link,topicId:71,content:original,step:s=>{step=s},evidence});
+ console.log('PASS',evidence);
  step='reload';await page.reload();await first.waitFor();
+ assert.equal(qaTopic(page.url(),forum,1),71);
+ assert.equal(await original.getAttribute('href'),source);
+ assert.equal(await first.count(),1);
  console.log('PASS',step);
 } catch(e) {console.error(step,e.name,e.message.split('\n')[0].replace(/\?\S+/g,'[query]'),e.stack.match(/probe.mjs:\d+:\d+/g));process.exitCode=1}
 finally { await browser.close(); }
