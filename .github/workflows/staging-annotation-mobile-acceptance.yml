@@ -44,7 +44,9 @@ jobs:
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/annotation-browser/node_modules/playwright/index.mjs"
           export GQ_FORUM_EVIDENCE="$RUNNER_TEMP/annotation-reader-preflight"
           node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight
-          GQ_FORUM_EVIDENCE="$GQ_FORUM_EVIDENCE/desktop" node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight --desktop
+          if ! grep -Fxq 'scope pixel7-only ec2b81b #873' ops/staging/annotation-mobile-qa.request; then
+            GQ_FORUM_EVIDENCE="$GQ_FORUM_EVIDENCE/desktop" node ops/staging/services/forum-authenticated-mobile.mjs --reader-preflight --desktop
+          fi
           printf 'Approve workspace-staging with the comment: Mobile QA %s\n' "${STAGING_ANNOTATION_QA_REVISION:0:7}" >> "$GITHUB_STEP_SUMMARY"
   browser:
     needs: verify-protection
@@ -73,7 +75,7 @@ jobs:
           "$RUNNER_TEMP/annotation-browser/node_modules/.bin/playwright" install --with-deps chromium
           printf 'PLAYWRIGHT_MODULE=%s/annotation-browser/node_modules/playwright/index.mjs\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
           printf 'GQ_FORUM_EVIDENCE=%s/annotation-authenticated-mobile\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - name: Verify the deployed Annotation lifecycle on Pixel 7 and desktop with the existing account
+      - name: Verify the deployed Annotation lifecycle on the requested layouts with the existing account
         env:
           GH_TOKEN: ${{ github.token }}
           STAGING_ANNOTATION_QA_EMAIL: ${{ secrets.STAGING_ANNOTATION_QA_EMAIL }}
@@ -89,6 +91,14 @@ jobs:
             .authorAndSource and .stableMappings and .duplicateFree and .cleaned
           ' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
           jq -e '.nativeSession and .topic > 1' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
+          jq -e '.readerReturned and .reopenedTopic == .topic and
+            .mapping.root == .annotation and .replyMapping.parent == .annotation and
+            .replyMapping.topic == .topic and .replyMapping.reply == .reply' "$GQ_FORUM_EVIDENCE/acceptance.json" >/dev/null
+          if grep -Fxq 'scope pixel7-only ec2b81b #873' ops/staging/annotation-mobile-qa.request; then
+            test "$STAGING_ANNOTATION_QA_REVISION" = ec2b81b9983845d6262c2ef6b0bab37746749836
+            echo 'Desktop evidence retained in #873 for this revision.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           export GQ_FORUM_EVIDENCE="$GQ_FORUM_EVIDENCE/desktop"
           node ops/staging/services/forum-authenticated-mobile.mjs --desktop
           jq -e --arg revision "$STAGING_ANNOTATION_QA_REVISION" '

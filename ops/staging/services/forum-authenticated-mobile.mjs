@@ -1,3 +1,5 @@
+import { returnToTopic } from './forum-return.mjs';
+import { describeFailure } from './forum-qa-errors.mjs';
 import { inspectPrior } from './forum-prior-qa.mjs';
 import { verifyNative } from './forum-native-session.mjs';
 import { qaTopic } from './forum-qa-topic.mjs';
@@ -261,7 +263,8 @@ try {
     let match;
     try {
       match = await inspectPrior(await websiteNotes(), json, prior);
-    } catch {
+    } catch (error) {
+      prior.exception = describeFailure(error, checkpoint);
       prior.needsReview = true;
     }
     if (match) {
@@ -332,39 +335,47 @@ try {
   });
   topicId = nativeURL(link, 1);
   evidence.topic = topicId;
+  evidence.mapping = { root: rootId, topic: topicId, post: 1 };
 
   checkpoint = 'verify original annotation and native destination';
   await page.goto(qaSource(), { waitUntil: 'domcontentloaded' });
-  const open = root.getByRole('link', { name: 'Open in Forum', exact: true });
+  const open = root.getByRole('link', { name: 'Open in Forum', exact: true })
+    .and(page.locator('a[href="' + forum + '/t/' + topicId + '/1"]'));
   assert.equal(await open.getAttribute('href'), link);
+  checkpoint = 'first Open in Forum tap';
   await activate(open);
   const firstPost = page.locator('#post_1');
+  checkpoint = 'first native post and author';
   await firstPost.getByText(rootText, { exact: true }).waitFor();
   assert.equal(nativeURL(page.url(), 1), topicId);
   assert(await firstPost.getByRole('link', { name: nativeUsername + "'s profile", exact: true }).first().isVisible(),
     'The native author did not match the verified website identity');
   assert(await firstPost.getByText('Source section: ' + sectionTitle, { exact: true }).isVisible(),
     'The annotation lost its section context');
+  checkpoint = 'native section backlink';
   const original = firstPost.getByRole('link', { name: /^Original annotation on GraviQuest(?:\s|$)/ });
   assert.equal((await original.innerText()).trim(), 'Original annotation on GraviQuest');
   assert.equal(await original.getAttribute('href'), qaSource());
+  checkpoint = 'native source screenshot';
   await firstPost.locator('.cooked').screenshot({ path: join(GQ_FORUM_EVIDENCE, 'forum-mobile-source.png'), scale: 'css' });
-  await activate(original);
-  await page.waitForURL(qaSource());
-  await page.locator('#tk-c-' + rootId + '.is-mine.is-on').waitFor();
-  assert.equal(await open.getAttribute('href'), link);
-  await activate(open);
-  await firstPost.getByText(rootText, { exact: true }).waitFor();
-  assert.equal(nativeURL(page.url(), 1), topicId);
+  await returnToTopic({
+    page, source: qaSource(), root: page.locator('#tk-c-' + rootId + '.is-mine.is-on'),
+    open, firstPost, original, activate, forum, link, topicId,
+    content: firstPost.getByText(rootText, { exact: true }), step: s => { checkpoint = s; }, evidence,
+  });
+  checkpoint = 'verify revision after second native visit';
   await currentRevision();
 
   checkpoint = 'submit the native reply from the mobile composer';
   await activate(page.locator('#post_1').getByRole('button', { name: /^Reply to post #1 by @gq_6$/ }));
   const composer = page.getByRole('dialog', { name: 'Reply to topic' });
   const editor = composer.locator('[contenteditable="true"], textarea.d-editor-input').filter({ visible: true });
+  checkpoint = 'native reply editor';
   await editor.fill(replyText);
   await currentRevision();
+  checkpoint = 'publish native reply';
   await activate(composer.getByRole('button', { name: 'Reply', exact: true }));
+  checkpoint = 'native reply content and author';
   const nativeReply = page.locator('#post_2');
   await nativeReply.getByText(replyText, { exact: true }).waitFor();
   assert(await nativeReply.getByRole('link', { name: nativeUsername + "'s profile", exact: true }).first().isVisible(),
@@ -380,16 +391,20 @@ try {
   assert.equal(nativeURL(synchronized.discourse_url, 2), topicId);
   replyId = synchronized.id;
   evidence.reply = replyId;
+  evidence.replyMapping = { reply: replyId, parent: synchronized.parent_id, topic: topicId, post: 2 };
+  checkpoint = 'native post persistence and duplicate counts';
   await page.reload();
   await firstPost.getByText(rootText, { exact: true }).waitFor();
   assert.equal(await page.locator('.topic-post .cooked').getByText(rootText, { exact: true }).count(), 1);
   await nativeReply.getByText(replyText, { exact: true }).waitFor();
   assert.equal(await page.locator('.topic-post .cooked').getByText(replyText, { exact: true }).count(), 1);
   await page.goto(qaSource(), { waitUntil: 'domcontentloaded' });
+  checkpoint = 'website reply persistence and link';
   const localReply = page.locator('#tk-c-' + replyId + '.is-mine');
   await localReply.getByText(replyText, { exact: true }).waitFor();
   await localReply.locator('.tk-body').screenshot({ path: join(GQ_FORUM_EVIDENCE, 'annotation-mobile-reply.png'), scale: 'css' });
   assert.equal(await localReply.getByRole('link', { name: 'Open in Forum', exact: true }).getAttribute('href'), synchronized.discourse_url);
+  checkpoint = 'final mapping and duplicate checks';
   const finalRows = await websiteNotes();
   assert.deepEqual(finalRows.filter(item => item.body === replyText).map(item => item.id), [replyId]);
   const finalRoots = finalRows.filter(item => item.body === rootText);
@@ -403,6 +418,8 @@ try {
   evidence.duplicateFree = true;
 } catch (error) {
   failure = error;
+  evidence.failure = describeFailure(error, checkpoint);
+  console.error(JSON.stringify(evidence.failure));
   console.error('Authenticated mobile check failed at ' + checkpoint);
   if (safeToCapture && !page.url().startsWith(website + '/login')) {
     // Capture only the disposable text, never an account menu or a sign-in form.
@@ -413,7 +430,12 @@ try {
 } finally {
   if (created) {
     try { await clean(); }
-    catch (error) { evidence.cleanupFailed = true; failure ??= error; }
+    catch (error) {
+      evidence.cleanupFailed = true;
+      evidence.cleanupException = describeFailure(error, 'QA cleanup');
+      console.error(JSON.stringify(evidence.cleanupException));
+      failure ??= error;
+    }
   }
   evidence.checkpoint = checkpoint;
   await writeFile(join(GQ_FORUM_EVIDENCE, 'acceptance.json'), JSON.stringify(evidence, null, 2));
