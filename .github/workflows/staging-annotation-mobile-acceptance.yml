@@ -110,7 +110,7 @@ jobs:
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat /etc/$service/created-by)" = "$service"
-          test "$run_id" =~ ^[1-9][0-9]{0,19}$
+          [[ "$run_id" =~ ^[1-9][0-9]{0,19}$ ]]
           test "$(systemctl show "$service.service" -p WorkingDirectory --value)" = "$source/backend"
           test "$(git -C "$source" rev-parse HEAD)" = "$expected"
           unit=$(systemctl show "$worker.service" -p FragmentPath --value)
