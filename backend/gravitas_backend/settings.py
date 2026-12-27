@@ -359,3 +359,8 @@ COPY_STAGING_URL = os.environ.get('COPY_STAGING_URL', 'https://staging.graviques
 COPY_PRODUCTION_URL = os.environ.get('COPY_PRODUCTION_URL', 'https://graviquest.com').rstrip('/')
 RELEASE_CENTER_ENABLED = os.environ.get('GQ_COPY_STUDIO_ENABLED', '1') == '1'
 GQ_PUBLISH_REVIEWED_COPY = os.environ.get('GQ_PUBLISH_REVIEWED_COPY', '1') == '1'
+
+# Enable only after separately provisioning and validating the paired forum.
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.getenv('GRAVITAS_ANNOTATION_FORUM_ENABLED') == '1'
+GRAVITAS_ANNOTATION_FORUM_API_KEY = os.getenv('GRAVITAS_ANNOTATION_FORUM_API_KEY', '')
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.getenv('GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET', '')
