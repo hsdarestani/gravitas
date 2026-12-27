@@ -31,9 +31,23 @@ class StagingPublicRoutes(unittest.TestCase):
             homepage = (root / '.staging-public/index.html').read_text()
             self.assertNotIn(production, forum)
             self.assertNotIn(production, homepage)
-            self.assertIn('href="/forum.html"', homepage)
+            self.assertIn('href="https://forum-staging.graviquest.com/"', homepage)
+            self.assertIn('https://forum-staging.graviquest.com/', forum)
+            self.assertIn("connect-src 'self' https://forum-staging.graviquest.com", homepage)
+            self.assertNotIn('href="/forum.html"', homepage)
             self.assertIn('href="/site">Home', homepage)
             self.assertIn('Content-Security-Policy', homepage)
+
+    def test_staging_forum_links_never_assume_production_topic_ids(self):
+        from public_pages import staging_html
+        page = staging_html('<head></head><body>'
+                            '<a href="https://forum.graviquest.com/c/ai-in-research">Room</a>'
+                            '<a href="https://forum.graviquest.com/t/discussion-is-ai-reliable-in-research/21">Discussion</a>'
+                            '<a href="https://forum.graviquest.com/t/other/999">Other</a></body>')
+        self.assertIn('href="https://forum-staging.graviquest.com/c/ai-in-research"', page)
+        self.assertIn('href="/api/forum/open/answer-that-looked-right/"', page)
+        self.assertIn('href="https://forum-staging.graviquest.com/"', page)
+        self.assertNotIn('/t/other/999', page)
 
     def test_switch_and_rollback_preserve_staging_api_and_nextcloud_routes(self):
         original = (
@@ -46,6 +60,8 @@ class StagingPublicRoutes(unittest.TestCase):
         deployed = render(original, '/previous', '/new')
         self.assertIn('root /new;', deployed)
         self.assertIn('location = /lab.html', deployed)
+        self.assertIn('location = /forum.html { return 302 https://forum-staging.graviquest.com/; }', deployed)
+        self.assertIn('location = /forum { return 302 https://forum-staging.graviquest.com/; }', deployed)
         self.assertIn('location = / { try_files /.staging-public/index.html', deployed)
         self.assertIn('location ^~ /lab-run/ { proxy_pass http://127.0.0.1:18000', deployed)
         self.assertIn('location ^~ /admin/ { proxy_pass http://127.0.0.1:18000', deployed)
@@ -67,6 +83,22 @@ class StagingPublicRoutes(unittest.TestCase):
         self.assertIn('location = /site', expanded)
         self.assertIn('/(checkout|payment-webhook)/?$', expanded)
         self.assertEqual(render(expanded, '/qa-release', '/qa-release', keep_workspace_routes=True), expanded)
+
+    def test_social_metadata_routes_only_for_compatible_release(self):
+        stub = ('server {\n    server_name staging.graviquest.com;\n    root /previous;\n'
+                '    location / { return 404; }\n}\n')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'backend/core').mkdir(parents=True)
+            (root / 'backend/core/social_metadata.py').touch()
+            updated = render(stub, '/previous', folder)
+            self.assertIn('proxy_pass http://127.0.0.1:18000/api/content/topic-page/;', updated)
+            self.assertIn('return 308 /topic$is_args$args;', updated)
+            self.assertIn('/api/content/topic-page/$1/ break;', updated)
+            self.assertNotIn('location = /topic { try_files', updated)
+            rollback = render(updated, folder, '/previous')
+            self.assertIn('location = /topic { try_files', rollback)
+            self.assertNotIn('/api/content/topic-page/$1/ break;', rollback)
 
     def test_production_and_unexpected_nginx_config_are_rejected(self):
         with self.assertRaises(ValueError):

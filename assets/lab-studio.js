@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('lab-studio', function (pageLife) {
+  const { fetch, requestAnimationFrame, setTimeout, clearTimeout, MutationObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* GraviQuest Lab shell — public read-only presentation and supervised event coaching.
    Nothing appears while the Lab registry is empty. The simulator is always
    in an opaque-origin iframe; neither code nor instructions run in this shell. */
@@ -16,7 +20,7 @@ var usage=null,lastQuestion='',replyFailed=false;
 var notices=[],chatSequence=0,fullscreenButton=null,companionGeometry=null;
 var labLevel='simple',missionProgress=null,missionEnabled=true,missionUnlocks=new Set();
 const mobilePulsar=window.matchMedia('(max-width: 900px)');
-mobilePulsar.addEventListener('change',()=>scrollPulsar());
+listen(mobilePulsar, 'change',()=>scrollPulsar());
 function enteredLab(slug){try{return sessionStorage.getItem('graviquest:lab:entered:'+slug)==='yes';}catch(_){return false;}}
 function positionCompanion(){
  if(root.classList.contains('learning-split'))return;
@@ -36,7 +40,7 @@ function positionCompanion(){
  widget.style.left=left+'px';widget.style.top=top+'px';widget.style.bottom='auto';widget.style.right='auto';widget.style.width=Math.min(g.width,innerWidth-24)+'px';
  widget.style.setProperty('--companion-height',Math.min(innerHeight-top-12,Math.max(250,height))+'px');widget.classList.add('is-docked');
 }
-window.addEventListener('resize',positionCompanion,{passive:true});
+listen(window, 'resize',positionCompanion,{passive:true});
 var tourActive=false, tourIndex=0, tourUI=null;
 var CHAT_KEY='graviquest:pulsar:lab01:history:v1';
 var scienceGuide=window.GraviScienceCoach||null;
@@ -85,14 +89,14 @@ function adjustFrameForViewport(){
   // Never feed document height back into this iframe's own min-height.
   iframe.style.height='';
 }
-window.addEventListener('resize',adjustFrameForViewport,{passive:true});
-document.addEventListener('fullscreenchange',function(){
+listen(window, 'resize',adjustFrameForViewport,{passive:true});
+listen(document, 'fullscreenchange',function(){
  if(fullscreenButton){
   fullscreenButton.textContent=document.fullscreenElement?'Exit fullscreen':'Fullscreen';
   fullscreenButton.setAttribute('aria-pressed',String(!!document.fullscreenElement));
  }
 });
-document.addEventListener('keydown',function(e){
+listen(document, 'keydown',function(e){
  if(e.key==='Escape'&&active?.slug==='science-universe'&&chatOpen&&!document.querySelector('dialog[open]')){
   e.preventDefault();chatOpen=false;refreshChat();chat?.toggle.focus();
  }
@@ -589,6 +593,13 @@ function configPanel(container,title){
   var inner=node('div','lab-ui-panel-body');section.append(inner);container.append(section);return inner;
 }
 var stopLabController=null;
+pageLife?.cleanup(() => {
+  session++;
+  stopLabController?.();
+  controller?.abort();
+  usage?.stop();
+  focusWorkspace?.close();
+});
 function runLab(lab,initialScenario){
   if(!lab||!lab.ready)return;
   stopLabController?.();stopLabController=null;
@@ -762,7 +773,7 @@ function showCatalog(){
   if(controller)controller.abort();if(scheduled)clearTimeout(scheduled);
   session++;iframe=null;shell=null;aiBusy=false;
   active={slug:'directory',config:{pulsar_enabled:true,components:[]}};
-  history.replaceState(null,'',location.pathname);
+  history.replaceState(history.state,'',location.pathname);
   // The page head already says Lab; a published catalog adds only its lead.
   // Pulsar is the site-wide launcher here (chat.js), as on every other page.
   var headInner=document.querySelector('.page-head .g-container');
@@ -824,7 +835,7 @@ function modal(title,eyebrow){
  dialog.tabIndex=-1;
  if(active?.slug==='science-universe'&&shell?.stage){
   if(focusWorkspace)focusWorkspace.close();focusWorkspace=dialog;root.classList.add('is-reading-lab');openPulsarChat();dialog.classList.add('lab-focus-workspace');shell.canvas.hidden=true;shell.stage.append(dialog);tellIframe('lab:command',{command:'pause'});dialog.show();
- }else{document.body.append(dialog);dialog.showModal();}
+ }else{appendOverlay(dialog);dialog.showModal();}
  dialog.focus();return dialog;
 }
 const SCIENCE_GALLERY=[
@@ -873,10 +884,10 @@ function previewLab(lab){
  foot.append(node('p','lab-dialog__note','Runs in your browser · seeded teaching model'));
  var enter=node('button','g-btn g-btn--primary lab-enter');enter.type='button';
  enter.innerHTML='<span>Enter simulation</span>'+icon('arrow');
- enter.addEventListener('click',function(){dialog.close();history.replaceState(null,'','?lab='+encodeURIComponent(lab.slug));runLab(lab);});
+ enter.addEventListener('click',function(){dialog.close();history.replaceState(history.state,'','?lab='+encodeURIComponent(lab.slug));runLab(lab);});
  if(lab.slug==='science-universe')foot.append(btn('Open selected scenario',function(){
   if(!selectedImage?.scenario)return;
-  dialog.close();history.replaceState(null,'','?lab='+encodeURIComponent(lab.slug));runLab(lab,selectedImage.scenario);
+  dialog.close();history.replaceState(history.state,'','?lab='+encodeURIComponent(lab.slug));runLab(lab,selectedImage.scenario);
  },'lab-gallery-scenario'));
  foot.append(enter);dialog.append(foot);
  if(lab.slug==='science-universe'){
@@ -937,7 +948,7 @@ async function saveSnapshot(seed){
   if(!r.ok)throw Error('Snapshot could not be saved to your account.');var result=await r.json();addChat('pulsar','Snapshot #'+result.id+' saved. These are browser-reported model measurements. Ask me what changed or why.','guide');
  }catch(e){addChat('pulsar',e.message,'guide');}
 }
-window.addEventListener('message',function(e){
+listen(window, 'message',function(e){
   if(!active||!iframe||e.source!==iframe.contentWindow||e.origin!=='null')return;
   var data=e.data;if(!data||data.schema!==protocol||typeof data.type!=='string')return;
   if(data.type==='lab:resize'&&active.config.command_manifest&&Number.isFinite(data.height)){
@@ -1062,3 +1073,4 @@ fetch('/api/labs/',{credentials:'same-origin',cache:'no-store'})
     else if(labs.some(lab=>lab.config?.command_manifest))showCatalog();
   }).catch(function(){if(directSlug==='science-universe')showUnavailableLab();});
 })();
+});

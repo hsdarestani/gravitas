@@ -1,0 +1,152 @@
+"""Session-scoped OIDC logout for the isolated Nextcloud pilot."""
+
+import logging
+import re
+import secrets
+from datetime import timedelta
+
+import requests
+from django.conf import settings
+from django.contrib.auth import logout
+from django.contrib.auth.signals import user_logged_out
+from django.contrib.sessions.models import Session
+from django.db import transaction
+from django.dispatch import receiver
+from django.http import HttpResponseRedirect
+from django.utils import timezone
+from django.views.decorators.http import require_GET
+
+from .oidc_models import OIDCAccessToken
+from .oidc_sessions import bind, login_binding, parent_session
+
+logger = logging.getLogger(__name__)
+SESSION = 'nextcloud_session'
+PENDING = 'nextcloud_logout'
+EVENT = 'http://schemas.openid.net/event/backchannel-logout'
+ORIGIN = 'https://staging.graviquest.com/nextcloud'
+PROVIDER = 'gravitas-staging'
+
+
+def enabled():
+    from .oidc_provider import _client_id, _cloud_enabled, _issuer
+
+    return (
+        getattr(settings, 'GRAVIQUEST_STAGING', False)
+        and getattr(settings, 'NEXTCLOUD_OIDC_LOGOUT_ENABLED', False)
+        and settings.NEXTCLOUD_PUBLIC_URL.rstrip('/') == ORIGIN
+        and _issuer() == 'https://staging.graviquest.com/api/oidc'
+        and _client_id() == 'gravitas-nextcloud-staging'
+        and _cloud_enabled()
+    )
+
+
+def remember_hint(id_token, sid, user, client_id, parent):
+    from .oidc_provider import _hash_token
+
+    digest = _hash_token(id_token)
+    # Keep pending deliveries available briefly after the issuing login expires.
+    expires_at = parent.expire_date + timedelta(days=1)
+    OIDCAccessToken.objects.create(
+        token_hash=digest, user=user, client_id=client_id, scope=SESSION,
+        expires_at=expires_at,
+    )
+    bind(digest, parent.session_key, expires_at, nextcloud_sid=sid)
+
+
+@require_GET
+def end_session(request):
+    from .oidc_provider import _client_id, _hash_token, _no_store, _oauth_error
+
+    if not enabled():
+        return _oauth_error('invalid_request', 'Nextcloud logout is unavailable', 404)
+    if any(len(values) != 1 for _, values in request.GET.lists()):
+        return _oauth_error('invalid_request', 'Duplicate logout parameters')
+    target = request.GET.get('post_logout_redirect_uri', '')
+    hint = request.GET.get('id_token_hint', '')
+    if (request.GET.get('client_id') != _client_id()
+            or target not in {ORIGIN, ORIGIN + '/', ORIGIN + '/login'}
+            or len(hint) > 8192):
+        return _oauth_error('invalid_request', 'Invalid Nextcloud logout request')
+    if hint and request.user.is_authenticated and request.session.session_key:
+        digest = _hash_token(hint)
+        if OIDCAccessToken.objects.filter(
+            token_hash=digest, user=request.user, client_id=_client_id(),
+            scope=SESSION, expires_at__gt=timezone.now(),
+        ).exists():
+            parent = parent_session(digest, request.user)
+            if parent and secrets.compare_digest(parent.session_key, request.session.session_key):
+                logout(request)
+
+    # Nextcloud has already closed its own login, including for legacy hints.
+    response = _no_store(HttpResponseRedirect(target, status=303))
+    response['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+def _deliver(row):
+    from .oidc_provider import _issuer, _jwt
+
+    data = login_binding(row.token_hash)
+    sid = data.get('nextcloud_sid', '')
+    if not re.fullmatch(r'[a-f0-9]{64}', sid):
+        return False
+    now = int(timezone.now().timestamp())
+    claims = {
+        'iss': _issuer(), 'aud': row.client_id, 'sub': f'gravitas:{row.user_id}',
+        'sid': sid, 'iat': now, 'exp': now + 60, 'jti': secrets.token_hex(24),
+        'events': {EVENT: {}},
+    }
+    try:
+        response = requests.post(
+            ORIGIN + '/index.php/apps/user_oidc/backchannel-logout/' + PROVIDER,
+            data={'logout_token': _jwt(claims)}, timeout=(2, 3), allow_redirects=False,
+        )
+        if response.status_code == 200:
+            OIDCAccessToken.objects.filter(pk=row.pk, scope=PENDING).delete()
+            return True
+    except (requests.RequestException, RuntimeError):
+        pass
+    logger.warning('Nextcloud backchannel logout remains pending')
+    return False
+
+
+def retry_pending(limit=20, *, row_ids=None):
+    if not enabled():
+        return
+    from .oidc_provider import _client_id
+
+    pending = OIDCAccessToken.objects.filter(
+        client_id=_client_id(), scope=PENDING, expires_at__gt=timezone.now(),
+    ).order_by('created_at')
+    if row_ids is not None:
+        pending = pending.filter(pk__in=row_ids)
+    for row in pending[:limit]:
+        _deliver(row)
+
+
+@receiver(user_logged_out, dispatch_uid='gravitas_nextcloud_oidc_logout')
+def queue_logout(sender, request, user, **kwargs):
+    if not enabled() or user is None or not user.is_authenticated or request is None:
+        return
+    from .oidc_provider import _client_id
+
+    current = getattr(request, 'session', None)
+    if current is None or not current.session_key:
+        return
+    with transaction.atomic():
+        parent = Session.objects.select_for_update().filter(session_key=current.session_key).first()
+        if parent is None:
+            return
+        rows = OIDCAccessToken.objects.filter(
+            user=user, client_id=_client_id(), scope=SESSION, expires_at__gt=timezone.now(),
+        )
+        ids = [
+            row.pk for row in rows
+            if login_binding(row.token_hash).get('oidc_parent') == current.session_key
+        ]
+        rows.filter(pk__in=ids).update(scope=PENDING)
+        # Match the token exchange's lock order. Invalidate the issuing session
+        # before releasing the lock and sending logout events to Nextcloud.
+        parent.delete()
+        if ids:
+            transaction.on_commit(lambda: retry_pending(limit=4, row_ids=ids))

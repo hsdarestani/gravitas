@@ -1,3 +1,5 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('cms-live', function (pageLife) {
+  const { fetch, setTimeout, clearTimeout } = pageLife || globalThis;
 (function () {
   'use strict';
   if (location.pathname !== '/topics') return;
@@ -149,3 +151,4 @@
 
   load();
 })();
+});

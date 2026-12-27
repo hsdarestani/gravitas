@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-01-essay', function (pageLife) {
+  const { fetch, requestAnimationFrame, cancelAnimationFrame, setTimeout, clearTimeout, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC 01 · THE ESSAYS AND THE SOURCES
    The homepage rail and the Topic page read the same published route.
@@ -530,7 +534,7 @@
           const link = document.createElement('a');
           link.href = URL.createObjectURL(blob);
           link.download = 'graviquest-topic-01-sources.' + ext;
-          document.body.append(link);
+          appendOverlay(link);
           link.click();
           link.remove();
           setTimeout(() => URL.revokeObjectURL(link.href), 2000);
@@ -695,17 +699,17 @@
   });
   pop.addEventListener('pointerenter', () => clearTimeout(hoverTimer));
   pop.addEventListener('pointerleave', () => { if (popHover) hoverTimer = setTimeout(() => closePop(false), 260); });
-  document.addEventListener('keydown', event => {
+  listen(document, 'keydown', event => {
     if (event.key === 'Escape' && !pop.hidden) closePop(true);
   });
-  document.addEventListener('click', event => {
+  listen(document, 'click', event => {
     if (!pop.hidden && !pop.contains(event.target) && !event.target.closest('[data-cite]')) closePop(false);
   });
   /* Placed in page coordinates against the layout it opened in. */
-  window.addEventListener('resize', () => closePop(false));
+  listen(window, 'resize', () => closePop(false));
   /* The way back belongs to the trip to Sources. Opening any other section
      ends that trip, and the button with it. */
-  document.addEventListener('gq:topic-section', event => {
+  listen(document, 'gq:topic-section', event => {
     closePop(false);
     if (event.detail.id !== 'sources') { backButton.hidden = true; readingAt = null; }
   });
@@ -737,13 +741,13 @@
       host.innerHTML = '<p class="ta-empty">The essays are not published yet.</p>';
       return;
     }
-    document.body.append(pop, backButton);
+    appendOverlay(pop, backButton);
     const stored = readStore();
     const linked = /^#essay-(\d+)(?:$|-)/.exec(location.hash);
     const annotationLink = new URLSearchParams(location.search);
     const linkedAnnotation = linked && /^\d+$/.test(annotationLink.get('annotation') || '');
     const state = {
-      essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : stored.essay))),
+      essay: Math.max(0, found.findIndex(e => e.n === Number(linked ? linked[1] : new URLSearchParams(location.search).get('essay') || stored.essay))),
       mode: linkedAnnotation || stored.mode === 'depth' ? 'depth' : 'overview',
       level: linkedAnnotation && annotationLink.get('level') || stored.level || '',
       /* On by default everywhere but a phone (2026-11-23, the owner). On a
@@ -829,7 +833,7 @@
         preview.textContent = 'Loading snapshots…';
         dialog.append(close, ' ', select, preview);
         dialog.onclose = () => dialog.remove();
-        document.body.append(dialog);
+        appendOverlay(dialog);
         dialog.showModal();
         try {
           const data = await read(access.versions_url);
@@ -846,7 +850,7 @@
       };
       mount.append(edit, ' ', history);
     }
-    window.addEventListener('gq-public-session', editorActions);
+    listen(window, 'gq-public-session', editorActions);
 
     function drawStage(essay, level) {
       const text = essay.levels[level];
@@ -956,7 +960,7 @@
         window.GQTopicToc.progress('essay', pct, active ? '#' + active : '');
       });
     }
-    window.addEventListener('scroll', trackProgress, { passive: true });
+    listen(window, 'scroll', trackProgress, { passive: true });
 
     /* For Sources: open an essay at a level and bring a citation into view. */
     openEssayAt = (essayN, level, href, fromY) => {
@@ -1114,7 +1118,7 @@
         const hash = 'essay-' + essay.n;
         const feedback = window.GQTopicFeedback;
         if (feedback) feedback.share(event.currentTarget, feedback.pageUrl(hash), essay.title);
-        else copy(event.currentTarget, location.href.split('#')[0] + '#' + hash, 'Link copied');
+        else { const url = new URL(location.href); url.searchParams.set('essay', essay.n); url.hash = hash; copy(event.currentTarget, url.href, 'Link copied'); }
       });
       const holder = main.querySelector('[data-whole-notes]');
       if (window.GQTalk) {
@@ -1186,11 +1190,12 @@
           clearTimeout(timeout);
         };
         const timeout = setTimeout(release, 3000);
-        document.fonts?.addEventListener('loadingdone', align, options);
-        window.addEventListener('load', align, options);
-        window.addEventListener('scroll', align, options);
+        pageLife?.cleanup(release);
+        document.fonts && listen(document.fonts, 'loadingdone', align, options);
+        listen(window, 'load', align, options);
+        listen(window, 'scroll', align, options);
         for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown', 'pagehide']) {
-          window.addEventListener(event, release, options);
+          listen(window, event, release, options);
         }
       }
       return true;
@@ -1217,9 +1222,9 @@
       if (mobileSections.value) goToSection(mobileSections.value, true);
       mobileSections.value = '';
     });
-    window.addEventListener('hashchange', follow);
-    window.addEventListener('popstate', follow);
-    document.addEventListener('gq:topic-section', event => {
+    listen(window, 'hashchange', follow);
+    listen(window, 'popstate', follow);
+    listen(document, 'gq:topic-section', event => {
       const isEssay = event.detail.id === 'essay';
       mobileSections.hidden = !isEssay || mobileSections.options.length < 2;
       if (isEssay) trackProgress();
@@ -1255,3 +1260,4 @@
       });
     });
 })();
+});

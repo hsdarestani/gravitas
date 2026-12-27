@@ -365,4 +365,10 @@ def topic_media(request, name):
 
 def content_page(request, slug):
     item = get_object_or_404(ContentItem, slug=slug, status=ContentItem.Status.PUBLISHED)
-    return render(request, 'core/content_page.html', {'item': item})
+    response = render(request, 'core/content_page.html', {'item': item})
+    if item.kind != ContentItem.Kind.TOPIC:
+        return response
+    from .social_metadata import essay_number, resolve, render_head
+    response.content = render_head(response.content.decode(response.charset), resolve(item, essay_number(request)))
+    response['Cache-Control'] = 'no-store'
+    return response

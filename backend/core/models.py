@@ -1283,6 +1283,8 @@ class TopicEssayVersion(models.Model):
     publisher_name = models.CharField(max_length=150, blank=True)
     change_note = models.CharField(max_length=1000, blank=True)
     restored_from = models.PositiveIntegerField(null=True)
+    # Null for pre-migration history, {} for an explicitly absent cover.
+    cover_snapshot = models.JSONField(null=True, blank=True)
 
     class Meta:
         ordering = ['-number']

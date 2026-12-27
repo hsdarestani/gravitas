@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-01-live', function (pageLife) {
+  const { fetch, requestAnimationFrame, setTimeout, clearTimeout, setInterval, clearInterval } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC 01 FROM ITS RECORD
    Everything a reader sees of Topic 01, on its own page and in the rail on the
@@ -208,7 +212,7 @@
       status = document.createElement('p');
       status.className = 'g-visually-hidden';
       status.setAttribute('role', 'status');
-      document.body.append(status);
+      appendOverlay(status);
     }
     status.textContent = '';
     setTimeout(function () { status.textContent = text; }, 30);
@@ -243,7 +247,7 @@
       area.value = text;
       area.setAttribute('readonly', '');
       area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-      document.body.append(area);
+      appendOverlay(area);
       area.select();
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
@@ -271,7 +275,10 @@
 
   function pageUrl(hash) {
     var canonical = document.querySelector('link[rel="canonical"]');
-    var url = new URL('/' + PAGE, canonical ? canonical.href : location.href);
+    var url = new URL(canonical ? canonical.href : '/' + PAGE, location.href);
+    url.searchParams.delete('essay');
+    var essay = /^essay-(\d+)$/.exec(hash || '');
+    if (essay) url.searchParams.set('essay', essay[1]);
     url.hash = hash || '';
     return url.href;
   }
@@ -494,7 +501,7 @@
   }
 
   function route(scrollTop) {
-    var found = resolve(location.hash);
+    var found = resolve(location.hash || (new URLSearchParams(location.search).has('essay') ? '#essay-' + new URLSearchParams(location.search).get('essay') : ''));
     if (found.stay) return;
     show(found.id, found.target || (scrollTop && !found.reading ? 'top' : false));
   }
@@ -517,8 +524,8 @@
       event.preventDefault();
       go(link.getAttribute('data-toc-go'), true);
     });
-    window.addEventListener('popstate', function () { route(true); });
-    window.addEventListener('hashchange', function () { route(true); });
+    listen(window, 'popstate', function () { route(true); });
+    listen(window, 'hashchange', function () { route(true); });
   }
 
   if (shell) window.GQTopicToc = {
@@ -650,8 +657,8 @@
   }
 
   if (shell) {
-    document.addEventListener('gq:topic-section', stopPlayer);
-    window.addEventListener('pagehide', stopPlayer);
+    listen(document, 'gq:topic-section', stopPlayer);
+    listen(window, 'pagehide', stopPlayer);
   }
 
   function namedLink(label, address) {
@@ -811,8 +818,8 @@
       var index = location.hash === '#video' ? firstOpen : askedIndex(location.hash);
       if (index >= 0 && index !== at) show(index);
     }
-    window.addEventListener('hashchange', followVideo);
-    window.addEventListener('popstate', followVideo);
+    listen(window, 'hashchange', followVideo);
+    listen(window, 'popstate', followVideo);
   }
 
   /* ---- Overview -----------------------------------------------------------
@@ -975,16 +982,16 @@
       show(next, true);
     });
     /* Leaving the section stops the story; it does not run unseen. */
-    document.addEventListener('gq:topic-section', function (event) { if (event.detail.id !== 'timeline') play(false); else centre(); });
+    listen(document, 'gq:topic-section', function (event) { if (event.detail.id !== 'timeline') play(false); else centre(); });
     function follow() {
       var asked = /^#milestone-(\d+)$/.exec(location.hash);
       if (asked) { play(false); show(Number(asked[1]) - 1); }
     }
-    window.addEventListener('hashchange', follow);
+    listen(window, 'hashchange', follow);
     var linked = /^#milestone-(\d+)$/.exec(location.hash);
     show(linked ? Number(linked[1]) - 1 : 0);
     requestAnimationFrame(centre);
-    window.addEventListener('load', centre);
+    listen(window, 'load', centre);
     return n;
   }
 
@@ -1076,7 +1083,7 @@
       return { label: room.label || room.section || 'Room', href: '#room-' + (room.section || room.key) };
     })));
     /* "Discuss the videos" and its kind point at a room by its section. */
-    document.addEventListener('click', function (event) {
+    listen(document, 'click', function (event) {
       var jump = event.target.closest('[data-room-jump]');
       if (!jump) return;
       /* The section's own room when the record lists one, else the main
@@ -1371,3 +1378,4 @@
         return null;
       });
 })();
+});

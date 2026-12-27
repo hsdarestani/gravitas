@@ -35,20 +35,21 @@ const item = {
 const mime = { ".html": "text/html", ".js": "application/javascript", ".css": "text/css",
   ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg" };
 
-async function fixtures(context, { failTopicsOnce = false, topicReady = null } = {}) {
+async function fixtures(context, { failTopicsOnce = false, topicReady = null, host = origin, member = false } = {}) {
   const calls = { topics: 0, essays: 0, forum: 0, labs: 0 };
   await context.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.hostname === "www.youtube-nocookie.com") {
       return route.fulfill({ contentType: "text/html", body: "<title>Local YouTube fixture</title>" });
     }
-    if (url.origin !== origin) return route.abort();
+    if (url.origin !== host) return route.abort();
     let filename = url.pathname;
     if (filename === "/") filename = "/index.html";
     if (filename === "/lab") filename = "/lab.html";
     if (filename === "/learn") filename = "/learn.html";
+    if (["/about","/newsletter","/privacy","/impressum","/prelaunch-feedback","/topic"].includes(filename)) filename += ".html";
     if (filename === "/community") filename = "/community.html";
-    if (filename === "/topic-is-ai-reliable-in-research") filename = "/topic-answer-that-looked-right.html";
+    if (filename === "/topic-is-ai-reliable-in-research" || filename === "/topic-answer-that-looked-right") filename = "/topic-answer-that-looked-right.html";
     if (filename === "/topics") {
       const body = await fs.readFile(path.join(root, "topics.html"), "utf8");
       // Production serves the checked-in script and injects an unversioned copy.
@@ -78,7 +79,7 @@ async function fixtures(context, { failTopicsOnce = false, topicReady = null } =
       calls.labs += 1;
       return route.fulfill({ json: { labs: [{ slug: "science-universe", ready: true, title: "Fixture Lab" }] } });
     }
-    if (filename === "/api/auth/me/") return route.fulfill({ json: { authenticated: false } });
+    if (filename === "/api/auth/me/") return route.fulfill({ json: { authenticated: member, user: member ? { email: "reader@example.test", name: "Reader" } : null } });
     if (filename.startsWith("/api/topics/") && filename.endsWith("/reaction/")) {
       return route.fulfill({ json: { reaction: { useful: 0, not_for_me: 0 } } });
     }
@@ -166,11 +167,11 @@ async function testDesktop(browser) {
   await assertAnchor(page, "essay-1-first-section-3");
   await page.getByRole("button", { name: "Share this essay" }).click();
   assert.equal(await page.evaluate(() => window.shareCalls[0].url),
-    "https://graviquest.com/topic-is-ai-reliable-in-research#essay-1");
+    topicUrl + "?essay=1#essay-1");
   await page.evaluate(() => { window.shareFailure = true; });
   await page.getByRole("button", { name: "Link shared" }).click();
   assert.equal(await page.evaluate(() => window.clipboardValue),
-    "https://graviquest.com/topic-is-ai-reliable-in-research#essay-1");
+    topicUrl + "?essay=1#essay-1");
 
   const direct = await context.newPage();
   direct.on("pageerror", error => errors.push(error.message));
@@ -180,6 +181,10 @@ async function testDesktop(browser) {
   await direct.getByRole("link", { name: /Videos Watch the story/ }).click();
   assert.match(await direct.locator('#video .tq-pick__item[aria-disabled=true]').innerText(), /Planned for a future release/i);
   assert.equal(calls.forum, 3, "The Timeline and Forum room share one main thread request per document");
+  // The fragment is optional for clients: the server-visible selector must
+  // open the same Essay even when the link is fetched with no hash.
+  await direct.goto(topicUrl + "?essay=2");
+  await direct.locator('#essay [data-essay-pick="1"][aria-current="true"]').waitFor({ state: "visible" });
   assert.deepEqual(errors, []);
   await context.close();
 }
@@ -381,6 +386,236 @@ async function testPublicLayout(browser) {
   await context.close();
 }
 
+async function testShellHistory(browser) {
+  const context = await browser.newContext({ viewport: {width: 1280, height: 720}, reducedMotion:"reduce" });
+  try {
+    await fixtures(context);
+    const page = await context.newPage();
+    const errors = [], documents = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("request", r => {
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) documents.push(r.url());
+    });
+    await page.goto(origin + "/learn");
+    await page.evaluate(() => {
+      window.initialHeader = document.querySelector(".g-header");
+      window.initialTitle = document.title;
+      window.initialDescription = document.querySelector('meta[name=description]').content;
+      window.visits = [];
+      window.addEventListener("gq:navigation", event => visits.push(event.detail.page));
+      scrollTo({top:250, behavior:"instant"});
+      document.querySelector('.g-nav a[href="/lab"]').click();
+    });
+    await page.waitForSelector('main[data-gq-page=lab]');
+    await page.waitForSelector("html[data-ws-selects]");
+    assert.ok(await page.evaluate(() => document.title !== initialTitle &&
+      document.querySelector('meta[name=description]').content !== initialDescription));
+    await page.evaluate(() => scrollTo({top:document.body.scrollHeight,behavior:"instant"}));
+    await page.goBack();
+    await page.waitForSelector('main[data-gq-page=learn]');
+    await page.waitForFunction(() => Math.abs(scrollY - 250) <= 2);
+    await page.locator('a[href="#paths"]').first().click();
+    await page.waitForURL(origin + "/learn#paths");
+    await page.waitForFunction(() => document.querySelector("#paths").getBoundingClientRect().top < innerHeight);
+    assert.deepEqual(await page.evaluate(() => visits), ["lab","learn"]);
+    assert.ok(await page.evaluate(() => document.querySelector(".g-header") === initialHeader &&
+      document.title === initialTitle && document.querySelector('meta[name=description]').content === initialDescription));
+    assert.deepEqual(documents, [origin + "/learn"]);
+    await page.goto(origin + "/newsletter");
+    await page.evaluate(() => {
+      window.initialHeader = document.querySelector(".g-header");
+      scrollTo({top:document.body.scrollHeight,behavior:"instant"});
+      document.querySelector('.g-nav a[href="/topics"]').click();
+    });
+    const topicLink = page.locator('#main a[href*="/topic?slug="]').first();
+    await topicLink.click();
+    await page.locator("main[data-topic-shell] h1").filter({hasText:"Test research topic"}).waitFor();
+    await page.evaluate(() => scrollTo({top:document.body.scrollHeight,behavior:"instant"}));
+    assert.deepEqual(documents, [origin + "/learn", origin + "/newsletter"]);
+    assert.ok(await page.evaluate(() => document.querySelector(".g-header") === initialHeader));
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+}
+
+// The real hostname exercises the published-copy guard. All traffic is intercepted.
+async function testPublicNavigation(browser) {
+  if (engine !== "chromium") return;
+  const host = "https://graviquest.com";
+  for (const mobile of [false, true]) for (const member of [false, true]) {
+    const theme = mobile !== member ? "light" : "dark";
+    const context = await browser.newContext({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1366, height: 800 },
+      isMobile: mobile, hasTouch: mobile, reducedMotion: member ? "reduce" : "no-preference", serviceWorkers: "block"
+    });
+    try {
+      await fixtures(context, { host, member });
+      await context.addCookies([{ name: "__Host-gq-session-ui", secure: true, url: host + "/",
+        value: (member ? "a".repeat(24) : "guest") + "." + (Math.floor(Date.now()/1000)+3600) }]);
+      await context.addInitScript(theme => {
+        localStorage.setItem("gravitas:theme", theme);
+        // The API fixture serves files directly. Model the browser's final response
+        // for the featured topic alias, which redirects on the real server.
+        const fetchPage = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          if (!(input instanceof URL) || input.pathname !== "/topic-is-ai-reliable-in-research") {
+            return fetchPage(input, options);
+          }
+          const target = new URL(input);
+          target.pathname = "/topic-answer-that-looked-right";
+          const response = await fetchPage(target, options);
+          Object.defineProperties(response, {
+            redirected: { value: true },
+            url: { value: target.href }
+          });
+          return response;
+        };
+      }, theme);
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      const errors = [], copies = [], documents = [];
+      page.on("request", r => {
+        if (r.isNavigationRequest() && r.frame() === page.mainFrame()) documents.push(r.url());
+      });
+      async function markShell() {
+        await page.evaluate(() => {
+          window.probe = { header:document.querySelector(".g-header"), nav:document.querySelector(".g-nav"),
+            footer:document.querySelector(".g-footer"), start:performance.timeOrigin };
+        });
+        documents.length = 0;
+      }
+      async function sameShell() {
+        assert.deepEqual(documents, [], "unexpected top-level document request");
+        assert.ok(await page.evaluate(() => window.probe && probe.header === document.querySelector(".g-header") &&
+          probe.nav === document.querySelector(".g-nav") && probe.footer === document.querySelector(".g-footer") &&
+          probe.start === performance.timeOrigin), "shell must be the same DOM nodes");
+      }
+      page.on("pageerror", e => errors.push(e.stack || e.message));
+      page.on("console", m => {
+        if (m.type() === "error" && /SyntaxError|Cannot use import statement outside a module/.test(m.text())) errors.push(m.text());
+      });
+      page.on("request", r => {
+        if (r.url().includes("/api/release-center/copy/")) copies.push(new URL(r.url()).pathname);
+      });
+      page.on("response", r => {
+        if (r.status() >= 400 && ["script","stylesheet","document"].includes(r.request().resourceType())) errors.push(r.url());
+      });
+      async function inspect(route) {
+        await page.waitForURL(host + route);
+        await page.waitForLoadState("load");
+        assert.deepEqual(errors, []);
+        assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+        assert.equal(await page.locator("html").getAttribute("data-public-session"), member ? "member" : "guest");
+        if (route === "/lab") {
+          assert.equal(await page.locator("html").getAttribute("data-ws-selects"), "1");
+          if (documents.length) assert.equal(await page.locator('script[type=module]').evaluateAll(nodes => nodes.filter(n => n.textContent.includes("installSelects")).length), 1);
+        }
+        const id = route === "/" ? "home" : route.slice(1);
+        await page.waitForSelector('main[data-gq-page="' + (route === "/" ? "index" : id) + '"]', {state:"attached"});
+        if (member) {
+          // The design system reduces CSS color transitions to 0.01ms.
+          // Route motion must be completely absent.
+          assert.ok(await page.locator("main").evaluate(el => el.getAnimations().every(animation =>
+            animation instanceof CSSTransition && animation.transitionProperty === "color" &&
+            animation.effect.getTiming().duration <= 0.01)));
+        }
+        await page.waitForFunction(id => performance.getEntriesByName(location.origin + "/api/release-center/copy/" + id + "/").length, id);
+        assert.equal(copies.at(-1), "/api/release-center/copy/" + id + "/");
+        assert.ok(!copies.some(url => /undefined|null/.test(url)));
+        const blocks = page.locator("#main .rv");
+        assert.ok(await blocks.count(), route);
+        for (const block of await blocks.all()) {
+          if (!await block.isVisible()) continue;
+          await block.evaluate(el => el.scrollIntoView({behavior:"instant", block:"center"}));
+          assert.ok(await block.evaluate(el => el.checkVisibility({opacityProperty:true,visibilityProperty:true})), route);
+        }
+        assert.ok(await blocks.evaluateAll(nodes => nodes.some(el => el.getBoundingClientRect().height > 30 &&
+          el.getBoundingClientRect().bottom + scrollY > innerHeight && el.innerText.trim().length > 10)), route);
+        await bottom();
+      }
+      async function bottom() {
+        await page.evaluate(() => scrollTo({top:document.documentElement.scrollHeight,behavior:"instant"}));
+      }
+      async function click(route) {
+        const link = route === "/" ? ".g-header .g-logo" : (mobile ? ".g-footer" : ".g-nav") + ' a[href="' + route + '"]';
+        await page.locator(link).first().click();
+        await inspect(route);
+        await sameShell();
+      }
+      await page.goto(host);
+      await markShell();
+      const sessionLink = page.locator(".g-header [data-account-link]").first();
+      await page.waitForFunction(member => document.querySelector(".g-header [data-account-link]")?.hasAttribute("data-session-member") === member, member);
+      const accountTarget = await sessionLink.getAttribute("href");
+      await inspect("/");
+      await click("/learn");
+      await click("/lab");
+      assert.equal(await sessionLink.getAttribute("href"), accountTarget);
+      await page.goBack(); await inspect("/learn"); await sameShell();
+      await page.goForward(); await inspect("/lab"); await sameShell();
+      await page.reload(); await inspect("/lab");
+      assert.equal(documents.length, 1);
+      await markShell();
+      await click("/learn"); await click("/");
+      await click("/topics");
+      await page.locator("[data-visual-field=copy_current_topic]").evaluate(el => {
+        const link = el.closest("a");
+        link.href = "/topic-is-ai-reliable-in-research";
+        link.click();
+      });
+      await page.waitForURL(host + "/topic-answer-that-looked-right");
+      await sameShell();
+      await bottom();
+      await page.locator('#overview [data-toc-go="essay"]').first().click();
+      await page.getByRole("tab", { name: "In depth" }).click();
+      await page.locator("#essay-1-first-section-3").waitFor();
+      await sameShell();
+      assert.ok(await page.locator("#essay-1-first-section-3").evaluate(el => el.checkVisibility({opacityProperty:true})));
+      await bottom();
+      await click("/");
+      if (!mobile && !member) {
+        for (const route of ["/community", "/about", "/privacy", "/impressum"]) {
+          await page.locator('.g-footer a[href="' + route + '"]').first().click();
+          await page.waitForURL(host + route);
+          await sameShell();
+          await bottom();
+          assert.ok(await page.locator("#main").evaluate(el => el.checkVisibility({opacityProperty:true}) && el.innerText.length > 40));
+        }
+        await click("/");
+      }
+      const delayed = new Promise(resolve => page.route("**/learn", async r => {
+        resolve();
+        await new Promise(done => setTimeout(done, 400));
+        await r.abort("aborted").catch(error => { if (!error.message.includes("already handled")) throw error; });
+      }, {times:1}));
+      await page.evaluate(() => document.querySelector('.g-nav a[href="/learn"]').click());
+      await delayed;
+      await click("/lab");
+      await page.waitForTimeout(450);
+      assert.equal(page.url(), host + "/lab");
+      await sameShell();
+      await page.route("**/learn", r => r.abort("failed"), {times:1});
+      await page.evaluate(() => document.querySelector('.g-nav a[href="/learn"]').click());
+      await inspect("/learn");
+      assert.deepEqual(documents, [host + "/learn"], "failed fetch must recover natively");
+      for (const route of ["/learn", "/lab", "/topics"]) {
+        await page.goto(host + route); await inspect(route);
+      }
+      await page.goto(host + "/prelaunch-feedback");
+      await page.locator("[data-question]").first().waitFor();
+      await bottom();
+      await markShell();
+      await click("/lab");
+      await page.goBack();
+      await page.locator("[data-question]").first().waitFor();
+      await sameShell();
+      await bottom();
+      await page.addScriptTag({url:host + "/assets/ws/copy-published.js"});
+      assert.ok(!copies.some(url => /undefined|null/.test(url)));
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+}
+
 (async () => {
   const browser = await { chromium, firefox, webkit }[engine].launch(engine === "chromium" ? {
     executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
@@ -389,7 +624,7 @@ async function testPublicLayout(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testDesktop, testMobile, testHeroTouch, testTopicsAndReel, testTopicShelf, testPublicLayout]) {
+    for (const test of [testShellHistory, testPublicNavigation, testDesktop, testMobile, testHeroTouch, testTopicsAndReel, testTopicShelf, testPublicLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);

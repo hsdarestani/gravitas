@@ -2,7 +2,7 @@
  * reused, and all saves carry an exact remote revision. Conflict drafts stay
  * in the visible editor; choosing mine/remote is an explicit guarded save. */
 import { call, upload } from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
-import { nextcloudSsoUrl } from './ws-nextcloud-sso.js?v=20261016-task1';
+import { nextcloudSsoUrl } from './ws-nextcloud-sso.js?v=20261016-task1&sso=20261226';
 import { renderNoteMarkdown } from './ws-notes-markdown.js?v=20261016-task1';
 import { showProjectFileHistory } from './ws-project-history.js?v=20261016-task1';
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };

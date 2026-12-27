@@ -12,7 +12,8 @@ from core.release_center_api import (destination_compatibility, production_compa
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
-from core.topic_public_url import dedicated_topic_page, public_sitemap, public_topic_link_page
+from core.topic_public_url import dedicated_topic_page, generic_topic_page, public_sitemap, public_topic_link_page
+from core.social_metadata import social_image
 from core.core_links_api import task_cross_layer_links
 from core.email_verification import account_email_confirm, account_email_resend
 from core.kpi import kpi_summary
@@ -297,6 +298,8 @@ urlpatterns = [
     path('health/', health),
     path('content/', content_list),
     path('content/topic-page/<slug:slug>/', dedicated_topic_page),
+    path('content/topic-page/', generic_topic_page),
+    path('content/social-image/<slug:slug>/<int:essay>/<str:digest>/', social_image),
     path('content/public-sitemap/', public_sitemap),
     path('content/topic-link-page/<slug:page>/', public_topic_link_page),
     path('content/<slug:slug>/', content_detail),
