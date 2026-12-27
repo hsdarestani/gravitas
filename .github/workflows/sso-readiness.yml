@@ -282,37 +282,42 @@ jobs:
           # Django process. Never persist its disposable client or log settings.
           unit_files=run('systemctl','show','-p','EnvironmentFiles','--value','gravitas-backend.service')
           require(str(env) in unit_files,'Missing Core EnvironmentFile')
-          edx_env='/etc/gravitas/openedx.env'
-          linked=edx_env in unit_files
-          print('Core LMS environment linked, present:',linked,Path(edx_env).is_file(),flush=True)
+          edx_env=Path('/etc/gravitas/openedx.env')
+          require(str(edx_env) in unit_files and edx_env.is_file() and not edx_env.is_symlink(),
+                  'Missing linked LMS environment')
+          edx_stat=edx_env.stat()
+          require(edx_stat.st_uid==0 and not edx_stat.st_mode & 0o027,'Unexpected LMS environment permissions')
+          previous=edx_env.read_bytes()
+          def canonical(data):
+              # Only the exact legacy ingress from shared-openedx.sh is eligible.
+              keys=re.findall(rb'(?m)^[ \t]*OPENEDX_LMS_URL[ \t]*=',data)
+              require(len(keys)==1,'Expected one LMS URL')
+              result,count=re.subn(rb'(?m)^OPENEDX_LMS_URL=https://learn\.(?:gravitasplus|graviquest)\.com/?$',
+                                   b'OPENEDX_LMS_URL=https://learn.graviquest.com',data)
+              require(count==1,'Unknown LMS URL, refusing to change it')
+              return result
+          proposed=canonical(previous)
+          print('Canonical LMS URL update required:',previous!=proposed,flush=True)
           probe_core="""import django, secrets
           django.setup()
           from django.conf import settings as s
           from core.openedx_sso import registration
           from django.test import override_settings
-          with override_settings(OPENEDX_OIDC_CLIENT_SECRET=secrets.token_urlsafe(48)):
-              print('GQ_CORE',*(int(bool(x)) for x in (
-                  s.OPENEDX_ENABLED,s.PUBLIC_BASE_URL.rstrip('/')=='https://graviquest.com',
-                  s.GRAVITAS_OIDC_ISSUER.rstrip('/')=='https://graviquest.com/api/oidc',
-                  s.OPENEDX_LMS_URL.rstrip('/')=='https://learn.graviquest.com',
-                  not getattr(s,'GRAVIQUEST_STAGING',False),registration())))
+          if s.OPENEDX_LMS_URL not in ('https://learn.gravitasplus.com','https://learn.graviquest.com'):
+              raise RuntimeError('Unexpected effective LMS URL')
+          with override_settings(OPENEDX_OIDC_CLIENT_SECRET=secrets.token_urlsafe(48),
+                                 OPENEDX_LMS_URL='https://learn.graviquest.com'):
+              if registration(): print('registration-ok')
           """
-          def core_check(include):
-              args=['systemd-run','--quiet','--collect','--wait','--pipe','-p','User=gravitas',
-                    '-p','EnvironmentFile='+str(env)]
-              if include: args+=['-p','EnvironmentFile='+edx_env]
-              output=run(*args,'-p','WorkingDirectory=/opt/gravitas-backend',
+          def django_check(source):
+              return run('systemd-run','--quiet','--collect','--wait','--pipe','-p','User=gravitas',
+                  '-p','EnvironmentFile='+str(env),'-p','EnvironmentFile='+str(edx_env),
+                  '-p','WorkingDirectory=/opt/gravitas-backend',
                   '-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings',
-                  '/opt/gravitas-backend/.venv/bin/python','-',data=probe_core)
-              rows=[line for line in output.splitlines() if re.fullmatch(r'GQ_CORE( [01]){6}',line)]
-              require(len(rows)==1,'Missing registration result')
-              print(rows[0],flush=True)
-              return rows[0]=='GQ_CORE 1 1 1 1 1 1'
-          present=Path(edx_env).is_file()
-          registered=core_check(linked and present)
-          if not registered and present and not linked:
-              print('Additional LMS environment sufficient:',core_check(True),flush=True)
-          require(registered,'Core deployment does not permit LMS registration')
+                  '/opt/gravitas-backend/.venv/bin/python','-',data=source)
+          output=django_check(probe_core)
+          require('registration-ok' in output.splitlines(),'Core deployment does not permit LMS registration')
+          print('Canonical Core registration validated',flush=True)
           require(run(*dc[:2],'config','printvalue','LOCAL_PROJECT_NAME')=='gravitas_openedx_local','Wrong Tutor project')
           lms=container('lms')
           cms=container('cms')
@@ -378,7 +383,9 @@ jobs:
               'PYTHONPATH':'/openedx/gq-identity'+(':'+extra if extra else '')},
               'volumes':[str(directory)+':/openedx/gq-identity:ro']}}}
           st=env.stat()
-          def core(data):
+          def core(data,lms_data):
+              if proposed!=previous:
+                  write(edx_env,lms_data,0,edx_stat.st_gid,edx_stat.st_mode & 0o640)
               write(env,data,0,st.st_gid,st.st_mode & 0o640)
               run('systemctl','restart','gravitas-backend.service')
               run('curl','-fsS','--retry','8','--retry-connrefused','--retry-delay','2','--max-time','5',
@@ -397,8 +404,9 @@ jobs:
               rendered=json.loads(raw[raw.index('{'):])['services']['lms']
               require(rendered['environment']['DJANGO_SETTINGS_MODULE']=='gq_lms_settings','Override inactive')
               require(any(m['target']=='/openedx/gq-identity' and m.get('read_only') for m in rendered['volumes']),'Mount mismatch')
+              require(env.read_bytes()==original and edx_env.read_bytes()==previous,'Configuration changed')
               changed=True
-              core(original.rstrip(b'\n')+b'\nOPENEDX_OIDC_CLIENT_SECRET='+secret.encode()+b'\n')
+              core(original.rstrip(b'\n')+b'\nOPENEDX_OIDC_CLIENT_SECRET='+secret.encode()+b'\n',proposed)
               # A missing session must be inactive, not an unauthorized client.
               import urllib.request
               req=urllib.request.Request(settings['issuer']+'/openedx/',data=b'scope=session',
@@ -408,6 +416,15 @@ jobs:
               with urllib.request.build_opener(NoRedirect).open(req,timeout=10) as response:
                   require(json.load(response)=={'active':False},'Core registration inactive')
               print('Core registration confirmed',flush=True)
+              # Check the existing course bridge on the new Host before touching Tutor.
+              verified=django_check("""import django
+          django.setup()
+          from core.openedx_bridge import _token_value
+          from core.openedx_sso import registration
+          if registration() and _token_value(): print('bridge-ok')
+          """)
+              require('bridge-ok' in verified.splitlines(),'Existing LMS bridge failed')
+              print('Course bridge verified',flush=True)
               recreate=True
               apply()
               require(container('cms')==cms,'Unexpected CMS change')
@@ -425,7 +442,7 @@ jobs:
               try:
                   if recreate: apply()
               finally:
-                  if changed: core(original)
+                  if changed: core(original,previous)
                   shutil.rmtree(directory)
               raise
           print('LMS provider enabled. Existing users and CMS unchanged.')
