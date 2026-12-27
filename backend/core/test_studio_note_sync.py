@@ -204,3 +204,44 @@ class StudioNoteSyncTests(TestCase):
         with self.assertLogs('core.studio_note_sync', level='WARNING'):
             self.assertEqual(self.sync(get_note=Mock(return_value=wrong))['errors'], 1)
         self.assertEqual(StudioMaterial.objects.get(retired=False).body, self.note['content'])
+
+    def test_locked_native_mirror_does_not_hide_or_duplicate_root_idea(self):
+        mark_email_verified(self.admin)
+        self.link(self.admin)
+        idea = dict(self.note, category=ROOT)
+        locked = KnowledgeResource.objects.create(
+            workspace=self.workspace, owner=self.admin, kind=KnowledgeResource.Kind.NOTE,
+            title='Separate note', body='Keep this', metadata={
+                'ws_space': 'core', 'nextcloud_notes': {'id': 46},
+            },
+        )
+
+        def response(method, path, **kwargs):
+            self.assertEqual(method, 'GET')
+            if path == '/notes':
+                return 200, [idea, {'id': 46, 'category': 'Gravitas/Core'}], {}
+            self.assertEqual(path, '/notes/46')
+            raise NotesError('Cloud storage returned HTTP 423')
+
+        with patch('core.nextcloud_notes._request', side_effect=response):
+            for outcome in ('created', 'unchanged', 'updated', 'withdrawn', 'updated'):
+                if outcome == 'withdrawn':
+                    idea['category'] = ''
+                elif outcome == 'updated':
+                    idea.update(category=ROOT, content='Revised')
+                counts = reconcile_notes(self.admin)['counts']
+                self.assertEqual(counts['errors'], 1)
+                self.assertEqual(counts['ideas_' + outcome], 1)
+                self.assertNotIn('ideas_errors', counts)
+                bank = self.state()['content_bank']['workspace']
+                if outcome == 'created':
+                    card_id = bank['cards'][0]['id']
+                if outcome == 'withdrawn':
+                    self.assertEqual(bank['cards'], [])
+                else:
+                    card, = bank['cards']
+                    self.assertEqual((card['id'], card['author'], card['body']),
+                                     (card_id, self.admin.pk, idea['content']))
+        locked.refresh_from_db()
+        self.assertEqual(locked.body, 'Keep this')
+        self.assertEqual(locked.metadata['nextcloud_notes']['state'], 'error')
