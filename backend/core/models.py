@@ -605,6 +605,21 @@ class StudioMaterial(models.Model):
     retired = models.BooleanField(default=False)
 
 
+class StudioNoteSource(models.Model):
+    """Stable link between a Nextcloud file and the original team card."""
+    material = models.OneToOneField(StudioMaterial, on_delete=models.CASCADE)
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    file_id = models.PositiveBigIntegerField()
+    observed_at = models.DateTimeField()
+    snapshot = models.CharField(max_length=64)
+    withdrawn = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('workspace', 'file_id'), name='studio_unique_cloud_note'),
+        ]
+
+
 class WorkspaceStudioPreferences(models.Model):
     placements = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
     personal_checks = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
