@@ -120,6 +120,11 @@ verify_health staging.graviquest.com
 verify_health graviquest.com
 public staging.graviquest.com /site > "$backup/public-before"
 python3 -I "$bundle/ingress.py" normalize "$backup/site" "$backup/new-site" "$source"
+# The unchanged candidate must remain publishable by the installed route
+# generator. Refuse to migrate a vhost requiring a separate routing repair.
+python3 "$operator/site_config.py" "$backup/site" "$backup/re-rendered-site" "$source" "$source"
+python3 -I "$bundle/ingress.py" normalize "$backup/re-rendered-site" "$backup/normalized-render" "$source"
+cmp "$backup/new-site" "$backup/normalized-render"
 
 # The same lock is held by releases, rollbacks and cross-environment SSO.
 # Confirm a second opener cannot enter this critical section.
