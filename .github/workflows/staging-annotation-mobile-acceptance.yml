@@ -62,11 +62,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_RUN_ATTEMPT" = 1
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            # The protected assertion intentionally requires the exact unpunctuated QA comment.
+          approvals=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals")
           jq -e --arg note "Mobile QA ${STAGING_ANNOTATION_QA_REVISION:0:7}" 'any(.[]; .state == "approved" and .user.login == "hsdarestani" and
-              .comment == $note and
-              any(.environments[]; .name == "workspace-staging"))' >/dev/null
+              .comment == $note and any(.environments[]; .name == "workspace-staging"))' <<<"$approvals" >/dev/null
       - name: Repoint and restart the Annotation Forum worker on the deployed revision
         env:
           EXPECTED: ${{ env.STAGING_ANNOTATION_QA_REVISION }}
@@ -76,14 +74,20 @@ jobs:
           ADMIN_KEY: ${{ secrets.GQ_STAGING_MAINTENANCE_KEY }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]]
+          umask 077
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
           port=${ADMIN_PORT:-22}
           [[ "$ADMIN_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$ADMIN_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$ADMIN_KEY" ]]
           credentials=$(mktemp -d)
+          chmod 700 "$credentials"
           trap 'rm -rf -- "$credentials"' EXIT
           printf '%s\n' "$ADMIN_KEY" > "$credentials/key"
+          chmod 600 "$credentials/key"
           unset ADMIN_KEY
           printf '%s ssh-ed25519 %s\n' "$ADMIN_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$credentials/known_hosts"
+          chmod 600 "$credentials/known_hosts"
+          test "$(stat -c '%a' "$credentials/key")" = 600
+          test "$(stat -c '%a' "$credentials/known_hosts")" = 600
           test "$(ssh-keygen -lf "$credentials/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
           remote_command='bash -s --'
           if [[ "$ADMIN_USER" != root ]]; then remote_command='sudo -n bash -s --'; fi
@@ -94,8 +98,15 @@ jobs:
           set -euo pipefail
           run_id=$1
           expected=$2
+          command -v systemctl >/dev/null
+          command -v git >/dev/null
+          command -v sed >/dev/null
+          command -v install >/dev/null
+          command -v stat >/dev/null
+          command -v grep >/dev/null
           service=gravitas-workspace-staging
           worker=gravitas-staging-annotation-forum
+          systemctl list-unit-files "$worker.service" >/dev/null
           source=/opt/$service/releases/$expected/source
           test "$(id -u)" -eq 0
           test "$(cat /etc/$service/created-by)" = "$service"
@@ -108,7 +119,9 @@ jobs:
           grep -Eq 'process_annotation_forum' "$unit"
           test "$(stat -c '%u' "$unit")" -eq 0
           tmp=$(mktemp)
-          trap 'rm -f -- "$tmp"' EXIT
+          chmod 600 "$tmp"
+          cleanup_tmp() { rm -f -- "$tmp"; }
+          trap cleanup_tmp EXIT
           sed -E "s|/opt/$service/releases/[0-9a-f]{40}|/opt/$service/releases/$expected|g" "$unit" > "$tmp"
           grep -Fq "/opt/$service/releases/$expected/source/backend" "$tmp"
           install -o root -g root -m 0644 "$tmp" "$unit"
@@ -145,6 +158,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: authenticated-mobile-annotation-acceptance
-          path: ${{ env.GQ_FORUM_EVIDENCE }}
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/annotation-authenticated-mobile
+          if-no-files-found: warn
           retention-days: 7
