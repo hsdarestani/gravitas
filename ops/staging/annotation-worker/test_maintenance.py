@@ -28,7 +28,9 @@ class Maintenance(unittest.TestCase):
         def run(*cmd):
             self.calls.append(cmd)
             return self.sha
-        def proc(unit):
+        def proc(unit, expected_python=None):
+            if expected_python:
+                self.assertEqual(expected_python, self.runtime + '/bin/python')
             return '10', 'old' if self.stale and unit == m.WORKER else self.cwd, [
                 self.runtime + '/bin/python', '-m', 'django', 'process_annotation_forum', '--watch',
                 '--expected-origin=https://staging.graviquest.com']
@@ -105,3 +107,12 @@ class Launcher(unittest.TestCase):
                     env=dict(PATH=tmp+':/usr/bin:/bin', BACKEND=cwd))
                 self.assertEqual(output.strip(), cwd + ' -m django process_annotation_forum --watch '
                                  '--expected-origin=https://staging.graviquest.com')
+
+
+class Runtime(unittest.TestCase):
+    def test_running_executable(self):
+        import sys
+        with patch.object(m, 'show', return_value=str(os.getpid())):
+            self.assertEqual(m.process(m.WORKER, sys.executable)[0], str(os.getpid()))
+            with self.assertRaisesRegex(RuntimeError, 'executable mismatch'):
+                m.process(m.WORKER, '/bin/bash')

@@ -47,20 +47,23 @@ def classify(body):
     return 'pinned' if re.fullmatch(pattern, body) else 'unknown'
 
 
-def process(unit):
+def process(unit, expected_python=None):
     pid = show(unit, 'MainPID')
     if not pid.isdecimal() or int(pid) < 1:
         return '', '', []
     proc = Path('/proc') / pid
     cwd = os.readlink(proc / 'cwd')
     argv = (proc / 'cmdline').read_bytes().decode().rstrip(chr(0)).split(chr(0))
+    if expected_python:
+        require(os.path.samefile(proc / 'exe', expected_python), 'running Python executable mismatch')
+        print('worker_pid', pid, 'python', expected_python, 'executable', os.readlink(proc / 'exe'), flush=True)
     require(show(unit, 'MainPID') == pid, 'process changed during observation')
     return pid, cwd, argv
 
 
 def observed():
     for unit in (WEB, WORKER):
-        for key in ('FragmentPath', 'DropInPaths', 'PartOf', 'WorkingDirectory', 'ActiveState',
+        for key in ('FragmentPath', 'DropInPaths', 'PartOf', 'UnitFileState', 'User', 'WorkingDirectory', 'ActiveState',
                     'SubState', 'Result', 'ConditionResult', 'MainPID', 'NRestarts', 'NeedDaemonReload'):
             print(unit, key, repr(show(unit, key)), flush=True)
     pid, cwd, args = process(WORKER)
@@ -68,7 +71,7 @@ def observed():
 
 
 def check_worker(cwd, runtime):
-    pid, actual, argv = process(WORKER)
+    pid, actual, argv = process(WORKER, runtime + '/bin/python')
     require(pid and actual == cwd and argv == [
         runtime + '/bin/python', '-m', 'django', 'process_annotation_forum', '--watch',
         '--expected-origin=https://staging.graviquest.com'], 'worker source, runtime or command mismatch')
@@ -101,6 +104,7 @@ def maintain(mode, revision):
                           (SYSTEM / WEB).read_text(), re.M)
     require(len(runtimes) == 1, 'unexpected web runtime')
     runtime = runtimes[0]
+    print('expected_source', cwd, 'expected_runtime', runtime, flush=True)
     require(runtime + '/bin/gunicorn' in show(WEB, 'ExecStart'), 'effective runtime drift')
     if mode == 'inspect':
         check_worker(cwd, runtime)
@@ -166,6 +170,6 @@ if __name__ == '__main__':
     require(os.getuid() == 0 and Path('/etc/gravitas-workspace-staging/created-by').read_text().strip()
             == WEB[:-8], 'wrong host')
     trusted(HERE)
-    with open('/run/lock/gravitas-workspace-staging.lock') as lock:
+    with open('/run/lock/gravitas-workspace-staging.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         maintain(action, sha)
