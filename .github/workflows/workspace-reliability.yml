@@ -6,6 +6,11 @@ on:
     branches: [main]
     paths: ['assets/ws/**', 'backend/core/**', 'scripts/reliability/**', 'scripts/test-workspace-request-runtime.mjs', '.github/workflows/workspace-reliability.yml']
   workflow_dispatch:
+    inputs:
+      production_diagnostics:
+        description: Run the protected read-only Production SSH diagnostics
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -99,7 +104,9 @@ jobs:
       queue: max
     environment: workspace-production
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      github.event_name == 'workflow_dispatch' && inputs.production_diagnostics &&
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' &&
+      github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

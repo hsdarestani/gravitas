@@ -1,0 +1,102 @@
+--- integration-release.sh
++++ integration-release.sh
+@@ -20,6 +20,8 @@
+ identity=gq-workspace-stage
+ unit=/etc/systemd/system/$service.service
+ site=/etc/nginx/sites-available/$service
++ingress=/usr/local/lib/gravitas-staging/isolated-ingress.py
++public_pointer=$base/public-current
+ release=$base/releases/$revision
+ 
+ test "$(id -u)" -eq 0
+@@ -37,10 +39,17 @@
+ [[ "$previous" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/source$ ]]
+ runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn --bind 127\.0\.0\.1:18000 .*|\1|p' "$unit")
+ [[ "$runtime" =~ ^/opt/gravitas-workspace-staging/releases/[0-9a-f]{40}/venv$ ]]
+-grep -Fxq "    root $previous;" "$site"
++isolated=false
++if [ -e "$public_pointer" ] || [ -L "$public_pointer" ]; then
++  python3 -I "$ingress" verify "$site" "$previous"
++  isolated=true
++else
++  grep -Fxq "    root $previous;" "$site"
++fi
+ previous_revision=${previous%/source}
+ previous_revision=${previous_revision##*/}
+ test "$previous_revision" = "$expected"
++test "$isolated" = true
+ 
+ public() {
+   curl --noproxy '*' -fsS --max-time 8 --resolve "$domain:443:127.0.0.1" "https://$domain$1"
+@@ -131,10 +140,36 @@
+ done
+ old_timer_active=0
+ if systemctl is-active --quiet "$worker.timer"; then old_timer_active=1; fi
++# Managed ingress changes retain the shared Production Actions group.
++# Ordinary switches use an atomic Staging pointer and do not reload Nginx.
++render_input=$backup/site
++if [ "$isolated" = true ]; then
++  render_input=$backup/materialized-site
++  python3 -I "$ingress" materialize "$backup/site" "$render_input" "$previous"
++fi
++python3 /usr/local/lib/gravitas-staging/site_config.py "$render_input" "$backup/new-site" "$previous" "$release/source"
++if [ "$isolated" = true ]; then
++  python3 -I "$ingress" normalize "$backup/new-site" "$backup/normalized-site" "$release/source"
++  mv -f "$backup/normalized-site" "$backup/new-site"
++fi
++site_changed=false
++if ! cmp -s "$backup/site" "$backup/new-site"; then site_changed=true; fi
++if [ "$site_changed" = true ]; then
++  echo 'The candidate changes shared ingress. Use the protected managed release.' >&2
++  rm -rf "$backup"
++  exit 1
++fi
++install_site() {
++  local temp
++  temp=$(mktemp "${site}.XXXXXX")
++  install -m 0644 "$1" "$temp"
++  mv -fT "$temp" "$site"
++}
+ trap 'status=$?; if [ "$status" -ne 0 ]; then
+   systemctl stop "$worker.timer" "$worker.service" 2>/dev/null || true
+   install -m 0644 "$backup/unit" "$unit"
+-  install -m 0644 "$backup/site" "$site"
++  if [ "$isolated" = true ]; then python3 -I "$ingress" point "$previous"; fi
++  if [ "$site_changed" = true ]; then install_site "$backup/site"; fi
+   for suffix in service timer; do
+     path="/etc/systemd/system/$worker.$suffix"
+     if [ -f "$backup/worker.$suffix" ]; then
+@@ -147,16 +182,19 @@
+   systemctl daemon-reload
+   systemctl restart "$service"
+   if [ "$old_timer_active" = 1 ]; then systemctl start "$worker.timer"; fi
+-  nginx -t && systemctl reload nginx
++  if [ "$site_changed" = true ]; then nginx -t && systemctl reload nginx; fi
+ fi; rm -rf "$backup"; exit "$status"' EXIT
++trap 'exit 143' HUP TERM
++trap 'exit 130' INT
+ 
+ if [ "$old_timer_active" = 1 ]; then systemctl stop "$worker.timer" "$worker.service"; fi
+ sed -e "s|^WorkingDirectory=$previous/backend$|WorkingDirectory=$release/source/backend|" \
+   -e "s|^ExecStart=$runtime/bin/gunicorn |ExecStart=$deployment_runtime/bin/gunicorn |" "$backup/unit" > "$backup/new-unit"
+ install -m 0644 "$backup/new-unit" "$unit"
+-python3 /usr/local/lib/gravitas-staging/site_config.py "$backup/site" "$backup/new-site" "$previous" "$release/source"
+-install -m 0644 "$backup/new-site" "$site"
+-nginx -t
++if [ "$site_changed" = true ]; then
++  install_site "$backup/new-site"
++  nginx -t
++fi
+ 
+ cat > "$backup/worker-new.service" <<UNIT
+ [Unit]
+@@ -197,7 +235,8 @@
+ install -m 0644 "$backup/worker-new.timer" "/etc/systemd/system/$worker.timer"
+ systemctl daemon-reload
+ systemctl restart "$service"
+-systemctl reload nginx
++if [ "$isolated" = true ]; then python3 -I "$ingress" point "$release/source"; fi
++if [ "$site_changed" = true ]; then systemctl reload nginx; fi
+ for attempt in {1..20}; do
+   if verify_health >/dev/null 2>&1 && verify_homepage >/dev/null 2>&1; then
+     break

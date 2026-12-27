@@ -20,6 +20,7 @@ on:
       - 'ops/studio_resolution.py'
       - 'ops/studio_owner_decision_report.py'
       - 'ops/studio_blocker_reconciliation.py'
+      - 'ops/staging/orchestration/**'
   workflow_dispatch:
     inputs:
       pulsar_release_mode:
@@ -32,10 +33,6 @@ permissions:
   contents: read
   pull-requests: read
   statuses: write
-
-concurrency:
-  group: gravitas-production
-  queue: max
 
 env:
   DOMAIN: graviquest.com
@@ -256,6 +253,9 @@ jobs:
           fi
   deploy:
     needs: classify-push
+    concurrency:
+      group: gravitas-production
+      queue: max
     if: >-
       github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (always() && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.classify-push.result == 'success' && needs.classify-push.outputs.bootstrap_registration == 'false')))
     environment:
@@ -265,6 +265,17 @@ jobs:
     timeout-minutes: 25
 
     steps:
+      - name: Reject a superseded deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo '::error::The approved deployment is no longer the current main revision.'
+            exit 1
+          fi
+
       - name: Mark production deploy pending
         shell: bash
         env:
@@ -354,11 +365,18 @@ jobs:
 
       - name: Select safe static-only release
         env:
+          GH_TOKEN: ${{ github.token }}
           PULSAR_RELEASE_MODE: ${{ inputs.pulsar_release_mode || 'unchanged' }}
         shell: bash
         run: |
           set -euo pipefail
           HOST="${{ secrets.DEPLOY_HOST }}"
+          # Tests run after approval. Revalidate before the first server-side write.
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
+            echo '::error::Main advanced while this deployment was testing.'
+            exit 1
+          fi
           BASE="$(ssh -i ~/.ssh/gravitas_deploy -p "$DEPLOY_PORT" "$DEPLOY_USER@$HOST" \
             'sudo cat /etc/gravitas/last-successful-deploy-sha 2>/dev/null || true')"
           RELEASE_SCOPE=stateful
