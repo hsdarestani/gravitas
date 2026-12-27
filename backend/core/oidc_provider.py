@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlencode, urlsplit
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from django.conf import settings
+from django.contrib.sessions.models import Session
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError, transaction
 from django.http import HttpResponseRedirect, JsonResponse
@@ -17,7 +18,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cloud, nextcloud_bridge, openedx_sso
+from . import cloud, nextcloud_bridge, nextcloud_oidc_logout, openedx_sso
 from .layer_guards import require_research_or_core
 from .oidc_sessions import bind, parent_session
 from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
@@ -136,7 +137,7 @@ def _oauth_error(error, description, status=400):
 @require_GET
 def oidc_discovery(request):
     issuer = _issuer()
-    return JsonResponse({
+    discovery = {
         'issuer': issuer,
         'authorization_endpoint': f'{issuer}/authorize/',
         'token_endpoint': f'{issuer}/token/',
@@ -151,7 +152,15 @@ def oidc_discovery(request):
         'claims_supported': ['sub', 'name', 'email', 'preferred_username', 'nextcloud_uid'],
         'token_endpoint_auth_methods_supported': ['client_secret_basic', 'client_secret_post'],
         'code_challenge_methods_supported': ['S256'],
-    })
+    }
+    if nextcloud_oidc_logout.enabled():
+        discovery.update(
+            end_session_endpoint=f'{issuer}/end-session/',
+            backchannel_logout_supported=True,
+            backchannel_logout_session_supported=True,
+        )
+        discovery['claims_supported'].append('sid')
+    return JsonResponse(discovery)
 
 
 @require_GET
@@ -316,6 +325,13 @@ def oidc_token(request):
     parent = parent_session(code.code_hash, code.user)
     if not parent or not openedx_sso.eligible(code.user):
         return _oauth_error('invalid_grant', 'Login no longer active')
+    nextcloud_logout = not (readly or edx) and nextcloud_oidc_logout.enabled()
+    if nextcloud_logout:
+        locked_parent = Session.objects.select_for_update().filter(
+            session_key=parent.session_key, expire_date__gt=now,
+        ).first()
+        if locked_parent is None:
+            return _oauth_error('invalid_grant', 'Login no longer active')
     if not (readly or edx) and (not _valid_redirect_uri(redirect_uri) or not _cloud_allowed(code.user)):
         return _oauth_error('invalid_grant', 'Account no longer eligible')
     if (readly or edx) and (redirect_uri != client[1] or not code.code_challenge or
@@ -356,6 +372,8 @@ def oidc_token(request):
         claims = {**openedx_sso.claims(code.user), 'sid': session_id}
     else:
         claims = _claims(code.user)
+        if nextcloud_logout:
+            claims['sid'] = secrets.token_hex(32)
     claims.update({
         'iss': _issuer(),
         'aud': supplied_id,
@@ -370,6 +388,9 @@ def oidc_token(request):
     except RuntimeError:
         transaction.set_rollback(True)
         return _oauth_error('temporarily_unavailable', 'OIDC signing is not configured', 503)
+
+    if nextcloud_logout:
+        nextcloud_oidc_logout.remember_hint(id_token, claims['sid'], code.user, supplied_id, locked_parent)
 
     return _no_store(JsonResponse({
         'access_token': access_token,
@@ -389,7 +410,9 @@ def oidc_userinfo(request):
         return response
     raw = authorization[7:].strip()
     token = OIDCAccessToken.objects.select_related('user').filter(token_hash=_hash_token(raw)).first()
-    if not token or token.scope in {'readly_session', 'openedx_session'} or token.expires_at <= timezone.now():
+    if not token or token.scope in {
+            'readly_session', 'openedx_session', nextcloud_oidc_logout.SESSION, nextcloud_oidc_logout.PENDING,
+        } or token.expires_at <= timezone.now():
         return _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)
     if not parent_session(token.token_hash, token.user) or not openedx_sso.eligible(token.user):
         response = _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)

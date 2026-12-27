@@ -331,6 +331,11 @@ button.tq-an-ref:hover { color: var(--g-text); background: var(--g-surface-hover
     border-radius: var(--g-radius-lg) var(--g-radius-lg) 0 0; padding-bottom: calc(var(--g-space-sm) + env(safe-area-inset-bottom, 0px));
     animation-name: tq-sheet-up;
   }
+  /* The sticky topic navigation already occupies the top of the mobile reader.
+     Let the mode bar scroll away so it cannot cover headings above the sheet. */
+  .tq-modes:has(+ .tq-essay .tq-readwrap.is-annotating) {
+    position: static;
+  }
 }
 @keyframes tq-sheet-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes tq-sheet-up { from { transform: translateY(32px); opacity: 0; } to { transform: none; opacity: 1; } }

@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from .annotation_forum import schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
-from .annotation_forum_worker import _approve_website_review, _claim, _finish, _import_post, _raw, Forum, SyncError, synchronize_post
+from .annotation_forum_worker import _approve_website_review, _claim, _finish, _import_post, _raw, _withdraw, Forum, SyncError, synchronize_post
 from .email_verification import mark_email_verified
 from .models import Comment, ContentItem
 
@@ -220,16 +220,58 @@ class AnnotationForumTests(TestCase):
                                          anchor={'kind': 'passage', 'quote': 'Selected passage'}, status=Comment.Status.PUBLISHED)
         api = Mock()
         api.actor.return_value = 'gq_author'
-        api.request.return_value = {'id': 100, 'topic_id': 200, 'post_number': 1}
+        raw = _raw(self.topic, comment, 'essay')
+        api.request.side_effect = [
+            {'id': 100, 'topic_id': 200, 'post_number': 1},
+            {'id': 100, 'topic_id': 200, 'post_number': 1, 'post_type': 1,
+             'username': 'gq_author', 'raw': raw},
+            {'id': 200, 'category_id': 31, 'visible': True, 'archetype': 'regular',
+             'post_stream': {'posts': [{'id': 100, 'post_number': 1}]}},
+        ]
         event = _claim()
         synchronize_post(api, event)
         synchronize_post(api, event)
-        api.request.assert_called_once()
-        method, path = api.request.call_args.args
-        arguments = api.request.call_args.kwargs
+        method, path = api.request.call_args_list[0].args
+        arguments = api.request.call_args_list[0].kwargs
         self.assertEqual((method, path, arguments['actor']), ('POST', '/posts.json', 'gq_author'))
         self.assertEqual(arguments['payload']['created_at'], comment.created_at.isoformat())
         self.assertEqual(arguments['payload']['raw'], _raw(self.topic, comment, 'essay'))
         self.assertIn('> Selected passage', arguments['payload']['raw'])
         self.assertIn(f'?annotation={comment.pk}#essay-1', arguments['payload']['raw'])
         self.assertEqual(AnnotationForumPost.objects.get(comment_id=comment.pk).discourse_topic_id, 200)
+
+    def test_ambiguous_create_response_never_binds_an_unrelated_native_topic(self):
+        AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='', discourse_id=30)
+        AnnotationForumCategory.objects.create(topic_id=self.topic.pk, section='essay', discourse_id=31)
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Response mismatch',
+                                         status=Comment.Status.PUBLISHED)
+        api = Mock()
+        api.actor.return_value = 'gq_author'
+        api.request.side_effect = [
+            {'id': 1, 'topic_id': 1, 'post_number': 1},
+            {'id': 1, 'topic_id': 1, 'post_number': 1, 'post_type': 1,
+             'username': 'system', 'raw': 'Discussion about this site'},
+            {'id': 1, 'category_id': 2, 'visible': True, 'archetype': 'regular'},
+        ]
+        event = _claim()
+        with self.assertRaisesRegex(SyncError, 'forum_creation_requires_reconciliation'):
+            synchronize_post(api, event)
+        self.assertFalse(AnnotationForumPost.objects.filter(comment_id=comment.pk).exists())
+
+    def test_withdrawal_never_deletes_system_topic_from_an_invalid_mapping(self):
+        comment = Comment.objects.create(author=self.author, content_key=self.key, body='Invalid mapping',
+                                         status=Comment.Status.PUBLISHED)
+        mapping = AnnotationForumPost.objects.create(
+            comment_id=comment.pk, website_topic_id=self.topic.pk, discourse_topic_id=1,
+            discourse_post_id=1, post_number=1, root=True,
+        )
+        api = Mock()
+        api.request.return_value = {
+            'id': 1, 'topic_id': 1, 'post_number': 1, 'post_type': 1,
+            'username': 'system', 'raw': 'Discussion about this site',
+        }
+        _withdraw(api, mapping)
+        mapping.refresh_from_db()
+        self.assertTrue(mapping.withdrawn)
+        self.assertEqual(api.request.call_args_list[0].args, ('GET', '/posts/1.json'))
+        self.assertEqual(api.request.call_count, 1)

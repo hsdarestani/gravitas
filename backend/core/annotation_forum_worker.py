@@ -251,10 +251,52 @@ def _first_post(topic_data):
     return next((post for post in topic_data.get('post_stream', {}).get('posts', []) if post.get('post_number') == 1), None)
 
 
+def _validate_remote_post(forum, remote, *, comment, username, category, root, native_topic=None):
+    """Verify a Discourse create response before persisting its identity.
+
+    A successful HTTP response is not enough to establish the mapping. The
+    remote post must be the post we sent, in the expected topic and category,
+    with the signed origin marker. This prevents an unrelated native topic
+    from becoming the durable destination after an ambiguous API response.
+    """
+    post_id = _positive_id(remote.get('id'))
+    topic_id = _positive_id(remote.get('topic_id'))
+    post_number = _positive_id(remote.get('post_number'))
+    if root and post_number != 1:
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if not root and native_topic is not None and topic_id != native_topic:
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    verified = _post(forum, post_id)
+    if not _visible(verified):
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if (verified.get('id') != post_id or verified.get('topic_id') != topic_id
+            or verified.get('post_number') != post_number
+            or verified.get('username') != username
+            or _marker(comment.pk).strip() not in (verified.get('raw') or '')):
+        raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    if root:
+        topic_data = _topic(forum, topic_id)
+        if (not _public_topic(topic_data) or topic_data.get('category_id') != category
+                or _first_post(topic_data) is None):
+            raise SyncError('forum_creation_requires_reconciliation', delay=30)
+    return {**remote, **verified, 'id': post_id, 'topic_id': topic_id, 'post_number': post_number}
+
+
 def _withdraw(forum, mapping):
     if mapping.withdrawn:
         return
     # Keep the mapping and the remote reply history for moderation reversals.
+    remote = _post(forum, mapping.discourse_post_id)
+    if remote is None:
+        AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
+        return
+    # Never let a malformed or stale mapping delete an unrelated native post.
+    # The signed marker is the durable ownership proof that survives local
+    # comment deletion. Topic 1 is a system-owned topic and has no marker.
+    if (remote.get('topic_id') != mapping.discourse_topic_id
+            or _marker(mapping.comment_id).strip() not in (remote.get('raw') or '')):
+        AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
+        return
     path = f'/t/{mapping.discourse_topic_id}.json' if mapping.root else f'/posts/{mapping.discourse_post_id}.json'
     forum.request('DELETE', path, missing=True)
     AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
@@ -331,12 +373,17 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         if event.publication_started_at:
             existing = forum.request('GET', f'/t/external_id/{identity}.json', missing=True, redirect=True)
             if existing:
+                parent_category = _category(forum, topic, '')
+                category = _category(forum, topic, section, parent_category)
                 topic_data = _topic(forum, _positive_id(existing.get('id'))) or existing
                 first = _first_post(topic_data)
                 if first and first.get('username') == username:
                     verified = _post(forum, _positive_id(first.get('id')))
-                    if verified and _marker(comment.pk).strip() in (verified.get('raw') or ''):
-                        return verified
+                    if verified:
+                        return _validate_remote_post(
+                            forum, verified, comment=comment, username=username,
+                            category=category, root=True,
+                        )
                 raise SyncError('topic_identity_conflict', permanent=True)
         parent_category = _category(forum, topic, '')
         category = _category(forum, topic, section, parent_category)
@@ -365,7 +412,10 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         if _approve_website_review(forum, topic, section, comment, raw, username, category, native_topic):
             raise SyncError('forum_approval_pending', delay=5)
         raise SyncError('forum_creation_requires_reconciliation', delay=30)
-    return result
+    return _validate_remote_post(
+        forum, result, comment=comment, username=username, category=category,
+        root=not comment.parent_id, native_topic=native_topic,
+    )
 
 
 def synchronize_post(forum, event):
