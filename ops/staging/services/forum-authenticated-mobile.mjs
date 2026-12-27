@@ -1,3 +1,4 @@
+import { inspectPrior } from './forum-prior-qa.mjs';
 import { verifyNative } from './forum-native-session.mjs';
 import { qaTopic } from './forum-qa-topic.mjs';
 import assert from 'node:assert/strict';
@@ -253,6 +254,37 @@ try {
 
   await verifyNative(page, nativeUsername, desktop, evidence, step => { checkpoint = step; }, poll);
   await currentRevision();
+
+  if (!desktop) {
+    checkpoint = 'inspect prior Staging QA annotation 22';
+    const prior = evidence.prior22 = {};
+    let match;
+    try {
+      match = await inspectPrior(await websiteNotes(), json, prior);
+    } catch {
+      prior.needsReview = true;
+    }
+    if (match) {
+      checkpoint = 'withdraw verified prior Staging QA annotation 22';
+      await currentRevision();
+      const again = await inspectPrior(await websiteNotes(), json, prior);
+      assert(again && again.id === match.id && again.url === match.url, 'Prior mapping changed');
+      const csrf = (await context.cookies(website)).find(c =>
+        c.name === 'gravitas_staging_csrftoken' && c.domain === new URL(website).hostname);
+      assert(csrf);
+      const removed = await context.request.delete(website + commentsPath + '22/', {
+        headers: { Origin: website, Referer: historical, 'X-CSRFToken': csrf.value }, maxRedirects: 0,
+      });
+      assert.equal(removed.status(), 200);
+      assert(!(await websiteNotes()).some(n => n.id === 22));
+      const guest = await browser.newContext();
+      try {
+        await poll('Prior QA topic removal', async () =>
+          (await guest.request.get(forum + '/t/' + match.id + '.json', { maxRedirects: 0 })).status() === 404);
+      } finally { await guest.close(); }
+      prior.cleaned = true;
+    }
+  }
 
   checkpoint = 'create mobile annotation';
   await page.goto(historical, { waitUntil: 'domcontentloaded' });
