@@ -7,7 +7,8 @@ bundle=$(cd "$(dirname "$0")" && pwd)
 live=${1:?}
 blob=${2:?}
 candidate=881b369f555bf1e07d7d08067c1afd82f3d266c5
-[[ "$live" = c579e1881d706b452135467b1edc8ad7bfb2a73c && "$blob" =~ ^[0-9a-f]{40}$ ]]
+live_run=${3:?}
+[[ "$live" =~ ^[a-f0-9]{40}$ && "$live_run" =~ ^[1-9][0-9]{0,18}$ && "$blob" =~ ^[0-9a-f]{40}$ ]]
 test "$(id -u)" = 0
 service=gravitas-workspace-staging
 operator=/usr/local/lib/gravitas-staging
@@ -26,7 +27,7 @@ test ! -L "$operator/release.sh"
 echo "16874e3fb34d269d3686e198ad8c15108be9440e37c85639cd2742a821ba940a  $operator/release.sh" | sha256sum -c
 # Execute the actual installed prefix (including lock, ingress and live checks)
 # in inspect mode. Print only a line number on failure, never shell arguments.
-bash -c 'trap "echo operator_prefix_failed_at_line=\$LINENO >&2" ERR; source "$1" inspect "$2" "$2" 52271317289 pr/890' -- "$operator/release.sh" "$live"
+bash -c 'trap "echo operator_prefix_failed_at_line=\$LINENO >&2" ERR; source "$1" inspect "$2" "$2" "$3" pr/890' -- "$operator/release.sh" "$live" "$live_run"
 exec 9>/run/lock/gravitas-workspace-staging.lock
 flock -w 30 9
 test "$(systemctl show "$service" -p WorkingDirectory --value)" = "$previous/backend"
@@ -42,16 +43,23 @@ elif [ "$(stat -c '%u:%a' "$marker")" != 0:600 ]; then echo qa_release_owner_or_
 elif [ "$(cat "$marker")" != "$live" ]; then echo qa_release_wrong_revision; exit 1
 else echo 'Existing release window is valid. Do not overwrite it.'; exit 1
 fi
-python3 -I - "$config/deployments/$live.json" "$state/release.json" "$live" <<'PY'
+python3 -I - "$config/deployments/$live.json" "$config/deployments/run-$live_run.json" "$state/release.json" "$live" "$live_run" <<'PY'
 import json, sys
 from pathlib import Path
-for name in sys.argv[1:3]:
+live, run = sys.argv[-2:]
+receipts = []
+for name in sys.argv[1:-2]:
     f = Path(name)
-    if f.is_symlink() or f.stat().st_uid or f.stat().st_mode & 0o022:
+    if f.resolve() != f or not f.is_file() or f.stat().st_uid or f.stat().st_mode & 0o022:
         raise SystemExit('Unsafe receipt')
     d = json.loads(f.read_text())
-    if (d['status'],d['revision'],str(d['run_id'])) != ('healthy',sys.argv[3],'52130413596'):
+    receipts.append(d)
+    if (d['status'], d['revision'], str(d['run_id']), d['ref'], d['operation']) != (
+            'healthy', live, run, 'release/consolidated-staging', 'deploy'):
         raise SystemExit('Stale healthy receipt')
+if any(r != receipts[0] for r in receipts):
+    raise SystemExit('Conflicting Staging receipts')
+print('verified_staging_receipts=' + run)
 PY
 work=$(mktemp -d "$base/.managed.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
