@@ -1,6 +1,7 @@
 """Aggregate completed synchronization timings, never include payloads or identities."""
 import json
 import sys
+from statistics import median
 from datetime import datetime, timezone
 
 
@@ -16,7 +17,7 @@ def summarize(rows):
     for group in results.values():
         values = sorted(group.pop('seconds'))
         if values:
-            group.update(samples=len(values), median_s=values[(len(values)-1)//2],
+            group.update(samples=len(values), median_s=round(median(values), 3),
                          p95_s=values[(95*len(values)-1)//100], max_s=values[-1])
     return results
 

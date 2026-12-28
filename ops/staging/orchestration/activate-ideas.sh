@@ -94,6 +94,15 @@ if docker exec "$cloud" test -d "$app"; then
   docker exec "$cloud" test ! -L "$app"
   docker exec "$cloud" tar -C "$app" -cf - . > "$backup/bridge.tar"
   tar -tf "$backup/bridge.tar" >/dev/null
+  application=$(docker exec "$cloud" cat "$app/lib/AppInfo/Application.php" | git hash-object --stdin)
+  case "$application" in
+    2bbb704e1aecf5a71bd2b1999a7151b708614eaf|9f68cc385c38cee1d8c5b40d9ee0659c776fc89f) ;;
+    *) echo 'Unreviewed Nextcloud bridge registration. No change.'; exit 1 ;;
+  esac
+  listener=lib/Listener/StudioIdeaNoteEventListener.php
+  if docker exec "$cloud" test -e "$app/$listener"; then
+    docker exec "$cloud" cat "$app/$listener" | cmp -s - "$work/ops/nextcloud/gravitascanonical/$listener"
+  fi
   for name in appinfo/info.xml appinfo/routes.php lib/Controller/AclController.php lib/Listener/EssayFileEventListener.php lib/BackgroundJob/RetryEssayEventDelivery.php; do
     docker exec "$cloud" cat "$app/$name" | cmp -s - "$work/ops/nextcloud/gravitascanonical/$name" || { echo "Bridge drift: $name"; exit 1; }
   done
@@ -168,7 +177,10 @@ for sample in {1..13}; do
   if [[ "$sample" != 13 ]]; then sleep 13; fi
 done
 stage_python "$work/idea_metrics.py" "$start"
-docker logs --since "$start" "$cloud" 2>&1 | awk '/"(GET|POST|PUT|DELETE|PATCH) [^ ]*\/apps\/notes\/api\//{n++} END{print "staging_notes_api_log_entries=" n+0}'
+docker logs --since "$start" "$cloud" 2>&1 | awk '
+  /"(GET|POST|PUT|DELETE|PATCH) [^ ]+ HTTP\//{access++}
+  /"(GET|POST|PUT|DELETE|PATCH) [^ ]*\/apps\/notes\/api\//{n++}
+  END{print "staging_notes_api_log_entries=" (access ? n+0 : "unavailable")}'
 systemctl show "$worker" -p Result -p ExecMainStatus
 test "$(systemctl show "$worker" -p Result --value)" = success
 systemctl is-active --quiet "$worker.timer"
