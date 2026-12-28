@@ -1458,7 +1458,12 @@
      ========================================================================== */
 
   var LIB_ICON_SAVE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.75h12a1.25 1.25 0 0 1 1.25 1.25v15.25L12 15.9l-7.25 4.35V5A1.25 1.25 0 0 1 6 3.75Z"/></svg>';
-  var LIB_ICON_FOLLOW = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.25"/><path d="M12 7.75v4.35l3 1.8"/></svg>';
+  /* Follow is the brand set's plus, and its check once the Topic is followed.
+     It was a clock face until 2026-12-28, which said "later" and nothing about
+     following. The fill stays off in the pressed state: these are strokes, and
+     a filled check is a wedge. */
+  var LIB_ICON_FOLLOW = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" style="fill:none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(-2.099 -2.094) scale(1.174958)" stroke-width="1.75"><path d="M12 4.4v15.2"/><path d="M4.4 12h15.2"/></g></svg>';
+  var LIB_ICON_FOLLOWING = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" style="fill:none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(-0.793 -1.901) scale(1.060362)" stroke-width="1.95"><path d="m3.6 12.6 5.6 5.6L20.4 6.4"/></g></svg>';
   var LIB_ICON_CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
   function libButton(className, html, label) {
@@ -1497,6 +1502,12 @@
     button.sync = function () {
       var on = !!lib[relation][item.item_key];
       button.setAttribute('aria-pressed', String(on));
+      // Only when it changes: the page's observer sees every node swapped here.
+      if (relation === 'following' && button.dataset.rlMark !== String(on)) {
+        button.dataset.rlMark = String(on);
+        button.querySelector('svg').outerHTML = on ? LIB_ICON_FOLLOWING : LIB_ICON_FOLLOW;
+        if (slot) button.querySelector('svg').setAttribute('class', 'g-btn__icon');
+      }
       var label = slot ? spoken[on ? 1 : 0] : on ? saved : idle;
       button.setAttribute('aria-label', label);
       button.title = label;
