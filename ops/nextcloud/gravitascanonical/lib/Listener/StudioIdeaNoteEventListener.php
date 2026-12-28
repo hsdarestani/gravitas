@@ -60,6 +60,16 @@ class StudioIdeaNoteEventListener implements IEventListener {
             'native_path' => $location['path'],
             'occurred_at' => microtime(true),
         ];
+        try {
+            $owner = method_exists($node, 'getOwner') ? $node->getOwner() : null;
+            if ($owner && method_exists($owner, 'getUID')) {
+                $payload['owner_uid'] = (string)$owner->getUID();
+            }
+        } catch (\Throwable) {
+            // Owner resolution is optional for existing linked events. The
+            // signed receiver will safely defer unowned creation events to
+            // the bounded recovery pass.
+        }
         $this->deliver($payload);
     }
 

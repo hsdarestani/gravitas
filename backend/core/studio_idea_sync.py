@@ -748,10 +748,41 @@ def process_event(event):
         except ValueError:
             state = None
     if not state:
-        event.status = StudioIdeaEvent.Status.IGNORED
-        event.processed_at = timezone.now()
-        event.save(update_fields=['status', 'processed_at'])
-        return
+        # A signed event for a new native note has no shared identity yet.
+        # Resolve the owner from the listener metadata and use the same
+        # publication, membership and attribution gates as the recovery pass.
+        # Events without a verified owner remain ignored and are never matched
+        # by title or content.
+        owner_uid = str(payload.get('owner_uid') or '').strip()
+        identity = NextcloudIdentity.objects.select_related('user').filter(
+            username=owner_uid, user__is_active=True,
+        ).first() if owner_uid else None
+        if identity and identity.username == f'gravitas-u-{identity.user_id}':
+            workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+            if workspace:
+                from .studio_note_sync import _apply
+                note = None
+                try:
+                    note = _get_remote(identity, native_file_id(payload['file_id']))
+                except (KeyError, TypeError, ValueError, NotesError):
+                    note = None
+                try:
+                    _apply(workspace, identity, native_file_id(payload['file_id']), note, timezone.now())
+                except Exception:
+                    # The durable event remains available for the fallback
+                    # reconciliation. Do not expose note contents in logs.
+                    logger.warning('New Idea Bank event could not be adopted; recovery will retry.')
+                link = StudioNoteSource.objects.filter(
+                    workspace=workspace, file_id=native_file_id(payload['file_id']),
+                ).select_related('material__idea_sync_state').first()
+                if link and hasattr(link.material, 'idea_sync_state'):
+                    state = link.material.idea_sync_state
+                    event.state = state
+        if not state:
+            event.status = StudioIdeaEvent.Status.IGNORED
+            event.processed_at = timezone.now()
+            event.save(update_fields=['status', 'processed_at'])
+            return
     event.state = state
     event.status = StudioIdeaEvent.Status.PROCESSING
     event.attempts += 1
