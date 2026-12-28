@@ -588,30 +588,66 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 @media (max-width: 620px) { .entry { grid-template-columns: minmax(0, 1fr); gap: var(--g-space-2xs); } }
 
 /* ---------- Topic shelf (topics.html, filled by cms-live.js) -------------
-   Each Topic is the brand book's video card in .g-grid--3; the last card is
-   the book's card that is not a link, for the Topics still to come. The
-   Topic card is also an .entry, for the reader library's Follow control, so
-   what .entry sets for a text row is undone here. Nothing else is added. */
+   Each Topic is the brand book's video card in .g-grid--3. A published Topic
+   is a .tp-item: the card is the link, and its Follow control is the link's
+   sibling, laid over the card's foot, so neither is nested in the other. A
+   planned Topic is the book's card that is not a link, with its Planned chip
+   on the picture. */
+.tp-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--g-space-xs) var(--g-space-sm);
+  margin-bottom: var(--g-space-md);
+}
+.tp-bar[hidden] { display: none; }
+.tp-bar .result-count { font-family: var(--g-font); }
+.tp-search { position: relative; flex: 0 1 26rem; min-width: 0; display: flex; }
+.tp-search .search { width: 100%; min-width: 0; min-height: 2.75rem; padding-inline: 2.6rem 1rem; }
+.tp-search__ic {
+  position: absolute; left: .95rem; top: 50%; width: 1.125rem; height: 1.125rem;
+  transform: translateY(-50%); color: var(--g-text-subtle); pointer-events: none;
+}
 .tp-shelf { align-items: stretch; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 900px) { .tp-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 600px) { .tp-shelf { grid-template-columns: minmax(0, 1fr); } }
-.entry.tp-card {
-  display: flex; flex-direction: column; grid-template-columns: none; gap: 0;
-  padding: 0; border-bottom: 1px solid var(--g-hairline); align-items: stretch;
+@media (max-width: 600px) {
+  .tp-shelf { grid-template-columns: minmax(0, 1fr); }
+  .tp-search { flex-basis: 100%; }
+  /* Below 16px, iOS zooms the page when the field takes focus. */
+  .tp-search .search { font-size: 1rem; }
 }
-.entry.tp-card:hover { background: var(--g-surface-hover); }
-.entry.tp-card.rl-has-tray { padding-right: 0; }
 .tp-card .g-video-card__thumb { display: block; }
 .tp-card .g-video-card__thumb img { position: relative; display: block; z-index: 1; }
-.tp-card .g-video-card__duration { z-index: 2; }
-.tp-card .entry__meta span + span:not(.entry__lvl)::before { content: none; }
-[data-topic-shelf-fallback][hidden] { display: none; }
 .tp-card .g-video-card__content { gap: var(--g-space-2xs); }
-.tp-card .entry__type { padding-top: 0; }
 .tp-card .g-card__title, .tp-card .g-card__body { margin: 0; }
-.tp-card .g-card__body a { color: var(--g-accent); }
 .tp-card__tags { display: flex; flex-wrap: wrap; gap: var(--g-space-3xs); margin-top: var(--g-space-3xs); }
-.tp-card .g-card__meta { flex-wrap: wrap; }
+.tp-card__has { margin: 0; color: var(--g-text-subtle); font-size: var(--g-fs-caption); }
+.tp-item { position: relative; display: flex; transition: transform var(--g-dur) var(--g-ease-orbit); }
+.tp-item > .tp-card { flex: 1; min-width: 0; }
+/* The card and its button lift together. */
+.tp-item:hover { transform: translateY(-3px); }
+.tp-item > .tp-card:hover { transform: none; }
+.tp-card__state {
+  display: grid; gap: .2rem; align-content: center; min-height: 2.75rem; min-width: 0;
+  margin-top: auto; padding-top: var(--g-space-sm); box-sizing: content-box;
+  color: var(--g-text-subtle); font-size: var(--g-fs-caption);
+}
+.tp-item > .rl-slot {
+  position: absolute; right: var(--g-space-md); bottom: var(--g-space-md);
+  min-height: 2.75rem; display: flex; align-items: center;
+}
+.tp-item .rl-save[aria-pressed="true"] { border-color: var(--g-accent); color: var(--g-text); }
+@media (prefers-reduced-motion: reduce) { .tp-item, .tp-item:hover { transform: none; transition: none; } }
+/* Planned: the picture steps back and the words stay readable, where .is-soon
+   would fade the whole card. */
+.tp-card.is-soon > .g-video-card__content, .tp-card.is-soon > .g-video-card__thumb { opacity: 1; }
+.tp-card.is-soon .g-video-card__thumb { background: var(--g-cosmos-blue); }
+.tp-card.is-soon .g-video-card__thumb img { opacity: .7; }
+.tp-card.is-soon .tp-card__tags { margin-top: auto; padding-top: var(--g-space-2xs); }
+.tp-card.is-soon .g-card__title { color: var(--g-text-muted); }
+.tp-card.is-soon .soon-chip { color: var(--g-text); }
+.tp-card--note { padding: var(--g-space-md); gap: var(--g-space-sm); align-items: flex-start; justify-content: center; }
+.tp-card--note p { margin: 0; }
+.tp-card--callout { gap: var(--g-space-2xs); }
+.tp-nobreak { white-space: nowrap; }
+[data-topic-empty] .g-btn { margin-top: var(--g-space-sm); }
 /* The well in an empty frame: the whole funnel, not its middle blown up to
    1400px, and faint in both themes (the light theme lifts every well to
    0.16, which in a frame this small reads as a grid). */

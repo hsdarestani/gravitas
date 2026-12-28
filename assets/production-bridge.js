@@ -81,7 +81,7 @@
 
   var core = document.createElement('script');
   core.src = '/assets/production-bridge-core.js?v=20261216-session' +
-    (location.hostname === 'staging.graviquest.com' ? '-forum20261225' : '') + '&header=b41c5d5d9358' + (window.GQPages ? '&route=1' : '');
+    (location.hostname === 'staging.graviquest.com' ? '-forum20261225' : '') + '&header=9aa40f65f445' + (window.GQPages ? '&route=1' : '');
   core.async = false;
   core.onerror = function () {
     console.error('Gravitas production bridge failed to load.');
