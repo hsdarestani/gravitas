@@ -727,6 +727,11 @@ def record_remote_event(payload, *, event_key, source='nextcloud'):
         state = StudioIdeaSyncState.objects.filter(native_file_id=event.native_file_id).first()
     event.state = state
     event.save(update_fields=['state'])
+    if state:
+        StudioIdeaSyncState.objects.filter(pk=state.pk).update(
+            status=StudioIdeaSyncState.Status.INCOMING,
+            last_event_at=timezone.now(),
+        )
     with transaction.atomic():
         outbox = enqueue_outbox(state, 'event', payload=payload, event=event) if state else None
     return event, True

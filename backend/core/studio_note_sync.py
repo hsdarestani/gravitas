@@ -161,9 +161,16 @@ def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):
     workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
     if not workspace or not WorkspaceMembership.objects.filter(workspace=workspace, user=user).exists():
         return counts
-    active = set(StudioNoteSource.objects.filter(
-        workspace=workspace, material__author=user, material__retired=False,
-    ).values_list('file_id', flat=True))
+    # Event delivery is the primary path. The periodic Notes reconciliation
+    # remains a bounded recovery pass and skips linked objects whose remote and
+    # local revision hashes have not changed since the common baseline.
+    links = {
+        row.file_id: row for row in StudioNoteSource.objects.filter(
+            workspace=workspace, material__author=user,
+        ).select_related('material__thread', 'material__idea_sync_state__local_revision',
+                         'material__idea_sync_state__remote_revision')
+    }
+    active = set(links)
     seen = set()
     for note in notes:
         try:
@@ -173,6 +180,19 @@ def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):
             seen.add(file_id)
             if file_id not in active and not _target(note.get('category')):
                 continue
+            link = links.get(file_id)
+            if link and observed_at > link.observed_at:
+                state = getattr(link.material, 'idea_sync_state', None)
+                if state and state.remote_revision_id and state.local_revision_id:
+                    from .studio_idea_sync import _json_hash, remote_snapshot, snapshot_for_material
+                    remote_hash = _json_hash(remote_snapshot(note, current=snapshot_for_material(link.material)))
+                    local_hash = _json_hash(snapshot_for_material(link.material))
+                    if (state.remote_revision.content_hash == remote_hash
+                            and state.local_revision.content_hash == local_hash
+                            and not link.withdrawn):
+                        link.observed_at = observed_at
+                        link.save(update_fields=['observed_at'])
+                        continue
             counts[_apply(workspace, identity, file_id, note, observed_at)] += 1
         except ValueError:
             counts['invalid'] += 1
