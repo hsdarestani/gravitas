@@ -114,12 +114,17 @@ def _deliver(row):
 
 def _revocable(rows, *, ending=None):
     """Keep live sibling logins and never infer a binding from user identity."""
+    # Batch server-only bindings without decoding or logging any browser data.
+    keys = {row.pk: _key(row.token_hash) for row in rows}
+    bindings = Session.objects.filter(expire_date__gt=timezone.now()).in_bulk(keys.values())
     parents = {}
-    for row in rows:
-        binding = login_binding(row.token_hash)
+    for pk, key in keys.items():
+        binding = bindings[key].get_decoded() if key in bindings else {}
+        if binding.get('issuer') != settings.GRAVITAS_OIDC_ISSUER:
+            continue
         parent = binding.get('oidc_parent')
         if parent and re.fullmatch(r'[a-f0-9]{64}', binding.get('nextcloud_sid', '')):
-            parents[row.pk] = parent
+            parents[pk] = parent
     live = set(Session.objects.filter(
         session_key__in=set(parents.values()), expire_date__gt=timezone.now(),
     ).values_list('session_key', flat=True))
@@ -162,9 +167,15 @@ def retry_pending(limit=20, *, row_ids=None):
             client_id=_client_id(), scope=SESSION, expires_at__gt=now,
             expires_at__lte=now + timedelta(days=1),
         )
-        ids = _revocable(_next_batch(due, SESSION, limit))
+        # Parents can disappear before their recorded expiry (e.g. rotation).
+        # Walk a second bounded batch so live sessions cannot starve expiry work.
+        future = OIDCAccessToken.objects.filter(
+            client_id=_client_id(), scope=SESSION, expires_at__gt=now + timedelta(days=1),
+        )
+        batch = _next_batch(due, SESSION, limit) + _next_batch(future, 'early', limit)
+        ids = _revocable(batch)
         if ids:
-            due.filter(pk__in=ids).update(scope=PENDING)
+            OIDCAccessToken.objects.filter(pk__in=ids, client_id=_client_id(), scope=SESSION).update(scope=PENDING)
     pending = OIDCAccessToken.objects.filter(
         client_id=_client_id(), scope=PENDING, expires_at__gt=timezone.now(),
     )

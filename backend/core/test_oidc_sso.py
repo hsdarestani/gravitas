@@ -766,3 +766,21 @@ class NextcloudLogoutTests(TestCase):
                     for call in send.call_args_list]
             self.assertEqual(sent, [_decode_part(hint.split('.')[1])['sid'] for hint in hints + hints[:1]])
         self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())
+
+    def test_timer_recovers_deleted_parent_before_recorded_expiry(self):
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from .nextcloud_oidc_logout import retry_pending
+
+        active = Client()
+        active.force_login(self.user)
+        self.issue_hint(active)
+        gone = self.issue_hint(self.client)
+        Session.objects.filter(session_key=self.client.session.session_key).delete()
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            for _ in range(3):
+                retry_pending(limit=1)
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(gone.split('.')[1])['sid'])
+        self.assertTrue(active.get('/api/auth/me/').json()['authenticated'])
