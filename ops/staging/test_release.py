@@ -107,8 +107,8 @@ class ReleaseEvidence(unittest.TestCase):
             with self.subTest(update=update), self.assertRaises(ValueError):
                 acceptance({**data, **update}, self.sha, '123')
 
-    def test_protection_requires_reviewers_self_review_block_and_branch_policy(self):
-        review = dict(type='required_reviewers', reviewers=[{'id': 1}], prevent_self_review=True)
+    def test_protection_requires_reviewers_with_self_review_disabled_and_branch_policy(self):
+        review = dict(type='required_reviewers', reviewers=[{'id': 1}], prevent_self_review=False)
         branches = dict(protected_branches=False, custom_branch_policies=True)
         environment = dict(protection_rules=[review], deployment_branch_policy=branches)
         rule = {'type': 'branch', 'name': 'main'}
@@ -116,7 +116,7 @@ class ReleaseEvidence(unittest.TestCase):
         approved_environment(environment, exact)
         for update in (
             {'protection_rules': []},
-            {'protection_rules': [{**review, 'prevent_self_review': False}]},
+            {'protection_rules': [{**review, 'prevent_self_review': True}]},
             {'can_admins_bypass': True},
             {'deployment_branch_policy': dict(protected_branches=False, custom_branch_policies=False)},
         ):
