@@ -140,7 +140,21 @@ class EdxExchange(base.NextcloudOIDCSSOTests):
                 first_link = adapter.protect_link(
                     auth, claims["sub"], claims, user=self.user, auth_entry="account_settings"
                 )
-                self.assertEqual(first_link, (claims["sub"], claims["sid"]))
+                self.assertEqual(
+                    first_link, {"gq_verified_session": (claims["sub"], claims["sid"])}
+                )
+                adapter.bind_session(auth, self.user, social, **first_link)
+                self.assertEqual(
+                    strategy._session[adapter.SESSION],
+                    [self.user.pk, claims["sub"], claims["sid"]],
+                )
+                with self.assertRaises(PermissionDenied):
+                    adapter.protect_link(
+                        auth, claims["sub"], claims, user=self.user,
+                        social=SimpleNamespace(
+                            user_id=self.user.pk + 1, uid=claims["sub"], provider="oidc"
+                        ),
+                    )
                 with self.assertRaises(PermissionDenied):
                     adapter.protect_link(auth, claims["sub"], claims)
                 proof = adapter.protect_link(
