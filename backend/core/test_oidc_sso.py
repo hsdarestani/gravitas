@@ -679,3 +679,48 @@ class NextcloudLogoutTests(TestCase):
             call_command('process_forum_logouts')
             send.assert_called_once()
             self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())
+
+    def test_expired_cloud_parent_without_logout_is_recovered(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import retry_pending
+
+        sibling = Client()
+        sibling.force_login(self.user)
+        hint = self.issue_hint(self.client)
+        self.issue_hint(sibling)
+        expired = timezone.now() - timedelta(seconds=10)
+        Session.objects.filter(session_key=self.client.session.session_key).update(expire_date=expired)
+        OIDCAccessToken.objects.filter(token_hash=hashlib.sha256(hint.encode()).hexdigest()).update(
+            expires_at=expired + timedelta(days=1))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with override_settings(GRAVIQUEST_STAGING=True):
+                retry_pending()
+            send.assert_not_called()
+            retry_pending()
+            retry_pending()
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(hint.split('.')[1])['sid'])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])
+
+    def test_deleted_cloud_parent_is_recovered_without_ending_live_sibling(self):
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+
+        stale, sibling = Client(), Client()
+        for browser in (stale, sibling):
+            browser.force_login(self.user)
+        old = self.issue_hint(stale)
+        self.issue_hint(sibling)
+        current = self.issue_hint(self.client)
+        Session.objects.filter(session_key=stale.session.session_key).delete()
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post('/api/auth/logout/')
+            sids = [_decode_part(call.kwargs['data']['logout_token'].split('.')[1])['sid']
+                    for call in send.call_args_list]
+            self.assertEqual(sids, [_decode_part(token.split('.')[1])['sid'] for token in (current, old)])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])

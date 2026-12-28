@@ -111,16 +111,44 @@ def _deliver(row):
     return False
 
 
+def _revocable(rows, *, ending=None):
+    """Keep live sibling logins and never infer a binding from user identity."""
+    parents = {}
+    for row in rows:
+        binding = login_binding(row.token_hash)
+        parent = binding.get('oidc_parent')
+        if parent and re.fullmatch(r'[a-f0-9]{64}', binding.get('nextcloud_sid', '')):
+            parents[row.pk] = parent
+    live = set(Session.objects.filter(
+        session_key__in=set(parents.values()), expire_date__gt=timezone.now(),
+    ).values_list('session_key', flat=True))
+    direct = [pk for pk, key in parents.items() if key == ending]
+    return direct + [pk for pk, key in parents.items() if key != ending and key not in live]
+
+
 def retry_pending(limit=20, *, row_ids=None):
     if not enabled():
         return
     from .oidc_provider import _client_id
 
+    if row_ids is None:
+        # A naturally expired Core session emits no user_logged_out signal.
+        # remember_hint grants one extra day for session-specific delivery.
+        now = timezone.now()
+        due = OIDCAccessToken.objects.filter(
+            client_id=_client_id(), scope=SESSION, expires_at__gt=now,
+            expires_at__lte=now + timedelta(days=1),
+        ).order_by('expires_at', 'pk')
+        ids = _revocable(due[:limit])
+        if ids:
+            due.filter(pk__in=ids).update(scope=PENDING)
     pending = OIDCAccessToken.objects.filter(
         client_id=_client_id(), scope=PENDING, expires_at__gt=timezone.now(),
     ).order_by('created_at')
     if row_ids is not None:
-        pending = pending.filter(pk__in=row_ids)
+        # Attempt the initiating login before previously expired siblings.
+        by_id = pending.filter(pk__in=row_ids[:limit]).in_bulk()
+        pending = [by_id[pk] for pk in row_ids[:limit] if pk in by_id]
     for row in pending[:limit]:
         _deliver(row)
 
@@ -141,10 +169,7 @@ def queue_logout(sender, request, user, **kwargs):
         rows = OIDCAccessToken.objects.filter(
             user=user, client_id=_client_id(), scope=SESSION, expires_at__gt=timezone.now(),
         )
-        ids = [
-            row.pk for row in rows
-            if login_binding(row.token_hash).get('oidc_parent') == current.session_key
-        ]
+        ids = _revocable(rows, ending=current.session_key)
         rows.filter(pk__in=ids).update(scope=PENDING)
         # Match the token exchange's lock order. Invalidate the issuing session
         # before releasing the lock and sending logout events to Nextcloud.
