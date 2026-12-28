@@ -90,19 +90,18 @@ def _apply(workspace, identity, file_id, note, observed_at):
         return 'denied'
     link = StudioNoteSource.objects.select_for_update().select_related('material__thread').filter(
         workspace=workspace, file_id=file_id).first()
+    card = link.material if link else None
     if link:
-        card = link.material
         if card.author_id != user.pk or card.thread.workspace_id != workspace.pk:
             return 'denied'
         if observed_at <= link.observed_at:
             return 'stale'
         link.observed_at = observed_at
         link.save(update_fields=['observed_at'])
-        # A team member can remove or edit a card in Studio. Respect those changes.
+        # A team member can remove a card in Studio. Respect that tombstone
+        # until the owner explicitly restores or pushes it.
         if card.retired and not link.withdrawn:
             return 'removed'
-        if _digest(card) != link.snapshot:
-            return 'conflicts'
     if note is not None and (note.get('error') or not isinstance(note.get('category'), str)):
         raise ValueError('incomplete_note')
     parts = _target(note['category']) if note is not None else None
@@ -115,6 +114,13 @@ def _apply(workspace, identity, file_id, note, observed_at):
         return 'withdrawn'
     if note.get('readonly') or note.get('shared'):
         return 'denied'
+    # A native reappearance explicitly restores the remote tombstone. Clear
+    # the legacy flag before the revision engine compares the two sides.
+    if link and link.withdrawn and card.retired:
+        card.retired = False
+        card.save(update_fields=['retired'])
+        link.withdrawn = False
+        link.save(update_fields=['withdrawn'])
     title, body = note.get('title'), note.get('content')
     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 120 or not title.isprintable()
             or not isinstance(body, str) or not body.strip() or len(body) > 163840 or '\x00' in body):
@@ -124,20 +130,26 @@ def _apply(workspace, identity, file_id, note, observed_at):
             raise ValueError('material_limit')
     thread = _thread(workspace, user, parts)
     if not link:
-        card = StudioMaterial(author=user)
-        link = StudioNoteSource(workspace=workspace, file_id=file_id, observed_at=observed_at)
-    card.thread, card.title, card.body = thread, title.strip(), body.strip()
-    card.kind = 'note' if len(card.body) <= 6000 else 'markdown'
-    card.filename = f'idea-{file_id}.md' if card.kind == 'markdown' else ''
-    digest = _digest(card)
-    if link.snapshot == digest and not link.withdrawn:
+        card = StudioMaterial(author=user, thread=thread, title=title.strip(), body=body.strip(),
+                              kind='note' if len(body.strip()) <= 6000 else 'markdown',
+                              filename=f'idea-{file_id}.md' if len(body.strip()) > 6000 else '')
+        card.save()
+        link = StudioNoteSource.objects.create(
+            workspace=workspace, file_id=file_id, observed_at=observed_at,
+            snapshot=_digest(card), material=card,
+        )
+        from .studio_idea_sync import record_remote_baseline
+        record_remote_baseline(card, note, actor=user)
+        return 'created'
+
+    # All edits after the baseline pass through the immutable revision graph.
+    from .studio_idea_sync import apply_remote_note
+    result, conflict = apply_remote_note(card, note, actor=user, observed_at=observed_at)
+    if conflict:
+        return 'conflicts'
+    if result == 'unchanged':
         return 'unchanged'
-    action = 'updated' if card.pk else 'created'
-    card.retired = link.withdrawn = False
-    card.save()
-    link.material, link.snapshot = card, digest
-    link.save()
-    return action
+    return 'updated'
 
 
 def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):

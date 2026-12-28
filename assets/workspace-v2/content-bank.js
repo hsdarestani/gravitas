@@ -4,7 +4,8 @@ const kinds={note:['Note','message'],link:['Link','link'],markdown:['Markdown','
 export const threadIcons={video:'Video',journal:'Journal',book:'Research',image:'Visuals',light:'Ideas',target:'Planning',link:'Links',messages:'Discussion'};
 export const threadTones={violet:'Mist',blue:'Sky',mint:'Slate',amber:'Sisal',rose:'Ocean'};
 const maxMarkdown=160*1024;
-const initialContentBank=()=>({threads:[],cards:[]});
+const initialContentBank=()=>({threads:[],cards:[],sync:{lastSuccessfulSync:null}});
+const syncLabels={synced:'Synced',local_changes:'Local changes',incoming_changes:'Incoming changes',syncing:'Syncing',conflict:'Conflict',pending:'Pending',offline:'Offline',failed:'Sync failed',deleted:'Deleted'};
 async function imageBlob(id){
   const response=await fetch('/api/workspace-v2/content-bank/images/'+encodeURIComponent(id)+'/');
   return response.ok?response.blob():null;
@@ -45,7 +46,8 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     return `<button type="button" class="bank-card" data-action="bank-open-card" data-value="${esc(card.id)}" aria-label="${esc(card.title)}" aria-haspopup="dialog">
       ${cover(card)}<span class="bank-card-body">${marker(card)}
       <strong>${esc(card.title)}</strong>${caption(card)?`<small>${esc(caption(card).slice(0,115))}</small>`:''}
-      ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}</span>
+      ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}
+      ${card.sync?`<span class="bank-sync-state bank-sync-${esc(card.sync.status)}" title="${esc(card.sync.lastError||'')}">${symbol(card.sync.status==='conflict'?'alert':'refresh')} ${esc(syncLabels[card.sync.status]||'Pending')}</span>`:''}</span>
     </button>`;
   }
 
@@ -79,8 +81,8 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     const rows=board().threads.filter(thread=>!thread.parent);
     return `<section class="content-bank" aria-label="Content bank">
       <header class="bank-head"><span class="bank-head-emblem">${symbol('layout')}</span><div>
-        <h2>Content bank</h2><p>${board().cards.length} saved ${board().cards.length===1?'item':'items'}</p></div>
-        ${button('bank-new-thread','New thread','plus','primary')}</header>
+        <h2>Content bank</h2><p>${board().cards.length} saved ${board().cards.length===1?'item':'items'}${board().sync?.lastSuccessfulSync?` · Last synced ${new Date(board().sync.lastSuccessfulSync).toLocaleString()}`:''}</p></div>
+        ${button('bank-sync-now','Sync now','refresh','ghost')} ${button('bank-new-thread','New thread','plus','primary')}</header>
       <div class="content-bank-board" role="region" aria-label="Content threads" tabindex="0">
         ${rows.map(lane).join('')}
       </div>
@@ -176,6 +178,9 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         ${card.kind==='markdown'||card.kind==='image'?button('bank-download','Download file','download','ghost',id):''}
         ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
         ${editable?button('bank-edit-card','Edit material','edit','ghost',id)+iconButton('bank-remove-card','Remove material','trash',id):''}
+        ${card.sync?`<div class="bank-sync-actions"><span class="bank-sync-state bank-sync-${esc(card.sync.status)}">${esc(syncLabels[card.sync.status]||'Pending')}</span>
+          ${button('bank-push-card','Push','upload', 'ghost', id)} ${button('bank-pull-card','Pull','download','ghost',id)}
+          ${button('bank-history-card','Version history','clock','ghost',id)} ${card.sync.conflictId?button('bank-resolve-card','Resolve conflict','alert','primary',card.sync.conflictId):''}</div>`:''}
       </div></article>`,typeOf(card)[1]);
     populateImages(dialog);
   }
@@ -256,6 +261,24 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-pick-material':chooseMaterial,
     'bank-edit-card':id=>{const card=cardById(id);if(card) editCard(card.thread,card);},
     'bank-download':download,
+    'bank-sync-now':()=>runWrite(()=>workspaceApi.contentBankSync('sync-now'),()=>{},null),
+    'bank-push-card':id=>runWrite(()=>workspaceApi.contentBankSync('push',id),()=>{},null),
+    'bank-pull-card':id=>runWrite(()=>workspaceApi.contentBankSync('pull',id),()=>{},null),
+    'bank-history-card':async id=>{
+      const result=await workspaceApi.contentBankHistory(id);
+      const rows=result.items||[];
+      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map(row=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id]))}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
+    },
+    'bank-restore-version':value=>{
+      const [id,revision]=JSON.parse(value);
+      return runWrite(()=>workspaceApi.contentBankRestore(id,revision),()=>dialog.close(),null);
+    },
+    'bank-resolve-card':async id=>{
+      const result=await workspaceApi.contentBankConflict(id);
+      const fields=(result.fields||[]).map(field=>`<li>${esc(field)}</li>`).join('');
+      formDialog('Resolve conflict','bank-conflict-form',`<p>Both editing surfaces changed this idea. Choose which version to keep.</p><ul>${fields}</ul><input type="hidden" name="conflict" value="${esc(id)}"><div class="form-actions"><button type="button" data-resolution="keep_nextcloud">Keep Nextcloud</button><button type="button" data-resolution="keep_studio">Keep Work Studio</button></div>`,'Resolve');
+      dialog.querySelectorAll('[data-resolution]').forEach(button=>button.addEventListener('click',()=>runWrite(()=>workspaceApi.contentBankConflict(id,{strategy:button.dataset.resolution}),()=>dialog.close(),null)));
+    },
     'bank-remove-card':id=>{
       const card=cardById(id);
       if (!card||!confirm('Remove this material from the content bank?')) return;

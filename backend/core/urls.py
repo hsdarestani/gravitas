@@ -6,6 +6,7 @@ from core.release_center_api import (destination_compatibility, production_compa
 from core.canonical_api import project_files, project_file_content, project_file_revisions
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
 from core.topic_essay_events_api import nextcloud_essay_event
+from core.studio_idea_events_api import nextcloud_idea_event
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
@@ -273,6 +274,7 @@ from .lab_usage import lab_usage, admin_lab_usage, admin_usage_visits, admin_usa
 
 urlpatterns = [
     path('nextcloud/essay-events/', nextcloud_essay_event),
+    path('nextcloud/idea-events/', nextcloud_idea_event),
     path('labs/<slug:slug>/access/', lab_access),
     path('labs/<slug:slug>/usage/', lab_usage),
     path('labs/<slug:slug>/conversation/', lab_conversation),
