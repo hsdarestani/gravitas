@@ -129,6 +129,18 @@ class EdxExchange(base.NextcloudOIDCSSOTests):
                 SOCIAL_AUTH_OIDC_OIDC_ENDPOINT=cfg["issuer"],
                 SOCIAL_AUTH_OAUTH_SECRETS={"oidc": secret},
             ):
+                # A first link is permitted only from the authenticated learner
+                # Account Settings flow. The ordinary login entry cannot attach
+                # a GraviQuest subject to an LMS account.
+                auth.strategy.request = SimpleNamespace(user=self.user)
+                with self.assertRaises(PermissionDenied):
+                    adapter.protect_link(
+                        auth, claims["sub"], claims, user=self.user, auth_entry="login"
+                    )
+                first_link = adapter.protect_link(
+                    auth, claims["sub"], claims, user=self.user, auth_entry="account_settings"
+                )
+                self.assertEqual(first_link, (claims["sub"], claims["sid"]))
                 with self.assertRaises(PermissionDenied):
                     adapter.protect_link(auth, claims["sub"], claims)
                 proof = adapter.protect_link(
