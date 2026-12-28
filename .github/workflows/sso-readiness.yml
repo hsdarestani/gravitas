@@ -5,7 +5,7 @@ on:
       operation:
         description: Inspect identity, activate a client, or repair LMS delivery via Core SMTP
         type: choice
-        options: [inspect, inspect-lms-owner, repair-lms-mail, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
+        options: [inspect, inspect-lms-owner, repair-studio-callback, repair-lms-mail, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
         default: inspect
       staging_sha:
         description: Exact reviewed, currently healthy Staging SHA for activate-staging
@@ -51,7 +51,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        if: inputs.operation == 'inspect-lms-owner' || inputs.operation == 'repair-lms-mail' || inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
+        if: inputs.operation == 'repair-studio-callback' || inputs.operation == 'inspect-lms-owner' || inputs.operation == 'repair-lms-mail' || inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -95,6 +95,18 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           remote='sudo -n /usr/bin/python3 -'
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == repair-studio-callback ]]; then
+            python3 -m unittest discover -s ops/openedx -p test_studio_callback.py -v
+            python3 - <<'PY' > "$work/studio"
+          import inspect
+          from ops.openedx import studio_callback as module
+          source = inspect.getsource(module)
+          print(source.replace('inspect.getsource(classify)', repr(inspect.getsource(module.classify))))
+          PY
+            python3 -m py_compile "$work/studio"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/studio"
+            exit 0
+          fi
           if [[ "$OPERATION" == inspect-lms-owner || "$OPERATION" == repair-lms-mail ]]; then
             cd .github/workflows/sso-mail
             python3 -m unittest -q test_delivery
