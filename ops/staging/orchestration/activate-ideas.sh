@@ -93,19 +93,41 @@ done
 if docker exec "$cloud" test -d "$app"; then
   docker exec "$cloud" test ! -L "$app"
   docker exec "$cloud" tar -C "$app" -cf - . > "$backup/bridge.tar"
-  tar -tf "$backup/bridge.tar" >/dev/null
-  application=$(docker exec "$cloud" cat "$app/lib/AppInfo/Application.php" | git hash-object --stdin)
-  case "$application" in
-    2bbb704e1aecf5a71bd2b1999a7151b708614eaf|9f68cc385c38cee1d8c5b40d9ee0659c776fc89f) ;;
-    *) echo 'Unreviewed Nextcloud bridge registration. No change.'; exit 1 ;;
-  esac
-  listener=lib/Listener/StudioIdeaNoteEventListener.php
-  if docker exec "$cloud" test -e "$app/$listener"; then
-    docker exec "$cloud" cat "$app/$listener" | cmp -s - "$work/ops/nextcloud/gravitascanonical/$listener"
-  fi
-  for name in appinfo/info.xml appinfo/routes.php lib/Controller/AclController.php lib/Listener/EssayFileEventListener.php lib/BackgroundJob/RetryEssayEventDelivery.php; do
-    docker exec "$cloud" cat "$app/$name" | cmp -s - "$work/ops/nextcloud/gravitascanonical/$name" || { echo "Bridge drift: $name"; exit 1; }
-  done
+  # Pre-listener installations have neither Application.php nor the essay
+  # worker. Check the complete, backed-up tree before allowing ANY upgrade.
+  python3 -I - "$backup/bridge.tar" <<'BRIDGE'
+import hashlib
+from pathlib import PurePosixPath
+import sys
+import tarfile
+
+# SHA-256 of sorted 'sha256sum  relative-path\n' lines for each reviewed
+# ops/nextcloud/gravitascanonical tree. Never extract the live archive.
+reviewed = {
+    '9ec3c4e4802818a68f19a51895d79dab1fd7e7c87dd97d118da0ec34e7005a6e': 'b227f1eca4',
+    '84a7a4cdea0c403231a159fee31c2c150f72d930cf6f56304d1fbc2691100294': 'a6a261c74f',
+    '3a2c75271220f4c25ac607b2f7e8b94712888261a921573ba315a36ddbff8479': 'ef97668d62',
+    '0fef3a55fd958ec0a6eada3f9869877cb567c3e150590eea673c43e0c94a26a9': '881b369f55',
+}
+files = {}
+with tarfile.open(sys.argv[1], 'r:') as archive:
+    for member in archive:
+        path = PurePosixPath(member.name)
+        if path.is_absolute() or '..' in path.parts:
+            raise SystemExit('Unsafe bridge path')
+        if member.isdir():
+            continue
+        name = path.as_posix()
+        if (not member.isfile() or name in files or member.size > 1048576
+                or not name.isascii() or not name.isprintable()):
+            raise SystemExit('Unexpected bridge entry')
+        files[name] = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
+manifest = ''.join(f'{files[name]}  {name}\n' for name in sorted(files))
+digest = hashlib.sha256(manifest.encode('ascii')).hexdigest()
+if digest not in reviewed:
+    raise SystemExit(f'Unreviewed Nextcloud bridge manifest {digest}. No change.')
+print('staging_bridge_source=' + reviewed[digest])
+BRIDGE
 fi
 occ config:list gravitascanonical --private --output=json | python3 -c '
 import json,sys
@@ -120,6 +142,15 @@ if app.get('studio_idea_environment','staging') != 'staging':
 if 'studio_idea_event_routes' in app and set(json.loads(app['studio_idea_event_routes'])) != {'staging'}:
     raise SystemExit('Unexpected Notes route')
 PY
+# Exercise the exact staging environment, commands, query and container PHP
+# before copying any bridge files or changing the installed app version.
+stage_python -m django process_studio_idea_sync --help >/dev/null
+stage_python "$work/idea_metrics.py" "$(date +%s)" >/dev/null
+for script in "$work"/ops/nextcloud/gravitascanonical/{appinfo/*.php,lib/*/*.php}; do
+  docker exec -i -u www-data "$cloud" php -l < "$script" >/dev/null
+done
+bash -n "$work/ops/nextcloud/install-canonical.sh"
+grep -q '^GQ_STAGING_NEXTCLOUD_ADMIN_USER=.' "$config/application.env"
 echo "staging_bridge_backup=$backup"
 cat > "$work/service" <<UNIT
 # Managed Staging PR 890
