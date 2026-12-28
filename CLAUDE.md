@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+Before code, test, migration or workflow changes, read [docs/CI_FAILURES.md](docs/CI_FAILURES.md) for the living CI failure playbook and update it with the verified cause, correction and prevention when a relevant red workflow is found. See [AGENTS.md](AGENTS.md) for cross-agent guidance.
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Non-negotiable brand and Lab scope (2026-10-28)
