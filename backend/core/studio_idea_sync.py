@@ -627,14 +627,15 @@ def _process_row(row):
     if actor_id:
         from django.contrib.auth import get_user_model
         actor = get_user_model().objects.filter(pk=actor_id).first()
+    if row.operation == 'event':
+        process_event(row.event)
+        return
     if not state:
         return
     if row.operation in {'push', 'delete'}:
         sync_card_to_nextcloud(state, actor=actor)
     elif row.operation == 'pull':
         pull_state(state, actor=actor)
-    elif row.operation == 'event':
-        process_event(row.event)
     elif row.operation == 'sync':
         try:
             pull_state(state, actor=actor)
@@ -733,7 +734,10 @@ def record_remote_event(payload, *, event_key, source='nextcloud'):
             last_event_at=timezone.now(),
         )
     with transaction.atomic():
-        outbox = enqueue_outbox(state, 'event', payload=payload, event=event) if state else None
+        # Keep unknown signed events durable until owner resolution and the
+        # publication gate can adopt them. The outbox state is nullable for
+        # this initial identity-discovery step.
+        outbox = enqueue_outbox(state, 'event', payload=payload, event=event)
     return event, True
 
 
