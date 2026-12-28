@@ -3,6 +3,9 @@ const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
   okr_milestone_not_found: 'This milestone is no longer available. Reopen the key result to see its current milestones.',
+  okr_review_changed: 'The milestone or review changed. Refresh and check the latest report before saving.',
+  invalid_okr_review: 'Check the progress, priority and explanation for this month.',
+  duplicate_okr_item: 'This item already exists. Open the existing record to edit it.',
   invalid_okr_milestone: 'Enter a title and a month from 1 to 6.',
   invalid_okr_milestone_progress: 'Milestone progress must be a whole number from 0 to 100.',
   okr_milestone_progress_conflict: 'This milestone changed since you opened it. Reload its card before saving.',
