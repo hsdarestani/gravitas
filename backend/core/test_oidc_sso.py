@@ -724,3 +724,45 @@ class NextcloudLogoutTests(TestCase):
                     for call in send.call_args_list]
             self.assertEqual(sids, [_decode_part(token.split('.')[1])['sid'] for token in (current, old)])
         self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])
+
+    def test_timer_moves_past_renewed_parent_to_expired_login(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import SESSION, retry_pending
+
+        expired = Client()
+        expired.force_login(self.user)
+        self.issue_hint(self.client)
+        old = self.issue_hint(expired)
+        now = timezone.now()
+        Session.objects.filter(session_key=expired.session.session_key).delete()
+        # The first parent was renewed after its hint was recorded.
+        OIDCAccessToken.objects.filter(scope=SESSION).update(expires_at=now + timedelta(hours=23))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            retry_pending(limit=1)
+            send.assert_not_called()
+            retry_pending(limit=1)
+            retry_pending(limit=1)
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(old.split('.')[1])['sid'])
+        self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+
+    def test_timer_revisits_failed_delivery_after_next_batch(self):
+        from django.contrib.sessions.models import Session
+        from .nextcloud_oidc_logout import PENDING, SESSION, retry_pending
+
+        hints = [self.issue_hint(self.client) for _ in range(2)]
+        Session.objects.filter(session_key=self.client.session.session_key).delete()
+        OIDCAccessToken.objects.filter(scope=SESSION).update(scope=PENDING)
+        responses = [SimpleNamespace(status_code=status) for status in (503, 200, 200)]
+        with patch('core.nextcloud_oidc_logout.requests.post', side_effect=responses) as send:
+            for count in range(1, 4):
+                retry_pending(limit=1)
+                self.assertEqual(send.call_count, count)
+            sent = [_decode_part(call.kwargs['data']['logout_token'].split('.')[1])['sid']
+                    for call in send.call_args_list]
+            self.assertEqual(sent, [_decode_part(hint.split('.')[1])['sid'] for hint in hints + hints[:1]])
+        self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())

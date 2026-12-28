@@ -9,6 +9,7 @@ import requests
 from django.conf import settings
 from django.contrib.auth import logout
 from django.contrib.auth.signals import user_logged_out
+from django.contrib.sessions.backends.db import SessionStore
 from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.dispatch import receiver
@@ -17,7 +18,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET
 
 from .oidc_models import OIDCAccessToken
-from .oidc_sessions import bind, login_binding, parent_session
+from .oidc_sessions import _key, bind, login_binding, parent_session
 
 logger = logging.getLogger(__name__)
 SESSION = 'nextcloud_session'
@@ -126,8 +127,30 @@ def _revocable(rows, *, ending=None):
     return direct + [pk for pk, key in parents.items() if key != ending and key not in live]
 
 
+def _next_batch(rows, scope, limit):
+    """Keep renewed parents and repeatedly failing deliveries from blocking later rows."""
+    # The timer starts a new process each time. Use the existing server-only
+    # OIDC namespace for a short-lived cursor, never a browser login or grant.
+    key = _key('nextcloud-logout-cursor:' + scope)
+    cursor = Session.objects.filter(session_key=key).first()
+    now = timezone.now()
+    last = cursor.get_decoded().get('after') if cursor and cursor.expire_date > now else None
+    ordered = rows.order_by('pk')
+    batch = list((ordered.filter(pk__gt=last) if last else ordered)[:limit + 1])
+    if not batch and last:
+        batch = list(ordered[:limit + 1])
+    if len(batch) > limit:
+        Session.objects.update_or_create(session_key=key, defaults={
+            'session_data': SessionStore().encode({'after': batch[limit - 1].pk}),
+            'expire_date': now + timedelta(hours=1),
+        })
+    elif cursor:
+        cursor.delete()
+    return batch[:limit]
+
+
 def retry_pending(limit=20, *, row_ids=None):
-    if not enabled():
+    if limit <= 0 or not enabled():
         return
     from .oidc_provider import _client_id
 
@@ -138,18 +161,20 @@ def retry_pending(limit=20, *, row_ids=None):
         due = OIDCAccessToken.objects.filter(
             client_id=_client_id(), scope=SESSION, expires_at__gt=now,
             expires_at__lte=now + timedelta(days=1),
-        ).order_by('expires_at', 'pk')
-        ids = _revocable(due[:limit])
+        )
+        ids = _revocable(_next_batch(due, SESSION, limit))
         if ids:
             due.filter(pk__in=ids).update(scope=PENDING)
     pending = OIDCAccessToken.objects.filter(
         client_id=_client_id(), scope=PENDING, expires_at__gt=timezone.now(),
-    ).order_by('created_at')
+    )
     if row_ids is not None:
         # Attempt the initiating login before previously expired siblings.
         by_id = pending.filter(pk__in=row_ids[:limit]).in_bulk()
         pending = [by_id[pk] for pk in row_ids[:limit] if pk in by_id]
-    for row in pending[:limit]:
+    else:
+        pending = _next_batch(pending, PENDING, limit)
+    for row in pending:
         _deliver(row)
 
 
