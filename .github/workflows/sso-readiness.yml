@@ -58,6 +58,7 @@ jobs:
             ops/openedx
             ops/nextcloud
             .github/workflows/sso-mail
+            .github/workflows/sso-studio
       - name: Run reviewed identity operation
         env:
           STAGE_SHA: ${{ inputs.staging_sha }}
@@ -97,12 +98,8 @@ jobs:
           if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
           if [[ "$OPERATION" == repair-studio-callback ]]; then
             python3 -m unittest discover -s ops/openedx -p test_studio_callback.py -v
-            python3 - <<'PY' > "$work/studio"
-          import inspect
-          from ops.openedx import studio_callback as module
-          source = inspect.getsource(module)
-          print(source.replace('inspect.getsource(classify)', repr(inspect.getsource(module.classify))))
-          PY
+            python3 -m unittest discover -s .github/workflows/sso-studio -v
+            PYTHONPATH="$GITHUB_WORKSPACE" python3 .github/workflows/sso-studio/package_callback.py > "$work/studio"
             python3 -m py_compile "$work/studio"
             ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/studio"
             exit 0
