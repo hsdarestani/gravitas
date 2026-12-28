@@ -584,3 +584,13 @@ urlpatterns = [
     path('workspace/tags/<int:tag_id>/', require_research_or_core(tag_detail)),
     path('workspace/storage/', require_research_or_core(storage_status)),
 ]
+
+# Existing Staging-only, explicit federation. Never expose a second login
+# callback on Production.
+from django.conf import settings as _route_settings
+if getattr(_route_settings, 'GRAVIQUEST_STAGING', False):
+    from . import staging_signin
+    urlpatterns += [
+        path('auth/core/start/', staging_signin.start),
+        path('auth/core/callback/', staging_signin.callback),
+    ]

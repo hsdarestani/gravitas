@@ -18,7 +18,7 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, close_old_connections, connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -159,6 +159,9 @@ def three_way_merge(base, incoming, local):
     local = normalize_snapshot(local, fallback=base)
     merged = dict(base)
     conflicts = []
+    # A delete and a parallel edit never commute, even on different fields.
+    if incoming['retired'] != local['retired'] and incoming != base and local != base:
+        conflicts.append('retired')
     for field in SYNC_FIELDS:
         old, remote_value, local_value = base.get(field), incoming.get(field), local.get(field)
         if remote_value == local_value:
@@ -180,7 +183,7 @@ merge_snapshots = three_way_merge
 def _state_for_material(material, *, lock=False):
     query = StudioIdeaSyncState.objects
     if lock:
-        query = query.select_for_update()
+        query = query.select_for_update(of=('self',))
     return query.filter(material_id=material.pk).select_related(
         'material__thread', 'common_revision', 'local_revision', 'remote_revision',
     ).first()
@@ -343,6 +346,18 @@ def _bind_native(state, identity, note):
     return state
 
 
+def _validate_team_note(note):
+    # A formerly linked note can move outside the publication folder. Never
+    # retain its new contents in a team revision, even during manual pull.
+    if (not isinstance(note, dict) or note.get('readonly') or note.get('shared')
+            or not _category_parts(note.get('category'))):
+        raise IdeaSyncError('note_outside_team_scope')
+    if (note.get('error') or not isinstance(note.get('content'), str)
+            or not isinstance(note.get('title'), str) or not note['title'].strip()
+            or len(note['title']) > MAX_TITLE or len(note['content']) > MAX_BODY):
+        raise IdeaSyncError('incomplete_team_note')
+
+
 def _native_payload(material):
     snapshot = snapshot_for_material(material)
     if snapshot['retired']:
@@ -364,6 +379,7 @@ def _create_remote(state, identity):
     verified = _get_remote(identity, note['id'])
     if not verified or str(verified.get('content') or '') != state.material.body:
         raise IdeaSyncUnavailable('notes_readback_mismatch')
+    _validate_team_note(verified)
     _bind_native(state, identity, verified)
     return verified
 
@@ -371,7 +387,7 @@ def _create_remote(state, identity):
 def _update_remote(state, identity, remote):
     if remote.get('readonly'):
         raise IdeaSyncError('nextcloud_note_readonly')
-    etag = str(remote.get('etag') or state.native_file_etag or '')
+    etag = str(remote.get('etag') or '')
     if not etag:
         raise IdeaSyncUnavailable('notes_revision_missing')
     if not etag.startswith('"'):
@@ -381,14 +397,15 @@ def _update_remote(state, identity, remote):
         expected=(200, 404, 412), body=_native_payload(state.material), headers={'If-Match': etag},
     )
     if status == 412:
-        raise IdeaSyncConflict('changed_in_nextcloud_and_gravitas')
+        raise IdeaSyncUnavailable('remote_revision_changed_retry_merge')
     if status == 404:
-        raise IdeaSyncConflict('deleted_in_nextcloud')
-    if not isinstance(note, dict):
+        raise IdeaSyncUnavailable('remote_disappeared_retry_merge')
+    if not isinstance(note, dict) or str(note.get('id')) != str(remote['id']):
         raise IdeaSyncUnavailable('notes_update_failed')
     verified = _get_remote(identity, note['id'])
     if not verified or str(verified.get('content') or '') != state.material.body:
         raise IdeaSyncUnavailable('notes_readback_mismatch')
+    _validate_team_note(verified)
     _bind_native(state, identity, verified)
     return verified
 
@@ -417,6 +434,7 @@ def record_studio_change(material, *, actor=None, expected_revision=None, source
 def record_remote_baseline(material, note, *, actor=None):
     """Create the initial common revision for a native Notes import."""
     with transaction.atomic():
+        _validate_team_note(note)
         state = ensure_sync_state(material, actor=actor, baseline_source=StudioIdeaRevision.Source.NEXTCLOUD,
                                   native=note, lock=True)
         snapshot = remote_snapshot(note, current=snapshot_for_material(material))
@@ -437,16 +455,23 @@ def record_remote_baseline(material, note, *, actor=None):
     return state
 
 
-def apply_remote_note(material, note, *, actor=None, observed_at=None):
+def apply_remote_note(material, note, *, actor=None, observed_at=None, pushing=False):
     """Apply one remote revision through a three-way merge."""
     with transaction.atomic():
         material = StudioMaterial.objects.select_for_update().select_related('thread').get(pk=material.pk)
+        _validate_team_note(note)
         state = ensure_sync_state(material, actor=actor, native=note, lock=True)
-        _bind_native(state, None, note)
+        if state.native_file_id and state.native_file_id != native_file_id(note.get('id')):
+            raise IdeaSyncError('native_identity_mismatch')
+        conflict = _open_conflict(state)
+        if conflict:
+            return 'conflict', conflict
         current = snapshot_for_material(material)
         incoming = remote_snapshot(note, current=current)
         base = state.common_revision.snapshot if state.common_revision_id else current
-        local_changed = not state.common_revision_id or _json_hash(current) != state.local_revision.content_hash
+        local_changed = not state.common_revision_id or current != base
+        if local_changed and state.local_revision.snapshot != current:
+            state.local_revision = _revision_for_snapshot(state, current, actor=actor)
         previous_remote_hash = state.remote_revision.content_hash if state.remote_revision_id else ''
         remote_hash = _json_hash(incoming)
         remote_changed = bool(not state.remote_revision_id or previous_remote_hash != remote_hash)
@@ -470,13 +495,23 @@ def apply_remote_note(material, note, *, actor=None, observed_at=None):
                 state.last_error = 'conflict:' + ','.join(fields)
                 if observed_at:
                     state.last_event_at = observed_at
-                state.save(update_fields=['status', 'last_error', 'last_event_at', 'remote_revision', 'native_file_id', 'native_file_etag', 'updated_at'])
+                state.native_file_etag = str(note.get('etag') or '')
+                state.save(update_fields=['status', 'last_error', 'last_event_at', 'remote_revision', 'local_revision', 'native_file_etag', 'updated_at'])
                 return 'conflict', conflict
             apply_snapshot(material, merged, actor=actor)
             revision = _revision_for_snapshot(state, merged, actor=actor, source=StudioIdeaRevision.Source.MERGE,
                                               parent=state.local_revision, base=state.common_revision)
-            state.local_revision = state.common_revision = state.remote_revision = revision
-            state.status = StudioIdeaSyncState.Status.SYNCED
+            state.local_revision = revision
+            if merged == incoming:
+                state.common_revision = state.remote_revision = revision
+                state.status = StudioIdeaSyncState.Status.SYNCED
+            else:
+                # The cloud has only acknowledged its own version. Keep it
+                # as the merge base until the conditional write is verified.
+                state.common_revision = incoming_revision
+                state.status = StudioIdeaSyncState.Status.LOCAL
+                if not pushing:
+                    enqueue_outbox(state, 'push', actor=actor, payload={'revision_id': str(revision.pk)})
         elif remote_changed:
             apply_snapshot(material, incoming, actor=actor)
             revision = incoming_revision or _revision_for_snapshot(state, incoming, actor=actor, source=StudioIdeaRevision.Source.NEXTCLOUD)
@@ -499,9 +534,10 @@ def apply_remote_note(material, note, *, actor=None, observed_at=None):
 
 def sync_card_to_nextcloud(state, *, actor=None):
     """Push one local revision with a native Notes compare-and-swap."""
-    material = StudioMaterial.objects.select_related('thread', 'author').get(pk=state.material_id)
     with transaction.atomic():
-        state = StudioIdeaSyncState.objects.select_for_update().select_related(
+        material = StudioMaterial.objects.select_for_update(of=('self',)).select_related(
+            'thread', 'author').get(pk=state.material_id)
+        state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related(
             'material__thread', 'common_revision', 'local_revision', 'remote_revision',
         ).get(pk=state.pk)
         if _open_conflict(state):
@@ -511,20 +547,48 @@ def sync_card_to_nextcloud(state, *, actor=None):
         from .nextcloud_bridge import ensure_user
         identity = ensure_user(material.author)
         remote = _get_remote(identity, state.native_file_id) if state.native_file_id else None
+        if remote is not None:
+            # An up-to-date ETag is not evidence that the remote version
+            # was seen in Studio. Reconcile *before* using it for a write.
+            _validate_team_note(remote)
+            incoming = remote_snapshot(remote, current=snapshot_for_material(material))
+            if not state.remote_revision_id or incoming != state.remote_revision.snapshot:
+                _, conflict = apply_remote_note(material, remote, actor=actor, pushing=True)
+                if conflict:
+                    # Commit the conflict and both snapshots before surfacing it.
+                    return conflict.state
+                state.refresh_from_db()
+                material = state.material
+                if state.status == StudioIdeaSyncState.Status.SYNCED:
+                    return state
+        elif state.native_file_id and not material.retired and not state.deleted_at:
+            # A native delete racing a local edit must never recreate the note.
+            return _apply_missing_remote(state, material, actor=actor)
         if material.retired:
             if remote is not None:
-                _delete_remote(identity, state.native_file_id)
+                etag = str(remote.get('etag') or '').strip('"')
+                if not etag:
+                    raise IdeaSyncUnavailable('notes_revision_missing')
+                status, _, _ = _request(
+                    'DELETE', f'/notes/{int(state.native_file_id)}', identity=identity,
+                    headers={'If-Match': f'"{etag}"'}, expected=(200, 404, 412),
+                )
+                if status == 412:
+                    raise IdeaSyncUnavailable('remote_revision_changed_retry_merge')
+            state.common_revision = state.remote_revision = state.local_revision
             state.status = StudioIdeaSyncState.Status.DELETED
             state.deleted_at = timezone.now()
             state.last_synced_at = timezone.now()
             state.last_error = ''
-            state.save(update_fields=['status', 'deleted_at', 'last_synced_at', 'last_error', 'updated_at'])
+            state.save(update_fields=['common_revision', 'remote_revision', 'status', 'deleted_at', 'last_synced_at', 'last_error', 'updated_at'])
             StudioNoteSource.objects.filter(material=material).update(withdrawn=True, observed_at=timezone.now())
             return state
         if remote is None:
             remote = _create_remote(state, identity)
-        else:
+        elif remote_snapshot(remote, current=snapshot_for_material(material)) != snapshot_for_material(material):
             remote = _update_remote(state, identity, remote)
+        else:
+            _bind_native(state, identity, remote)
         current = snapshot_for_material(material)
         revision = state.local_revision or _revision_for_snapshot(state, current, actor=actor)
         state.local_revision = state.common_revision = state.remote_revision = revision
@@ -538,6 +602,22 @@ def sync_card_to_nextcloud(state, *, actor=None):
     return state
 
 
+def _apply_missing_remote(state, material, *, actor=None):
+    current = snapshot_for_material(material)
+    base = state.common_revision.snapshot if state.common_revision_id else current
+    if current != base and not current['retired']:
+        create_conflict(state, base=base, incoming={**base, 'retired': True},
+                        local=current, fields=['retired', 'body'])
+        return _set_state(state, status=StudioIdeaSyncState.Status.CONFLICT, last_error='deleted_in_nextcloud')
+    if not current['retired']:
+        apply_snapshot(material, {**base, 'retired': True}, actor=actor)
+    revision = _revision_for_snapshot(state, snapshot_for_material(material), actor=actor,
+                                      source=StudioIdeaRevision.Source.NEXTCLOUD, tombstone=True)
+    StudioNoteSource.objects.filter(material=material).update(withdrawn=True, observed_at=timezone.now())
+    return _set_state(state, local_revision=revision, common_revision=revision, remote_revision=revision,
+                      status=StudioIdeaSyncState.Status.DELETED, deleted_at=timezone.now(), last_synced_at=timezone.now())
+
+
 def pull_state(state, *, actor=None):
     material = StudioMaterial.objects.select_related('author').get(pk=state.material_id)
     from .nextcloud_bridge import ensure_user
@@ -546,19 +626,12 @@ def pull_state(state, *, actor=None):
         raise IdeaSyncError('nextcloud_note_not_created')
     remote = _get_remote(identity, state.native_file_id)
     if remote is None:
-        current = snapshot_for_material(material)
-        base = state.common_revision.snapshot if state.common_revision_id else current
-        if _json_hash(current) != _json_hash(base):
-            conflict = create_conflict(state, base=base, incoming={**base, 'retired': True}, local=current,
-                                       fields=['retired', 'body'])
-            _set_state(state, status=StudioIdeaSyncState.Status.CONFLICT, last_error='deleted_in_nextcloud')
-            raise IdeaSyncConflict(str(conflict.id))
-        apply_snapshot(material, {**base, 'retired': True}, actor=actor)
-        revision = _revision_for_snapshot(state, snapshot_for_material(material), actor=actor,
-                                          source=StudioIdeaRevision.Source.NEXTCLOUD, tombstone=True)
-        _set_state(state, local_revision=revision, common_revision=revision, remote_revision=revision,
-                   status=StudioIdeaSyncState.Status.DELETED, deleted_at=timezone.now(), last_synced_at=timezone.now())
-        return state
+        with transaction.atomic():
+            material = StudioMaterial.objects.select_for_update().get(pk=state.material_id)
+            locked = _state_for_material(material, lock=True)
+            if locked.native_file_id != state.native_file_id or _open_conflict(locked):
+                return locked
+            return _apply_missing_remote(locked, material, actor=actor)
     result, conflict = apply_remote_note(material, remote, actor=actor)
     if conflict:
         raise IdeaSyncConflict(str(conflict.id))
@@ -610,10 +683,12 @@ def _outbox_worker():
     while True:
         try:
             _WORK_QUEUE.get()
+            close_old_connections()
             process_outbox(limit=1)
         except Exception:
             logger.exception('Idea Bank outbox worker failed')
         finally:
+            close_old_connections()
             try:
                 _WORK_QUEUE.task_done()
             except ValueError:
@@ -632,27 +707,31 @@ def _process_row(row):
         return
     if not state:
         return
-    if row.operation in {'push', 'delete'}:
-        sync_card_to_nextcloud(state, actor=actor)
+    if row.operation in {'push', 'delete', 'sync'}:
+        result = sync_card_to_nextcloud(state, actor=actor)
     elif row.operation == 'pull':
-        pull_state(state, actor=actor)
-    elif row.operation == 'sync':
-        try:
-            pull_state(state, actor=actor)
-        except IdeaSyncError:
-            sync_card_to_nextcloud(state, actor=actor)
+        result = pull_state(state, actor=actor)
+    else:
+        raise IdeaSyncError('unknown_sync_operation')
+    if result.status == StudioIdeaSyncState.Status.CONFLICT:
+        raise IdeaSyncConflict('idea_conflict_requires_resolution')
 
 
 def process_outbox(*, limit=50):
     now = timezone.now()
     processed = succeeded = failed = 0
+    # A worker can exit after claiming a row but before acknowledging it.
+    # Retry only expired claims. Fresh operations remain owned by their worker.
+    StudioIdeaOutbox.objects.filter(
+        status=StudioIdeaOutbox.Status.PROCESSING, locked_at__lt=now - timedelta(minutes=10),
+    ).update(status=StudioIdeaOutbox.Status.PENDING, locked_at=None, available_at=now)
     rows = list(StudioIdeaOutbox.objects.filter(
         status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
     ).order_by('created_at')[:max(1, int(limit))])
     for item in rows:
         with transaction.atomic():
-            row = StudioIdeaOutbox.objects.select_for_update().select_related('state', 'event').filter(
-                pk=item.pk, status=StudioIdeaOutbox.Status.PENDING,
+            row = StudioIdeaOutbox.objects.select_for_update(of=('self',)).select_related('state', 'event').filter(
+                pk=item.pk, status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
             ).first()
             if not row:
                 continue
@@ -673,16 +752,16 @@ def process_outbox(*, limit=50):
             delay = min(900, 2 ** min(row.attempts, 9))
             row.status = StudioIdeaOutbox.Status.PENDING if row.attempts < 9 else StudioIdeaOutbox.Status.FAILED
             row.available_at = now + timedelta(seconds=delay)
-            row.last_error = str(exc)[:240]
+            row.last_error = 'nextcloud_unavailable'
             failed += 1
             if row.state_id:
                 StudioIdeaSyncState.objects.filter(pk=row.state_id).update(
                     status=StudioIdeaSyncState.Status.OFFLINE if row.attempts < 9 else StudioIdeaSyncState.Status.FAILED,
-                    last_error=str(exc)[:240],
+                    last_error=row.last_error,
                 )
         except Exception as exc:
             row.status = StudioIdeaOutbox.Status.FAILED
-            row.last_error = str(exc)[:240]
+            row.last_error = str(exc)[:240] if isinstance(exc, IdeaSyncError) else 'idea_sync_failed'
             failed += 1
             logger.warning('Idea Bank sync operation failed without exposing payload contents.')
         else:
@@ -690,14 +769,18 @@ def process_outbox(*, limit=50):
             row.processed_at = timezone.now()
             row.last_error = ''
             succeeded += 1
-            if row.event_id:
+            if row.event_id and row.operation != 'event':
                 StudioIdeaEvent.objects.filter(pk=row.event_id).update(status=StudioIdeaEvent.Status.PROCESSED,
                                                                         processed_at=timezone.now())
-        row.save(update_fields=['status', 'available_at', 'last_error', 'processed_at', 'updated_at'])
+        StudioIdeaOutbox.objects.filter(
+            pk=row.pk, status=StudioIdeaOutbox.Status.PROCESSING, locked_at=row.locked_at,
+        ).update(status=row.status, available_at=row.available_at, last_error=row.last_error,
+                 processed_at=row.processed_at, updated_at=timezone.now(), locked_at=None)
         processed += 1
     return {'processed': processed, 'succeeded': succeeded, 'failed': failed, 'pending': StudioIdeaOutbox.objects.filter(status='pending').count()}
 
 
+@transaction.atomic
 def record_remote_event(payload, *, event_key, source='nextcloud'):
     """Persist a signed event once and enqueue it, tolerating redelivery."""
     raw_hash = _json_hash(payload)
@@ -729,7 +812,7 @@ def record_remote_event(payload, *, event_key, source='nextcloud'):
     event.state = state
     event.save(update_fields=['state'])
     if state:
-        StudioIdeaSyncState.objects.filter(pk=state.pk).update(
+        StudioIdeaSyncState.objects.filter(pk=state.pk).exclude(status=StudioIdeaSyncState.Status.CONFLICT).update(
             status=StudioIdeaSyncState.Status.INCOMING,
             last_event_at=timezone.now(),
         )
@@ -761,15 +844,18 @@ def process_event(event):
         identity = NextcloudIdentity.objects.select_related('user').filter(
             username=owner_uid, user__is_active=True,
         ).first() if owner_uid else None
-        if identity and identity.username == f'gravitas-u-{identity.user_id}':
+        from .studio_note_sync import _local_instance
+        if _local_instance() and identity and identity.username == f'gravitas-u-{identity.user_id}':
             workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
             if workspace:
                 from .studio_note_sync import _apply
                 note = None
                 try:
                     note = _get_remote(identity, native_file_id(payload['file_id']))
-                except (KeyError, TypeError, ValueError, NotesError):
-                    note = None
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise IdeaSyncError('invalid_native_identity') from exc
+                if note is None and event.event_type != 'deleted':
+                    raise IdeaSyncUnavailable('native_note_not_visible')
                 try:
                     _apply(workspace, identity, native_file_id(payload['file_id']), note, timezone.now())
                 except Exception:
@@ -793,9 +879,13 @@ def process_event(event):
     event.save(update_fields=['state', 'status', 'attempts'])
     from .nextcloud_bridge import ensure_user
     identity = ensure_user(state.material.author)
-    note = payload.get('note') if isinstance(payload.get('note'), dict) else _get_remote(identity, state.native_file_id)
+    if (payload.get('owner_uid') and payload['owner_uid'] != identity.username) or (
+            payload.get('file_id') is not None and native_file_id(payload['file_id']) != state.native_file_id):
+        raise IdeaSyncError('native_identity_mismatch')
+    note = _get_remote(identity, state.native_file_id)
     if note is None:
-        pull_state(state)
+        if pull_state(state).status == StudioIdeaSyncState.Status.CONFLICT:
+            raise IdeaSyncConflict('idea_conflict_requires_resolution')
     else:
         result, conflict = apply_remote_note(state.material, note, observed_at=timezone.now())
         if conflict:
@@ -807,7 +897,7 @@ def process_event(event):
 
 def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
     with transaction.atomic():
-        conflict = StudioIdeaConflict.objects.select_for_update().select_related(
+        conflict = StudioIdeaConflict.objects.select_for_update(of=('self',)).select_related(
             'state__material__thread', 'state__local_revision', 'state__common_revision',
         ).filter(pk=conflict_id, status=StudioIdeaConflict.Status.OPEN).first()
         if not conflict:
@@ -815,6 +905,8 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
         if strategy == 'cancel':
             return conflict
         if strategy == 'keep_nextcloud':
+            if conflict.nextcloud_snapshot.get('unavailable'):
+                raise IdeaSyncError('native_snapshot_unavailable')
             snapshot = conflict.nextcloud_snapshot
         elif strategy == 'keep_studio':
             snapshot = conflict.studio_snapshot
@@ -832,9 +924,11 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
                                           parent=conflict.state.local_revision,
                                           base=conflict.state.common_revision)
         conflict.state.local_revision = revision
+        if conflict.nextcloud_snapshot.get('retired') and not snapshot['retired']:
+            conflict.state.deleted_at = timezone.now()
         conflict.state.status = StudioIdeaSyncState.Status.LOCAL
         conflict.state.last_error = ''
-        conflict.state.save(update_fields=['local_revision', 'status', 'last_error', 'updated_at'])
+        conflict.state.save(update_fields=['local_revision', 'status', 'deleted_at', 'last_error', 'updated_at'])
         conflict.status = StudioIdeaConflict.Status.RESOLVED
         conflict.resolution = strategy
         conflict.resolved_by = actor
@@ -846,7 +940,9 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
 
 def restore_revision(state, revision_id, *, actor):
     with transaction.atomic():
-        state = StudioIdeaSyncState.objects.select_for_update().select_related('material__thread').get(pk=state.pk)
+        state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related('material__thread').get(pk=state.pk)
+        if _open_conflict(state):
+            raise IdeaSyncConflict('idea_conflict_requires_resolution')
         revision = StudioIdeaRevision.objects.get(pk=revision_id, state=state)
         snapshot = normalize_snapshot(revision.snapshot)
         snapshot['retired'] = False
@@ -856,8 +952,8 @@ def restore_revision(state, revision_id, *, actor):
                                          parent=state.local_revision, base=state.common_revision)
         state.local_revision = created
         state.status = StudioIdeaSyncState.Status.LOCAL
-        state.deleted_at = None
-        state.save(update_fields=['local_revision', 'status', 'deleted_at', 'updated_at'])
+        # Keep the deletion marker until the restored native note is verified.
+        state.save(update_fields=['local_revision', 'status', 'updated_at'])
         enqueue_outbox(state, 'push', actor=actor, payload={'revision_id': str(created.pk)})
     return created
 

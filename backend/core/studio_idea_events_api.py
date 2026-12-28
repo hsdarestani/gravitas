@@ -25,6 +25,9 @@ def _error(code, status):
 @csrf_exempt
 @require_POST
 def nextcloud_idea_event(request):
+    from .studio_note_sync import _local_instance
+    if not _local_instance():
+        return _error('event_receiver_not_configured', 503)
     secret = str(getattr(settings, 'GRAVITAS_NEXTCLOUD_EVENT_SECRET', '') or '')
     if len(secret) < 64:
         return _error('event_receiver_not_configured', 503)
@@ -54,6 +57,13 @@ def nextcloud_idea_event(request):
             raise ValueError('event_scope_mismatch')
         if payload.get('file_id') is None and not payload.get('shared_id'):
             raise ValueError('event_identity_missing')
+        if 'note' in payload:
+            raise ValueError('metadata_only')
+        if payload.get('file_id') is not None:
+            from .nextcloud_notes import native_file_id
+            native_file_id(payload['file_id'])
+        if payload.get('shared_id'):
+            uuid.UUID(str(payload['shared_id']))
         payload['event_id'] = str(event_id)
         payload['occurred_at'] = float(payload.get('occurred_at', sent_at))
     except (ValueError, TypeError, KeyError, json.JSONDecodeError, OverflowError):

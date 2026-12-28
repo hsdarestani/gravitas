@@ -8,7 +8,7 @@ from django.core.validators import URLValidator
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import StudioBankThread, StudioIdeaSyncState, StudioMaterial, Workspace
+from .models import StudioBankThread, StudioIdeaConflict, StudioIdeaSyncState, StudioMaterial, Workspace
 from .operating_models import OperatingTask
 from .platform_access import can_view
 from .platform_runtime_v3 import core_role
@@ -23,12 +23,15 @@ def bank_state(workspace, ideas=()):
     cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False).defer('image').order_by('-pk')
     states = {row.material_id: row for row in StudioIdeaSyncState.objects.filter(material_id__in=cards.values('pk')).select_related(
         'common_revision', 'local_revision')}
+    open_conflicts = dict(StudioIdeaConflict.objects.filter(
+        state__workspace=workspace, status='open').order_by('created_at').values_list('state_id', 'pk'))
+
     def sync_payload(card):
         state = states.get(card.pk)
         if not state:
             return {'status': 'pending', 'sharedId': None, 'revision': None, 'lastSyncedAt': None,
                     'conflictId': None, 'lastError': ''}
-        conflict = state.conflicts.filter(status='open').order_by('-created_at').values_list('id', flat=True).first()
+        conflict = open_conflicts.get(state.pk)
         return {'status': state.status, 'sharedId': str(state.shared_id),
                 'revision': str(state.local_revision_id or ''),
                 'lastSyncedAt': state.last_synced_at, 'conflictId': str(conflict) if conflict else None,
@@ -123,7 +126,7 @@ def content_bank(request, workspace):
                      data.get('project'), core_role(request.user, workspace) in ('owner', 'admin'))
     active_cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False)
     all_cards = StudioMaterial.objects.filter(thread__workspace=workspace)
-    card = all_cards.filter(pk=studio_id(data.get('id'))).first()
+    card = all_cards.select_for_update().filter(pk=studio_id(data.get('id'))).first()
     if action not in {'restore-card', 'restore', 'history', 'diff'} and card and card.retired and action != 'save-card':
         return error('content_card_unavailable', 404)
     if not card and (data.get('id') or action != 'save-card'):

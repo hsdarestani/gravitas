@@ -19,6 +19,8 @@ def _category(thread_model, thread_id):
         rows.append(current.title)
         current = current.parent
     rows.reverse()
+    if rows == ['Nextcloud ideas']:
+        return 'GraviQuest Team Ideas'
     return 'GraviQuest Team Ideas' + (('/' + '/'.join(rows)) if rows else '')
 
 

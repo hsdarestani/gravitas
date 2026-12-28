@@ -100,3 +100,73 @@ class StudioIdeaSyncTests(TestCase):
         self.assertEqual(first.status_code, 202)
         self.assertEqual(second.status_code, 202)
         self.assertTrue(second.json()['duplicate'])
+
+    def _concurrent_edit(self):
+        from .studio_idea_sync import record_remote_baseline
+        card = self.card()
+        original = dict(id=986, category=ROOT, title='Idea', content='Initial', etag='a')
+        record_remote_baseline(card, original, actor=self.admin)
+        card.body = 'Saved in Work Studio'
+        card.save(update_fields=['body'])
+        state, _, _ = record_studio_change(card, actor=self.admin)
+        return card, state, original
+
+    def test_committed_work_studio_revision_survives_native_event(self):
+        card, state, original = self._concurrent_edit()
+        remote = dict(original, content='Saved in Nextcloud', etag='b')
+        for _ in range(2):
+            result, conflict = apply_remote_note(card, remote)
+            self.assertEqual(result, 'conflict')
+            self.assertEqual(conflict.nextcloud_snapshot['body'], 'Saved in Nextcloud')
+            self.assertEqual(conflict.studio_snapshot['body'], 'Saved in Work Studio')
+        self.assertEqual(state.conflicts.filter(status='open').count(), 1)
+        card.refresh_from_db()
+        self.assertEqual(card.body, 'Saved in Work Studio')
+
+    @patch('core.nextcloud_bridge.ensure_user')
+    @patch('core.studio_idea_sync._request')
+    @patch('core.studio_idea_sync._get_remote')
+    def test_outbox_push_first_does_not_overwrite_unseen_native_edit(self, read, write, identity):
+        from .studio_idea_sync import process_outbox
+        card, state, original = self._concurrent_edit()
+        read.return_value = dict(original, content='Saved in Nextcloud', etag='b')
+        self.assertEqual(process_outbox()['failed'], 1)
+        write.assert_not_called()
+        self.assertEqual(state.conflicts.get().nextcloud_snapshot['body'], 'Saved in Nextcloud')
+        self.assertEqual(state.conflicts.get().studio_snapshot['body'], 'Saved in Work Studio')
+
+    @patch('core.nextcloud_bridge.ensure_user')
+    @patch('core.studio_idea_sync._request')
+    @patch('core.studio_idea_sync._get_remote')
+    def test_disjoint_changes_need_conditional_write_and_readback(self, read, write, identity):
+        from .studio_idea_sync import process_outbox
+        card, state, original = self._concurrent_edit()
+        remote = dict(original, title='Nextcloud title', etag='b')
+        expected = dict(remote, content=card.body, etag='c')
+        read.side_effect = [remote, expected]
+        write.return_value = (200, expected, {})
+        self.assertEqual(process_outbox()['succeeded'], 1)
+        self.assertEqual(write.call_args.kwargs['headers']['If-Match'], '"b"')
+        self.assertEqual(write.call_args.kwargs['body']['title'], remote['title'])
+        self.assertEqual(write.call_args.kwargs['body']['content'], card.body)
+        state.refresh_from_db()
+        self.assertEqual(state.status, 'synced')
+        self.assertEqual(state.common_revision.snapshot['body'], card.body)
+
+    def test_private_move_does_not_add_private_revision(self):
+        from .studio_idea_sync import IdeaSyncError
+        card, state, original = self._concurrent_edit()
+        count = state.revisions.count()
+        with self.assertRaises(IdeaSyncError):
+            apply_remote_note(card, dict(original, category='Personal', content='Private'))
+        self.assertEqual(state.revisions.count(), count)
+        self.assertFalse(state.conflicts.exists())
+
+    def test_inbox_and_outbox_share_commit(self):
+        import uuid
+        from .studio_idea_sync import record_remote_event, StudioIdeaEvent
+        key = str(uuid.uuid4())
+        with patch('core.studio_idea_sync.enqueue_outbox', side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                record_remote_event({'event_id': key, 'file_id': 74}, event_key=key)
+        self.assertFalse(StudioIdeaEvent.objects.filter(event_key=key).exists())

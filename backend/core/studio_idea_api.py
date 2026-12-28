@@ -7,7 +7,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
-from .models import StudioIdeaConflict, StudioIdeaSyncState, StudioMaterial
+from .models import StudioIdeaConflict, StudioIdeaSyncState, StudioIdeaRevision, StudioMaterial
 from .platform_runtime_v3 import core_role
 from .studio_idea_sync import (
     IdeaSyncError,
@@ -99,9 +99,9 @@ def idea_sync_control(request, workspace):
             from .studio_idea_sync import ensure_sync_state
             state = ensure_sync_state(card, actor=request.user)
         outboxes.append(enqueue_outbox(state, operation, actor=request.user))
-    # Manual Sync Now performs one bounded pass immediately. The queue remains
-    # durable for anything that could not be completed in this request.
-    result = process_outbox(limit=max(1, min(len(outboxes), 20))) if action == 'sync-now' else None
+    # studio_access commits after this response. The on-commit wakeup runs
+    # only after the user edits and durable jobs are visible to other workers.
+    result = {'pending': len(outboxes)} if action == 'sync-now' else None
     return JsonResponse({
         'ok': True,
         'queued': len(outboxes),
@@ -175,7 +175,9 @@ def idea_restore(request, workspace, card_id):
         return error('revision_not_found', 404)
     try:
         revision = restore_revision(state, revision_id, actor=request.user)
-    except (ValueError, StudioIdeaSyncState.DoesNotExist):
+    except IdeaSyncConflict as exc:
+        return error(str(exc), 409)
+    except (ValueError, StudioIdeaSyncState.DoesNotExist, StudioIdeaRevision.DoesNotExist):
         return error('revision_not_found', 404)
     return JsonResponse({'ok': True, 'revision': str(revision.pk), 'status': 'local_changes'})
 

@@ -126,7 +126,9 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     if (!thread) return;
     formDialog(previous?'Edit material':'Add material','content-bank-card-form',
       `<input type="hidden" name="scope" value="${esc(scope)}">
-      <input type="hidden" name="thread" value="${esc(threadId)}">
+      <label class="field">Category<select name="thread" required>${board().threads.filter(t=>!t.legacy).map(t=>
+        `<option value="${esc(t.id)}" ${t.id===threadId?'selected':''}>${esc(t.parent?(threadById(t.parent)?.title+' / '+t.title):t.title)}</option>`).join('')}</select></label>
+      <input type="hidden" name="expected_revision" value="${esc(previous?.sync?.revision||'')}">
       <input type="hidden" name="id" value="${esc(previous?.id)}">
       <div class="bank-editor-context">${symbol('layout')} ${esc(thread.title)}</div>
       <fieldset class="bank-type-picker"><legend class="sr-only">Material type</legend>
@@ -229,7 +231,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
       }
       if (['note','markdown'].includes(kind)&&!body||kind==='image'&&!asset&&!file?.size) throw new Error('Add the note or choose a file.');
       await runWrite(()=>postCard(file,{action:'save-card',scope:fields.get('scope'),
-        thread:fields.get('thread'),id,kind,title,body,url:url?.href,asset,filename}),result=>{
+        thread:fields.get('thread'),expected_revision:fields.get('expected_revision'),id,kind,title,body,url:url?.href,asset,filename}),result=>{
         if (form.isConnected) openCard(String(result.id));
       },form);
     } catch(error) {
@@ -267,7 +269,14 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-history-card':async id=>{
       const result=await workspaceApi.contentBankHistory(id);
       const rows=result.items||[];
-      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map(row=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id]))}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
+      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map((row,index)=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${rows[index+1]?button('bank-diff','Compare with previous','history','ghost',JSON.stringify([id,rows[index+1].id,row.id])):''}${button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id]))}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
+    },
+    'bank-diff':async value=>{
+      const [id,from,to]=JSON.parse(value);
+      const result=await workspaceApi.contentBankDiff(id,'?'+new URLSearchParams({from,to}));
+      const changes=Object.entries(result.fields||{}).map(([field,change])=>
+        `<h3>${esc(field)}</h3><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(change.lines?change.lines.join('\n'):[change.from,change.to].join(' → '))}</pre>`).join('');
+      showDialog('Version differences',changes||'<p>No changes.</p>','history');
     },
     'bank-restore-version':value=>{
       const [id,revision]=JSON.parse(value);
@@ -276,13 +285,25 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-resolve-card':async id=>{
       const result=await workspaceApi.contentBankConflict(id);
       const fields=(result.fields||[]).map(field=>`<li>${esc(field)}</li>`).join('');
-      formDialog('Resolve conflict','bank-conflict-form',`<p>Both editing surfaces changed this idea. Choose which version to keep.</p><ul>${fields}</ul><input type="hidden" name="conflict" value="${esc(id)}"><div class="form-actions"><button type="button" data-resolution="keep_nextcloud">Keep Nextcloud</button><button type="button" data-resolution="keep_studio">Keep Work Studio</button></div>`,'Resolve');
-      dialog.querySelectorAll('[data-resolution]').forEach(button=>button.addEventListener('click',()=>runWrite(()=>workspaceApi.contentBankConflict(id,{strategy:button.dataset.resolution}),()=>dialog.close(),null)));
+      const view=(name,snapshot)=>`<section><h3>${name}</h3><p>${esc(snapshot?.title||'')} · ${esc(snapshot?.category||'')}</p>
+        <pre style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto">${esc(snapshot?.retired?'Deleted':snapshot?.body||'')}</pre></section>`;
+      showDialog('Resolve conflict',`<ul>${fields}</ul>${view('Nextcloud',result.nextcloud)}${view('Work Studio',result.studio)}
+        <div class="form-actions"><button type="button" data-resolution="keep_nextcloud" ${result.nextcloud?.unavailable?'disabled':''}>Keep Nextcloud</button><button type="button" data-resolution="keep_studio">Keep Work Studio</button></div>
+        <details><summary>Merge manually</summary><label class="field">Title<input name="merge-title" maxlength="120" value="${esc(result.studio.title)}"></label>
+          <label class="field">Category<input name="merge-category" value="${esc(result.studio.category)}"></label>
+          <label class="field">Merged text<textarea name="merge-body" rows="8" maxlength="${maxMarkdown}">${esc(result.studio.body)}</textarea></label>
+          <button type="button" data-resolution="merge">Save merged idea</button></details>`,'history');
+      dialog.querySelectorAll('[data-resolution]').forEach(control=>control.addEventListener('click',()=>{
+        const strategy=control.dataset.resolution;
+        const field=name=>dialog.querySelector('[name="merge-'+name+'"]').value;
+        const snapshot=strategy==='merge'?{title:field('title'),category:field('category'),body:field('body'),retired:false}:undefined;
+        return runWrite(()=>workspaceApi.contentBankConflict(id,{strategy,snapshot}),()=>dialog.close(),null);
+      }));
     },
     'bank-remove-card':id=>{
       const card=cardById(id);
       if (!card||!confirm('Remove this material from the content bank?')) return;
-      return runWrite(()=>workspaceApi.contentBank({action:'remove-card',scope,id}),()=>{
+      return runWrite(()=>workspaceApi.contentBank({action:'remove-card',scope,id,expected_revision:card.sync?.revision}),()=>{
         dialog.close();
       });
     },

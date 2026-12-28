@@ -52,6 +52,10 @@ class StudioIdeaNoteEventListener implements IEventListener {
         $node = $type === 'copied' ? ($target ?: $source) : ($source ?: $target);
         if (!$node instanceof Node) return;
         $location = $this->locate($node);
+        if ($location === null && $type === 'renamed' && $target instanceof Node) {
+            $node = $target;
+            $location = $this->locate($node);
+        }
         if ($location === null) return;
         $payload = [
             'event_id' => $this->uuid(),
@@ -105,7 +109,14 @@ class StudioIdeaNoteEventListener implements IEventListener {
 
     private function deliver(array $payload): void {
         $routes = json_decode($this->config->getAppValue(self::APP_ID, 'studio_idea_event_routes', '{}'), true);
-        if (!is_array($routes)) return;
+        $environment = $this->config->getAppValue(self::APP_ID, 'studio_idea_environment', '');
+        $endpoints = [
+            'production' => 'https://graviquest.com/api/nextcloud/idea-events/',
+            'staging' => 'https://staging.graviquest.com/api/nextcloud/idea-events/',
+        ];
+        if (!isset($endpoints[$environment]) || !is_array($routes)
+            || array_keys($routes) !== [$environment]
+            || ($routes[$environment]['url'] ?? null) !== $endpoints[$environment]) return;
         foreach ($routes as $destination => $route) {
             if (!is_array($route) || !is_string($route['url'] ?? null)
                 || !is_string($route['secret'] ?? null)
