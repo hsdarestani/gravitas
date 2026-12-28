@@ -204,6 +204,8 @@ def _preference(user):
 def _enqueue_for_user(user, task, event_key, event_type, subject, body, payload, *, reminder=False, actor=None):
     if not user or not user.is_active or (task and not _may_notify(user, task)):
         return 0
+    if task:
+        payload = {**payload, 'task_id': task.pk}
     pref = _preference(user)
     if reminder:
         if not pref.due_reminders_enabled:
@@ -472,6 +474,8 @@ def _send_telegram(row):
         if not eligible or DailyWorkReport.objects.filter(user=row.recipient, report_date=report_day(), status='confirmed').exists():
             return 'skipped'
     text = f'{row.subject}\n\n{row.body}'
+    if not row.task_id and row.event_type.startswith('task.'):
+        text = text.replace(settings.PUBLIC_BASE_URL.rstrip('/') + '/workspace/core/tasks', _task_url())
     if row.task_id and row.event_type.startswith('task.'):
         detail = ('workflow' if row.event_type.startswith('task.qa_') else
                   'notes' if row.event_type in ('task.comment_added', 'task.mentioned') else 'details')
@@ -520,6 +524,14 @@ def deliver_pending(limit=100):
         try:
             if not row.recipient.is_active or (row.task_id and not _may_notify(row.recipient, row.task)):
                 result = 'excluded'
+            elif not row.task_id and row.payload.get('task_id') and row.event_type != 'task.deleted':
+                result = 'excluded'
+            elif row.event_type.startswith('workflow_review.'):
+                from .workspace_studio_workflow_review import review_delivery_allowed
+                result = _send_telegram(row) if (
+                    row.channel == TaskNotificationOutbox.Channel.TELEGRAM
+                    and _preference(row.recipient).task_changes_enabled and review_delivery_allowed(row)
+                ) else 'excluded'
             elif row.event_type.startswith('task.due_') and (
                 not row.task_id or row.task.owner_id != row.recipient_id
                 or str(row.task.due_date) != row.payload.get('due_date')
@@ -576,6 +588,16 @@ def _settings_json(pref):
         'telegram_bot_configured': bot_configured,
         'telegram_connect_url': link,
     }
+
+
+def studio_notice(row):
+    """Same read-only shape for initial state and the periodic Inbox refresh."""
+    notice = {k: row[k] for k in ('id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at')}
+    if row['payload'].get('studio'):
+        notice.update(body=row['body'], **row['payload'])
+    elif row['task_id']:
+        notice.update(body=row.get('studio_summary', ''), project_id=row.get('studio_project_id'))
+    return notice
 
 
 def _in_app_json(row):
@@ -635,6 +657,24 @@ def task_in_app_notifications(request):
         if len(notifications) >= 50 and row.read_at is not None:
             continue
         item = _in_app_json(row)
+        if row.task_id and not scope:
+            # Provide an allowlisted summary, never pass raw change metadata to Studio.
+            detail = item['payload'].get('changes', {})
+            summary = ''
+            if row.event_type == 'task.updated':
+                summary = ' · '.join(_change_lines(detail))
+                if isinstance(detail, dict) and 'owner' in (detail.get('changes') or {}):
+                    item['title'] = 'Task reassigned'
+            elif row.event_type == 'task.moved' and isinstance(detail, dict):
+                summary = f"{_display(detail.get('from_status'))} → {_display(detail.get('to_status'))}"
+            elif row.event_type == 'task.comment_added' and isinstance(detail, dict):
+                summary = str(detail.get('comment_preview') or '')
+            elif row.event_type == 'task.mentioned':
+                summary = row.body.partition('Comment: ')[2].split('\nOpen task:')[0].strip()
+            elif row.event_type.startswith('task.checklist_item_') and isinstance(detail, dict):
+                summary = str(detail.get('checklist_item_title') or '')
+            item['studio_summary'] = summary[:400]
+            item['studio_project_id'] = row.task.project_id
         if scope:
             item['body'] = scope['body']
             item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
