@@ -1,0 +1,35 @@
+--- release.sh
++++ release.sh
+@@ -75,11 +75,23 @@
+   exec /usr/local/lib/gravitas-staging/workspace-maintenance.sh "$mode" "$revision" "$run_id" "$previous/backend" "$runtime/bin/python"
+ fi
+ 
+-# An administrator grants a single release window for the live revision. The
+-# Actions identity cannot write this file or release an active QA session.
++# Managed deploys must be bound to the exact approved job. Preserve manual rollback.
++test ! -e "$config/qa-hold" && test ! -L "$config/qa-hold" || exit 1
++if [ "$mode" = deploy ]; then
++  test "$isolated" = true
++  python3 -I /usr/local/lib/gravitas-staging/window.py "$revision" "$expected" "$run_id" "$reference" WORKFLOW_BLOB
++  trap 'rm -f -- "$config/qa-release"' EXIT
++fi
++test ! -L "$config/qa-release"
+ test -f "$config/qa-release"
+ test "$(stat -c '%u:%a' "$config/qa-release")" = '0:600'
+ test "$(cat "$config/qa-release")" = "$previous_revision"
++if [ "$mode" = deploy ]; then
++  test "$(stat -c '%u:%g:%a:%h' "$config/qa-release")" = '0:0:600:1'
++  printf '%s\n' "$previous_revision" | cmp -s - "$config/qa-release"
++  rm -- "$config/qa-release"
++  trap - EXIT
++fi
+ if [ "$mode" = rollback ]; then
+   test -f "$config/deployments/$revision.json"
+   test -f "$release/source/backend/gravitas_backend/staging_metadata.py"
+@@ -263,5 +275,5 @@
+ pending.chmod(0o644)
+ pending.replace(pending.with_name('release.json'))
+ PY
+-rm -f "$config/qa-release"
++if [ "$mode" = rollback ]; then rm -f "$config/qa-release"; fi
+ echo "staging_live_revision=$revision"
