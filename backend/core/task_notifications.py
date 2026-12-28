@@ -549,7 +549,10 @@ def deliver_pending(limit=100):
             row.sent_at = timezone.now()
             row.last_error = '' if result == 'sent' else 'skipped_by_current_preference'
             row.attempts += 1
-            row.save(update_fields=['status', 'sent_at', 'last_error', 'attempts', 'updated_at'])
+            # Release the lease on terminal rows so an explicit requeue
+            # immediately rechecks current preferences and report state.
+            row.available_at = row.sent_at
+            row.save(update_fields=['status', 'sent_at', 'available_at', 'last_error', 'attempts', 'updated_at'])
             if result == 'sent':
                 sent += 1
             else:
