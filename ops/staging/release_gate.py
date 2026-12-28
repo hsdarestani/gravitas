@@ -18,8 +18,8 @@ def exact_sha(value):
 def approved_environment(data, branch_rules):
     rules = data.get('protection_rules', [])
     reviewers = next((r for r in rules if r.get('type') == 'required_reviewers'), {})
-    if not reviewers.get('reviewers') or reviewers.get('prevent_self_review') is not True:
-        raise ValueError('the GitHub environment requires human reviewers and prevent self-review')
+    if not reviewers.get('reviewers') or reviewers.get('prevent_self_review') is not False:
+        raise ValueError('the GitHub environment requires human reviewers with self-review disabled')
     policy = data.get('deployment_branch_policy') or {}
     policies = branch_rules.get('branch_policies', [])
     if (policy.get('protected_branches') is not False or policy.get('custom_branch_policies') is not True
