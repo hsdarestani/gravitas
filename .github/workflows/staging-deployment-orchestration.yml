@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Staging operation. prepare-890 verifies the guard, backs up and migrates QA, and installs managed windows
+        description: Staging operation. prepare-890 backs up and migrates QA. activate-890 connects the listener and retry worker only after deploy
         type: choice
-        options: [install, approval-probe, prepare-890]
+        options: [install, approval-probe, prepare-890, activate-890]
         default: install
       live_staging_sha:
         description: Existing healthy Staging release to keep live
@@ -44,7 +44,7 @@ jobs:
       - name: Record that the owner approval gate opened
         run: echo 'Approval probe only. No credentials, host access, or deployment.'
   verify:
-    if: (inputs.operation == 'install' || inputs.operation == 'prepare-890') && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    if: (inputs.operation == 'install' || inputs.operation == 'prepare-890' || inputs.operation == 'activate-890') && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -83,8 +83,12 @@ jobs:
             ' >/dev/null
           done
           base=release/consolidated-staging
-          if [[ "$MODE" = prepare-890 ]]; then
-            bash ops/staging/orchestration/verify-live.sh
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 ]]; then
+            if [[ "$MODE" = activate-890 ]]; then
+              test "$LIVE" = "$CANDIDATE"
+            else
+              bash ops/staging/orchestration/verify-live.sh
+            fi
             test "$PR" = 890
             test "$CANDIDATE" = 881b369f555bf1e07d7d08067c1afd82f3d266c5
             base=main
@@ -97,11 +101,16 @@ jobs:
             .state == "open" and .base.ref == $base and
             .head.sha == $sha and .head.repo.full_name == $repo
           ' >/dev/null
-          if [[ "$MODE" = prepare-890 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 ]]; then
             bash -n ops/staging/orchestration/prepare-window.sh
+            bash -n ops/staging/orchestration/activate-ideas.sh
             blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")
             [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
             printf 'manifest=%s\n' "$blob" >> "$GITHUB_OUTPUT"
+            if [[ "$MODE" = activate-890 ]]; then
+              echo 'Activation only on the healthy, deployed PR 890 Staging receipt. Verify backups, configure the local Notes listener and bounded retry timer, then sample aggregate metrics for three minutes.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
             printf 'Reviewed live Staging %s from integration run %s.\n' "$LIVE" "$LIVE_RUN" >> "$GITHUB_STEP_SUMMARY"
             echo 'PR 890 only. Diagnose the live guard first, back up Staging PostgreSQL, apply only the reviewed additive plan, and install managed one-use windows. No application switch.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -165,8 +174,12 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           gh api "$repo/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
           base=release/consolidated-staging
-          if [[ "$MODE" = prepare-890 ]]; then
-            bash ops/staging/orchestration/verify-live.sh
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 ]]; then
+            if [[ "$MODE" = activate-890 ]]; then
+              test "$LIVE" = "$CANDIDATE"
+            else
+              bash ops/staging/orchestration/verify-live.sh
+            fi
             test "$PR" = 890
             test "$CANDIDATE" = 881b369f555bf1e07d7d08067c1afd82f3d266c5
             base=main
@@ -194,14 +207,19 @@ jobs:
           bootstrap='set -euo pipefail; umask 077; bundle=$(mktemp -d); trap "rm -rf -- \"$bundle\"" EXIT; tar -xf - -C "$bundle" --no-same-owner --no-same-permissions; /bin/bash "$bundle/install.sh" "$1" "$2"'
           live_arg=
           files=(ingress.py install.sh release.patch integration-release.patch integration-gate.patch)
-          if [[ "$MODE" = prepare-890 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 ]]; then
             [[ "$MANIFEST" =~ ^[0-9a-f]{40}$ ]]
             test "$MANIFEST" = "$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")"
             files=(prepare-window.sh window.py window.patch idea_migrations.py)
-            [[ "$LIVE_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
-            live_arg=" $LIVE_RUN"
-            bootstrap=${bootstrap/install.sh/prepare-window.sh}
-            bootstrap+=' "$3"'
+            if [[ "$MODE" = activate-890 ]]; then
+              files=(activate-ideas.sh idea_metrics.py)
+              bootstrap=${bootstrap/install.sh/activate-ideas.sh}
+            else
+              [[ "$LIVE_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+              live_arg=" $LIVE_RUN"
+              bootstrap=${bootstrap/install.sh/prepare-window.sh}
+              bootstrap+=' "$3"'
+            fi
           fi
           quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$bootstrap")
           tar -c -C ops/staging/orchestration "${files[@]}" |
