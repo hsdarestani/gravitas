@@ -207,3 +207,9 @@ Both checks passed on #910 `2f255f393adcd3f5d70fef061924b496fd55484b`. Squash [e
 
 * GitHub compare confirms #920 `1e8ff95dc78db88abacaa3532ee5958561f1a931` is exactly one commit ahead of live #912 `d32892b3dffba0b22765ed07630efdbd4f0ba7cd` (0 behind, 12 modified files). The delta is limited to Studio content-bank/idea sync, note sync, workspace UI/template, tests, and reminder title handling. No earlier #912 file was dropped. This preserves the integrated #898/#899 Topic/Learn work and all four feature implementation pins.
 * `release/consolidated-staging` remains `a6328e909bff0a6fb772bcab167b51052aabe515`; no branch reset, force push or stale release snapshot was used.
+
+## 2026-12-30 23:56 UTC · Browser receipt guard for #920 prepared
+
+* [PR #923](https://github.com/hsdarestani/gravitas/pull/923) adds exact #912 and #920 receipt tuples to the protected desktop/mobile browser workflow. It preserves the #912 defaults and requires exact successful #920 Platform CI, Staging deployment job and `rebind-920` Worker job receipts. Head `b22ab542c7975c4d814436ea527ade0fa89daf94`; Platform CI [52640706863](https://github.com/hsdarestani/gravitas/actions/runs/52640706863) and Demo Readiness [52640706905](https://github.com/hsdarestani/gravitas/actions/runs/52640706905) were running at this checkpoint. This PR must merge before the #920 browser run.
+* For #920 browser acceptance, the owner will supply `staging_pr=920`, `staging_revision=1e8ff95dc78db88abacaa3532ee5958561f1a931`, `staging_previous_sha=d32892b3dffba0b22765ed07630efdbd4f0ba7cd`, `staging_ci_run=52634327914`, and the actual new `staging_deployment_run` and `staging_worker_rebind_run` IDs. The old #912 defaults remain valid for existing acceptance.
+* No deployment, Worker rebind, browser acceptance, environment approval, or Production operation has been triggered by this change.
