@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Staging only. Review submits two synthetic owner reports on milestone 81 and waits for separate admin decisions.
+        description: Staging only. review-81 uses the designated QA owner account for two synthetic reports and waits for separate admin decisions.
         type: choice
         options: [read-only, review-81]
         default: read-only
@@ -64,4 +64,6 @@ jobs:
           QA901_SCOPE: ${{ inputs.scope }}
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+          STAGE_QA_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_EMAIL }}
+          STAGE_QA_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_PASSWORD }}
         run: node "$RUNNER_TEMP/studio-browser/run.mjs"
