@@ -352,7 +352,12 @@ class StudioIdeaSyncTests(TestCase):
         original.refresh_from_db()
         self.assertEqual((original.status, original.attempts), ('failed', 17))
         with patch('core.studio_idea_sync._process_row'):
-            self.assertEqual(self.post('content-bank/', data).json()['outbox_id'], str(original.pk))
+            # The general bank endpoint also requires an explicit workspace scope.
+            self.assertEqual(self.post('content-bank/', data).status_code, 400)
+            response = self.post('content-bank/', {**data, 'scope': 'workspace'})
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertEqual(response.json()['outbox_id'], str(original.pk))
+            self.assertEqual(response.json()['status'], 'pending')
             self.assertEqual(process_outbox(outbox_id=original.pk)['succeeded'], 1)
         self.assertEqual(StudioIdeaOutbox.objects.filter(state=state).count(), 1)
 

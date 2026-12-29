@@ -166,6 +166,9 @@ def content_bank(request, workspace):
         state = ensure_sync_state(card, actor=request.user)
         operation = 'sync' if action == 'sync-now' else action
         outbox = request_card_sync(state, operation, actor=request.user)
+        # A resumed receipt carries the locked state, which may have changed
+        # from failed to pending since the initial card lookup.
+        state = outbox.state
         return JsonResponse({'ok': True, 'status': state.status, 'outbox_id': str(outbox.pk),
                              'revision': str(state.local_revision_id or '')})
     thread = threads.filter(pk=studio_id(data.get('thread'))).first()
