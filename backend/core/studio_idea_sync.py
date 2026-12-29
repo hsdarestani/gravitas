@@ -895,7 +895,7 @@ def process_event(event):
     event.save(update_fields=['status', 'processed_at'])
 
 
-def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
+def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None, return_job=False):
     with transaction.atomic():
         conflict = StudioIdeaConflict.objects.select_for_update(of=('self',)).select_related(
             'state__material__thread', 'state__local_revision', 'state__common_revision',
@@ -903,7 +903,7 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
         if not conflict:
             raise IdeaSyncError('conflict_not_found')
         if strategy == 'cancel':
-            return conflict
+            return (conflict, None) if return_job else conflict
         if strategy == 'keep_nextcloud':
             if conflict.nextcloud_snapshot.get('unavailable'):
                 raise IdeaSyncError('native_snapshot_unavailable')
@@ -934,8 +934,8 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
         conflict.resolved_by = actor
         conflict.resolved_at = timezone.now()
         conflict.save(update_fields=['status', 'resolution', 'resolved_by', 'resolved_at', 'updated_at'])
-        enqueue_outbox(conflict.state, 'push', actor=actor, payload={'revision_id': str(revision.pk)})
-    return conflict
+        job = enqueue_outbox(conflict.state, 'push', actor=actor, payload={'revision_id': str(revision.pk)})
+    return (conflict, job) if return_job else conflict
 
 
 def restore_revision(state, revision_id, *, actor, return_job=False):

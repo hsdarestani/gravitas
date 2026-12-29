@@ -1,3 +1,4 @@
+import {syncResult} from './bank-receipts.js';
 import { markupButtons, renderNoteMarkup } from './note-markup.js';
 
 const kinds={note:['Note','message'],link:['Link','link'],markdown:['Markdown','file'],image:['Image','image']};
@@ -19,6 +20,33 @@ export function contentLink(value) {
 
 export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
   showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl,projectChoices,openIdeaTask}) {
+  function writeAndTrack(request,complete,form=null) {
+    return runWrite(async()=>{
+      const result=await request();
+      if (result.outbox_id||result.outbox_ids?.length) announce('Synchronization queued…');
+      return {...result,settlement:await syncResult(result,workspaceApi.contentBankReceipts)};
+    },result=>{
+      complete?.(result);
+      const messages={
+        complete:'Synchronization complete.',empty:'No eligible notes to sync.',local:'Saved.',
+        pending:'Queued. Synchronization is still pending.',
+        failed:'Synchronization needs attention. Check the card for a conflict or retry.',
+        unknown:'Queued. Could not confirm synchronization. Check the card before retrying.',
+      };
+      announce(messages[result.settlement],['failed','unknown'].includes(result.settlement)?'danger':
+        result.settlement==='complete'?'success':undefined);
+    },form,{scope:'bank-sync',silent:true});
+  }
+  function syncCard(action,id) {
+    const detail=dialog.querySelector('.bank-card-detail');
+    return writeAndTrack(()=>workspaceApi.contentBankSync(action,id),()=>{
+      // A late response must never replace a new dialog or an unsaved edit.
+      if (dialog.open&&detail?.isConnected) {
+        if (cardById(id)) openCard(id);
+        else dialog.close();
+      }
+    });
+  }
   function postCard(file,payload){
     if (!file?.size||payload.kind!=='image') return workspaceApi.contentBank(payload);
     const form=new FormData();
@@ -167,10 +195,13 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     syncFields();
   }
 
+  const canEdit=card=>card&&!card.legacy&&(String(card.author)===data.actor||
+    data.team.some(member=>member.id===data.actor&&member.role==='Admin'));
+
   function openCard(id) {
     const card=cardById(id),url=card&&contentLink(card.url);
     if (!card) return;
-    const editable=!card.legacy&&(!card.author||String(card.author)===data.actor||data.team.some(member=>member.id===data.actor&&member.role==='Admin'));
+    const editable=canEdit(card);
     showDialog(card.title,`<article class="bank-card-detail">
       <header>${marker(card)}<small>${esc(threadById(card.thread)?.title)}</small></header>
       ${cover(card,true)}
@@ -181,8 +212,8 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
         ${editable?button('bank-edit-card','Edit material','edit','ghost',id)+iconButton('bank-remove-card','Remove material','trash',id):''}
         ${card.sync?`<div class="bank-sync-actions"><span class="bank-sync-state bank-sync-${esc(card.sync.status)}">${esc(syncLabels[card.sync.status]||'Pending')}</span>
-          ${button('bank-push-card','Push','upload', 'ghost', id)} ${button('bank-pull-card','Pull','download','ghost',id)}
-          ${button('bank-history-card','Version history','clock','ghost',id)} ${card.sync.conflictId?button('bank-resolve-card','Resolve conflict','alert','primary',card.sync.conflictId):''}</div>`:''}
+          ${editable?button('bank-push-card','Push','upload','ghost',id)+button('bank-pull-card','Pull','download','ghost',id):''}
+          ${button('bank-history-card','Version history','clock','ghost',id)} ${editable&&card.sync.conflictId?button('bank-resolve-card','Resolve conflict','alert','primary',card.sync.conflictId):''}</div>`:''}
       </div></article>`,typeOf(card)[1]);
     populateImages(dialog);
   }
@@ -230,7 +261,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         filename=file.name;
       }
       if (['note','markdown'].includes(kind)&&!body||kind==='image'&&!asset&&!file?.size) throw new Error('Add the note or choose a file.');
-      await runWrite(()=>postCard(file,{action:'save-card',scope:fields.get('scope'),
+      await writeAndTrack(()=>postCard(file,{action:'save-card',scope:fields.get('scope'),
         thread:fields.get('thread'),expected_revision:fields.get('expected_revision'),id,kind,title,body,url:url?.href,asset,filename}),result=>{
         if (form.isConnected) openCard(String(result.id));
       },form);
@@ -263,13 +294,13 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-pick-material':chooseMaterial,
     'bank-edit-card':id=>{const card=cardById(id);if(card) editCard(card.thread,card);},
     'bank-download':download,
-    'bank-sync-now':()=>runWrite(()=>workspaceApi.contentBankSync('sync-now'),()=>{},null),
-    'bank-push-card':id=>runWrite(()=>workspaceApi.contentBankSync('push',id),()=>{},null),
-    'bank-pull-card':id=>runWrite(()=>workspaceApi.contentBankSync('pull',id),()=>{},null),
+    'bank-sync-now':()=>writeAndTrack(()=>workspaceApi.contentBankSync('sync-now')),
+    'bank-push-card':id=>syncCard('push',id),
+    'bank-pull-card':id=>syncCard('pull',id),
     'bank-history-card':async id=>{
       const result=await workspaceApi.contentBankHistory(id);
       const rows=result.items||[];
-      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map((row,index)=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${rows[index+1]?button('bank-diff','Compare with previous','history','ghost',JSON.stringify([id,rows[index+1].id,row.id])):''}${button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id]))}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
+      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map((row,index)=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${rows[index+1]?button('bank-diff','Compare with previous','history','ghost',JSON.stringify([id,rows[index+1].id,row.id])):''}${canEdit(cardById(id))?button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id])):''}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
     },
     'bank-diff':async value=>{
       const [id,from,to]=JSON.parse(value);
@@ -280,7 +311,10 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     },
     'bank-restore-version':value=>{
       const [id,revision]=JSON.parse(value);
-      return runWrite(()=>workspaceApi.contentBankRestore(id,revision),()=>dialog.close(),null);
+      const history=dialog.querySelector('.bank-history');
+      return writeAndTrack(()=>workspaceApi.contentBankRestore(id,revision),()=>{
+        if (history?.isConnected) openCard(id);
+      });
     },
     'bank-resolve-card':async id=>{
       const result=await workspaceApi.contentBankConflict(id);
@@ -297,13 +331,13 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         const strategy=control.dataset.resolution;
         const field=name=>dialog.querySelector('[name="merge-'+name+'"]').value;
         const snapshot=strategy==='merge'?{title:field('title'),category:field('category'),body:field('body'),retired:false}:undefined;
-        return runWrite(()=>workspaceApi.contentBankConflict(id,{strategy,snapshot}),()=>dialog.close(),null);
+        return writeAndTrack(()=>workspaceApi.contentBankConflict(id,{strategy,snapshot}),()=>{if(control.isConnected) dialog.close();});
       }));
     },
     'bank-remove-card':id=>{
       const card=cardById(id);
       if (!card||!confirm('Remove this material from the content bank?')) return;
-      return runWrite(()=>workspaceApi.contentBank({action:'remove-card',scope,id,expected_revision:card.sync?.revision}),()=>{
+      return writeAndTrack(()=>workspaceApi.contentBank({action:'remove-card',scope,id,expected_revision:card.sync?.revision}),()=>{
         dialog.close();
       });
     },

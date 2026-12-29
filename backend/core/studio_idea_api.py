@@ -219,13 +219,13 @@ def idea_conflict(request, workspace, conflict_id):
     if request.method == 'POST':
         data = _payload(request)
         try:
-            row = resolve_conflict(conflict.pk, actor=request.user,
+            row, job = resolve_conflict(conflict.pk, actor=request.user, return_job=True,
                                    strategy=str(data.get('strategy') or ''),
                                    merged_snapshot=data.get('snapshot'))
         except (ValueError, IdeaSyncError) as exc:
             return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
         return JsonResponse({'ok': True, 'conflict': str(row.pk), 'status': row.status,
-                             'resolution': row.resolution})
+                             'resolution': row.resolution, 'outbox_id': str(job.pk) if job else None})
     return JsonResponse({'ok': True, 'id': str(conflict.pk), 'state': _json_state(conflict.state),
                          'base': conflict.base_snapshot, 'nextcloud': conflict.nextcloud_snapshot,
                          'studio': conflict.studio_snapshot, 'fields': conflict.conflicting_fields,

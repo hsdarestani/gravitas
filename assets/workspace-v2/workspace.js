@@ -1,4 +1,4 @@
-import { contentBankUI } from './content-bank.js';
+import { contentBankUI } from './content-bank.js?v=receipts1';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';
@@ -32,7 +32,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
-import { workspaceApi } from './studio-api.js';
+import { workspaceApi } from './studio-api.js?v=receipts1';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
 import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
