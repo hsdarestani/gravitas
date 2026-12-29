@@ -83,6 +83,25 @@ class StudioIdeaSyncTests(TestCase):
         sync = self.client.post('/api/workspace-v2/content-bank/sync/', {'action':'push','id':card_id}, content_type='application/json')
         self.assertEqual(sync.status_code, 200, sync.content)
 
+    def test_scoped_receipts_track_the_job_not_the_previous_synced_badge(self):
+        card = self.card()
+        state, revision, job = record_studio_change(card, actor=self.admin)
+        self.assertEqual(revision.source, 'studio')
+        url = '/api/workspace-v2/content-bank/sync-status/'
+        query = {'jobs': str(job.pk)}
+        response = self.client.get(url, query)
+        self.assertEqual(response.json(), {'ok': True, 'pending': 1, 'failed': 0})
+        self.assertIn('no-store', response['Cache-Control'])
+        for status, pending, failed in [('processing',1,0), ('failed',0,1), ('succeeded',0,0)]:
+            StudioIdeaOutbox.objects.filter(pk=job.pk).update(status=status)
+            self.assertEqual(self.client.get(url, query).json(), {'ok': True, 'pending': pending, 'failed': failed})
+        for invalid in ('', 'bad', ','.join([str(job.pk)]*33)):
+            self.assertEqual(self.client.get(url, {'jobs': invalid}).status_code, 400)
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(url, query).status_code, 404)
+        self.client.logout()
+        self.assertEqual(self.client.get(url, query).status_code, 401)
+
     def test_signed_webhook_is_idempotent(self):
         import hashlib, hmac, json, time
         from django.test import override_settings

@@ -413,7 +413,7 @@ def _update_remote(state, identity, remote):
 def record_studio_change(material, *, actor=None, expected_revision=None, source=StudioIdeaRevision.Source.STUDIO):
     """Record an immutable local revision and enqueue its remote push."""
     with transaction.atomic():
-        state = ensure_sync_state(material, actor=actor, lock=True)
+        state = ensure_sync_state(material, actor=actor, baseline_source=source, lock=True)
         if _open_conflict(state):
             raise IdeaSyncConflict('idea_conflict_requires_resolution')
         if expected_revision and str(expected_revision) not in {
@@ -938,7 +938,7 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None):
     return conflict
 
 
-def restore_revision(state, revision_id, *, actor):
+def restore_revision(state, revision_id, *, actor, return_job=False):
     with transaction.atomic():
         state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related('material__thread').get(pk=state.pk)
         if _open_conflict(state):
@@ -954,8 +954,8 @@ def restore_revision(state, revision_id, *, actor):
         state.status = StudioIdeaSyncState.Status.LOCAL
         # Keep the deletion marker until the restored native note is verified.
         state.save(update_fields=['local_revision', 'status', 'updated_at'])
-        enqueue_outbox(state, 'push', actor=actor, payload={'revision_id': str(created.pk)})
-    return created
+        job = enqueue_outbox(state, 'push', actor=actor, payload={'revision_id': str(created.pk)})
+    return (created, job) if return_job else created
 
 
 def revision_history(state):

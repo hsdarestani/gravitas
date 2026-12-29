@@ -2,12 +2,13 @@
 
 import json
 from datetime import datetime
+from uuid import UUID
 
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST, require_http_methods
 
-from .models import StudioIdeaConflict, StudioIdeaSyncState, StudioIdeaRevision, StudioMaterial
+from .models import StudioIdeaOutbox, StudioIdeaConflict, StudioIdeaSyncState, StudioIdeaRevision, StudioMaterial
 from .platform_runtime_v3 import core_role
 from .studio_idea_sync import (
     IdeaSyncError,
@@ -60,6 +61,28 @@ def _payload(request):
 @require_GET
 @studio_access
 def idea_sync_status(request, workspace):
+    if 'jobs' in request.GET:
+        # Receipt reads are bounded primary-key queries. They never touch
+        # Nextcloud, and never return payloads, private paths or error text.
+        raw = request.GET.get('jobs', '').split(',')
+        if not 1 <= len(raw) <= 32:
+            return error('invalid_sync_receipt', 400)
+        try:
+            ids = {UUID(item) for item in raw}
+        except ValueError:
+            return error('invalid_sync_receipt', 400)
+        rows = StudioIdeaOutbox.objects.filter(
+            pk__in=ids, state__workspace=workspace, source='studio', payload__actor_id=request.user.pk,
+        )
+        if core_role(request.user, workspace) not in ('owner', 'admin'):
+            rows = rows.filter(state__material__author=request.user)
+        statuses = list(rows.values_list('status', flat=True))
+        if len(statuses) != len(ids):
+            return error('sync_receipt_unavailable', 404)
+        return JsonResponse({
+            'ok': True, 'pending': sum(status in ('pending', 'processing') for status in statuses),
+            'failed': statuses.count('failed'),
+        })
     rows = StudioIdeaSyncState.objects.filter(workspace=workspace).select_related(
         'material', 'local_revision', 'common_revision', 'remote_revision',
     ).order_by('-updated_at')[:500]
@@ -174,12 +197,13 @@ def idea_restore(request, workspace, card_id):
     if not state or not revision_id:
         return error('revision_not_found', 404)
     try:
-        revision = restore_revision(state, revision_id, actor=request.user)
+        revision, job = restore_revision(state, revision_id, actor=request.user, return_job=True)
     except IdeaSyncConflict as exc:
         return error(str(exc), 409)
     except (ValueError, StudioIdeaSyncState.DoesNotExist, StudioIdeaRevision.DoesNotExist):
         return error('revision_not_found', 404)
-    return JsonResponse({'ok': True, 'revision': str(revision.pk), 'status': 'local_changes'})
+    return JsonResponse({'ok': True, 'revision': str(revision.pk), 'status': 'local_changes',
+                         'outbox_id': str(job.pk)})
 
 
 @require_http_methods(['GET', 'POST'])
