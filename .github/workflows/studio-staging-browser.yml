@@ -1,0 +1,57 @@
+name: Protected Studio Staging browser checks
+on: workflow_dispatch
+run-name: Authenticated Studio desktop and mobile 912
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: gravitas-workspace-staging
+  queue: max
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' &&
+      github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' &&
+      github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/staging
+      - run: |
+          set -euo pipefail
+          node --test ops/staging/orchestration/studio-browser/check.test.mjs
+          bash ops/staging/orchestration/studio-browser/evidence.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+  browser:
+    needs: verify
+    environment: workspace-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/staging
+      - name: Install Chromium in the temporary runner
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/studio-browser"
+          mkdir "$dest"
+          cp ops/staging/orchestration/studio-browser/{check,run,public}.mjs "$dest/"
+          cd "$dest"
+          npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.55.0
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Check release evidence again after owner review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ops/staging/orchestration/studio-browser/evidence.sh
+      - name: Check one QA card, Inbox, monthly review, Topics and Learn in both viewports
+        env:
+          STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: node "$RUNNER_TEMP/studio-browser/run.mjs"
