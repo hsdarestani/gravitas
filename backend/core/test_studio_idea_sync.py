@@ -280,3 +280,48 @@ class StudioIdeaSyncTests(TestCase):
             with self.assertRaises(RuntimeError):
                 record_remote_event({'event_id': key, 'file_id': 74}, event_key=key)
         self.assertFalse(StudioIdeaEvent.objects.filter(event_key=key).exists())
+
+    def test_change_stamp_is_local_scoped_and_excludes_editor_contents(self):
+        self.client.force_login(self.admin)
+        card = self.card(body='must not appear in the stamp')
+        state, rev, _ = record_studio_change(card, actor=self.admin)
+        url = '/api/workspace-v2/content-bank/sync-status/'
+        query = {'card': str(card.pk)}
+        with patch('core.studio_idea_sync._get_remote') as remote:
+            response = self.client.get(url, query)
+            remote.assert_not_called()
+        self.assertIn('no-store', response['Cache-Control'])
+        self.assertEqual(response.json(), {
+            'ok': True, 'status': 'local_changes', 'revision': str(rev.pk),
+            'sharedId': str(state.shared_id), 'lastSyncedAt': None, 'locked': False,
+        })
+        for raw in ('', 'bad', '1,2', '1' * 40):
+            self.assertEqual(self.client.get(url, {'card': raw}).status_code, 400)
+        self.assertEqual(self.client.get(url, {**query, 'jobs': '1'}).status_code, 400)
+        card.retired = True
+        card.save(update_fields=['retired'])
+        self.assertEqual(self.client.get(url, query).json(), {'ok': True, 'removed': True})
+        self.assertEqual(self.client.get(url, {'card': '99999999'}).json(), {'ok': True, 'removed': True})
+        self.client.logout()
+        self.assertEqual(self.client.get(url, query).status_code, 401)
+
+    def test_native_lock_reuses_the_receipt_and_reports_pending_until_retry(self):
+        from .studio_idea_sync import NotesError, process_outbox
+        card = self.card()
+        state, rev, job = record_studio_change(card, actor=self.admin)
+        StudioIdeaOutbox.objects.filter(pk=job.pk).update(attempts=8)
+        with patch('core.studio_idea_sync._process_row', side_effect=NotesError('Cloud storage returned HTTP 423')):
+            process_outbox(outbox_id=job.pk)
+        job.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual((job.status, job.attempts, state.status, state.last_error),
+                         ('pending', 9, 'pending', 'notes_http_423'))
+        self.assertGreater(job.available_at, timezone.now())
+        self.assertEqual(process_outbox(outbox_id=job.pk)['processed'], 0)
+        StudioIdeaOutbox.objects.filter(pk=job.pk).update(available_at=timezone.now())
+        with patch('core.studio_idea_sync._process_row') as retry:
+            self.assertEqual(process_outbox(outbox_id=job.pk)['succeeded'], 1)
+            retry.assert_called_once()
+        job.refresh_from_db()
+        self.assertEqual((job.status, job.last_error), ('succeeded', ''))
+        self.assertEqual(StudioIdeaOutbox.objects.filter(state=state).count(), 1)

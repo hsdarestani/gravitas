@@ -61,6 +61,25 @@ def _payload(request):
 @require_GET
 @studio_access
 def idea_sync_status(request, workspace):
+    if 'card' in request.GET:
+        # A visible card only needs a compact local change stamp. No Notes
+        # requests, note contents, history, or arbitrary transport errors.
+        raw = request.GET['card']
+        if (set(request.GET) != {'card'} or len(request.GET.getlist('card')) != 1
+                or not raw.isascii() or not raw.isdecimal() or not 1 <= len(raw) <= 18):
+            return error('invalid_sync_receipt', 400)
+        row = StudioIdeaSyncState.objects.filter(
+            workspace=workspace, material__thread__workspace=workspace,
+            material_id=int(raw), material__retired=False,
+        ).values('status', 'shared_id', 'local_revision_id', 'last_synced_at', 'last_error').first()
+        if not row:
+            return JsonResponse({'ok': True, 'removed': True})
+        return JsonResponse({
+            'ok': True, 'sharedId': str(row['shared_id']), 'status': row['status'],
+            'revision': str(row['local_revision_id'] or ''), 'lastSyncedAt': row['last_synced_at'],
+            'locked': row['last_error'] == 'notes_http_423',
+        })
+
     if request.GET.get('deleted') == '1' and 'jobs' not in request.GET:
         # Show only actual tombstones. A note withdrawn from the publication
         # category must not be offered for republishing from this list.

@@ -1,5 +1,5 @@
 import { inboxCopy } from './inbox-copy.js';
-import { contentBankUI } from './content-bank.js?v=studio901-1';
+import { contentBankUI } from './content-bank.js?v=studio901-2';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';
@@ -34,7 +34,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
-import { workspaceApi } from './studio-api.js?v=studio901-1';
+import { workspaceApi } from './studio-api.js?v=studio901-2';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
 import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
@@ -7502,7 +7502,8 @@ function restoreStudioRoute() {
 
 function setStudioState(payload) {
   contentBank ||= contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
-    showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl:url=>imageUrls.add(url),
+    showDialog,formDialog,formError,workspaceApi,runWrite,announce,
+    refreshBank:writes.refresh,writingBank:writes.busy,renderBank:render,keepUrl:url=>imageUrls.add(url),
     projectChoices:()=>data.projects.filter(flow=>flow.id!=='unassigned'&&flow.area!==ideaArea.id&&canManageProject(flow)&&(isAdmin()||flow.owner===ui.actor)),
     openIdeaTask:result=>openProject(String(result.project),task(String(result.id)),'board')});
   personalWork ||= myWorkUI({
