@@ -1,6 +1,7 @@
 """Management of Core OKRs through the Workspace Studio."""
 
 import re
+from collections import defaultdict
 
 from django.core.exceptions import ValidationError
 from django.db.models import Max, Prefetch, Q
@@ -8,6 +9,8 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
+from .layer_models import ActivityEvent
+from .layer_access import record_activity
 from .models import Workspace, WorkspaceMembership
 from .operating_models import KeyResult, KeyResultMilestone, StrategicObjective, WorkStatus
 from .platform_runtime_v3 import core_role
@@ -114,7 +117,10 @@ def _create_or_update(workspace, data, members):
         row = KeyResultMilestone(result_id=parent)
 
     fields = {'objective': OBJECTIVE_FIELDS, 'result': RESULT_FIELDS, 'milestone': MILESTONE_FIELDS}[kind]
+    was_completed = getattr(row, 'completed', None)
     _validated(row, fields, data, members)
+    if kind == 'milestone' and row.completed != was_completed:
+        row.progress_percent = 100 if row.completed else 0
     if kind != 'milestone' and 'code' in data:
         code = _code(data['code'])
         if row.code and row.code != code:
@@ -125,6 +131,14 @@ def _create_or_update(workspace, data, members):
             raise OkrError('duplicate_okr_code', 409)
         row.code = code
     if row.pk is None:
+        same = rows.filter(title__iexact=row.title.strip())
+        if kind == 'milestone':
+            same = same.filter(month=row.month)
+        elif kind == 'objective':
+            same = same.filter(quarter=row.quarter, start_date=row.start_date, due_date=row.due_date)
+        if same.exists():
+            raise OkrError('duplicate_okr_item', 409)
+        row.title = row.title.strip()
         row.sort_order = _next_order(rows)
     row.save()
     return row
@@ -294,21 +308,87 @@ def _retire_legacy(workspace, state):
     state.save(update_fields=['bindings', 'last_error', 'updated_at'])
 
 
+REVIEW_ACTION = 'okr.milestone_review'
+REVIEW_TYPE = 'key_result_milestone'
+
+
+def _events(ids):
+    # Only look up history for IDs already resolved under Studio access.
+    return ActivityEvent.objects.filter(
+        layer=ActivityEvent.Layer.CORE, action=REVIEW_ACTION, object_type=REVIEW_TYPE,
+        object_id__in=[str(pk) for pk in ids],
+    ).order_by('-pk')
+
+
+def _record(row, actor, kind, value, priority, blocked, note):
+    obj = row.result.objective
+    return record_activity(
+        layer=ActivityEvent.Layer.CORE, action=REVIEW_ACTION, actor=actor,
+        object_type=REVIEW_TYPE, object_id=row.pk,
+        detail=dict(kind=kind, result=row.result_id, objective=obj.pk, quarter=obj.quarter,
+                    month=row.month, progress=value, priority=priority, blocked=blocked, note=note),
+    )
+
+
+def _record_change(row, actor):
+    previous = _events([row.pk]).exclude(detail__kind='report').first()
+    prior = previous.detail if previous else {}
+    _record(row, actor, 'edit', row.progress_percent, prior.get('priority', ''),
+            bool(prior.get('blocked')) and not row.completed, '')
+
+
+def _review(workspace, data, user, admin):
+    parent = _identifier(data.get('parent_id'))
+    row = _rows(workspace, 'milestone', parent).select_related(
+        'result__objective').select_for_update(of=('self',)).filter(pk=_identifier(data.get('id'))).first()
+    if not row or row.result.objective_id != _identifier(data.get('objective_id')):
+        raise OkrError('okr_milestone_not_found', 404)
+    if not admin and user.pk not in (row.result.owner_id, row.result.objective.owner_id):
+        raise OkrError('permission_denied', 403)
+    latest = _events([row.pk]).values_list('pk', flat=True).first() or 0
+    expected = data.get('expected_review')
+    if (type(expected) is not int or expected != latest or type(data.get('month')) is not int
+            or data['month'] != row.month or data.get('quarter') != row.result.objective.quarter):
+        raise OkrError('okr_review_changed', 409)
+    progress, blocked = data.get('progress_percent'), data.get('blocked')
+    priority, note = data.get('priority', ''), data.get('note', '')
+    if (type(progress) is not int or not 0 <= progress <= 100 or type(blocked) is not bool
+            or (blocked and progress == 100) or priority not in ('', 'P0', 'P1', 'P2', 'P3', 'P4')
+            or not isinstance(note, str) or len(note) > 1600 or '\x00' in note
+            or ((blocked or not admin) and not note.strip())):
+        raise OkrError('invalid_okr_review')
+    # Owners can submit reports like KR check-ins. Only admins may write the
+    # official milestone percentage, just as on the existing milestone card.
+    if admin:
+        row.progress_percent, row.completed = progress, progress == 100
+        row.save(update_fields=['progress_percent', 'completed'])
+    event = _record(row, user, 'review' if admin else 'report', progress, priority, blocked, note.strip())
+    return JsonResponse({'ok': True, 'id': row.pk, 'review_id': event.pk, 'applied': admin})
+
+
 @require_POST
 @studio_access
 def studio_okrs(request, workspace):
-    if core_role(request.user, workspace) not in ('owner', 'admin'):
-        return error('permission_denied', 403)
+    admin = core_role(request.user, workspace) in ('owner', 'admin')
     data = _body(request)
     if data is None or len(request.body) > 512_000:
         return error('invalid_okr_payload', 400)
-    Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
     action = data.get('action')
+    if not admin and action != 'milestone_review':
+        return error('permission_denied', 403)
+    Workspace.objects.select_for_update(no_key=True).get(pk=workspace.pk)
+    if action == 'milestone_review':
+        try:
+            return _review(workspace, data, request.user, admin)
+        except OkrError as exc:
+            return error(exc.code, exc.status)
     members = set(WorkspaceMembership.objects.filter(workspace=workspace, user__is_active=True)
                   .values_list('user_id', flat=True))
     try:
         if action == 'save':
             row = _create_or_update(workspace, data, members)
+            if isinstance(row, KeyResultMilestone) and data.get('id') is not None:
+                _record_change(row, request.user)
             return JsonResponse({'ok': True, 'id': row.pk})
         if action == 'import':
             return JsonResponse({'ok': True, **_import(workspace, data, members)})
@@ -332,6 +412,8 @@ def studio_okrs(request, workspace):
                 raise OkrError('okr_milestone_progress_conflict', 409)
             row.progress_percent, row.completed = value, value == 100
             row.save(update_fields=['progress_percent', 'completed'])
+            if value != current:
+                _record_change(row, request.user)
             return JsonResponse({'ok': True, 'progress_percent': value, 'id': row.pk})
         if action in ('archive', 'remove'):
             row = rows.select_for_update(of=('self',)).filter(pk=_identifier(data.get('id'))).first()
@@ -384,6 +466,13 @@ def studio_okr_state(workspace, trashed, project_ids, milestone_ids, task_ids, a
     results = results.order_by('sort_order', 'pk').prefetch_related('studio_checkins', 'studio_links', 'monthly_milestones')
     objectives = StrategicObjective.objects.filter(workspace=workspace).exclude(
         status=WorkStatus.ARCHIVED).exclude(pk__in=trashed['objective']).order_by('sort_order', 'pk')
+    visible = list(objectives.prefetch_related(Prefetch('key_results', queryset=results, to_attr='active_results')))
+    history = defaultdict(list)
+    ids = [row.pk for obj in visible for kr in obj.active_results for row in kr.monthly_milestones.all()]
+    for event in _events(ids):
+        history[int(event.object_id)].append({
+            **event.detail, 'id': event.pk, 'actor': event.actor_id, 'at': event.created_at,
+        })
     return [
         {'id': obj.pk, 'code': obj.code, 'title': obj.title, 'description': obj.description,
          'quarter': obj.quarter, 'start_date': obj.start_date, 'due_date': obj.due_date, 'owner_id': obj.owner_id,
@@ -393,12 +482,13 @@ def studio_okr_state(workspace, trashed, project_ids, milestone_ids, task_ids, a
               'unit': kr.unit, 'target': kr.target_value, 'due_date': kr.due_date,
               'current': kr.current_value, 'baseline': kr.baseline_value, 'owner_id': kr.owner_id,
               'monthly_milestones': [{'id': row.pk, 'month': row.month, 'title': row.title,
-                                      'due_date': row.due_date, 'completed': row.completed, 'progress_percent': row.progress_percent}
+                                      'due_date': row.due_date, 'completed': row.completed, 'progress_percent': row.progress_percent,
+                                      'reviews': history[row.pk]}
                                      for row in kr.monthly_milestones.all()],
               'checkins': [{'value': row.value, 'note': row.note, 'actor': row.actor_id, 'at': row.created_at}
                            for row in sorted(kr.studio_checkins.all(), key=lambda row: row.pk)],
               'links': [visible for link in kr.studio_links.all()
                         if (visible := _visible_link(link, project_ids, milestone_ids, task_ids, area_ids))]}
              for kr in obj.active_results]}
-        for obj in objectives.prefetch_related(Prefetch('key_results', queryset=results, to_attr='active_results'))
+        for obj in visible
     ]

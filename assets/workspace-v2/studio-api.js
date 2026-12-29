@@ -3,6 +3,9 @@ const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
   okr_milestone_not_found: 'This milestone is no longer available. Reopen the key result to see its current milestones.',
+  okr_review_changed: 'The milestone or review changed. Refresh and check the latest report before saving.',
+  invalid_okr_review: 'Check the progress, priority and explanation for this month.',
+  duplicate_okr_item: 'This item already exists. Open the existing record to edit it.',
   invalid_okr_milestone: 'Enter a title and a month from 1 to 6.',
   invalid_okr_milestone_progress: 'Milestone progress must be a whole number from 0 to 100.',
   okr_milestone_progress_conflict: 'This milestone changed since you opened it. Reload its card before saving.',
@@ -177,6 +180,12 @@ export const workspaceApi = {
   myWork: payload => request(studio + 'my-work/', 'POST', payload),
   myWorkMember: id => request(studio+'my-work/'+Number(id)+'/'),
   contentBank:fields=>request(studio+'content-bank/','POST',fields),
+  contentBankSync:(action,id)=>request(studio+'content-bank/sync/','POST',{action,id}),
+  contentBankReceipts:ids=>request(studio+'content-bank/sync-status/?jobs='+ids.join(','),'GET',undefined,{timeoutMs:3500}),
+  contentBankHistory:id=>request(studio+`content-bank/${Number(id)}/history/`),
+  contentBankDiff:(id,params='')=>request(studio+`content-bank/${Number(id)}/diff/${params}`),
+  contentBankRestore:(id,revision_id)=>request(studio+`content-bank/${Number(id)}/restore/`,'POST',{revision_id}),
+  contentBankConflict:(id,body)=>request(studio+`content-bank/conflicts/${id}/`,body?'POST':'GET',body),
   reminders: fields => request(studio+'reminders/','POST',fields),
   archive: () => request(studio + 'state/?view=archive'),
   load: timeoutMs => request(studio + 'state/', 'GET', undefined, {timeoutMs}),

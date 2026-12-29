@@ -8,24 +8,44 @@ from django.core.validators import URLValidator
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import StudioBankThread, StudioMaterial, Workspace
+from .models import StudioBankThread, StudioIdeaConflict, StudioIdeaSyncState, StudioMaterial, Workspace
 from .operating_models import OperatingTask
 from .platform_access import can_view
 from .platform_runtime_v3 import core_role
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_task
 from .workspace_studio_context import studio_id
 from .workspace_studio_trash_models import exclude_trashed
+from .studio_idea_sync import IdeaSyncConflict, ensure_sync_state, enqueue_outbox, record_studio_change
 
 
 def bank_state(workspace, ideas=()):
     threads = StudioBankThread.objects.filter(workspace=workspace).order_by('pk')
     cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False).defer('image').order_by('-pk')
+    states = {row.material_id: row for row in StudioIdeaSyncState.objects.filter(material_id__in=cards.values('pk')).select_related(
+        'common_revision', 'local_revision')}
+    open_conflicts = dict(StudioIdeaConflict.objects.filter(
+        state__workspace=workspace, status='open').order_by('created_at').values_list('state_id', 'pk'))
+
+    def sync_payload(card):
+        state = states.get(card.pk)
+        if not state:
+            return {'status': 'pending', 'sharedId': None, 'revision': None, 'lastSyncedAt': None,
+                    'conflictId': None, 'lastError': ''}
+        conflict = open_conflicts.get(state.pk)
+        return {'status': state.status, 'sharedId': str(state.shared_id),
+                'revision': str(state.local_revision_id or ''),
+                'lastSyncedAt': state.last_synced_at, 'conflictId': str(conflict) if conflict else None,
+                'lastError': state.last_error, 'nativeFileId': state.native_file_id,
+                'nextcloudUrl': (f'/index.php/apps/notes/note/{state.native_file_id}' if state.native_file_id else None)}
+    last_sync = max((row.last_synced_at for row in states.values() if row.last_synced_at), default=None)
     result = {'workspace': {
         'threads': [{'id': str(t.pk), 'parent': str(t.parent_id or ''), 'author': t.author_id,
                      'title': t.title, 'tone': t.tone, 'icon': t.icon} for t in threads],
         'cards': [{'id': str(c.pk), 'thread': str(c.thread_id), 'author': c.author_id,
                    'title': c.title, 'url': c.url, 'kind': c.kind, 'body': c.body, 'createdAt': c.created_at,
-                   'filename': c.filename, 'asset': str(c.pk) if c.mime else None} for c in cards],
+                   'filename': c.filename, 'asset': str(c.pk) if c.mime else None,
+                   'sync': sync_payload(c)} for c in cards],
+        'sync': {'lastSuccessfulSync': last_sync},
     }}
 
     # Keep historical material behind the original project's visibility boundary.
@@ -104,8 +124,11 @@ def content_bank(request, workspace):
             return error('content_card_unavailable', 404)
         return reuse(request, workspace, SimpleNamespace(pk=data['id'], title=idea.title, body=idea.body, url=''),
                      data.get('project'), core_role(request.user, workspace) in ('owner', 'admin'))
-    cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False)
-    card = cards.filter(pk=studio_id(data.get('id'))).first()
+    active_cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False)
+    all_cards = StudioMaterial.objects.filter(thread__workspace=workspace)
+    card = all_cards.select_for_update().filter(pk=studio_id(data.get('id'))).first()
+    if action not in {'restore-card', 'restore', 'history', 'diff'} and card and card.retired and action != 'save-card':
+        return error('content_card_unavailable', 404)
     if not card and (data.get('id') or action != 'save-card'):
         return error('content_card_unavailable', 404)
     admin = core_role(request.user, workspace) in ('owner', 'admin')
@@ -113,13 +136,41 @@ def content_bank(request, workspace):
         return reuse(request, workspace, card, data.get('project'), admin)
     if card and card.author_id != request.user.pk and not admin:
         return error('permission_denied', 403)
-    if action == 'remove-card':
+    if action in {'remove-card', 'delete-card'}:
+        if not card or card.retired:
+            return error('content_card_unavailable', 404)
         card.retired = True
         card.save(update_fields=['retired'])
-        return JsonResponse({'ok': True})
+        try:
+            state, revision, outbox = record_studio_change(card, actor=request.user,
+                                                            expected_revision=data.get('expected_revision'))
+        except IdeaSyncConflict as exc:
+            return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
+        return JsonResponse({'ok': True, 'status': state.status, 'revision': str(revision.pk),
+                             'outbox_id': str(outbox.pk)})
+    if action in {'restore-card', 'restore'}:
+        if not card or not card.retired:
+            return error('content_card_unavailable', 404)
+        card.retired = False
+        card.save(update_fields=['retired'])
+        try:
+            state, revision, outbox = record_studio_change(card, actor=request.user,
+                                                            expected_revision=data.get('expected_revision'))
+        except IdeaSyncConflict as exc:
+            return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
+        return JsonResponse({'ok': True, 'status': state.status, 'revision': str(revision.pk),
+                             'outbox_id': str(outbox.pk)})
+    if action in {'push', 'pull', 'sync-now'}:
+        if not card:
+            return error('content_card_unavailable', 404)
+        state = ensure_sync_state(card, actor=request.user)
+        operation = 'sync' if action == 'sync-now' else action
+        outbox = enqueue_outbox(state, operation, actor=request.user)
+        return JsonResponse({'ok': True, 'status': state.status, 'outbox_id': str(outbox.pk),
+                             'revision': str(state.local_revision_id or '')})
     thread = threads.filter(pk=studio_id(data.get('thread'))).first()
     kind, body = data.get('kind'), data.get('body', '')
-    if (action != 'save-card' or not thread or not 1 <= len(title) <= 120 or not card and cards.count() >= 150
+    if (action != 'save-card' or not thread or not 1 <= len(title) <= 120 or not card and active_cards.count() >= 150
             or kind not in ('image', 'note', 'link', 'markdown') or not isinstance(body, str)
             or len(body) > (163840 if kind == 'markdown' else 6000)
             or kind in ('note', 'markdown') and not body.strip()):
@@ -147,4 +198,11 @@ def content_bank(request, workspace):
     else:
         card.mime, card.image = '', None
     card.save()
-    return JsonResponse({'ok': True, 'id': str(card.pk)})
+    try:
+        state, revision, outbox = record_studio_change(
+            card, actor=request.user, expected_revision=data.get('expected_revision'),
+        )
+    except IdeaSyncConflict as exc:
+        return JsonResponse({'ok': False, 'error': str(exc)}, status=409)
+    return JsonResponse({'ok': True, 'id': str(card.pk), 'status': state.status,
+                         'revision': str(revision.pk), 'outbox_id': str(outbox.pk)})
