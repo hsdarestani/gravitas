@@ -1,4 +1,5 @@
-// Read-only acceptance after the single original-actor retry. Never export page content.
+// Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
+const reviewMode=process.env.QA901_SCOPE==='review-81';
 import {chromium} from 'playwright';
 import {release, origin, root, check, live, hostCookie, receiptId} from './check.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -84,7 +85,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       const r=route.request(), u=new URL(r.url());
       if (u.origin!==origin) return route.abort();
       if (['GET','HEAD'].includes(r.method())) return route.continue();
-      // No page writes, including retries, Pull, preferences or read receipts.
+      // Default deny. Only a scoped page handler can submit a QA report.
       return route.abort();
     });
     const activate=async l=>mobile?l.tap():l.click();
@@ -101,6 +102,112 @@ async function verify(browser,width,height,mobile,onVerified) {
     check((await page.goto(root+'studio/',{waitUntil:'domcontentloaded'})).ok());
     await page.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
     check(await page.evaluate(([w,h])=>window.innerWidth===w && window.innerHeight===h,[width,height]));
+    if(reviewMode) {
+      // Only the assigned synthetic owner may report. The human-operated
+      // administrator session must decide each report independently.
+      const milestone=async()=>{
+        await receipt();
+        const s=await get(root+'state/');
+        const o=s.objectives.find(o=>o.id===11), k=o?.results.find(k=>k.id===38);
+        const m=k?.monthly_milestones.find(m=>m.id===81);
+        check(s.ok && s.actor.role==='owner' && s.actor.qa_assignment_identity===true &&
+          o?.code==='QA901' && o.title==='GQ QA 901 monthly review' && o.quarter==='QA901' &&
+          k?.code==='QA901.KR1' && k.title==='GQ QA 901 reporting' &&
+          o.owner_id===s.actor.id && k.owner_id===s.actor.id &&
+          m?.title==='GQ QA 901 isolated milestone' && m.month===1);
+        const events=m.reviews.slice().reverse();
+        check(events.length<=4 && events.every((e,i)=>
+          e.objective===11 && e.result===38 && e.month===1 && e.quarter==='QA901' &&
+          e.kind===['report','changes_requested','report','review'][i] &&
+          e.progress===[25,25,60,60][i] && Number.isFinite(Date.parse(e.at)) &&
+          (i%2===0 ? e.actor===s.actor.id : e.actor && e.actor!==s.actor.id &&
+            e.report_id===events[i-1].id && s.members.some(u=>u.id===e.actor && u.role==='admin'))));
+        check(m.progress_percent===(events.length===4?60:null));
+        return events;
+      };
+      const waitDecision=async n=>{
+        for(const wait of [0,15000,20000,25000,30000,40000,50000]) {
+          if(wait) await delay(wait);
+          const history=await milestone();
+          if(history.length===n) return history;
+          check(history.length===n-1);
+        }
+        throw new Error('Pending administrator decision');
+      };
+      const report=async()=>{
+        const count=mobile?2:0;
+        const progress=mobile?60:25;
+        const note=mobile?'QA901 corrected report with evidence':'QA901 initial report';
+        const history=await milestone();
+        if(history.length>count) {
+          console.log(width+' verified existing report, no re-submission');
+          return;
+        }
+        check(history.length===count);
+        await nav('okrs');
+        await activate(button(page,'Monthly review'));
+        const row=page.locator('.okr-review-list article').filter({hasText:'GQ QA 901 isolated milestone'});
+        const open=row.locator('[data-action="okr-review-open"][data-value="81"]');
+        await activate(open);
+        const form=page.locator('#okr-review-form');
+        await form.waitFor();
+        const version=history.at(-1)?.id||0;
+        if(mobile) {
+          check(await form.locator('[name=progress]').inputValue()==='25');
+          check((await form.innerText()).includes('Changes requested'));
+        }
+        await form.locator('[name=progress]').fill(String(progress));
+        await form.locator('[name=note]').fill(note);
+        await fit();
+        await receipt();
+        const expected={action:'milestone_review',id:81,parent_id:38,objective_id:11,
+          month:1,quarter:'QA901',expected_review:version,decision:'submit',note,
+          progress_percent:progress,priority:'',blocked:false};
+        const url=origin+root+'okrs/';
+        let allowed=false;
+        const submit=route=>{
+          const req=route.request(), d=req.postDataJSON();
+          if(allowed || req.method()!=='POST' || req.frame()!==page.mainFrame() ||
+            Object.keys(d).length!==Object.keys(expected).length ||
+            !Object.keys(expected).every(k=>d[k]===expected[k])) return route.abort();
+          allowed=true;
+          return route.continue();
+        };
+        await page.route(url,submit);
+        const [response]=await Promise.all([page.waitForResponse(r=>r.url()===url &&
+          r.request().method()==='POST'),activate(button(page,'Submit report'))]);
+        await page.unroute(url,submit);
+        check(allowed && response.ok());
+        const result=await response.json();
+        check(result.ok && result.id===81 && result.applied===false && result.decision==='submit');
+        const after=await milestone();
+        check(after.length===count+1 && after.at(-1).id===result.review_id);
+        console.log(width+' synthetic report '+result.review_id+' pending at '+after.at(-1).at);
+        if(!mobile) {
+          const denied=async(data,status,reason)=>{
+            await receipt();
+            const csrf=hostCookie(await ctx.cookies(origin),'csrftoken');
+            const r=await ctx.request.post(url,{data,maxRedirects:0,timeout:15000,
+              headers:{'X-CSRFToken':csrf,Origin:origin,Referer:origin+root+'studio/'}});
+            check(r.status()===status && (await r.json()).error===reason);
+            console.log('QA901 '+status+' '+reason);
+          };
+          await denied(expected,409,'okr_review_changed');
+          const pending={...expected,expected_review:result.review_id};
+          await denied(pending,409,'okr_report_pending');
+          await denied({...pending,decision:'approve'},403,'okr_own_report');
+          check((await milestone()).length===1);
+        }
+      };
+      step(width+' isolated milestone 81');
+      await report();
+      const history=await waitDecision(mobile?4:2);
+      console.log(width+' verified '+history.at(-1).kind+' at '+history.at(-1).at+
+        ' official='+(mobile?'60':'unreported'));
+      check(errors===0);
+      if(onVerified) await onVerified();
+      return;
+    }
     const section=async(name,fn)=>{
       await receipt();
       step(width+' '+name);
@@ -248,7 +355,7 @@ try {
     try {await verify(browser,1440,900,false,()=>verify(browser,390,844,true));
       if(failures.length) throw new Error(failures.join(', '));}
     catch (error) {
-      console.error('Failed at '+phase, error.name, failures);
+      console.error('Failed at '+phase, error.name, error.stack?.match(/run\.mjs:\d+:\d+/)?.[0], failures);
       process.exitCode=1;
     }
   } finally {await browser.close()}
