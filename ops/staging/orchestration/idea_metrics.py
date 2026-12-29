@@ -1,0 +1,61 @@
+"""Aggregate completed synchronization timings, never include payloads or identities."""
+import json
+import sys
+from math import isfinite
+from statistics import median
+from datetime import datetime, timezone
+
+
+def summarize(rows):
+    results = {}
+    for direction, status, seconds, attempts in rows:
+        key = direction + '/' + status
+        record = results.setdefault(key, {'rows': 0, 'retries': 0, 'seconds': []})
+        record['rows'] += 1
+        record['retries'] += max(attempts - 1, 0)
+        if seconds is not None and isfinite(seconds) and seconds >= 0:
+            record['seconds'].append(round(float(seconds), 3))
+    for group in results.values():
+        values = sorted(group.pop('seconds'))
+        if values:
+            group.update(samples=len(values), median_s=round(median(values), 3),
+                         p95_s=values[(95*len(values)-1)//100], max_s=values[-1])
+    return results
+
+
+def sample(row):
+    # Both local edits and signed callbacks own event rows. Only the latter
+    # carry a timestamp from the Nextcloud listener.
+    status = row.status
+    elapsed = None
+    if row.operation == 'event' and row.source == 'nextcloud' and row.event_id:
+        direction = 'nextcloud-event-to-studio'
+        if status == 'succeeded':
+            status = row.event.status
+            event_time = row.event.payload.get('occurred_at')
+            if status == 'processed' and row.event.processed_at and type(event_time) in (int, float):
+                elapsed = row.event.processed_at.timestamp() - event_time
+    elif row.source == 'studio' and row.operation in {'push', 'pull', 'sync', 'delete'}:
+        direction = 'studio-outbox-' + row.operation
+        if status == 'succeeded' and row.processed_at and row.state_id:
+            elapsed = (row.processed_at - row.created_at).total_seconds()
+    else:
+        direction = 'unclassified'
+    return direction, status, elapsed, row.attempts
+
+
+def main(start):
+    import django
+    django.setup()
+    from django.conf import settings
+    from core.models import StudioIdeaOutbox
+    if not settings.GRAVIQUEST_STAGING or settings.PUBLIC_BASE_URL != 'https://staging.graviquest.com':
+        raise SystemExit('Not Staging')
+    rows = StudioIdeaOutbox.objects.filter(created_at__gte=datetime.fromtimestamp(start, timezone.utc))
+    rows = list(rows.select_related('event').order_by('created_at', 'pk')[:501])
+    print('staging_sync_metrics_truncated=' + str(len(rows) > 500).lower())
+    print('staging_sync_metrics=' + json.dumps(summarize(sample(row) for row in rows[:500]), sort_keys=True))
+
+
+if __name__ == '__main__':
+    main(int(sys.argv[1]))
