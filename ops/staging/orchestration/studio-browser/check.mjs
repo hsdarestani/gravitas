@@ -13,7 +13,7 @@ export function reviewCredentials(env, reviewMode) {
   check(typeof email === 'string' && !!email.trim() &&
         typeof password === 'string' && !!password);
   if (reviewMode)
-    check(/^workspace-staging-qa-[^@]+@example\\.test$/.test(email.trim().toLowerCase()));
+    check(/^workspace-staging-qa-[^@]+@example\.test$/.test(email.trim().toLowerCase()));
   return {email:email.trim(),password,keep:false};
 }
 export function live(data) {
