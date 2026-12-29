@@ -1,5 +1,5 @@
 import { inboxCopy } from './inbox-copy.js';
-import { contentBankUI } from './content-bank.js?v=studio901-2';
+import { contentBankUI } from './content-bank.js?v=studio901-4';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';

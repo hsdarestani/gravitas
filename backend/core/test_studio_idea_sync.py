@@ -141,6 +141,33 @@ class StudioIdeaSyncTests(TestCase):
         result = self.post(f'content-bank/{card.pk}/restore/', {'revision_id': str(revision.pk)})
         self.assertEqual(result.status_code, 409)
 
+    def test_unresolved_binding_collision_without_merge_record_blocks_replay(self):
+        from .studio_idea_sync import record_remote_baseline
+        card = self.card()
+        state = record_remote_baseline(card, dict(id=885, category=ROOT, title='Idea', content='Initial', etag='a'))
+        state.status, state.last_error = 'conflict', 'native_identity_already_bound'
+        state.save()
+        self.assertFalse(state.conflicts.exists())
+        path = f'content-bank/{card.pk}/'
+        history = self.client.get('/api/workspace-v2/'+path+'history/').json()
+        self.assertFalse(history['can_restore'])
+        rev = str(state.local_revision_id)
+        for endpoint, body in [
+            (path+'restore/', dict(revision_id=rev, expected_revision=rev)),
+            ('content-bank/', dict(scope='workspace', action='remove-card', id=str(card.pk))),
+            ('content-bank/', dict(scope='workspace', action='push', id=str(card.pk))),
+            ('content-bank/sync/', dict(action='sync-now', id=str(card.pk))),
+            ('content-bank/sync/', dict(action='pull', id=str(card.pk))),
+        ]:
+            response = self.post(endpoint, body)
+            self.assertEqual(response.status_code, 409, response.content)
+            self.assertEqual(response.json()['error'], state.last_error)
+        self.assertEqual(self.post('content-bank/sync/', {'action':'sync-now'}).json()['queued'], 0)
+        card.refresh_from_db()
+        self.assertFalse(card.retired)
+        self.assertFalse(state.outbox.exists())
+        self.assertEqual(state.revisions.count(), 1)
+
     def test_delete_redelivery_does_not_conflict_with_explicit_restore(self):
         from .studio_idea_sync import _apply_missing_remote, record_remote_baseline
         card = self.card()

@@ -13,6 +13,7 @@ from .platform_runtime_v3 import core_role
 from .studio_idea_sync import (
     IdeaSyncError,
     IdeaSyncConflict,
+    binding_collision,
     enqueue_outbox,
     request_card_sync,
     process_outbox,
@@ -169,7 +170,14 @@ def idea_sync_control(request, workspace):
         if state is None:
             from .studio_idea_sync import ensure_sync_state
             state = ensure_sync_state(card, actor=request.user)
-        outboxes.append(submit(state, operation, actor=request.user))
+        if binding_collision(state):
+            if raw_ids:
+                return error('native_identity_already_bound', 409)
+            continue
+        try:
+            outboxes.append(submit(state, operation, actor=request.user))
+        except IdeaSyncConflict as exc:
+            return error(str(exc), 409)
     # studio_access commits after this response. The on-commit wakeup runs
     # only after the user edits and durable jobs are visible to other workers.
     result = {'pending': len(outboxes)} if action == 'sync-now' else None
@@ -202,6 +210,7 @@ def idea_history(request, workspace, card_id):
     info = _json_state(state)
     return JsonResponse({'ok': True, 'shared_id': str(state.shared_id), 'items': items,
                          'can_restore': _can_write(request, card, workspace) and not info['conflict_id']
+                         and not binding_collision(state)
                          and (not card.retired or bool(state.local_revision_id and state.local_revision.is_tombstone)),
                          'state': info})
 

@@ -312,6 +312,27 @@ def _open_conflict(state):
     return StudioIdeaConflict.objects.filter(state=state, status=StudioIdeaConflict.Status.OPEN).order_by('-created_at').first()
 
 
+def binding_collision(state):
+    # A collision is not a content merge. There is no authorized "other"
+    # snapshot, and choosing a file by title or copying a binding is unsafe.
+    return state.last_error == 'native_identity_already_bound'
+
+
+def _require_binding(state):
+    if binding_collision(state):
+        raise IdeaSyncConflict('native_identity_already_bound')
+
+
+def publishing_native_file(workspace, author_id):
+    # Restore retains the *old* ID until the replacement POST and readback
+    # commit. The callback and the recovery scan must both defer adoption.
+    return StudioIdeaOutbox.objects.filter(
+        Q(state__native_file_id__isnull=True) | Q(state__deleted_at__isnull=False),
+        status=StudioIdeaOutbox.Status.PROCESSING, operation__in=('push', 'sync'),
+        state__workspace=workspace, state__material__author_id=author_id,
+    ).exists()
+
+
 def create_conflict(state, *, base, incoming, local, fields, incoming_revision=None, local_revision=None):
     current = _open_conflict(state)
     if current:
@@ -432,6 +453,7 @@ def record_studio_change(material, *, actor=None, expected_revision=None, source
     """Record an immutable local revision and enqueue its remote push."""
     with transaction.atomic():
         state = ensure_sync_state(material, actor=actor, baseline_source=source, lock=True)
+        _require_binding(state)
         if _open_conflict(state):
             raise IdeaSyncConflict('idea_conflict_requires_resolution')
         if expected_revision and str(expected_revision) not in {
@@ -479,6 +501,7 @@ def apply_remote_note(material, note, *, actor=None, observed_at=None, pushing=F
         material = StudioMaterial.objects.select_for_update().select_related('thread').get(pk=material.pk)
         _validate_team_note(note)
         state = ensure_sync_state(material, actor=actor, native=note, lock=True)
+        _require_binding(state)
         if state.native_file_id and state.native_file_id != native_file_id(note.get('id')):
             raise IdeaSyncError('native_identity_mismatch')
         conflict = _open_conflict(state)
@@ -560,6 +583,7 @@ def sync_card_to_nextcloud(state, *, actor=None):
         state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related(
             'material__thread', 'common_revision', 'local_revision', 'remote_revision',
         ).get(pk=state.pk)
+        _require_binding(state)
         if _open_conflict(state):
             raise IdeaSyncConflict('idea_conflict_requires_resolution')
         state.status = StudioIdeaSyncState.Status.SYNCING
@@ -623,6 +647,7 @@ def sync_card_to_nextcloud(state, *, actor=None):
 
 
 def _apply_missing_remote(state, material, *, actor=None):
+    _require_binding(state)
     current = snapshot_for_material(material)
     base = state.common_revision.snapshot if state.common_revision_id else current
     if state.deleted_at and not current['retired'] and base.get('retired'):
@@ -643,6 +668,7 @@ def _apply_missing_remote(state, material, *, actor=None):
 
 
 def pull_state(state, *, actor=None):
+    _require_binding(state)
     material = StudioMaterial.objects.select_related('author').get(pk=state.material_id)
     from .nextcloud_bridge import ensure_user
     identity = ensure_user(material.author)
@@ -666,6 +692,7 @@ def pull_state(state, *, actor=None):
 def request_card_sync(state, operation, *, actor):
     """Reuse the caller's current receipt on a duplicate click or explicit lock retry."""
     state = StudioIdeaSyncState.objects.select_for_update().get(pk=state.pk)
+    _require_binding(state)
     revision = str(state.local_revision_id or '')
     # Serialize enqueue with local changes, but leave the lock before the
     # on-commit wakeup. A pending job keeps its existing backoff and lease.
@@ -909,15 +936,10 @@ def process_event(event):
         ).first() if owner_uid else None
         from .studio_note_sync import _local_instance
         if _local_instance() and identity and identity.username == f'gravitas-u-{identity.user_id}':
-            # A POST may emit its callback before the creator can commit the
-            # file ID. Wait for that transaction instead of adopting a copy.
-            if StudioIdeaOutbox.objects.filter(
-                status=StudioIdeaOutbox.Status.PROCESSING, operation__in=('push', 'sync'),
-                state__material__author_id=identity.user_id, state__native_file_id__isnull=True,
-            ).exists():
-                raise IdeaSyncUnavailable('native_note_not_visible')
             workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
             if workspace:
+                if publishing_native_file(workspace, identity.user_id):
+                    raise IdeaSyncUnavailable('native_note_not_visible')
                 from .studio_note_sync import _apply
                 note = None
                 try:
@@ -927,7 +949,11 @@ def process_event(event):
                 if note is None and event.event_type != 'deleted':
                     raise IdeaSyncUnavailable('native_note_not_visible')
                 try:
-                    _apply(workspace, identity, native_file_id(payload['file_id']), note, timezone.now())
+                    result = _apply(workspace, identity, native_file_id(payload['file_id']), note, timezone.now())
+                    if result == 'deferred':
+                        raise IdeaSyncUnavailable('native_note_not_visible')
+                except IdeaSyncUnavailable:
+                    raise
                 except Exception:
                     # The durable event remains available for the fallback
                     # reconciliation. Do not expose note contents in logs.
@@ -1013,6 +1039,7 @@ def restore_revision(state, revision_id, *, actor, return_job=False, expected_re
         # Use the same lock order as edits and outgoing sync.
         StudioMaterial.objects.select_for_update().get(pk=state.material_id)
         state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related('material__thread').get(pk=state.pk)
+        _require_binding(state)
         if expected_revision is not None and str(state.local_revision_id) != str(expected_revision):
             raise IdeaSyncConflict('stale_idea_revision')
         if _open_conflict(state):

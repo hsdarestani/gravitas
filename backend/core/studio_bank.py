@@ -165,7 +165,10 @@ def content_bank(request, workspace):
             return error('content_card_unavailable', 404)
         state = ensure_sync_state(card, actor=request.user)
         operation = 'sync' if action == 'sync-now' else action
-        outbox = request_card_sync(state, operation, actor=request.user)
+        try:
+            outbox = request_card_sync(state, operation, actor=request.user)
+        except IdeaSyncConflict as exc:
+            return error(str(exc), 409)
         # A resumed receipt carries the locked state, which may have changed
         # from failed to pending since the initial card lookup.
         state = outbox.state

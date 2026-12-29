@@ -88,12 +88,23 @@ def _apply(workspace, identity, file_id, note, observed_at):
                 ModuleGrant.AccessLevel.EDIT, ModuleGrant.AccessLevel.MANAGE,
                 ModuleGrant.AccessLevel.PARTICIPATE}):
         return 'denied'
-    link = StudioNoteSource.objects.select_for_update().select_related('material__thread').filter(
-        workspace=workspace, file_id=file_id).first()
+    from .studio_idea_sync import binding_collision, publishing_native_file
+    links = StudioNoteSource.objects.select_for_update().select_related('material__thread').filter(
+        workspace=workspace, file_id=file_id)
+    link = links.first()
+    if not link and note is not None:
+        if publishing_native_file(workspace, user.pk):
+            return 'deferred'
+        # A sender may have committed between the first lookup and the
+        # outbox check. Re-read the exact file identity before creating.
+        link = links.first()
     card = link.material if link else None
     if link:
         if card.author_id != user.pk or card.thread.workspace_id != workspace.pk:
             return 'denied'
+        state = getattr(card, 'idea_sync_state', None)
+        if state and binding_collision(state):
+            return 'conflicts'
         if observed_at <= link.observed_at:
             return 'stale'
         link.observed_at = observed_at

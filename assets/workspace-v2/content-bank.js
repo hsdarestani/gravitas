@@ -205,12 +205,14 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     stopWatching?.();
     const card=cardById(id),url=card&&contentLink(card.url);
     if (!card) return;
-    const editable=canEdit(card);
+    const collision=card.sync?.lastError==='native_identity_already_bound';
+    const editable=canEdit(card)&&!collision;
     showDialog(card.title,`<article class="bank-card-detail">
       <header>${marker(card)}<small>${esc(threadById(card.thread)?.title)}</small></header>
       ${cover(card,true)}
       ${url?`<a class="bank-external" href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${symbol('link')}${esc(url.hostname)} ${symbol('chevron')}</a>`:''}
       ${card.body?`<div class="bank-preview-note note-markup">${renderNoteMarkup(card.body)}</div>`:''}
+      ${collision?'<p role="status">This note is linked to another card. Sync and edits are paused to protect both histories. Ask an administrator to verify the file links.</p>':''}
       <div class="form-actions">
         ${card.kind==='markdown'||card.kind==='image'?button('bank-download','Download file','download','ghost',id):''}
         ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
