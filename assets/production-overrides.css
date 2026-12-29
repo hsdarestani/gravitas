@@ -90,11 +90,12 @@
    So the separation is by shape and weight rather than by colour, and it is
    deliberately unambiguous:
 
-     tags    pill, hairline, 13px, muted, transparent  — metadata
-     control 10px corners, filled surface, 14px, full-strength text, an icon
+     tags    small corners, soft fill, no outline  — metadata
+     control the outlined pill every button on the site uses, with an icon
 
-   Nothing else on these pages has square-ish corners and a raised surface, so
-   the shape alone carries it even in a screenshot with no hover. The pressed
+   The tag gave up the pill rather than the control, so the rule holds for
+   every button and not only this one, and the shape alone carries it even in
+   a screenshot with no hover. The pressed
    state then goes solid in the accent, because "you are holding this" is the
    one message here that has earned a filled button.
    ========================================================================== */
