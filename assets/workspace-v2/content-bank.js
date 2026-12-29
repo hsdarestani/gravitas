@@ -1,3 +1,4 @@
+import {watchDetail, syncLabel} from './bank-detail-watch.js';
 import {syncResult} from './bank-receipts.js';
 import { markupButtons, renderNoteMarkup } from './note-markup.js';
 
@@ -19,7 +20,7 @@ export function contentLink(value) {
 }
 
 export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
-  showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl,projectChoices,openIdeaTask}) {
+  showDialog,formDialog,formError,workspaceApi,runWrite,announce,refreshBank,writingBank,renderBank,keepUrl,projectChoices,openIdeaTask}) {
   function writeAndTrack(request,complete,form=null) {
     return runWrite(async()=>{
       const result=await request();
@@ -75,7 +76,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
       ${cover(card)}<span class="bank-card-body">${marker(card)}
       <strong>${esc(card.title)}</strong>${caption(card)?`<small>${esc(caption(card).slice(0,115))}</small>`:''}
       ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}
-      ${card.sync?`<span class="bank-sync-state bank-sync-${esc(card.sync.status)}" title="${esc(card.sync.lastError||'')}">${symbol(card.sync.status==='conflict'?'alert':'refresh')} ${esc(syncLabels[card.sync.status]||'Pending')}</span>`:''}</span>
+      ${card.sync?`<span class="bank-sync-state bank-sync-${esc(card.sync.status)}" title="${esc(card.sync.lastError||'')}">${symbol(card.sync.status==='conflict'?'alert':'refresh')} ${esc(syncLabel(card.sync,syncLabels[card.sync.status]||'Pending'))}</span>`:''}</span>
     </button>`;
   }
 
@@ -199,7 +200,9 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
   const canEdit=card=>card&&!card.legacy&&(String(card.author)===data.actor||
     data.team.some(member=>member.id===data.actor&&member.role==='Admin'));
 
+  let stopWatching;
   function openCard(id) {
+    stopWatching?.();
     const card=cardById(id),url=card&&contentLink(card.url);
     if (!card) return;
     const editable=canEdit(card);
@@ -212,11 +215,31 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         ${card.kind==='markdown'||card.kind==='image'?button('bank-download','Download file','download','ghost',id):''}
         ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
         ${editable?button('bank-edit-card','Edit material','edit','ghost',id)+iconButton('bank-remove-card','Remove material','trash',id):''}
-        ${card.sync?`<div class="bank-sync-actions"><span class="bank-sync-state bank-sync-${esc(card.sync.status)}">${esc(syncLabels[card.sync.status]||'Pending')}</span>
+        ${card.sync?`<div class="bank-sync-actions"><span class="bank-sync-state bank-sync-${esc(card.sync.status)}">${esc(syncLabel(card.sync,syncLabels[card.sync.status]||'Pending'))}</span>
           ${editable?button('bank-push-card','Push','upload','ghost',id)+button('bank-pull-card','Pull','download','ghost',id):''}
           ${button('bank-history-card','Version history','clock','ghost',id)} ${editable&&card.sync.conflictId?button('bank-resolve-card','Resolve conflict','alert','primary',card.sync.conflictId):''}</div>`:''}
       </div></article>`,typeOf(card)[1]);
     populateImages(dialog);
+    if (!card.sync?.sharedId || card.legacy) return;
+    const detail=dialog.querySelector('.bank-card-detail');
+    const active=()=>dialog.open && detail.isConnected;
+    stopWatching=watchDetail({
+      active,busy:writingBank,sync:card.sync,read:()=>workspaceApi.contentBankStamp(id),
+      refresh:refreshBank,
+      apply:()=>{
+        const focus=document.activeElement?.dataset.action;
+        const scroll=dialog.querySelector('.dialog-body').scrollTop;
+        renderBank();
+        if (!cardById(id)) {
+          dialog.close();
+          announce('This item is no longer in the content bank.');
+          return;
+        }
+        openCard(id);
+        dialog.querySelector('.dialog-body').scrollTop=scroll;
+        if (focus) [...dialog.querySelectorAll('[data-action]')].find(el=>el.dataset.action===focus)?.focus({preventScroll:true});
+      },
+    });
   }
 
   function sendToProject(id) {

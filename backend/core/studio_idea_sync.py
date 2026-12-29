@@ -783,14 +783,27 @@ def process_outbox(*, limit=50, outbox_id=None):
                 StudioIdeaSyncState.objects.filter(pk=row.state_id).update(status=StudioIdeaSyncState.Status.CONFLICT,
                                                                             last_error=str(exc)[:240])
         except (IdeaSyncUnavailable, NotesError, OSError, TimeoutError) as exc:
-            delay = min(900, 2 ** min(row.attempts, 9))
-            row.status = StudioIdeaOutbox.Status.PENDING if row.attempts < 9 else StudioIdeaOutbox.Status.FAILED
-            row.available_at = now + timedelta(seconds=delay)
             row.last_error = _retry_reason(exc)
+            locked = row.last_error == 'notes_http_423'
+            # Text can keep a native file locked beyond the ordinary retry
+            # window. Respect its lock. Keep the same receipt and re-read the
+            # native version before each conditional write, even on recovery.
+            retry = row.attempts < (16 if locked else 9)
+            delay = 2 ** min(row.attempts, 9)
+            if locked:
+                delay = min(300, 30 * 2 ** min(row.attempts - 1, 4))
+            row.status = StudioIdeaOutbox.Status.PENDING if retry else StudioIdeaOutbox.Status.FAILED
+            row.available_at = timezone.now() + timedelta(seconds=delay)
             failed += 1
             if row.state_id:
-                StudioIdeaSyncState.objects.filter(pk=row.state_id).update(
-                    status=StudioIdeaSyncState.Status.OFFLINE if row.attempts < 9 else StudioIdeaSyncState.Status.FAILED,
+                status = StudioIdeaSyncState.Status.PENDING if locked else StudioIdeaSyncState.Status.OFFLINE
+                states = StudioIdeaSyncState.objects.filter(pk=row.state_id)
+                if row.state:
+                    # Do not let a delayed failure hide a newly committed edit or conflict.
+                    states = states.filter(local_revision_id=row.state.local_revision_id,
+                                           last_synced_at=row.state.last_synced_at)
+                states.exclude(status=StudioIdeaSyncState.Status.CONFLICT).update(
+                    status=status if retry else StudioIdeaSyncState.Status.FAILED,
                     last_error=row.last_error,
                 )
         except Exception as exc:
