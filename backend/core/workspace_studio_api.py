@@ -34,7 +34,7 @@ from .task_board_api import (
 )
 from .task_consolidation import canonical_id
 from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
-from .task_notifications import enqueue_studio_task_notice, task_in_app_notifications
+from .task_notifications import enqueue_studio_task_notice, studio_notice, task_in_app_notifications
 from .pulsar_runtime.observation import enabled as pulsar_observations_enabled
 from .studio_canvas import (incomplete_project_handoff, valid_position, validate_canvas,
                             validate_dependency_addition, validate_links, visible_canvas)
@@ -354,13 +354,7 @@ def studio_state(request, workspace):
         'objectives': studio_okr_state(workspace, trashed, project_ids,
                                        {row.pk for row in visible_milestones},
                                        {row['id'] for row in tasks}, {row['id'] for row in areas}),
-        'notifications': [
-            {**{key: row[key] for key in (
-                'id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at',
-            )}, **({'reminder_target': row['payload'].get('reminder_target'), 'reminder_type': row['payload'].get('reminder_type'), 'project_id': row['payload']['project_id'], 'body': row['body'], 'url': row['payload']['url']}
-                    if row['payload'].get('studio') else {})}
-            for row in notifications if row['task_id'] is None or row['task_id'] in visible_ids
-        ],
+        'notifications': [studio_notice(row) for row in notifications],
     })
 
 

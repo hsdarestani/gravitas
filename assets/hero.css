@@ -142,12 +142,12 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 }
 
 /* ---- Touch play area ------------------------------------------------------
-   On a touch screen there is no hover, so the third mass is driven by a finger
-   drag, and a finger drag is also how you scroll. Rather than kill scrolling
-   across the whole hero (which would trap the reader on a screen the orbit
-   nearly fills), one deliberately small patch centred on the pair opts out of
-   panning. Inside it a drag plays the orbit; a few dozen pixels outside it the
-   page scrolls as usual, so there is always an easy way past.
+   On a touch screen there is no hover, so the figure is driven by a finger
+   drag, and a finger drag is also how you scroll. This patch used to opt out
+   of panning altogether (touch-action: none), which trapped readers: the
+   figure nearly fills a phone, and swipe after swipe landed on it and did
+   nothing. Now a swipe always scrolls, and holding still for a moment hands
+   the rest of that gesture to the figure (the hold lives in hero.js).
    Sized to cover the strong-influence radius (R_NEAR in hero.js) with margin. */
 .lp-orbit__hit {
   position: absolute; left: 50%; top: 50%;
@@ -161,16 +161,11 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 @media (any-pointer: coarse) {
   .lp-orbit__hit {
     pointer-events: auto;
-    touch-action: none;          /* the browser stops treating a drag here as a scroll */
+    touch-action: pan-y pinch-zoom;   /* vertical swipes belong to the page */
     -webkit-user-select: none; user-select: none;
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
   }
-}
-
-/* The homepage orbit keeps horizontal drags and yields vertical gestures to the page. */
-@media (any-pointer: coarse) {
-  #lp-orbit-hit { touch-action: pan-y pinch-zoom; }
 }
 
 /* ---- Copy lock on touch ---------------------------------------------------
@@ -200,6 +195,12 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 }
 .lp-orbit__cap span { color: var(--g-text-muted); transition: color var(--g-dur) var(--g-ease-orbit); }
 .lp-orbit__cap #lp-orbit-name { font-weight: var(--g-w-medium); }
+/* The hold is not discoverable by itself, so touch screens get one line saying
+   so. Not under reduced motion, where the figures stand still. */
+.lp-orbit__hint { display: none; }
+@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .lp-orbit__hint { display: block; }
+}
 @media (max-width: 860px) {
   .lp-hero__grid { grid-template-columns: minmax(0, 1fr); text-align: center; }
   .lp-hero { min-height: 0; padding-block: var(--g-space-3xl); }

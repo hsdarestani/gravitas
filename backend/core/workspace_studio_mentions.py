@@ -150,7 +150,10 @@ def studio_notification_access(user):
             target = context.data(page=note.page, view=note.view, note_id=note.pk)['url']
             preview = _preview(note.body)
         data = context.data()
-        return {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        result = {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        if row.event_type == 'meeting-agenda':
+            result['meeting_title'] = context.title
+        return result
 
     return scope_data
 

@@ -89,13 +89,13 @@ def _page_content(document, name):
     finish_section()
     catalog = []
     if name == 'topics':
-        for node in main.xpath('.//a[.//h3]'):
-            if not _class(node, 'entry'):
-                continue
+        # The shelf's cards (topics.html): an open Topic is a link, a planned
+        # one is not a link at all.
+        for node in main.xpath('.//*[@data-topic-live or @data-topic-planned][.//h3]'):
             catalog.append({
                 'title': _text(node.xpath('.//h3')[0], 220),
                 'status': 'planned' if _class(node, 'is-soon') else 'open',
-                'href': node.get('href', ''),
+                'href': next(iter(node.xpath('.//a/@href')), ''),
             })
     return {
         'observation': page_observation({'heading': _text(heading[0], 180) if heading else '', 'actions': actions}),
