@@ -1,4 +1,4 @@
-"""Aggregate completed synchronization timings, never include payloads or identities."""
+"""Aggregate timings and optionally identify the single #901 QA push without exposing content."""
 import json
 import sys
 from math import isfinite
@@ -51,11 +51,35 @@ def main(start):
     from core.models import StudioIdeaOutbox
     if not settings.GRAVIQUEST_STAGING or settings.PUBLIC_BASE_URL != 'https://staging.graviquest.com':
         raise SystemExit('Not Staging')
-    rows = StudioIdeaOutbox.objects.filter(created_at__gte=datetime.fromtimestamp(start, timezone.utc))
+    if start == '--qa-receipt':
+        from core.models import StudioIdeaSyncState
+        from core.nextcloud_oidc_logout import enabled
+        print('staging_logout_enabled=' + str(bool(enabled())).lower())
+        state = StudioIdeaSyncState.objects.filter(
+            material_id=3, material__title='GQ QA 901 listener', material__kind='note',
+            material__retired=False, material__thread__title='GQ QA 901',
+        ).select_related('material__thread').first()
+        if not state or state.workspace_id != state.material.thread.workspace_id or not state.local_revision_id:
+            print('qa_901_push=unavailable')
+            return
+        jobs = list(StudioIdeaOutbox.objects.filter(
+            source='studio', operation='push', state=state,
+            payload__revision_id=str(state.local_revision_id),
+        ).only('id', 'status', 'attempts', 'last_error')[:2])
+        if len(jobs) != 1:
+            print('qa_901_push=missing_or_ambiguous')
+            return
+        job = jobs[0]
+        print('qa_901_push=' + json.dumps(dict(
+            receipt=str(job.pk), attempts=job.attempts, locked=job.last_error == 'notes_http_423',
+            status=job.status if job.status in StudioIdeaOutbox.Status.values else 'unknown',
+        ), sort_keys=True))
+        return
+    rows = StudioIdeaOutbox.objects.filter(created_at__gte=datetime.fromtimestamp(int(start), timezone.utc))
     rows = list(rows.select_related('event').order_by('created_at', 'pk')[:501])
     print('staging_sync_metrics_truncated=' + str(len(rows) > 500).lower())
     print('staging_sync_metrics=' + json.dumps(summarize(sample(row) for row in rows[:500]), sort_keys=True))
 
 
 if __name__ == '__main__':
-    main(int(sys.argv[1]))
+    main(sys.argv[1])

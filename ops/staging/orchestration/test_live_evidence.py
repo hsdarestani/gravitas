@@ -55,3 +55,47 @@ class LiveEvidence(unittest.TestCase):
         self.jobset['total_count'] = 1
         self.jobset['jobs'][0]['conclusion'] = 'skipped'
         self.assertNotEqual(self.check_run(), 0)
+
+
+class RebindEvidence(unittest.TestCase):
+    def setUp(self):
+        self.repo = 'hsdarestani/gravitas'
+        self.sha = 'd32892b3dffba0b22765ed07630efdbd4f0ba7cd'
+        prior = 'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784'
+        self.run = dict(id=45, run_attempt=1, head_sha='b' * 40, status='completed',
+                        conclusion='success', path='.github/workflows/platform-staging.yml',
+                        head_branch='main', event='workflow_dispatch',
+                        actor=dict(login='hsdarestani'), triggering_actor=dict(login='hsdarestani'),
+                        repository=dict(full_name=self.repo), head_repository=dict(full_name=self.repo))
+        self.job = dict(name=f'stage deploy {self.sha} {prior} pr/912 52576413317', head_sha='b' * 40,
+                        status='completed', conclusion='success')
+
+    def check_run(self, *, deployment='45', blob='c' * 40, job=None, **changes):
+        env = dict(os.environ, GITHUB_REPOSITORY=self.repo, LIVE=self.sha,
+                   GITHUB_SHA='b' * 40, LIVE_RUN=deployment, RUN=json.dumps({**self.run, **changes}),
+                   BLOB=json.dumps({'sha': blob}),
+                   JOBS=json.dumps(dict(total_count=1, jobs=[{**self.job, **(job or {})}])))
+        script = """
+        gh() {
+          case "$2" in
+            */actions/runs/$LIVE_RUN) echo "$RUN";;
+            */actions/runs/$LIVE_RUN/jobs?per_page=100) echo "$JOBS";;
+            */contents/.github/workflows/platform-staging.yml?ref=$GITHUB_SHA) echo "$BLOB";;
+            *) return 1;;
+          esac
+        }
+        git() { printf '%040d' 0 | tr 0 c; }
+        source ./verify-912.sh
+        """
+        return subprocess.run(['bash','-c',script], cwd=Path(__file__).parent,
+                              env=env, capture_output=True).returncode
+
+    def test_only_exact_deployment_and_workflow_can_rebind(self):
+        self.assertEqual(self.check_run(), 0)
+        for args in (dict(deployment='46'), dict(deployment='45 x'), dict(run_attempt=2),
+                     dict(blob='f' * 40), dict(conclusion='failure'), dict(head_branch='not-main'),
+                     dict(triggering_actor=dict(login='other')), dict(job={'conclusion':'skipped'}),
+                     dict(job={'head_sha': 'd' * 40}), dict(job={'name':self.job['name'][:-1] + '8'}),
+                     dict(job={'name':self.job['name'].replace('pr/912','pr/908')})):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.check_run(**args), 0)
