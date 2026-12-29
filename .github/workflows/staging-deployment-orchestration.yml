@@ -53,10 +53,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: ops/staging/orchestration
+          sparse-checkout: |
+            ops/staging/orchestration
+            ops/nextcloud/gravitascanonical
       - name: Validate the Staging pointer and rollback logic
         run: |
           set -euo pipefail
+          test -s ops/nextcloud/gravitascanonical/appinfo/info.xml
           bash -n ops/staging/orchestration/install.sh
           python3 -m unittest discover -s ops/staging/orchestration -v
       - name: Validate the protected environment and exact reviewed integration SHA
