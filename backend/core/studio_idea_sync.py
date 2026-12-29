@@ -706,9 +706,9 @@ def _kick(outbox_id):
 def _outbox_worker():
     while True:
         try:
-            _WORK_QUEUE.get()
+            outbox_id = _WORK_QUEUE.get()
             close_old_connections()
-            process_outbox(limit=1)
+            process_outbox(limit=1, outbox_id=outbox_id)
         except Exception:
             logger.exception('Idea Bank outbox worker failed')
         finally:
@@ -727,7 +727,12 @@ def _process_row(row):
         from django.contrib.auth import get_user_model
         actor = get_user_model().objects.filter(pk=actor_id).first()
     if row.operation == 'event':
-        process_event(row.event)
+        try:
+            process_event(row.event)
+        finally:
+            # The callback never waits on the card's lock. Bind this receipt
+            # only after the worker has resolved the native file identity.
+            row.state_id = row.event.state_id
         return
     if not state:
         return
@@ -741,21 +746,26 @@ def _process_row(row):
         raise IdeaSyncConflict('idea_conflict_requires_resolution')
 
 
-def process_outbox(*, limit=50):
+def process_outbox(*, limit=50, outbox_id=None):
     now = timezone.now()
     processed = succeeded = failed = 0
     # A worker can exit after claiming a row but before acknowledging it.
     # Retry only expired claims. Fresh operations remain owned by their worker.
-    StudioIdeaOutbox.objects.filter(
-        status=StudioIdeaOutbox.Status.PROCESSING, locked_at__lt=now - timedelta(minutes=10),
-    ).update(status=StudioIdeaOutbox.Status.PENDING, locked_at=None, available_at=now)
-    rows = list(StudioIdeaOutbox.objects.filter(
-        status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
-    ).order_by('created_at')[:max(1, int(limit))])
-    for item in rows:
+    if outbox_id is None:
+        StudioIdeaOutbox.objects.filter(
+            status=StudioIdeaOutbox.Status.PROCESSING, locked_at__lt=now - timedelta(minutes=10),
+        ).update(status=StudioIdeaOutbox.Status.PENDING, locked_at=None, available_at=now)
+        ids = list(StudioIdeaOutbox.objects.filter(
+            status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
+        ).order_by('created_at').values_list('pk', flat=True)[:max(1, int(limit))])
+    else:
+        # A callback wakeup is for one specific receipt, not the oldest
+        # retry in the entire workspace. The timer still drains the backlog.
+        ids = [outbox_id]
+    for pk in ids:
         with transaction.atomic():
             row = StudioIdeaOutbox.objects.select_for_update(of=('self',)).select_related('state', 'event').filter(
-                pk=item.pk, status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
+                pk=pk, status=StudioIdeaOutbox.Status.PENDING, available_at__lte=now,
             ).first()
             if not row:
                 continue
@@ -798,7 +808,7 @@ def process_outbox(*, limit=50):
                                                                         processed_at=timezone.now())
         StudioIdeaOutbox.objects.filter(
             pk=row.pk, status=StudioIdeaOutbox.Status.PROCESSING, locked_at=row.locked_at,
-        ).update(status=row.status, available_at=row.available_at, last_error=row.last_error,
+        ).update(status=row.status, state_id=row.state_id, available_at=row.available_at, last_error=row.last_error,
                  processed_at=row.processed_at, updated_at=timezone.now(), locked_at=None)
         processed += 1
     return {'processed': processed, 'succeeded': succeeded, 'failed': failed, 'pending': StudioIdeaOutbox.objects.filter(status='pending').count()}
@@ -828,23 +838,11 @@ def record_remote_event(payload, *, event_key, source='nextcloud'):
         if not event:
             raise
         return event, False
-    state = None
-    if event.shared_id:
-        state = StudioIdeaSyncState.objects.filter(shared_id=event.shared_id).first()
-    if not state and event.native_file_id:
-        state = StudioIdeaSyncState.objects.filter(native_file_id=event.native_file_id).first()
-    event.state = state
-    event.save(update_fields=['state'])
-    if state:
-        StudioIdeaSyncState.objects.filter(pk=state.pk).exclude(status=StudioIdeaSyncState.Status.CONFLICT).update(
-            status=StudioIdeaSyncState.Status.INCOMING,
-            last_event_at=timezone.now(),
-        )
-    with transaction.atomic():
-        # Keep unknown signed events durable until owner resolution and the
-        # publication gate can adopt them. The outbox state is nullable for
-        # this initial identity-discovery step.
-        outbox = enqueue_outbox(state, 'event', payload=payload, event=event)
+    # A Notes PUT or DELETE can synchronously call us while the sending
+    # transaction holds the state row FOR UPDATE. Even a foreign key to that
+    # row can wait on it at COMMIT. Persist both receipts independently, then
+    # resolve and verify the binding in process_event after acknowledgement.
+    enqueue_outbox(None, 'event', payload=payload, event=event)
     return event, True
 
 
@@ -870,6 +868,13 @@ def process_event(event):
         ).first() if owner_uid else None
         from .studio_note_sync import _local_instance
         if _local_instance() and identity and identity.username == f'gravitas-u-{identity.user_id}':
+            # A POST may emit its callback before the creator can commit the
+            # file ID. Wait for that transaction instead of adopting a copy.
+            if StudioIdeaOutbox.objects.filter(
+                status=StudioIdeaOutbox.Status.PROCESSING, operation__in=('push', 'sync'),
+                state__material__author_id=identity.user_id, state__native_file_id__isnull=True,
+            ).exists():
+                raise IdeaSyncUnavailable('native_note_not_visible')
             workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
             if workspace:
                 from .studio_note_sync import _apply

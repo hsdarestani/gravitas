@@ -240,6 +240,38 @@ class StudioIdeaSyncTests(TestCase):
         self.assertEqual(state.revisions.count(), count)
         self.assertFalse(state.conflicts.exists())
 
+    @patch('core.nextcloud_bridge.ensure_user')
+    @patch('core.studio_idea_sync._get_remote')
+    def test_callback_never_waits_on_sending_row_and_wakes_its_own_job(self, read, identity):
+        import uuid
+        from .studio_idea_sync import process_outbox, record_remote_baseline, record_remote_event
+        card = self.card()
+        note = dict(id=785, category=ROOT, title='Idea', content='Initial', etag='a')
+        state = record_remote_baseline(card, note)
+        _, _, older = record_studio_change(card, actor=self.admin)
+        key = str(uuid.uuid4())
+        event, created = record_remote_event(
+            {'event_id': key, 'file_id': 785, 'event_type': 'written'}, event_key=key,
+        )
+        self.assertTrue(created)
+        self.assertIsNone(event.state_id)
+        self.assertIsNone(event.outbox.state_id)
+        state.refresh_from_db()
+        self.assertEqual(state.status, 'local_changes')
+        read.return_value = dict(note, content='New text', etag='b')
+        self.assertEqual(process_outbox(outbox_id=event.outbox.pk)['succeeded'], 1)
+        job = StudioIdeaOutbox.objects.get(event=event)
+        self.assertEqual(job.state_id, state.pk)
+        event.refresh_from_db()
+        self.assertEqual(event.state_id, state.pk)
+        self.assertEqual(event.status, 'processed')
+        older.refresh_from_db()
+        self.assertEqual(older.status, 'pending')
+        card.refresh_from_db()
+        self.assertEqual(card.body, 'New text')
+        self.assertEqual(process_outbox(outbox_id=job.pk)['processed'], 0)
+        read.assert_called_once()
+
     def test_inbox_and_outbox_share_commit(self):
         import uuid
         from .studio_idea_sync import record_remote_event, StudioIdeaEvent
