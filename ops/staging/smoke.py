@@ -31,17 +31,31 @@ def health():
     print('Staging health and Nextcloud verified')
 
 
+def forum_route(client):
+    target = 'https://forum-staging.graviquest.com/'
+    try:
+        with client.open(ORIGIN + '/forum', timeout=20):
+            raise RuntimeError('missing staging forum redirect')
+    except HTTPError as error:
+        with error:
+            if (error.code != 302 or error.headers.get('Location') != target
+                    or 'noindex' not in error.headers.get('X-Robots-Tag', '').lower()):
+                raise RuntimeError('unsafe staging forum redirect') from None
+    with client.open(target, timeout=20) as response:
+        if response.status != 200 or 'noindex' not in response.headers.get('X-Robots-Tag', '').lower():
+            raise RuntimeError('staging forum is unavailable or indexable')
+
+
 def platform_routes():
     client = build_opener(NoRedirect())
-    for path in ('/', '/site', '/lab', '/education', '/topics', '/forum', '/prelaunch-feedback'):
+    forum_route(client)
+    for path in ('/', '/site', '/lab', '/education', '/topics', '/prelaunch-feedback'):
         with client.open(ORIGIN + path, timeout=20) as response:
             if response.status != 200 or 'noindex' not in response.headers.get('X-Robots-Tag', '').lower():
                 raise RuntimeError(f'{path} is unavailable or indexable')
             page = response.read().decode()
             if 'aria-label="Environment"' not in page:
                 raise RuntimeError(f'{path} lacks staging identification')
-            if path == '/forum' and 'https://forum.graviquest.com' in page:
-                raise RuntimeError('staging forum routes to production')
     with client.open(ORIGIN + '/robots.txt', timeout=20) as response:
         if b'Disallow: /' not in response.read():
             raise RuntimeError('robots.txt does not disallow indexing')
