@@ -325,3 +325,48 @@ class StudioIdeaSyncTests(TestCase):
         job.refresh_from_db()
         self.assertEqual((job.status, job.last_error), ('succeeded', ''))
         self.assertEqual(StudioIdeaOutbox.objects.filter(state=state).count(), 1)
+
+    def test_explicit_push_resumes_exhausted_lock_without_a_second_receipt(self):
+        from .studio_idea_sync import NotesError, process_outbox
+        card = self.card()
+        state, _, original = record_studio_change(card, actor=self.admin)
+        StudioIdeaOutbox.objects.filter(pk=original.pk).update(attempts=15)
+        with patch('core.studio_idea_sync._process_row', side_effect=NotesError('Cloud storage returned HTTP 423')):
+            process_outbox(outbox_id=original.pk)
+        original.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual((original.status, original.attempts, state.status), ('failed', 16, 'failed'))
+        self.assertEqual(process_outbox(outbox_id=original.pk)['processed'], 0)
+        data = {'action': 'push', 'id': str(card.pk)}
+        with patch('core.studio_idea_sync._kick') as kick, self.captureOnCommitCallbacks(execute=True):
+            for _ in range(2):
+                response = self.post('content-bank/sync/', data)
+                self.assertEqual(response.json()['outbox_ids'], [str(original.pk)])
+        kick.assert_called_once_with(str(original.pk))
+        original.refresh_from_db()
+        state.refresh_from_db()
+        self.assertEqual((original.status, original.attempts, state.status), ('pending', 16, 'pending'))
+        self.assertEqual(StudioIdeaOutbox.objects.filter(state=state).count(), 1)
+        with patch('core.studio_idea_sync._process_row', side_effect=NotesError('Cloud storage returned HTTP 423')):
+            process_outbox(outbox_id=original.pk)
+        original.refresh_from_db()
+        self.assertEqual((original.status, original.attempts), ('failed', 17))
+        with patch('core.studio_idea_sync._process_row'):
+            self.assertEqual(self.post('content-bank/', data).json()['outbox_id'], str(original.pk))
+            self.assertEqual(process_outbox(outbox_id=original.pk)['succeeded'], 1)
+        self.assertEqual(StudioIdeaOutbox.objects.filter(state=state).count(), 1)
+
+    def test_receipt_reuse_requires_the_same_revision_actor_and_operation(self):
+        from .studio_idea_sync import request_card_sync
+        card = self.card()
+        state, _, job = record_studio_change(card, actor=self.admin)
+        self.assertNotEqual(request_card_sync(state, 'push', actor=self.member).pk, job.pk)
+        self.assertNotEqual(request_card_sync(state, 'pull', actor=self.admin).pk, job.pk)
+        card.body = 'A newer revision'
+        card.save(update_fields=['body'])
+        state, _, newer = record_studio_change(card, actor=self.admin)
+        self.assertNotEqual(newer.pk, job.pk)
+        StudioIdeaOutbox.objects.filter(pk=newer.pk).update(available_at=timezone.now()+timezone.timedelta(minutes=3))
+        newer.refresh_from_db()
+        pending = request_card_sync(state, 'push', actor=self.admin)
+        self.assertEqual((pending.pk, pending.available_at), (newer.pk, newer.available_at))

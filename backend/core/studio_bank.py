@@ -15,7 +15,7 @@ from .platform_runtime_v3 import core_role
 from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_task
 from .workspace_studio_context import studio_id
 from .workspace_studio_trash_models import exclude_trashed
-from .studio_idea_sync import IdeaSyncConflict, ensure_sync_state, enqueue_outbox, record_studio_change
+from .studio_idea_sync import IdeaSyncConflict, ensure_sync_state, request_card_sync, record_studio_change
 
 
 def bank_state(workspace, ideas=()):
@@ -165,7 +165,7 @@ def content_bank(request, workspace):
             return error('content_card_unavailable', 404)
         state = ensure_sync_state(card, actor=request.user)
         operation = 'sync' if action == 'sync-now' else action
-        outbox = enqueue_outbox(state, operation, actor=request.user)
+        outbox = request_card_sync(state, operation, actor=request.user)
         return JsonResponse({'ok': True, 'status': state.status, 'outbox_id': str(outbox.pk),
                              'revision': str(state.local_revision_id or '')})
     thread = threads.filter(pk=studio_id(data.get('thread'))).first()

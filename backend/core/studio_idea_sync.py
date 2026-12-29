@@ -662,6 +662,34 @@ def pull_state(state, *, actor=None):
     return StudioIdeaSyncState.objects.get(pk=state.pk)
 
 
+@transaction.atomic
+def request_card_sync(state, operation, *, actor):
+    """Reuse the caller's current receipt on a duplicate click or explicit lock retry."""
+    state = StudioIdeaSyncState.objects.select_for_update().get(pk=state.pk)
+    revision = str(state.local_revision_id or '')
+    # Serialize enqueue with local changes, but leave the lock before the
+    # on-commit wakeup. A pending job keeps its existing backoff and lease.
+    prior = StudioIdeaOutbox.objects.select_for_update().filter(
+        state=state, source='studio', operation=operation, payload__actor_id=actor.pk,
+        payload__revision_id=revision,
+    ).order_by('-created_at', '-pk').first()
+    if prior and prior.status in ('pending', 'processing'):
+        return prior
+    if (prior and operation == 'push' and prior.status == 'failed' and state.status == 'failed'
+            and prior.last_error == state.last_error == 'notes_http_423' and not _open_conflict(state)):
+        # A manual Push can resume a receipt exhausted on the previous release.
+        # Keep the original UUID, event and attempt count. At or beyond the
+        # retry ceiling only this explicit attempt is allowed.
+        prior.status = StudioIdeaOutbox.Status.PENDING
+        prior.available_at = timezone.now()
+        prior.locked_at = None
+        prior.save(update_fields=['status', 'available_at', 'locked_at', 'updated_at'])
+        _set_state(state, status=StudioIdeaSyncState.Status.PENDING)
+        transaction.on_commit(lambda oid=str(prior.pk): _kick(oid))
+        return prior
+    return enqueue_outbox(state, operation, actor=actor, payload={'revision_id': revision})
+
+
 def enqueue_outbox(state, operation, *, actor=None, payload=None, event=None):
     payload = dict(payload or {})
     if actor is not None:

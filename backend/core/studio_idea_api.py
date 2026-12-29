@@ -14,6 +14,7 @@ from .studio_idea_sync import (
     IdeaSyncError,
     IdeaSyncConflict,
     enqueue_outbox,
+    request_card_sync,
     process_outbox,
     resolve_conflict,
     restore_revision,
@@ -161,12 +162,14 @@ def idea_sync_control(request, workspace):
         return error('invalid_sync_action', 400)
     operation = 'sync' if action == 'sync-now' else action
     outboxes = []
+    # Keep bulk work separate from an explicit single-card retry.
+    submit = request_card_sync if data.get('id') and 'ids' not in data and action in {'push', 'pull'} else enqueue_outbox
     for card in cards:
         state = getattr(card, 'idea_sync_state', None)
         if state is None:
             from .studio_idea_sync import ensure_sync_state
             state = ensure_sync_state(card, actor=request.user)
-        outboxes.append(enqueue_outbox(state, operation, actor=request.user))
+        outboxes.append(submit(state, operation, actor=request.user))
     # studio_access commits after this response. The on-commit wakeup runs
     # only after the user edits and durable jobs are visible to other workers.
     result = {'pending': len(outboxes)} if action == 'sync-now' else None
