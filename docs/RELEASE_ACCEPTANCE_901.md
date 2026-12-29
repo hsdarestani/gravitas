@@ -32,3 +32,50 @@ The signed-in browser read healthy pr/908 `ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2
 * 966 remote heads. Main `691bbec930691cbb117e639f9c0f767b552122fa` is an ancestor. Consolidated Staging still ends at #899 `a6328e909bff0a6fb772bcab167b51052aabe515`. Developer heads unchanged, no newer Kiarash commit. #898 and #899 merged into Staging. No separate GitHub review submissions found for those PRs or #912. No Production approval inferred.
 * The previous #912 `0a39b17c15e99ae887097a3da6dce9f444a72700` has 33 successful workflows. **Current draft is three commits newer**. Retain OKR `bc1c69b61287bf65fdd4f27ffc5791465902f772`, Nextcloud `bc10b6974ea51f8b22b5d4873de9c7242458d7fb` and Idea Bank `4e5b73ff85f462097115dfe4bf3570fae76ba17e`.
 * [52574228300](https://github.com/hsdarestani/gravitas/actions/runs/52574228300), [52574228424](https://github.com/hsdarestani/gravitas/actions/runs/52574228424), [52574227286](https://github.com/hsdarestani/gravitas/actions/runs/52574227286), [52574227463](https://github.com/hsdarestani/gravitas/actions/runs/52574227463), [52574227316](https://github.com/hsdarestani/gravitas/actions/runs/52574227316) all failed at the same direct Push fixture missing workspace scope. With valid scope the original UUID returned, but a new assertion reproduced stale failed instead of pending after manual 423 recovery. Next correct the response, verify both routes and pin the new exact CI. Keep #910 and old receipts out of the acceptance count.
+
+## 2026-12-29 17:41 UTC · Candidate pinned for protected Staging
+
+[Draft #912](https://github.com/hsdarestani/gravitas/pull/912) is [d32892b3dffba0b22765ed07630efdbd4f0ba7cd](https://github.com/hsdarestani/gravitas/commit/d32892b3dffba0b22765ed07630efdbd4f0ba7cd), tree `eefe744878bc2d8db6786e8e18cfcff32358f17d`. Protected workflow blob `73147f0e9fdda7eac846be47a1973bd4e4310f98` unchanged. Fetched main and consolidated Staging remain at the revisions above. No delta in migrations, QA graph, settings, dependencies or Nextcloud installer/bridge versus the open #908 recovery target. No symlinks or submodules. Keep #908 directory and PR, preserve the managed switch backup and existing rebind-908 registration. No fresh restore exercise or new host backup verified yet.
+
+* Browser on live #908 at 1363 × 936 checked only the existing GQ QA 901 listener in GQ QA 901, card 3. Observed Sync failed and notes_http_423 with three versions (Studio, Nextcloud, migration). No Pull, Push, Restore or new edit. The original receipt still needs server confirmation. Baseline only.
+* Direct Push with no scope rejected with 400. Scoped Push and sync/ retries preserved one UUID and returned pending after the fix. Both targeted local Django regressions passed. Four changed OKR Node checks passed. Candidate CI [job 162681649634](https://github.com/hsdarestani/gravitas/actions/runs/52576413317/job/162681649634) reported 1,617 Django tests, 4 skipped, no failures or model drift. The owner submits 45 against 12, admin returns it, owner resubmits 60 and approval applies only 60. The regression checks actor order, report IDs, notes, stale requests and self-approval. Live role and expiry checks remain open.
+* [#913](https://github.com/hsdarestani/gravitas/pull/913) operator only, `ade892c04bacc7ae6f7ddad9ef702f7650b62586`, [52577218858](https://github.com/hsdarestani/gravitas/actions/runs/52577218858) and [52577218859](https://github.com/hsdarestani/gravitas/actions/runs/52577218859). 20 orchestration tests and embedded shell/YAML checks passed locally. Requires the successful deployment run twice, matching host receipt, timer backup, existing listener and environment approval. Reads only flag and provider readiness, and the synthetic receipt when unambiguous. No provider write or new worker. Preserve main while a deployment is outstanding.
+* The Staging settings explicitly empty Telegram credentials and exclude Readly registration. Do not copy Production credentials or enable broad delivery. Resolve the isolated owner-only delivery route and verify shared-service boundaries before attempting those checks. No external send, live write or Production switch.
+
+<details><summary>All 33 exact-head PR workflows succeeded</summary>
+
+* Gravitas Five-Layer Platform Validation [52576413703](https://github.com/hsdarestani/gravitas/actions/runs/52576413703)
+* Provision Gravitas Nextcloud [52576413433](https://github.com/hsdarestani/gravitas/actions/runs/52576413433)
+* Verify Gravitas SEO Output [52576413451](https://github.com/hsdarestani/gravitas/actions/runs/52576413451)
+* Viewpoints multi-account QA [52576413021](https://github.com/hsdarestani/gravitas/actions/runs/52576413021)
+* Gravitas Initiative Planner Validation [52576413491](https://github.com/hsdarestani/gravitas/actions/runs/52576413491)
+* Task Lifecycle Dates [52576413587](https://github.com/hsdarestani/gravitas/actions/runs/52576413587)
+* Clean public URLs [52576413022](https://github.com/hsdarestani/gravitas/actions/runs/52576413022)
+* Website analytics validation [52576413367](https://github.com/hsdarestani/gravitas/actions/runs/52576413367)
+* Prelaunch public browser regression [52576413035](https://github.com/hsdarestani/gravitas/actions/runs/52576413035)
+* Nextcloud essay event integration validation [52576413632](https://github.com/hsdarestani/gravitas/actions/runs/52576413632)
+* Topic 01 Lab safety checks [52576413336](https://github.com/hsdarestani/gravitas/actions/runs/52576413336)
+* Workspace Reliability [52576413649](https://github.com/hsdarestani/gravitas/actions/runs/52576413649)
+* Canonical Notes Sync Safety [52576413396](https://github.com/hsdarestani/gravitas/actions/runs/52576413396)
+* Repair Core Roadmap After Deploy [52576413666](https://github.com/hsdarestani/gravitas/actions/runs/52576413666)
+* Workspace V9 integration [52576413225](https://github.com/hsdarestani/gravitas/actions/runs/52576413225)
+* Core Planning Traceability Validation [52576413617](https://github.com/hsdarestani/gravitas/actions/runs/52576413617)
+* Copy Studio editorial regression [52576413405](https://github.com/hsdarestani/gravitas/actions/runs/52576413405)
+* Gravitas Backend Validation [52576413453](https://github.com/hsdarestani/gravitas/actions/runs/52576413453)
+* GraviQuest Platform CI [52576413317](https://github.com/hsdarestani/gravitas/actions/runs/52576413317)
+* Operational Workflows Validation [52576413061](https://github.com/hsdarestani/gravitas/actions/runs/52576413061)
+* Lab Studio runtime and admin checks [52576412842](https://github.com/hsdarestani/gravitas/actions/runs/52576412842)
+* Gravitas Demo Data Gate [52576412795](https://github.com/hsdarestani/gravitas/actions/runs/52576412795)
+* Education models and bilingual learning studio [52576412788](https://github.com/hsdarestani/gravitas/actions/runs/52576412788)
+* Gravitas Roadmap OKR Validation [52576412802](https://github.com/hsdarestani/gravitas/actions/runs/52576412802)
+* Unified AI Lab checks [52576412859](https://github.com/hsdarestani/gravitas/actions/runs/52576412859)
+* Safe Task Consolidation Validation [52576412805](https://github.com/hsdarestani/gravitas/actions/runs/52576412805)
+* Pulsar Validation [52576412782](https://github.com/hsdarestani/gravitas/actions/runs/52576412782)
+* Gravitas Demo Readiness [52576412826](https://github.com/hsdarestani/gravitas/actions/runs/52576412826)
+* Validate Nextcloud SSO [52576412789](https://github.com/hsdarestani/gravitas/actions/runs/52576412789)
+* Prelaunch Feedback Validation [52576412876](https://github.com/hsdarestani/gravitas/actions/runs/52576412876)
+* Fast Task Write Regression Tests [52576412811](https://github.com/hsdarestani/gravitas/actions/runs/52576412811)
+* Validate Space Notes AI [52576412839](https://github.com/hsdarestani/gravitas/actions/runs/52576412839)
+* Execution Intelligence Acceptance [52576412790](https://github.com/hsdarestani/gravitas/actions/runs/52576412790)
+
+</details>
