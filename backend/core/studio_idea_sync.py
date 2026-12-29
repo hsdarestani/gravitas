@@ -60,6 +60,24 @@ class IdeaSyncUnavailable(IdeaSyncError):
     transient = True
 
 
+def _retry_reason(exc):
+    # Never surface arbitrary exception strings, URLs or response bodies.
+    code = str(exc)
+    if isinstance(exc, IdeaSyncUnavailable) and code in {
+        'notes_revision_missing', 'remote_revision_changed_retry_merge',
+        'remote_disappeared_retry_merge', 'notes_update_failed', 'notes_create_failed',
+        'notes_readback_mismatch', 'native_note_not_visible',
+    }:
+        return code
+    if isinstance(exc, NotesError):
+        for status in (400, 401, 403, 404, 409, 412, 423, 429, 500, 502, 503, 504):
+            if code == f'Cloud storage returned HTTP {status}':
+                return f'notes_http_{status}'
+        if code in ('notes_invalid_response', 'notes_invalid_note'):
+            return code
+    return 'nextcloud_unavailable'
+
+
 def _json_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
@@ -523,10 +541,12 @@ def apply_remote_note(material, note, *, actor=None, observed_at=None, pushing=F
             state.status = StudioIdeaSyncState.Status.SYNCED
         _bind_native(state, None, note)
         state.last_synced_at = timezone.now() if state.status == StudioIdeaSyncState.Status.SYNCED else state.last_synced_at
+        if state.status == StudioIdeaSyncState.Status.SYNCED and not material.retired:
+            state.deleted_at = None
         state.last_error = '' if state.status != StudioIdeaSyncState.Status.CONFLICT else state.last_error
         if observed_at:
             state.last_event_at = observed_at
-        state.save(update_fields=['local_revision', 'common_revision', 'remote_revision', 'status', 'last_synced_at', 'last_error', 'last_event_at', 'native_file_id', 'native_file_etag', 'updated_at'])
+        state.save(update_fields=['local_revision', 'common_revision', 'remote_revision', 'status', 'last_synced_at', 'last_error', 'last_event_at', 'native_file_id', 'native_file_etag', 'deleted_at', 'updated_at'])
         StudioNoteSource.objects.filter(material=material).update(snapshot=_legacy_digest(material), withdrawn=material.retired,
                                                                   observed_at=observed_at or timezone.now())
         return ('updated' if remote_changed else 'unchanged'), None
@@ -605,6 +625,10 @@ def sync_card_to_nextcloud(state, *, actor=None):
 def _apply_missing_remote(state, material, *, actor=None):
     current = snapshot_for_material(material)
     base = state.common_revision.snapshot if state.common_revision_id else current
+    if state.deleted_at and not current['retired'] and base.get('retired'):
+        # A late delete callback for the old file cannot cancel the user's
+        # restore while its replacement is still queued.
+        return state
     if current != base and not current['retired']:
         create_conflict(state, base=base, incoming={**base, 'retired': True},
                         local=current, fields=['retired', 'body'])
@@ -752,7 +776,7 @@ def process_outbox(*, limit=50):
             delay = min(900, 2 ** min(row.attempts, 9))
             row.status = StudioIdeaOutbox.Status.PENDING if row.attempts < 9 else StudioIdeaOutbox.Status.FAILED
             row.available_at = now + timedelta(seconds=delay)
-            row.last_error = 'nextcloud_unavailable'
+            row.last_error = _retry_reason(exc)
             failed += 1
             if row.state_id:
                 StudioIdeaSyncState.objects.filter(pk=row.state_id).update(
@@ -938,11 +962,17 @@ def resolve_conflict(conflict_id, *, actor, strategy, merged_snapshot=None, retu
     return (conflict, job) if return_job else conflict
 
 
-def restore_revision(state, revision_id, *, actor, return_job=False):
+def restore_revision(state, revision_id, *, actor, return_job=False, expected_revision=None):
     with transaction.atomic():
+        # Use the same lock order as edits and outgoing sync.
+        StudioMaterial.objects.select_for_update().get(pk=state.material_id)
         state = StudioIdeaSyncState.objects.select_for_update(of=('self',)).select_related('material__thread').get(pk=state.pk)
+        if expected_revision is not None and str(state.local_revision_id) != str(expected_revision):
+            raise IdeaSyncConflict('stale_idea_revision')
         if _open_conflict(state):
             raise IdeaSyncConflict('idea_conflict_requires_resolution')
+        if state.material.retired and not (state.local_revision_id and state.local_revision.is_tombstone):
+            raise IdeaSyncConflict('content_card_unavailable')
         revision = StudioIdeaRevision.objects.get(pk=revision_id, state=state)
         snapshot = normalize_snapshot(revision.snapshot)
         snapshot['retired'] = False

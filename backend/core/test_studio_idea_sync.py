@@ -102,6 +102,65 @@ class StudioIdeaSyncTests(TestCase):
         self.client.logout()
         self.assertEqual(self.client.get(url, query).status_code, 401)
 
+    def test_removed_item_can_be_recovered_only_by_writer_with_fresh_revision(self):
+        card = self.card()
+        state, previous, _ = record_studio_change(card, actor=self.admin)
+        removed = self.post('content-bank/', {
+            'scope': 'workspace', 'action': 'remove-card', 'id': str(card.pk),
+            'expected_revision': str(previous.pk),
+        })
+        self.assertEqual(removed.status_code, 200, removed.content)
+        endpoint = '/api/workspace-v2/content-bank/sync-status/?deleted=1'
+        deleted = self.client.get(endpoint).json()['items']
+        self.assertEqual([row['id'] for row in deleted], [str(card.pk)])
+        self.assertNotIn('body', deleted[0])
+        latest = deleted[0]['revision']
+        self.assertEqual(latest, removed.json()['revision'])
+        path = f'content-bank/{card.pk}/'
+        payload = {'revision_id': latest, 'expected_revision': latest}
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(endpoint).json()['items'], [])
+        for suffix in ('history/', 'diff/'):
+            self.assertEqual(self.client.get('/api/workspace-v2/' + path + suffix).status_code, 404)
+        self.assertEqual(self.post(path + 'restore/', payload).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post(path + 'restore/', payload).status_code, 200)
+        self.assertEqual(self.post(path + 'restore/', payload).status_code, 409)
+        self.assertEqual(self.client.get(endpoint).json()['items'], [])
+        card.refresh_from_db()
+        self.assertFalse(card.retired)
+        self.assertEqual(card.body, 'Initial')
+        self.assertEqual(state.revisions.count(), 3)
+        self.assertEqual(state.revisions.filter(source='restore').count(), 1)
+
+    def test_withdrawn_note_is_not_a_recoverable_tombstone(self):
+        card = self.card()
+        state, revision, _ = record_studio_change(card, actor=self.admin)
+        StudioMaterial.objects.filter(pk=card.pk).update(retired=True)
+        self.assertEqual(self.client.get('/api/workspace-v2/content-bank/sync-status/?deleted=1').json()['items'], [])
+        result = self.post(f'content-bank/{card.pk}/restore/', {'revision_id': str(revision.pk)})
+        self.assertEqual(result.status_code, 409)
+
+    def test_delete_redelivery_does_not_conflict_with_explicit_restore(self):
+        from .studio_idea_sync import _apply_missing_remote, record_remote_baseline
+        card = self.card()
+        record_remote_baseline(card, dict(id=885, category=ROOT, title='Idea', content='Initial', etag='a'))
+        state = card.idea_sync_state
+        state = _apply_missing_remote(state, card, actor=self.admin)
+        restored = restore_revision(state, state.local_revision_id, actor=self.admin)
+        state.refresh_from_db()
+        card.refresh_from_db()
+        result = _apply_missing_remote(state, card)
+        self.assertEqual(result.local_revision_id, restored.pk)
+        self.assertFalse(state.conflicts.exists())
+        self.assertFalse(card.retired)
+
+    def test_retry_cause_never_discloses_transport_details(self):
+        from .studio_idea_sync import _retry_reason, NotesError, IdeaSyncUnavailable
+        self.assertEqual(_retry_reason(NotesError('Cloud storage returned HTTP 423')), 'notes_http_423')
+        self.assertEqual(_retry_reason(IdeaSyncUnavailable('notes_revision_missing')), 'notes_revision_missing')
+        self.assertEqual(_retry_reason(NotesError('sensitive response text')), 'nextcloud_unavailable')
+
     def test_signed_webhook_is_idempotent(self):
         import hashlib, hmac, json, time
         from django.test import override_settings

@@ -127,7 +127,7 @@ def content_bank(request, workspace):
     active_cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False)
     all_cards = StudioMaterial.objects.filter(thread__workspace=workspace)
     card = all_cards.select_for_update().filter(pk=studio_id(data.get('id'))).first()
-    if action not in {'restore-card', 'restore', 'history', 'diff'} and card and card.retired and action != 'save-card':
+    if action not in {'restore-card', 'restore', 'history', 'diff'} and card and card.retired:
         return error('content_card_unavailable', 404)
     if not card and (data.get('id') or action != 'save-card'):
         return error('content_card_unavailable', 404)

@@ -110,6 +110,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     return `<section class="content-bank" aria-label="Content bank">
       <header class="bank-head"><span class="bank-head-emblem">${symbol('layout')}</span><div>
         <h2>Content bank</h2><p>${board().cards.length} saved ${board().cards.length===1?'item':'items'}${board().sync?.lastSuccessfulSync?` · Last synced ${new Date(board().sync.lastSuccessfulSync).toLocaleString()}`:''}</p></div>
+        ${button('bank-deleted','Deleted items','trash','ghost')}
         ${button('bank-sync-now','Sync now','refresh','ghost')} ${button('bank-new-thread','New thread','plus','primary')}</header>
       <div class="content-bank-board" role="region" aria-label="Content threads" tabindex="0">
         ${rows.map(lane).join('')}
@@ -297,10 +298,22 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-sync-now':()=>writeAndTrack(()=>workspaceApi.contentBankSync('sync-now')),
     'bank-push-card':id=>syncCard('push',id),
     'bank-pull-card':id=>syncCard('pull',id),
+    'bank-deleted':async before=>{
+      const {items,before:next}=await workspaceApi.contentBankDeleted(before);
+      const entries=items.map(row=>`<li><strong>${esc(row.title)}</strong>
+        <small>${esc(new Date(row.removed_at).toLocaleString())}</small>
+        ${button('bank-history-card','Version history','clock','ghost',row.id)}
+        ${row.conflict?button('bank-resolve-card','Resolve conflict','alert','primary',row.conflict):
+          button('bank-restore-version','Restore item','undo','ghost',JSON.stringify([row.id,row.revision,row.revision]))}</li>`);
+      showDialog('Deleted items',entries.length?
+        `<ol class="bank-history">${entries.join('')}</ol>${next?button('bank-deleted','More items','chevron','ghost',next):''}`:
+        '<p>No deleted items available to restore.</p>','trash');
+    },
     'bank-history-card':async id=>{
       const result=await workspaceApi.contentBankHistory(id);
       const rows=result.items||[];
-      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map((row,index)=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${rows[index+1]?button('bank-diff','Compare with previous','history','ghost',JSON.stringify([id,rows[index+1].id,row.id])):''}${canEdit(cardById(id))?button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id])):''}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
+      const editable=result.can_restore??canEdit(cardById(id));
+      showDialog('Version history', rows.length?`<ol class="bank-history">${rows.map((row,index)=>`<li><strong>${esc(row.title)}</strong><small>${esc(row.source)} · ${new Date(row.created_at).toLocaleString()}</small>${row.tombstone?'<em>Deleted</em>':''}${rows[index+1]?button('bank-diff','Compare with previous','history','ghost',JSON.stringify([id,rows[index+1].id,row.id])):''}${editable?button('bank-restore-version','Restore this version','undo','ghost',JSON.stringify([id,row.id,result.state.revision])):''}</li>`).join('')}</ol>`:'<p>No versions recorded yet.</p>','history');
     },
     'bank-diff':async value=>{
       const [id,from,to]=JSON.parse(value);
@@ -310,9 +323,9 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
       showDialog('Version differences',changes||'<p>No changes.</p>','history');
     },
     'bank-restore-version':value=>{
-      const [id,revision]=JSON.parse(value);
+      const [id,revision,expected]=JSON.parse(value);
       const history=dialog.querySelector('.bank-history');
-      return writeAndTrack(()=>workspaceApi.contentBankRestore(id,revision),()=>{
+      return writeAndTrack(()=>workspaceApi.contentBankRestore(id,revision,expected),()=>{
         if (history?.isConnected) openCard(id);
       });
     },
@@ -336,9 +349,10 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     },
     'bank-remove-card':id=>{
       const card=cardById(id);
+      const detail=dialog.querySelector('.bank-card-detail');
       if (!card||!confirm('Remove this material from the content bank?')) return;
       return writeAndTrack(()=>workspaceApi.contentBank({action:'remove-card',scope,id,expected_revision:card.sync?.revision}),()=>{
-        dialog.close();
+        if (detail?.isConnected) dialog.close();
       });
     },
   },forms:{

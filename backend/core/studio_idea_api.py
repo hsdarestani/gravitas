@@ -61,6 +61,32 @@ def _payload(request):
 @require_GET
 @studio_access
 def idea_sync_status(request, workspace):
+    if request.GET.get('deleted') == '1' and 'jobs' not in request.GET:
+        # Show only actual tombstones. A note withdrawn from the publication
+        # category must not be offered for republishing from this list.
+        rows = StudioIdeaSyncState.objects.filter(
+            workspace=workspace, material__thread__workspace=workspace,
+            material__retired=True, local_revision__is_tombstone=True,
+        )
+        if core_role(request.user, workspace) not in ('owner', 'admin'):
+            rows = rows.filter(material__author=request.user)
+        if 'before' in request.GET:
+            cursor = request.GET['before']
+            if not (cursor.isascii() and cursor.isdecimal() and 1 <= len(cursor) <= 18):
+                return error('invalid_sync_receipt', 400)
+            rows = rows.filter(pk__lt=int(cursor))
+        page = list(rows.order_by('-pk').values(
+            'pk', 'material_id', 'material__title', 'local_revision_id', 'local_revision__created_at',
+        )[:51])
+        conflicts = dict(StudioIdeaConflict.objects.filter(
+            state_id__in=[row['pk'] for row in page[:50]], status='open',
+        ).values_list('state_id', 'pk'))
+        return JsonResponse({
+            'ok': True, 'before': str(page[49]['pk']) if len(page) > 50 else None,
+            'items': [{'id': str(row['material_id']), 'title': row['material__title'],
+                       'revision': str(row['local_revision_id']), 'removed_at': row['local_revision__created_at'],
+                       'conflict': conflicts.get(row['pk'])} for row in page[:50]],
+        })
     if 'jobs' in request.GET:
         # Receipt reads are bounded primary-key queries. They never touch
         # Nextcloud, and never return payloads, private paths or error text.
@@ -137,7 +163,7 @@ def idea_sync_control(request, workspace):
 @studio_access
 def idea_history(request, workspace, card_id):
     card = _card_for(workspace, card_id, include_retired=True)
-    if not card:
+    if not card or (card.retired and not _can_write(request, card, workspace)):
         return error('content_card_unavailable', 404)
     state = getattr(card, 'idea_sync_state', None)
     if not state:
@@ -151,15 +177,18 @@ def idea_history(request, workspace, card_id):
             'author': row.author_id, 'editor': row.editor_id, 'created_at': row.created_at,
             'snapshot': row.snapshot,
         })
+    info = _json_state(state)
     return JsonResponse({'ok': True, 'shared_id': str(state.shared_id), 'items': items,
-                         'state': _json_state(state)})
+                         'can_restore': _can_write(request, card, workspace) and not info['conflict_id']
+                         and (not card.retired or bool(state.local_revision_id and state.local_revision.is_tombstone)),
+                         'state': info})
 
 
 @require_GET
 @studio_access
 def idea_diff(request, workspace, card_id):
     card = _card_for(workspace, card_id, include_retired=True)
-    if not card:
+    if not card or (card.retired and not _can_write(request, card, workspace)):
         return error('content_card_unavailable', 404)
     state = getattr(card, 'idea_sync_state', None)
     if not state:
@@ -197,7 +226,10 @@ def idea_restore(request, workspace, card_id):
     if not state or not revision_id:
         return error('revision_not_found', 404)
     try:
-        revision, job = restore_revision(state, revision_id, actor=request.user, return_job=True)
+        revision, job = restore_revision(
+            state, UUID(str(revision_id)), actor=request.user, return_job=True,
+            expected_revision=data.get('expected_revision'),
+        )
     except IdeaSyncConflict as exc:
         return error(str(exc), 409)
     except (ValueError, StudioIdeaSyncState.DoesNotExist, StudioIdeaRevision.DoesNotExist):
