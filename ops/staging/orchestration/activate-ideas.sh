@@ -7,9 +7,14 @@ blob=${2:?}
 case "$revision" in
   881b369f555bf1e07d7d08067c1afd82f3d266c5) pr=890; ci=52246155276 ;;
   ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784) pr=908; ci=52509593936 ;;
+  d32892b3dffba0b22765ed07630efdbd4f0ba7cd) pr=912; ci=52576413317 ;;
   *) exit 1 ;;
 esac
 [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
+deployment=${3:-}
+if [[ "$pr" = 912 ]]; then
+  [[ "$deployment" =~ ^[1-9][0-9]{0,18}$ ]]
+fi
 test "$(id -u)" = 0
 service=gravitas-workspace-staging
 config=/etc/$service
@@ -34,10 +39,10 @@ check_live() {
   systemctl is-active --quiet "$service"
   test ! -e "$config/qa-hold" && test ! -L "$config/qa-hold" || exit 1
   test ! -e "$config/qa-release" && test ! -L "$config/qa-release" || exit 1
-  python3 -I - "$config" "$state" "$revision" "$pr" "$ci" <<'PY'
+  python3 -I - "$config" "$state" "$revision" "$pr" "$ci" "$deployment" <<'PY'
 import json, re, sys
 from pathlib import Path
-config, state, rev, pr, ci = sys.argv[1:]
+config, state, rev, pr, ci, deployment = sys.argv[1:]
 def read(path):
     if path.resolve() != path or path.stat().st_uid or path.stat().st_mode & 0o022:
         raise SystemExit('Unsafe receipt')
@@ -49,6 +54,8 @@ if not re.fullmatch('[1-9][0-9]{0,19}',str(r['run_id'])):
     raise SystemExit('Invalid run')
 if read(Path(config)/'deployments'/(rev+'.json')) != r:
     raise SystemExit('Different receipt')
+if pr == '912' and str(r['run_id']) != deployment:
+    raise SystemExit('Wrong deployment run')
 record = read(Path(config)/'managed-runs'/str(r['run_id']))
 if (record['revision'],record['ci'],record['ref']) != (rev,ci,'pr/'+pr):
     raise SystemExit('Missing exact authorization')
@@ -89,7 +96,7 @@ grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}$' "$config/application.e
 for suffix in service timer; do
   test ! -L "$unit/$worker.$suffix"
   if test -f "$unit/$worker.$suffix"; then
-    grep -Exq '# Managed Staging PR (890|908)' "$unit/$worker.$suffix"
+    grep -Exq '# Managed Staging PR (890|908|912)' "$unit/$worker.$suffix"
     cp -p "$unit/$worker.$suffix" "$backup/$suffix"
   fi
 done
@@ -130,7 +137,7 @@ manifest = ''.join(f'{files[name]}  {name}\n' for name in sorted(files))
 digest = hashlib.sha256(manifest.encode('ascii')).hexdigest()
 if digest not in reviewed:
     raise SystemExit(f'Unreviewed Nextcloud bridge manifest {digest}. No change.')
-if len(sys.argv) > 2 and sys.argv[2] == '908' and reviewed[digest] != '881b369f55':
+if len(sys.argv) > 2 and sys.argv[2] in ('908', '912') and reviewed[digest] != '881b369f55':
     raise SystemExit('Rebinding needs the exact previously activated listener')
 print('staging_bridge_source=' + reviewed[digest])
 BRIDGE
@@ -206,7 +213,7 @@ import json, sys
 routes=json.load(sys.stdin)
 if set(routes)!={"staging"} or routes["staging"]["url"]!="https://staging.graviquest.com/api/nextcloud/idea-events/":
     raise SystemExit("Incorrect Notes target")'
-if [[ "$pr" = 908 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 ]]; then
   # Never interrupt an in-flight recovery. The old condition already blocks
   # new executions from the previous release directory.
   systemctl stop "$worker.timer"
@@ -218,9 +225,32 @@ install -m 0644 "$work/timer" "$unit/$worker.timer"
 systemctl daemon-reload
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
-if [[ "$pr" = 908 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 ]]; then
   test "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$backend"
+  if [[ "$pr" = 912 ]]; then
+    test "$(systemctl show "$worker" -p User --value)" = gq-workspace-stage
+    test "$(systemctl show "$worker" -p FragmentPath --value)" = "$unit/$worker.service"
+    test -z "$(systemctl show "$worker" -p DropInPaths --value)"
+    test -z "$(systemctl show "$worker.timer" -p DropInPaths --value)"
+    cmp "$work/service" "$unit/$worker.service"
+    cmp "$work/timer" "$unit/$worker.timer"
+  fi
   trap - ERR
+fi
+if [[ "$pr" = 912 ]]; then
+  stage_python "$work/idea_metrics.py" --qa-receipt
+  # Only public registration flags are logged. Never print provider JSON.
+  occ user_oidc:provider gravitas-staging --output=json | python3 -I -c '
+import json,sys
+row=json.load(sys.stdin)
+issuer="https://staging.graviquest.com/api/oidc"
+valid=(row.get("identifier")=="gravitas-staging" and row.get("clientId")=="gravitas-nextcloud-staging"
+       and row.get("discoveryEndpoint")==issuer+"/.well-known/openid-configuration")
+print("staging_nextcloud_provider_matches="+str(valid).lower())
+print("staging_nextcloud_logout_configured="+str(valid and row.get("settings",{}).get("sendIdTokenHint") is True
+      and row.get("endSessionEndpoint")==issuer+"/end-session/"
+      and row.get("postLogoutUri") in ("https://staging.graviquest.com/nextcloud/","https://staging.graviquest.com/nextcloud")).lower())' ||
+    echo staging_nextcloud_provider_inspection=unavailable
 fi
 start=$(date +%s)
 echo "staging_ideas_ready=$revision sample_start=$start"

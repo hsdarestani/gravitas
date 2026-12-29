@@ -33,17 +33,21 @@ class BridgeGuardTests(unittest.TestCase):
                                   input=GUARD, capture_output=True)
 
     def test_rebind_only_accepts_the_deployed_listener(self):
-        self.assertNotEqual(self.validate(legacy=True, pr='908').returncode, 0)
         activated = (BRIDGE / 'lib/Listener/StudioIdeaNoteEventListener.php').exists()
-        self.assertEqual(self.validate(pr='908').returncode == 0, activated)
+        for pr in ('908', '912'):
+            self.assertNotEqual(self.validate(legacy=True, pr=pr).returncode, 0)
+            self.assertEqual(self.validate(pr=pr).returncode == 0, activated)
 
-    def test_only_the_two_approved_revision_receipt_pairs_are_accepted(self):
+    def test_only_the_pinned_revision_receipt_pairs_are_accepted(self):
         source = (HERE / 'activate-ideas.sh').read_text()
         pins = source.split('case "$revision" in', 1)[1].split('esac', 1)[0]
         script = 'revision=$1\ncase "$revision" in' + pins + 'esac\necho "$pr $ci"'
         for revision, expected in (
             ('881b369f555bf1e07d7d08067c1afd82f3d266c5', '890 52246155276'),
             ('ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784', '908 52509593936'),
+            ('d32892b3dffba0b22765ed07630efdbd4f0ba7cd', '912 52576413317'),
+            ('4e5b73ff85f462097115dfe4bf3570fae76ba17e', ''),
+            ('0a39b17c15e99ae887097a3da6dce9f444a72700', ''),
             ('a' * 40, ''), ('ad6ff2c8', ''),
         ):
             with self.subTest(revision=revision):
