@@ -38,7 +38,22 @@ async function verify(browser,width,height,mobile,onVerified) {
     check(s.ok && ['owner','admin'].includes(s.actor.role));
     const b=s.content_bank.workspace;
     const c=b.cards.find(c=>c.id==='3');
-    return allowCard(c,b.threads.find(t=>t.id===c?.thread),s.actor.id,previous);
+    const t=b.threads.find(t=>t.id===c?.thread);
+    // Redacted shape diagnostics only. Never print actor or content identifiers.
+    console.log('QA card lookup '+JSON.stringify({
+      actorRole:s.actor?.role||null,
+      cardId:c?.id||null,
+      cardKind:c?.kind||null,
+      cardTitle:c?.title||null,
+      threadTitle:t?.title||null,
+      authorMatches:!!c && String(s.actor?.id)===String(c.author),
+      hasAuthor:!!s.actor?.id,
+      hasRevision:!!c?.sync?.revision,
+      hasSharedId:!!c?.sync?.sharedId,
+      hasNativeFileId:!!c?.sync?.nativeFileId,
+      hasConflict:!!c?.sync?.conflictId
+    }));
+    return allowCard(c,t,s.actor.id,previous);
   };
   let logged=false;
   try {
