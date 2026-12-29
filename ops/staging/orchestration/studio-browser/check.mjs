@@ -1,8 +1,38 @@
 export const origin = 'https://staging.graviquest.com';
 export const root = '/api/workspace-v2/';
+const releasePins = Object.freeze({
+  '912': Object.freeze({
+    revision:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
+    previous:'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784',
+    ci:'52576413317', deployment:'52577534558', worker:'52578149998'
+  }),
+  '920': Object.freeze({
+    revision:'1e8ff95dc78db88abacaa3532ee5958561f1a931',
+    previous:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
+    ci:'52634327914', deployment:null, worker:null
+  })
+});
+export function releaseEvidence(env) {
+  const pr = String(env.STAGING_PR || '912');
+  const pin = releasePins[pr];
+  check(!!pin);
+  const revision = env.STAGING_REVISION || pin.revision;
+  const previous = env.STAGING_PREVIOUS_SHA || pin.previous;
+  const ci = env.STAGING_CI_RUN || pin.ci;
+  const deployment = env.STAGING_DEPLOYMENT_RUN || pin.deployment;
+  const worker = env.STAGING_WORKER_REBIND_RUN || pin.worker;
+  check(revision === pin.revision && previous === pin.previous && ci === pin.ci);
+  check(/^[1-9][0-9]{0,18}$/.test(String(deployment || '')));
+  check(/^[1-9][0-9]{0,18}$/.test(String(worker || '')));
+  return {pr, revision, previous, ci, deployment:String(deployment), worker:String(worker)};
+}
+const selectedRelease = releaseEvidence(process.env);
 export const release = Object.freeze({
-  revision:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
-  ref:'pr/912', run_id:'52577534558', environment:'staging', status:'healthy'
+  revision:selectedRelease.revision,
+  ref:'pr/'+selectedRelease.pr,
+  run_id:selectedRelease.deployment,
+  environment:'staging',
+  status:'healthy'
 });
 export function check(value) {
   if (!value) throw new Error('Rejected browser evidence');
