@@ -1,5 +1,13 @@
 name: Protected Studio Staging browser checks
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Staging only. Review submits two synthetic owner reports on milestone 81 and waits for separate admin decisions.
+        type: choice
+        options: [read-only, review-81]
+        default: read-only
+        required: true
 run-name: Authenticated Studio desktop and mobile 912
 permissions:
   contents: read
@@ -51,8 +59,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash ops/staging/orchestration/studio-browser/evidence.sh
-      - name: Check one QA card, Inbox, monthly review, Topics and Learn in both viewports
+      - name: Run the selected Staging browser checks in both viewports
         env:
+          QA901_SCOPE: ${{ inputs.scope }}
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
         run: node "$RUNNER_TEMP/studio-browser/run.mjs"
