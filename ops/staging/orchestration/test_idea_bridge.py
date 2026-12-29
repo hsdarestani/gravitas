@@ -14,7 +14,7 @@ GUARD = (HERE / 'activate-ideas.sh').read_text().split("<<'BRIDGE'\n", 1)[1].spl
 
 
 class BridgeGuardTests(unittest.TestCase):
-    def validate(self, legacy=False, change=None):
+    def validate(self, legacy=False, change=None, pr='890'):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'bridge.tar'
             with tarfile.open(path, 'w') as archive:
@@ -29,8 +29,27 @@ class BridgeGuardTests(unittest.TestCase):
                         info.type = tarfile.SYMTYPE
                         info.linkname = 'elsewhere'
                     archive.addfile(info, io.BytesIO())
-            return subprocess.run([sys.executable, '-I', '-', str(path)], text=True,
+            return subprocess.run([sys.executable, '-I', '-', str(path), pr], text=True,
                                   input=GUARD, capture_output=True)
+
+    def test_rebind_only_accepts_the_deployed_listener(self):
+        self.assertNotEqual(self.validate(legacy=True, pr='908').returncode, 0)
+        activated = (BRIDGE / 'lib/Listener/StudioIdeaNoteEventListener.php').exists()
+        self.assertEqual(self.validate(pr='908').returncode == 0, activated)
+
+    def test_only_the_two_approved_revision_receipt_pairs_are_accepted(self):
+        source = (HERE / 'activate-ideas.sh').read_text()
+        pins = source.split('case "$revision" in', 1)[1].split('esac', 1)[0]
+        script = 'revision=$1\ncase "$revision" in' + pins + 'esac\necho "$pr $ci"'
+        for revision, expected in (
+            ('881b369f555bf1e07d7d08067c1afd82f3d266c5', '890 52246155276'),
+            ('ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784', '908 52509593936'),
+            ('a' * 40, ''), ('ad6ff2c8', ''),
+        ):
+            with self.subTest(revision=revision):
+                result = subprocess.run(['bash','-ec',script,'test',revision], capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, bool(expected))
+                self.assertEqual(result.stdout.strip(), expected)
 
     def test_exact_pre_listener_and_main(self):
         current = '881b369f55' if (BRIDGE / 'lib/Listener/StudioIdeaNoteEventListener.php').exists() else 'ef97668d62'

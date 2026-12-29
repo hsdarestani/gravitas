@@ -4,7 +4,11 @@ set -Eeuo pipefail
 umask 077
 revision=${1:?}
 blob=${2:?}
-test "$revision" = 881b369f555bf1e07d7d08067c1afd82f3d266c5
+case "$revision" in
+  881b369f555bf1e07d7d08067c1afd82f3d266c5) pr=890; ci=52246155276 ;;
+  ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784) pr=908; ci=52509593936 ;;
+  *) exit 1 ;;
+esac
 [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
 test "$(id -u)" = 0
 service=gravitas-workspace-staging
@@ -30,23 +34,23 @@ check_live() {
   systemctl is-active --quiet "$service"
   test ! -e "$config/qa-hold" && test ! -L "$config/qa-hold" || exit 1
   test ! -e "$config/qa-release" && test ! -L "$config/qa-release" || exit 1
-  python3 -I - "$config" "$state" "$revision" <<'PY'
+  python3 -I - "$config" "$state" "$revision" "$pr" "$ci" <<'PY'
 import json, re, sys
 from pathlib import Path
-config, state, rev = sys.argv[1:]
+config, state, rev, pr, ci = sys.argv[1:]
 def read(path):
     if path.resolve() != path or path.stat().st_uid or path.stat().st_mode & 0o022:
         raise SystemExit('Unsafe receipt')
     return json.loads(path.read_text())
 r = read(Path(state)/'release.json')
-if (r['status'], r['revision'], r['ref'], r['operation']) != ('healthy',rev,'pr/890','deploy'):
+if (r['status'], r['revision'], r['ref'], r['operation']) != ('healthy',rev,'pr/'+pr,'deploy'):
     raise SystemExit('Wrong release')
 if not re.fullmatch('[1-9][0-9]{0,19}',str(r['run_id'])):
     raise SystemExit('Invalid run')
 if read(Path(config)/'deployments'/(rev+'.json')) != r:
     raise SystemExit('Different receipt')
 record = read(Path(config)/'managed-runs'/str(r['run_id']))
-if (record['revision'],record['ci'],record['ref']) != (rev,'52246155276','pr/890'):
+if (record['revision'],record['ci'],record['ref']) != (rev,ci,'pr/'+pr):
     raise SystemExit('Missing exact authorization')
 PY
 }
@@ -67,7 +71,7 @@ occ() { docker exec -u www-data "$cloud" php occ "$@"; }
 occ status --output=json | python3 -c 'import json,sys; d=json.load(sys.stdin);sys.exit(not(d["installed"] and not d["maintenance"] and not d["needsDbUpgrade"]))'
 occ app:list --output=json | python3 -c 'import json,sys;sys.exit("notes" not in json.load(sys.stdin)["enabled"])'
 work=$(mktemp -d "/opt/$service/.ideas.XXXXXXXX")
-backup=$(mktemp -d "$archive/notes-890.XXXXXXXX")
+backup=$(mktemp -d "$archive/notes-$pr.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 chmod 0711 "$work"
 # Extract only tracked, pinned files. Do not source scripts from the mutable checkout.
@@ -85,7 +89,7 @@ grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}$' "$config/application.e
 for suffix in service timer; do
   test ! -L "$unit/$worker.$suffix"
   if test -f "$unit/$worker.$suffix"; then
-    grep -Fxq '# Managed Staging PR 890' "$unit/$worker.$suffix"
+    grep -Exq '# Managed Staging PR (890|908)' "$unit/$worker.$suffix"
     cp -p "$unit/$worker.$suffix" "$backup/$suffix"
   fi
 done
@@ -95,7 +99,7 @@ if docker exec "$cloud" test -d "$app"; then
   docker exec "$cloud" tar -C "$app" -cf - . > "$backup/bridge.tar"
   # Pre-listener installations have neither Application.php nor the essay
   # worker. Check the complete, backed-up tree before allowing ANY upgrade.
-  python3 -I - "$backup/bridge.tar" <<'BRIDGE'
+  python3 -I - "$backup/bridge.tar" "$pr" <<'BRIDGE'
 import hashlib
 from pathlib import PurePosixPath
 import sys
@@ -126,6 +130,8 @@ manifest = ''.join(f'{files[name]}  {name}\n' for name in sorted(files))
 digest = hashlib.sha256(manifest.encode('ascii')).hexdigest()
 if digest not in reviewed:
     raise SystemExit(f'Unreviewed Nextcloud bridge manifest {digest}. No change.')
+if len(sys.argv) > 2 and sys.argv[2] == '908' and reviewed[digest] != '881b369f55':
+    raise SystemExit('Rebinding needs the exact previously activated listener')
 print('staging_bridge_source=' + reviewed[digest])
 BRIDGE
 fi
@@ -153,7 +159,7 @@ bash -n "$work/ops/nextcloud/install-canonical.sh"
 grep -q '^GQ_STAGING_NEXTCLOUD_ADMIN_USER=.' "$config/application.env"
 echo "staging_bridge_backup=$backup"
 cat > "$work/service" <<UNIT
-# Managed Staging PR 890
+# Managed Staging PR $pr
 [Unit]
 Description=Recover pending Work Studio Idea Bank events on Staging
 After=$service.service
@@ -174,7 +180,7 @@ CPUQuota=50%
 Nice=10
 UNIT
 cat > "$work/timer" <<UNIT
-# Managed Staging PR 890
+# Managed Staging PR $pr
 [Unit]
 Description=Bounded Staging Idea Bank retry pass
 [Timer]
@@ -186,18 +192,36 @@ WantedBy=timers.target
 UNIT
 check_live
 # Invoke only the candidate's isolated Staging installer, never mirror.sh.
-bash "$work/ops/nextcloud/install-canonical.sh" staging-ideas
+if [[ "$pr" = 890 ]]; then
+  bash "$work/ops/nextcloud/install-canonical.sh" staging-ideas
+else
+  test -s "$backup/bridge.tar" && test -s "$backup/service" && test -s "$backup/timer" || exit 1
+  systemctl is-enabled --quiet "$worker.timer"
+  systemctl is-active --quiet "$worker.timer"
+  occ app:list --output=json | python3 -c 'import json,sys;sys.exit("gravitascanonical" not in json.load(sys.stdin)["enabled"])'
+fi
 test "$(occ config:app:get gravitascanonical studio_idea_environment)" = staging
 occ config:app:get gravitascanonical studio_idea_event_routes | python3 -c '
 import json, sys
 routes=json.load(sys.stdin)
 if set(routes)!={"staging"} or routes["staging"]["url"]!="https://staging.graviquest.com/api/nextcloud/idea-events/":
     raise SystemExit("Incorrect Notes target")'
+if [[ "$pr" = 908 ]]; then
+  # Never interrupt an in-flight recovery. The old condition already blocks
+  # new executions from the previous release directory.
+  systemctl stop "$worker.timer"
+  trap 'install -m 0644 "$backup/service" "$unit/$worker.service"; install -m 0644 "$backup/timer" "$unit/$worker.timer"; systemctl daemon-reload; systemctl start "$worker.timer"' ERR
+  test "$(systemctl show "$worker" -p ActiveState --value)" = inactive
+fi
 install -m 0644 "$work/service" "$unit/$worker.service"
 install -m 0644 "$work/timer" "$unit/$worker.timer"
 systemctl daemon-reload
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
+if [[ "$pr" = 908 ]]; then
+  test "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$backend"
+  trap - ERR
+fi
 start=$(date +%s)
 echo "staging_ideas_ready=$revision sample_start=$start"
 for sample in {1..13}; do
@@ -212,6 +236,7 @@ docker logs --since "$start" "$cloud" 2>&1 | awk '
   /"(GET|POST|PUT|DELETE|PATCH) [^ ]+ HTTP\//{access++}
   /"(GET|POST|PUT|DELETE|PATCH) [^ ]*\/apps\/notes\/api\//{n++}
   END{print "staging_notes_api_log_entries=" (access ? n+0 : "unavailable")}'
-systemctl show "$worker" -p Result -p ExecMainStatus
+systemctl show "$worker" -p Result -p ExecMainStatus -p ExecMainStartTimestampMonotonic
+test "$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value)" -gt 0
 test "$(systemctl show "$worker" -p Result --value)" = success
 systemctl is-active --quiet "$worker.timer"
