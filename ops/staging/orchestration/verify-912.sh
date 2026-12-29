@@ -4,11 +4,14 @@
 set -euo pipefail
 test "$GITHUB_REPOSITORY" = hsdarestani/gravitas
 [[ "$LIVE_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
-test "$LIVE" = d32892b3dffba0b22765ed07630efdbd4f0ba7cd
+case "$LIVE" in
+  d32892b3dffba0b22765ed07630efdbd4f0ba7cd) prior=ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784; pr=912; ci=52576413317 ;;
+  1e8ff95dc78db88abacaa3532ee5958561f1a931) prior=d32892b3dffba0b22765ed07630efdbd4f0ba7cd; pr=920; ci=52634327914 ;;
+  *) exit 1 ;;
+esac
 repo="repos/$GITHUB_REPOSITORY"
 run="$repo/actions/runs/$LIVE_RUN"
-prior=ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784
-name="stage deploy $LIVE $prior pr/912 52576413317"
+name="stage deploy $LIVE $prior pr/$pr $ci"
 operator=$(gh api "$run" | jq -er --arg repo "$GITHUB_REPOSITORY" --arg id "$LIVE_RUN" '
   select((.id|tostring) == $id and .repository.full_name == $repo and .head_repository.full_name == $repo
     and .path == ".github/workflows/platform-staging.yml" and .head_branch == "main"
@@ -22,4 +25,4 @@ gh api "$run/jobs?per_page=100" | jq -e --arg head "$operator" --arg name "$name
                     and .conclusion == "success")] | length == 1)' >/dev/null
 gh api "$repo/contents/.github/workflows/platform-staging.yml?ref=$operator" |
   jq -e --arg blob "$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")" '.sha == $blob' >/dev/null
-printf 'Verified protected Staging deployment %s for PR 912 at %s.\n' "$LIVE_RUN" "$LIVE"
+printf 'Verified protected Staging deployment %s for PR %s at %s.\n' "$LIVE_RUN" "$pr" "$LIVE"
