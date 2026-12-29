@@ -28,3 +28,23 @@ test('a queued, failed, malformed or bulk operation cannot pass as a completed j
   for (const bad of [{},{...settled,failed:1},{...settled,ok:false},{...settled,pending:'0'}])
     assert.throws(() => done(bad));
 });
+
+import {allowCard, needsRetry} from './check.mjs';
+
+test('only the unchanged QA revision and its actor-scoped 423 receipt qualify',()=>{
+  const thread={id:'5',title:'GQ QA 901'};
+  const card={id:'3',thread:'5',title:'GQ QA 901 listener',kind:'note',author:7,
+    sync:{revision:'original',sharedId:'qa',nativeFileId:44,status:'failed',lastError:'notes_http_423'}};
+  const failed={ok:true,failed:1,pending:0};
+  assert.equal(allowCard(card,thread,7,card),card);
+  assert.equal(needsRetry(card,failed),true);
+  for(const delta of [{id:'4'},{title:'other'},{author:8},{body:'changed'},
+    {sync:{...card.sync,revision:'changed'}},{sync:{...card.sync,conflictId:'open'}}])
+    assert.throws(()=>allowCard({...card,...delta},thread,7,card));
+  for(const delta of [{pending:1},{failed:0},{ok:false}])
+    assert.throws(()=>needsRetry(card,{...failed,...delta}));
+  assert.throws(()=>needsRetry({sync:{...card.sync,lastError:'other'}},failed));
+  const settled={sync:{status:'synced',lastError:''}};
+  assert.equal(needsRetry(settled,{...failed,failed:0}),false);
+  assert.throws(()=>needsRetry(settled,failed));
+});

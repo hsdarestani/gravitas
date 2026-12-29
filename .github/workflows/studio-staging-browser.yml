@@ -1,6 +1,6 @@
 name: Protected Studio Staging browser checks
 on: workflow_dispatch
-run-name: Authenticated Studio desktop and mobile 908
+run-name: Authenticated Studio desktop and mobile 912
 permissions:
   contents: read
   actions: read
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: ops/staging/orchestration/studio-browser
+          sparse-checkout: ops/staging
       - run: |
           set -euo pipefail
           node --test ops/staging/orchestration/studio-browser/check.test.mjs
@@ -36,13 +36,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          sparse-checkout: ops/staging/orchestration/studio-browser
+          sparse-checkout: ops/staging
       - name: Install Chromium in the temporary runner
         run: |
           set -euo pipefail
           dest="$RUNNER_TEMP/studio-browser"
           mkdir "$dest"
-          cp ops/staging/orchestration/studio-browser/{check,run}.mjs "$dest/"
+          cp ops/staging/orchestration/studio-browser/{check,run,public}.mjs "$dest/"
           cd "$dest"
           npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.55.0
           ./node_modules/.bin/playwright install --with-deps chromium
@@ -50,7 +50,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash ops/staging/orchestration/studio-browser/evidence.sh
-      - name: Check a single QA card, Inbox and monthly review at both widths
+      - name: Check one QA card, Inbox, monthly review, Topics and Learn in both viewports
         env:
           STAGE_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}

@@ -1,8 +1,8 @@
 export const origin = 'https://staging.graviquest.com';
 export const root = '/api/workspace-v2/';
 export const release = Object.freeze({
-  revision:'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784',
-  ref:'pr/908', run_id:'52510451923', environment:'staging', status:'healthy'
+  revision:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
+  ref:'pr/912', run_id:'52577534558', environment:'staging', status:'healthy'
 });
 export function check(value) {
   if (!value) throw new Error('Rejected browser evidence');
@@ -18,11 +18,34 @@ export function hostCookie(cookies, name) {
 }
 export function job(data) {
   check(data.ok === true && data.queued === 1 && data.outbox_ids?.length === 1);
-  const id = data.outbox_ids[0];
+  return receiptId(data.outbox_ids[0]);
+}
+export function receiptId(id) {
+  check(typeof id === "string");
   check(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id));
   return id;
 }
 export function done(data) {
   check(data.ok === true && data.failed === 0 && [0,1].includes(data.pending));
   return data.pending === 0;
+}
+
+export function allowCard(card, thread, actor, previous) {
+  check(card?.id==='3' && card.title==='GQ QA 901 listener' && card.kind==='note' &&
+    thread?.id===card.thread && thread.title==='GQ QA 901' &&
+    String(actor)===String(card.author) && !!actor && !!card.sync?.revision &&
+    !!card.sync.sharedId && !card.sync.conflictId && !!card.sync.nativeFileId);
+  if (previous) check(card.body===previous.body && card.sync.sharedId===previous.sync.sharedId &&
+    card.sync.revision===previous.sync.revision && card.sync.nativeFileId===previous.sync.nativeFileId);
+  return card;
+}
+
+export function needsRetry(card, record) {
+  check(record?.ok===true && record.pending===0);
+  if (card.sync.status==='synced') {
+    check(record.failed===0 && !card.sync.lastError);
+    return false;
+  }
+  check(card.sync.status==='failed' && card.sync.lastError==='notes_http_423' && record.failed===1);
+  return true;
 }
