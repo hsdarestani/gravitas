@@ -45,7 +45,10 @@ FIELD_LABELS = {
 
 
 def _user_name(user):
-    return user.get_full_name() or user.first_name or user.email or user.get_username()
+    if not user.is_active:
+        return 'Former member'
+    username = user.get_username()
+    return user.get_full_name() or (username if username and '@' not in username else 'A team member')
 
 
 def _task_url(task_id=None, detail='details'):
@@ -83,7 +86,7 @@ def _change_lines(detail):
     for field, change in changes.items():
         if not isinstance(change, dict):
             continue
-        if field in {'created_at', 'started_at', 'completed_at', 'board_order', 'updated_at'}:
+        if field not in FIELD_LABELS:
             continue
         if change.get('from') == change.get('to'):
             continue
@@ -597,7 +600,11 @@ def studio_notice(row):
     """Same read-only shape for initial state and the periodic Inbox refresh."""
     notice = {k: row[k] for k in ('id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at')}
     if row['payload'].get('studio'):
-        notice.update(body=row['body'], **row['payload'])
+        notice['body'] = row['body']
+        notice.update({k: row['payload'][k] for k in ('url', 'project_id', 'reminder_target', 'reminder_type')
+                       if k in row['payload']})
+        if 'actionable' in row:
+            notice['actionable'] = row['actionable']
     elif row['task_id']:
         notice.update(body=row.get('studio_summary', ''), project_id=row.get('studio_project_id'))
     return notice
@@ -651,6 +658,7 @@ def task_in_app_notifications(request):
         visible = [row.pk for row in target.iterator() if scope_access(row) is not None]
         target.filter(pk__in=visible).update(read_at=timezone.now())
     notifications = []
+    review_requests = {}
     unread_count = 0
     for row in qs.iterator(chunk_size=50):
         scope = scope_access(row)
@@ -682,7 +690,24 @@ def task_in_app_notifications(request):
             item['body'] = scope['body']
             item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
             item['payload'].update({k: row.payload[k] for k in ('reminder_target', 'reminder_type') if k in row.payload})
+        if row.event_type == 'workflow_review.submitted':
+            item['actionable'] = False
+            parts = row.event_key.split(':')
+            if (len(parts) == 3 and parts[0] == 'workflow-review' and parts[2] == 'submitted'
+                    and parts[1].isdecimal() and len(parts[1]) <= 18):
+                review_requests[int(parts[1])] = item
         notifications.append(item)
+    if review_requests:
+        # Keep history readable without prompting decisions on old revisions.
+        from .models import WorkspaceStudioWorkflowReview as Review
+        pending = Review.objects.filter(pk__in=review_requests, status=Review.Status.PENDING,
+                                        project__archived=False)
+        for pk, project_id in pending.values_list('pk', 'project_id'):
+            entry = review_requests[pk]
+            entry['actionable'] = str(entry['payload'].get('project_id')) == str(project_id)
+        for item in review_requests.values():
+            if not item['actionable']:
+                item['body'] = ' · '.join(filter(None, (item['body'], 'Review request closed')))
     return JsonResponse({
         'ok': True,
         'unread_count': unread_count,

@@ -11,9 +11,10 @@ const actions = {
 export function inboxCopy(event, member, context, legacyLabel) {
   const reason=event.reason || '';
   const automatic=['task.due_today','task.due_tomorrow','pulsar.kr_unmatched','daily.checkin','pulsar.reminder'].includes(reason);
-  const name=member?.name || (event.actor ? (event.actorName || 'Former member') : '');
+  const name=event.actorName==='Former member'?'Former member':
+    member?.name || (event.actor ? (event.actorName || 'A team member') : '');
   const title=legacyLabel || event.text || reason.replace(/[._-]/g,' ') || 'Workspace activity';
-  const action=actions[reason] || (reason==='task.updated' && title==='Task reassigned' ? 'Check assignment' : '');
+  const action=event.actionable===false?'':actions[reason] || (reason==='task.updated' && title==='Task reassigned' ? 'Check assignment' : '');
   const detail=reason.startsWith('task.qa_')?'workflow':
     ['task.comment_added','task.mentioned'].includes(reason)?'notes':'details';
   const actor=name || (automatic?'GraviQuest':'');

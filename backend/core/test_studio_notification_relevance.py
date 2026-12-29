@@ -63,3 +63,54 @@ class StudioNoticeTests(TestCase):
         reply.save()
         enqueue_task_event(self.task,'task.comment_added',self.member,{'comment_id':reply.pk})
         self.assertEqual(list(TaskInAppNotification.objects.values_list('recipient_id',flat=True)), [self.admin.pk])
+
+    def submit_review(self):
+        from .workspace_studio_workflow_review import create_workflow_draft
+        create_workflow_draft(self.project)
+        self.member.first_name = 'Author'
+        self.member.save()
+        self.client.force_login(self.member)
+        url = f'projects/{self.project.pk}/workflow-review/'
+        response = base.WorkspaceStudioTests.post(self, url, {'action':'submit', 'revision':0})
+        self.assertEqual(response.status_code, 200, response.content)
+        replay = base.WorkspaceStudioTests.post(self, url, {'action':'submit', 'revision':1})
+        self.assertTrue(replay.json()['replayed'])
+        self.client.force_login(self.admin)
+        return url
+
+    @patch('core.task_notifications._telegram_api')
+    def test_scoped_workflow_delivery_and_read_state(self, send):
+        self.submit_review()
+        self.assertEqual(list(TaskNotificationOutbox.objects.values_list('recipient_id',flat=True)), [self.admin.pk])
+        event = self.state()['notifications'][0]
+        link = f'#page=area&project={self.project.pk}&view=workflow-review'
+        self.assertTrue(event['url'].endswith(link))
+        self.assertFalse(event['read'])
+        self.assertTrue(event['actionable'])
+        self.assertEqual(event['actor']['name'], 'Author')
+        self.assertEqual(deliver_pending()['sent'], 1)
+        send.assert_called_once()
+        message = send.call_args.args[1]['text']
+        self.assertIn('https://staging.graviquest.com/api/workspace-v2/studio/' + link, message)
+        self.assertIn('Integration', message)
+        self.assertIn('Author', message)
+        self.assertNotIn(self.task.title, message)
+        from .task_notifications import task_in_app_notifications
+        from django.test import RequestFactory
+        request = RequestFactory().patch('/', {'ids':[event['id']]}, content_type='application/json')
+        request.user = self.admin
+        response = task_in_app_notifications(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(self.state()['notifications'][0]['read'])
+
+    @patch('core.task_notifications._telegram_api')
+    def test_withdrawn_workflow_never_sends_or_solicits_a_decision(self, send):
+        url = self.submit_review()
+        self.client.force_login(self.member)
+        response = base.WorkspaceStudioTests.post(self, url, {'action':'withdraw','revision':1})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.client.force_login(self.admin)
+        self.assertEqual(deliver_pending()['skipped'], 1)
+        send.assert_not_called()
+        self.assertEqual(TaskInAppNotification.objects.filter(recipient=self.admin).count(),1)
+        self.assertFalse(self.state()['notifications'][0]['actionable'])
