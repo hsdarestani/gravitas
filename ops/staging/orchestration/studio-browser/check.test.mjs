@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {release, live, hostCookie, job, done} from './check.mjs';
+import {release, live, hostCookie, job, done, reviewCredentials} from './check.mjs';
 
 test('require every receipt field including deployment, PR and live revision', () => {
   live(release);
@@ -47,4 +47,18 @@ test('only the unchanged QA revision and its actor-scoped 423 receipt qualify',(
   const settled={sync:{status:'synced',lastError:''}};
   assert.equal(needsRetry(settled,{...failed,failed:0}),false);
   assert.throws(()=>needsRetry(settled,failed));
+});
+
+test('review-81 uses only the explicitly designated QA owner credentials',()=>{
+  const env={
+    STAGE_OWNER_EMAIL:'workspace-staging-owner@example.test',
+    STAGE_OWNER_PASSWORD:'read-only-test-password',
+    STAGE_QA_OWNER_EMAIL:'workspace-staging-qa-report@example.test',
+    STAGE_QA_OWNER_PASSWORD:'review-test-password'
+  };
+  assert.equal(reviewCredentials(env,false).email,env.STAGE_OWNER_EMAIL);
+  assert.equal(reviewCredentials(env,true).email,env.STAGE_QA_OWNER_EMAIL);
+  assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_EMAIL:env.STAGE_OWNER_EMAIL},true));
+  assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_EMAIL:''},true));
+  assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_PASSWORD:''},true));
 });

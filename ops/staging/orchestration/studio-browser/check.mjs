@@ -7,6 +7,15 @@ export const release = Object.freeze({
 export function check(value) {
   if (!value) throw new Error('Rejected browser evidence');
 }
+export function reviewCredentials(env, reviewMode) {
+  const email = reviewMode ? env.STAGE_QA_OWNER_EMAIL : env.STAGE_OWNER_EMAIL;
+  const password = reviewMode ? env.STAGE_QA_OWNER_PASSWORD : env.STAGE_OWNER_PASSWORD;
+  check(typeof email === 'string' && !!email.trim() &&
+        typeof password === 'string' && !!password);
+  if (reviewMode)
+    check(/^workspace-staging-qa-[^@]+@example\.test$/.test(email.trim().toLowerCase()));
+  return {email:email.trim(),password,keep:false};
+}
 export function live(data) {
   for (const [k,v] of Object.entries(release)) check(data[k] === v);
 }
