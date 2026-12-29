@@ -784,3 +784,40 @@ class NextcloudLogoutTests(TestCase):
             claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
             self.assertEqual(claims['sid'], _decode_part(gone.split('.')[1])['sid'])
         self.assertTrue(active.get('/api/auth/me/').json()['authenticated'])
+
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com',
+                       GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc',
+                       GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud-staging',
+                       NEXTCLOUD_PUBLIC_URL='https://staging.graviquest.com/nextcloud')
+    def test_isolated_staging_expiry_only_targets_bound_login(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.core.management import call_command
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import enabled
+        self.origin = 'https://staging.graviquest.com/nextcloud'
+        self.client_id = 'gravitas-nextcloud-staging'
+        self.assertTrue(enabled())
+        for wrong in ({'NEXTCLOUD_PUBLIC_URL': 'https://cloud.graviquest.com'},
+                      {'NEXTCLOUD_OIDC_LOGOUT_ENABLED': False}, {'GRAVIQUEST_STAGING': False},
+                      {'GRAVITAS_OIDC_CLIENT_ID': 'gravitas-nextcloud'},
+                      {'GRAVITAS_OIDC_ISSUER': 'https://graviquest.com/api/oidc'}):
+            with override_settings(**wrong):
+                self.assertFalse(enabled())
+        sibling = Client()
+        sibling.force_login(self.user)
+        self.issue_hint(sibling)
+        hint = self.issue_hint(self.client)
+        params = dict(client_id=self.client_id, post_logout_redirect_uri='https://cloud.graviquest.com/')
+        self.assertEqual(self.client.get(self.end, params).status_code, 400)
+        Session.objects.filter(session_key=self.client.session.session_key).update(
+            expire_date=timezone.now() - timedelta(seconds=1))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            call_command('process_nextcloud_logouts')
+            call_command('process_nextcloud_logouts')
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], self.origin + '/index.php/apps/user_oidc/backchannel-logout/gravitas-staging')
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(hint.split('.')[1])['sid'])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])

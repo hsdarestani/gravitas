@@ -1,4 +1,4 @@
-"""Session-scoped OIDC logout for the Production Nextcloud provider."""
+"""Session-scoped OIDC logout for explicitly configured Nextcloud providers."""
 
 import logging
 import re
@@ -24,20 +24,24 @@ logger = logging.getLogger(__name__)
 SESSION = 'nextcloud_session'
 PENDING = 'nextcloud_logout'
 EVENT = 'http://schemas.openid.net/event/backchannel-logout'
-ORIGIN = 'https://cloud.graviquest.com'
-PROVIDER = 'gravitas'
+
+
+def _target():
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        return ('https://staging.graviquest.com/nextcloud', 'gravitas-staging',
+                'https://staging.graviquest.com/api/oidc', 'gravitas-nextcloud-staging')
+    return ('https://cloud.graviquest.com', 'gravitas',
+            'https://graviquest.com/api/oidc', 'gravitas-nextcloud')
 
 
 def enabled():
     from .oidc_provider import _client_id, _cloud_enabled, _issuer
 
+    origin, _, issuer, client = _target()
     return (
-        not getattr(settings, 'GRAVIQUEST_STAGING', False)
-        and getattr(settings, 'NEXTCLOUD_OIDC_LOGOUT_ENABLED', False)
-        and settings.NEXTCLOUD_PUBLIC_URL.rstrip('/') == ORIGIN
-        and _issuer() == 'https://graviquest.com/api/oidc'
-        and _client_id() == 'gravitas-nextcloud'
-        and _cloud_enabled()
+        getattr(settings, 'NEXTCLOUD_OIDC_LOGOUT_ENABLED', False)
+        and settings.NEXTCLOUD_PUBLIC_URL.rstrip('/') == origin
+        and _issuer() == issuer and _client_id() == client and _cloud_enabled()
         and re.fullmatch(r'[1-9][0-9]*', str(settings.NEXTCLOUD_OIDC_PROVIDER_ID)) is not None
     )
 
@@ -63,10 +67,11 @@ def end_session(request):
         return _oauth_error('invalid_request', 'Nextcloud logout is unavailable', 404)
     if any(len(values) != 1 for _, values in request.GET.lists()):
         return _oauth_error('invalid_request', 'Duplicate logout parameters')
+    origin = _target()[0]
     target = request.GET.get('post_logout_redirect_uri', '')
     hint = request.GET.get('id_token_hint', '')
     if (request.GET.get('client_id') != _client_id()
-            or target not in {ORIGIN, ORIGIN + '/', ORIGIN + '/login'}
+            or target not in {origin, origin + '/', origin + '/login'}
             or len(hint) > 8192):
         return _oauth_error('invalid_request', 'Invalid Nextcloud logout request')
     if hint and request.user.is_authenticated and request.session.session_key:
@@ -88,6 +93,9 @@ def end_session(request):
 def _deliver(row):
     from .oidc_provider import _issuer, _jwt
 
+    origin, provider, _, client = _target()
+    if row.client_id != client or not enabled():
+        return False
     data = login_binding(row.token_hash)
     sid = data.get('nextcloud_sid', '')
     if not re.fullmatch(r'[a-f0-9]{64}', sid):
@@ -100,7 +108,7 @@ def _deliver(row):
     }
     try:
         response = requests.post(
-            ORIGIN + '/index.php/apps/user_oidc/backchannel-logout/' + PROVIDER,
+            origin + '/index.php/apps/user_oidc/backchannel-logout/' + provider,
             data={'logout_token': _jwt(claims)}, timeout=(2, 3), allow_redirects=False,
         )
         if response.status_code == 200:
