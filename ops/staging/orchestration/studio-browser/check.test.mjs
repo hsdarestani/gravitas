@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {release, live, hostCookie, job, done, reviewCredentials} from './check.mjs';
+import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials} from './check.mjs';
 
 test('require every receipt field including deployment, PR and live revision', () => {
   live(release);
@@ -61,4 +61,28 @@ test('review-81 uses only the explicitly designated QA owner credentials',()=>{
   assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_EMAIL:env.STAGE_OWNER_EMAIL},true));
   assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_EMAIL:''},true));
   assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_PASSWORD:''},true));
+});
+
+test('browser acceptance accepts only the pinned #912 or #920 release tuples',()=>{
+  assert.deepEqual(releaseEvidence({}),{
+    pr:'912',revision:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
+    previous:'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784',
+    ci:'52576413317',deployment:'52577534558',worker:'52578149998'
+  });
+  const next=releaseEvidence({
+    STAGING_PR:'920',
+    STAGING_REVISION:'1e8ff95dc78db88abacaa3532ee5958561f1a931',
+    STAGING_PREVIOUS_SHA:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
+    STAGING_CI_RUN:'52634327914',
+    STAGING_DEPLOYMENT_RUN:'52640000001',
+    STAGING_WORKER_REBIND_RUN:'52640000002'
+  });
+  assert.equal(next.pr,'920');
+  assert.equal(next.revision,'1e8ff95dc78db88abacaa3532ee5958561f1a931');
+  assert.equal(next.deployment,'52640000001');
+  assert.equal(next.worker,'52640000002');
+  assert.throws(()=>releaseEvidence({STAGING_PR:'920'}));
+  assert.throws(()=>releaseEvidence({STAGING_PR:'920',STAGING_REVISION:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd'}));
+  assert.throws(()=>releaseEvidence({STAGING_PR:'912',STAGING_CI_RUN:'52634327914'}));
+  assert.throws(()=>releaseEvidence({STAGING_PR:'999'}));
 });

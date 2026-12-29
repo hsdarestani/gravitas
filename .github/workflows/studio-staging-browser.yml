@@ -8,7 +8,37 @@ on:
         options: [read-only, review-81]
         default: read-only
         required: true
-run-name: Authenticated Studio desktop and mobile 912
+      staging_pr:
+        description: Exact open Staging candidate PR (912 or 920)
+        required: true
+        type: string
+        default: "912"
+      staging_revision:
+        description: Exact deployed Staging candidate SHA
+        required: true
+        type: string
+        default: "d32892b3dffba0b22765ed07630efdbd4f0ba7cd"
+      staging_previous_sha:
+        description: Exact Staging revision immediately before this deployment
+        required: true
+        type: string
+        default: "ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784"
+      staging_ci_run:
+        description: Successful Platform CI run for the selected candidate
+        required: true
+        type: string
+        default: "52576413317"
+      staging_deployment_run:
+        description: Successful protected Staging deployment run ID
+        required: true
+        type: string
+        default: "52577534558"
+      staging_worker_rebind_run:
+        description: Successful protected Worker rebind run ID
+        required: true
+        type: string
+        default: "52578149998"
+run-name: Authenticated Studio desktop and mobile PR ${{ inputs.staging_pr }}
 permissions:
   contents: read
   actions: read
@@ -35,6 +65,12 @@ jobs:
           bash ops/staging/orchestration/studio-browser/evidence.sh
         env:
           GH_TOKEN: ${{ github.token }}
+          STAGING_PR: ${{ inputs.staging_pr }}
+          STAGING_REVISION: ${{ inputs.staging_revision }}
+          STAGING_PREVIOUS_SHA: ${{ inputs.staging_previous_sha }}
+          STAGING_CI_RUN: ${{ inputs.staging_ci_run }}
+          STAGING_DEPLOYMENT_RUN: ${{ inputs.staging_deployment_run }}
+          STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
   browser:
     needs: verify
     environment: workspace-staging
@@ -58,6 +94,12 @@ jobs:
       - name: Check release evidence again after owner review
         env:
           GH_TOKEN: ${{ github.token }}
+          STAGING_PR: ${{ inputs.staging_pr }}
+          STAGING_REVISION: ${{ inputs.staging_revision }}
+          STAGING_PREVIOUS_SHA: ${{ inputs.staging_previous_sha }}
+          STAGING_CI_RUN: ${{ inputs.staging_ci_run }}
+          STAGING_DEPLOYMENT_RUN: ${{ inputs.staging_deployment_run }}
+          STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
         run: bash ops/staging/orchestration/studio-browser/evidence.sh
       - name: Run the selected Staging browser checks in both viewports
         env:
@@ -66,4 +108,10 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_QA_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_EMAIL }}
           STAGE_QA_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_PASSWORD }}
+          STAGING_PR: ${{ inputs.staging_pr }}
+          STAGING_REVISION: ${{ inputs.staging_revision }}
+          STAGING_PREVIOUS_SHA: ${{ inputs.staging_previous_sha }}
+          STAGING_CI_RUN: ${{ inputs.staging_ci_run }}
+          STAGING_DEPLOYMENT_RUN: ${{ inputs.staging_deployment_run }}
+          STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
         run: node "$RUNNER_TEMP/studio-browser/run.mjs"
