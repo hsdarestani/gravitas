@@ -99,3 +99,11 @@ class RebindEvidence(unittest.TestCase):
                      dict(job={'name':self.job['name'].replace('pr/912','pr/908')})):
             with self.subTest(args=args):
                 self.assertNotEqual(self.check_run(**args), 0)
+
+    def test_restore_guard_requires_its_own_pr_ci_and_predecessor(self):
+        prior, self.sha = self.sha, '1e8ff95dc78db88abacaa3532ee5958561f1a931'
+        self.assertNotEqual(self.check_run(), 0)
+        self.job['name'] = f'stage deploy {self.sha} {prior} pr/920 52634327914'
+        self.assertEqual(self.check_run(), 0)
+        for value in (prior, 'pr/920', '52634327914'):
+            self.assertNotEqual(self.check_run(job={'name': self.job['name'].replace(value, 'wrong')}), 0)
