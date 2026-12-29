@@ -103,18 +103,33 @@ async function verify(browser,width,height,mobile,onVerified) {
     await page.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
     check(await page.evaluate(([w,h])=>window.innerWidth===w && window.innerHeight===h,[width,height]));
     if(reviewMode) {
+      const localLms=await get('/api/lms/me/');
+      check(localLms.ok && typeof localLms.access==='boolean');
+      console.log(width+' same-session local LMS access='+localLms.access+' (not Open edX federation)');
       // Only the assigned synthetic owner may report. The human-operated
       // administrator session must decide each report independently.
+      let identified=false;
       const milestone=async()=>{
         await receipt();
         const s=await get(root+'state/');
         const o=s.objectives.find(o=>o.id===11), k=o?.results.find(k=>k.id===38);
         const m=k?.monthly_milestones.find(m=>m.id===81);
-        check(s.ok && s.actor.role==='owner' && s.actor.qa_assignment_identity===true &&
-          o?.code==='QA901' && o.title==='GQ QA 901 monthly review' && o.quarter==='QA901' &&
-          k?.code==='QA901.KR1' && k.title==='GQ QA 901 reporting' &&
-          o.owner_id===s.actor.id && k.owner_id===s.actor.id &&
-          m?.title==='GQ QA 901 isolated milestone' && m.month===1);
+        const gates={
+          state:s.ok===true, ownerRole:s.actor?.role==='owner',
+          designated:s.actor?.qa_assignment_identity===true,
+          objective:o?.code==='QA901' && o.title==='GQ QA 901 monthly review' && o.quarter==='QA901',
+          result:k?.code==='QA901.KR1' && k.title==='GQ QA 901 reporting',
+          milestone:m?.title==='GQ QA 901 isolated milestone' && m.month===1,
+          assignedObjective:Number.isSafeInteger(s.actor?.id) && o?.owner_id===s.actor.id,
+          assignedResult:Number.isSafeInteger(s.actor?.id) && k?.owner_id===s.actor.id,
+          designatedAssignee:s.members.some(u=>u.qa_assignment_identity===true && u.role==='owner' &&
+            u.id===o?.owner_id && u.id===k?.owner_id)
+        };
+        const accepted=Object.values(gates).every(v=>v===true);
+        // Never log a member, account value, private note or other fixture.
+        if(!identified || !accepted) console.log(width+' QA901 gates '+JSON.stringify(gates));
+        check(accepted);
+        identified=true;
         const events=m.reviews.slice().reverse();
         check(events.length<=4 && events.every((e,i)=>
           e.objective===11 && e.result===38 && e.month===1 && e.quarter==='QA901' &&
@@ -129,7 +144,7 @@ async function verify(browser,width,height,mobile,onVerified) {
         for(const wait of [0,15000,20000,25000,30000,40000,50000]) {
           if(wait) await delay(wait);
           const history=await milestone();
-          if(history.length===n) return history;
+          if(history.length>=n) return history;
           check(history.length===n-1);
         }
         throw new Error('Pending administrator decision');
@@ -202,10 +217,26 @@ async function verify(browser,width,height,mobile,onVerified) {
       step(width+' isolated milestone 81');
       await report();
       const history=await waitDecision(mobile?4:2);
+      const expectedProgress=history.length===4?60:0;
       console.log(width+' verified '+history.at(-1).kind+' at '+history.at(-1).at+
-        ' official='+(mobile?'60':'unreported'));
+        ' official='+(history.length===4?'60':'unreported'));
+      const board=async progress=>{
+        await page.goto(root+'studio/',{waitUntil:'domcontentloaded'});
+        await page.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
+        await nav('okrs');
+        const card=button(page,'GQ QA 901 reporting, milestones');
+        check(await card.locator('.okr-code').innerText()==='QA901.KR1');
+        check(await card.locator('.okr-milestone-average progress').getAttribute('value')===String(progress));
+        await fit();
+        console.log(width+' central KR 38 board average='+progress+'%');
+      };
+      await board(expectedProgress);
+      if(onVerified) {
+        await onVerified();
+        check((await milestone()).length===4);
+        await board(60);
+      }
       check(errors===0);
-      if(onVerified) await onVerified();
       return;
     }
     const section=async(name,fn)=>{
@@ -338,10 +369,12 @@ async function verify(browser,width,height,mobile,onVerified) {
       if (logged) {
         await post('/api/auth/logout/',{});
         check((await get('/api/auth/me/')).authenticated===false);
-        const denied=await ctx.request.get('/api/staging/release/',{maxRedirects:0});
-        check(denied.status()===401 && (await denied.json()).error==='authentication_required');
+        for(const path of ['/api/staging/release/',root+'state/','/api/lms/me/']) {
+          const denied=await ctx.request.get(path,{maxRedirects:0});
+          check(denied.status()===401 && (await denied.json()).error==='authentication_required');
+        }
         check((await get('/api/auth/me/')).authenticated===false);
-        console.log(width+' isolated Core logout and subsequent access denial verified');
+        console.log(width+' isolated Core logout and Core, Studio and local LMS denial verified');
       }
     } finally { await ctx.close(); }
   }
