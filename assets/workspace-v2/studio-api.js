@@ -178,6 +178,7 @@ export const workspaceApi = {
   myWorkMember: id => request(studio+'my-work/'+Number(id)+'/'),
   contentBank:fields=>request(studio+'content-bank/','POST',fields),
   contentBankSync:(action,id)=>request(studio+'content-bank/sync/','POST',{action,id}),
+  contentBankReceipts:ids=>request(studio+'content-bank/sync-status/?jobs='+ids.join(','),'GET',undefined,{timeoutMs:3500}),
   contentBankHistory:id=>request(studio+`content-bank/${Number(id)}/history/`),
   contentBankDiff:(id,params='')=>request(studio+`content-bank/${Number(id)}/diff/${params}`),
   contentBankRestore:(id,revision_id)=>request(studio+`content-bank/${Number(id)}/restore/`,'POST',{revision_id}),
