@@ -68,3 +68,51 @@ class ReviewTests(TestCase):
                    objective_id=self.obj.pk, parent_id=self.kr.pk)
         self.assertEqual(self.post('okrs/', new).status_code, 409)
         self.assertEqual(self.kr.monthly_milestones.count(), 1)
+
+    def test_return_resubmit_and_approve_exact_report(self):
+        self.m.progress_percent = 12
+        self.m.save()
+        self.client.force_login(self.member)
+        report = self.post('okrs/', dict(self.payload, decision='submit')).json()['review_id']
+        latest = dict(self.payload, expected_review=report)
+        self.assertEqual(self.post('okrs/', latest).status_code, 409)
+        self.assertEqual(self.post('okrs/', dict(latest, decision='approve')).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post('okrs/', dict(latest, decision='approve', progress_percent=80)).status_code, 409)
+        for action in ('save', 'remove', 'milestone_progress'):
+            edit = dict(latest, action=action, kind='milestone', expected_progress=12)
+            self.assertEqual(self.post('okrs/', edit).status_code, 409)
+        self.assertEqual(self.post('okrs/', dict(latest, decision='request_changes', note=' ')).status_code, 400)
+        returned = self.post('okrs/', dict(latest, decision='request_changes', note='Please attach evidence')).json()
+        self.assertFalse(returned['applied'])
+        self.assertEqual(self.milestone()['progress_percent'], 12)
+        self.assertEqual(self.post('okrs/', dict(latest, decision='approve')).status_code, 409)
+        self.client.force_login(self.member)
+        revised = dict(self.payload, decision='submit', progress_percent=60, expected_review=returned['review_id'],
+                       blocked=False, note='Updated with evidence')
+        pending = self.post('okrs/', revised).json()
+        self.assertEqual(self.milestone()['progress_percent'], 12)
+        self.assertEqual(self.post('okrs/', revised).status_code, 409)
+        self.client.force_login(self.admin)
+        decision = {key: self.payload[key] for key in ('action', 'id', 'parent_id', 'objective_id', 'month', 'quarter')}
+        decision.update(decision='approve', expected_review=pending['review_id'])
+        self.assertTrue(self.post('okrs/', decision).json()['applied'])
+        self.assertEqual(self.post('okrs/', decision).status_code, 409)
+        row = self.milestone()
+        self.assertEqual(row['progress_percent'], 60)
+        history = row['reviews']
+        self.assertEqual([e['kind'] for e in history], ['review', 'report', 'changes_requested', 'report'])
+        self.assertEqual([e['actor'] for e in history], [self.admin.pk, self.member.pk] * 2)
+        self.assertTrue(all(e['at'] for e in history))
+        self.assertEqual(history[0]['report_id'], pending['review_id'])
+        self.assertEqual(history[2]['report_id'], report)
+        self.assertEqual(history[2]['note'], 'Please attach evidence')
+
+    def test_admin_who_owns_milestone_cannot_approve_own_submission(self):
+        self.kr.owner = self.admin
+        self.kr.save()
+        response = self.post('okrs/', dict(self.payload, decision='submit')).json()
+        self.assertFalse(response['applied'])
+        review = dict(self.payload, decision='approve', expected_review=response['review_id'])
+        self.assertEqual(self.post('okrs/', review).status_code, 403)
+        self.assertIsNone(self.milestone()['progress_percent'])

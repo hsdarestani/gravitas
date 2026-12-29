@@ -12,7 +12,7 @@ import {dataManagement} from './data-management.js';
 import {reviewIntervals} from './admin-insights.js';
 import {kpiDisplay} from './kpi-display.js';
 import {focusedLayout,relationshipLayout} from './network-layout.js';
-import {priorities,reviewRows,visibleReviews,reviewSummary} from './okr-review.js';
+import {priorities,reviewRows,visibleReviews,reviewSummary,reviewMode} from './okr-review.js?v=studio901-3';
 import {objectives,northStar,objectiveById,resultById,metricValue,resultProgress,setObjectives} from './roadmap-okrs.js';
 import {daysLabel,taskDayLoad} from './workload-days.js';
 import {uniqueDailyBlocks} from './daily-dedupe.js';
@@ -34,7 +34,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
-import { workspaceApi } from './studio-api.js?v=studio901-2';
+import { workspaceApi } from './studio-api.js?v=studio901-3';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
 import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
@@ -1443,6 +1443,10 @@ function krSummary(kr) {
 
 
 const reviewFilters={period:'',month:'',priority:'',status:'',progress:'',owner:'',order:'',query:''};
+function monthlyMode({pending,objective,result}) {
+  const owns=[data.okrs.owners[result.id],data.okrs.owners[objective.id]].includes(ui.actor);
+  return reviewMode({pending,admin:isAdmin(),actor:ui.actor,owns});
+}
 function reviewPage(lanes) {
   const rows=reviewRows(lanes).map(item=>({...item,
     owner:data.okrs.owners[item.result.id]||data.okrs.owners[item.objective.id]||''}));
@@ -1473,7 +1477,7 @@ function reviewPage(lanes) {
       ${control('month','Month',months,value=>'Month '+value)}
       ${control('owner','Owner',unique(rows.map(item=>item.owner)),ownerName)}
       ${control('priority','Priority',[...priorities,'None'])}
-      ${control('status','Status',['Needs review','Blocked','In progress','Not started','Unreported','Complete'])}
+      ${control('status','Status',['Needs review','Changes requested','Blocked','In progress','Not started','Unreported','Complete'])}
       ${control('progress','Progress',['Missing','Below 50%','50% or more'])}
       ${control('order','Sort by',['Month','Priority','Lowest progress'])}
       <label class="field">Search<input type="search" data-okr-filter="query" id="okr-filter-query"
@@ -1484,7 +1488,7 @@ function reviewPage(lanes) {
         months.map(m=>summary('Month '+m,periodRows.filter(item=>String(item.row.month)===m))).join('')}</div>
     <div class="okr-card-header"><strong aria-live="polite">${filtered.length} of ${monthRows.length} milestones</strong>
       ${button('okr-review-clear','Clear filters','close','ghost')}</div>
-    <div class="panel okr-review-list">${filtered.map(({objective,result,row,owner,progress,status,priority,pending,official})=>`
+    <div class="panel okr-review-list">${filtered.map(({objective,result,row,owner,progress,status,priority,pending,returned,official})=>`
       <article>
         <div><small>${esc([objective.quarter,objective.code,objective.title].filter(Boolean).join(' · '))}</small>
           <div>${esc([result.code,result.label].filter(Boolean).join(' · '))}</div>
@@ -1493,8 +1497,8 @@ function reviewPage(lanes) {
           ${official?.note?`<p dir="auto">${esc(official.note)}</p>`:''}</div>
         <div><strong>${status}${progress===null?'':' · '+progress+'%'}</strong>
           ${progress===null?'':`<progress value="${progress}" max="100" aria-label="Milestone progress"></progress>`}
-          ${pending?`<small>Report awaiting review · ${pending.progress}%</small>`:''}</div>
-        ${button('okr-review-open',isAdmin()?'Review':krEdit(result.id)?'Report':'History','right','ghost',row.id)}
+          ${pending?`<small>Report awaiting review · ${pending.progress}%</small>`:returned?'<small>Changes requested</small>':''}</div>
+        ${button('okr-review-open',({decide:'Review',submit:'Report',history:'History'})[monthlyMode({objective,result,pending})],'right','ghost',row.id)}
       </article>`).join('')||'<p class="empty">No milestones match these filters.</p>'}</div>
   </div>`;
 }
@@ -1502,39 +1506,56 @@ function reviewPage(lanes) {
 function openMonthlyReview(id) {
   const item=reviewRows(boardObjectives()).find(entry=>String(entry.row.id)===id);
   if (!item) return;
-  const {objective,result,row,history,official,pending,progress,status,inherited}=item;
-  const source=pending||official;
+  const {objective,result,row,history,official,pending,returned,progress,status,inherited}=item;
+  const source=returned||official;
   const heading=`<div class="okr-review-context"><small>${esc([objective.quarter,objective.title,result.label].filter(Boolean).join(' · '))}</small>
     <h3>Month ${row.month} · ${esc(row.title)}</h3><p>Current progress · ${status}${progress===null?'':' · '+progress+'%'}</p></div>`;
   const log=`<section class="okr-history"><h3>Review history</h3>${history.map(entry=>`<article>
-    <strong>${entry.kind==='report'?'Member report':entry.kind==='review'?'Review':'Milestone edit'} · ${entry.progress==null?'Unreported':entry.progress+'%'}${entry.blocked?' · Blocked':''}${entry.priority?' · '+esc(entry.priority):''}</strong>
+    <strong>${entry.kind==='report'?'Report':entry.kind==='review'?'Approved':entry.kind==='changes_requested'?'Changes requested':'Milestone edit'} · ${entry.progress==null?'Unreported':entry.progress+'%'}${entry.blocked?' · Blocked':''}${entry.priority?' · '+esc(entry.priority):''}</strong>
     <small>${entry.actor?esc(ownerName(String(entry.actor))):'Former member'} · ${shortTime(entry.at)} · ${esc(entry.quarter)} Month ${entry.month}</small>
     ${entry.note?`<p dir="auto">${esc(entry.note)}</p>`:''}</article>`).join('')||'<p>No reports or reviews yet.</p>'}</section>`;
-  if (!krEdit(result.id)) return showDialog('Milestone history',heading+log,'target');
-  const admin=isAdmin();
-  formDialog(admin?'Review milestone':'Report progress','okr-review-form',heading+
+  const mode=monthlyMode(item);
+  if (mode==='history') return showDialog('Milestone history',heading+
+    (pending?'<p class="help">Awaiting a decision from another administrator.</p>':'')+log,'target');
+  const deciding=mode==='decide';
+  const controls=deciding?
+    `<p class="help">Review the submitted ${pending.progress}%. Only approval updates the board.</p>
+     <label class="field">Decision<select name="decision" required>
+       <option value="">Choose a decision</option>
+       <option value="approve">Approve report</option>
+       <option value="request_changes">Request corrections</option>
+     </select></label>`:
+    `<input type="hidden" name="decision" value="submit">
+     <p class="help">An administrator reviews your report before progress changes on the board.</p>
+     ${returned?`<p dir="auto">Changes requested · ${esc(returned.note)}</p>`:''}`+
+    okrInput('progress','Progress (%)',returned?.progress??progress??'','number','min="0" max="100" step="1" required')+
+    selectField('priority','Monthly priority',option('','Use KR priority'+(inherited?' · '+inherited:''),source?.priority||'')+
+      priorities.map(value=>option(value,value,source?.priority)).join(''))+
+    `<label><input type="checkbox" name="blocked" ${source?.blocked?'checked':''}> Blocked</label>`;
+  formDialog(deciding?'Review milestone':'Report progress','okr-review-form',heading+
     `<input type="hidden" name="milestone" value="${row.id}"><input type="hidden" name="version" value="${history[0]?.id||0}">
     <input type="hidden" name="month" value="${row.month}"><input type="hidden" name="quarter" value="${esc(objective.quarter)}">
     <input type="hidden" name="objective" value="${esc(objective.id)}"><input type="hidden" name="result" value="${esc(result.id)}">
-    <p class="help">${admin?(pending?'The latest report is prefilled. Saving applies your review to the board.':'Saving updates the milestone on the board.'):
-      'An administrator reviews your report before progress changes on the board.'}</p>`+
-    okrInput('progress','Progress (%)',pending?.progress??progress??'','number','min="0" max="100" step="1" required')+
-    selectField('priority','Monthly priority',option('','Use KR priority'+(inherited?' · '+inherited:''),source?.priority||'')+
-      priorities.map(value=>option(value,value,source?.priority)).join(''))+
-    `<label><input type="checkbox" name="blocked" ${source?.blocked?'checked':''}> Blocked</label>
-      <label class="field">${admin?'Review note (required when blocked)':'Report and next steps'}
-        <textarea name="note" dir="auto" maxlength="1600" ${admin?'':'required'}></textarea></label>`+log,
-    admin?'Save review':'Submit report');
+    ${controls}<label class="field">${deciding?'Review note (required for corrections)':'Report and next steps'}
+      <textarea name="note" dir="auto" maxlength="1600" ${deciding?'':'required'}></textarea></label>`+log,
+    deciding?'Record decision':'Submit report');
 }
 
 function saveMonthlyReview(form,fields) {
-  const value=Number(fields.get('progress')),note=fields.get('note').trim(),blocked=fields.has('blocked');
-  if (blocked&&value===100) return formError(form,'Clear Blocked before marking this milestone complete.');
-  if (!note&&(blocked||!isAdmin())) return formError(form,'Add a brief explanation before submitting.');
+  const decision=fields.get('decision'), note=fields.get('note').trim();
+  if (!decision) return formError(form,'Choose a decision.');
+  if (!note&&decision!=='approve') return formError(form,'Add a brief explanation before submitting.');
+  const report={};
+  if (decision==='submit') {
+    report.progress_percent=Number(fields.get('progress'));
+    report.priority=fields.get('priority');
+    report.blocked=fields.has('blocked');
+    if (report.blocked&&report.progress_percent===100) return formError(form,'Clear Blocked before marking this milestone complete.');
+  }
   return runWrite(()=>workspaceApi.okrs({
     action:'milestone_review',id:Number(fields.get('milestone')),parent_id:okrItemId(fields.get('result')),
     objective_id:okrItemId(fields.get('objective')),month:Number(fields.get('month')),quarter:fields.get('quarter'),
-    expected_review:Number(fields.get('version')),progress_percent:value,priority:fields.get('priority'),blocked,note,
+    expected_review:Number(fields.get('version')),decision,note,...report,
   }),()=>dialog.close(),form,{scope:'okr-milestone:'+fields.get('milestone')});
 }
 
@@ -1751,8 +1772,8 @@ function openOkrMonthCard(id) {
   const row=result?.monthly.find(item=>String(item.id)===id);
   if (!row) return;
   const value=okrMilestoneProgress(row);
-  const admin=isAdmin();
-  const current=row.reviews?.find(entry=>entry.kind!=='report');
+  const admin=isAdmin()&&row.reviews?.[0]?.kind!=='report';
+  const current=row.reviews?.find(entry=>['review','edit'].includes(entry.kind));
   const status=value===100?'Complete':current?.blocked?'Blocked':row.progress_percent==null?'Unreported':value===0?'Not started':'In progress';
   const indicator=`<div class="okr-progress-title">${admin?'<label for="okr-progress-slider">Milestone progress</label>':'<strong>Milestone progress</strong>'}
     <output id="okr-milestone-percent" ${admin?'for="okr-progress-slider"':''}>${value}%</output></div>

@@ -117,6 +117,8 @@ def _create_or_update(workspace, data, members):
         row = KeyResultMilestone(result_id=parent)
 
     fields = {'objective': OBJECTIVE_FIELDS, 'result': RESULT_FIELDS, 'milestone': MILESTONE_FIELDS}[kind]
+    if kind == 'milestone' and row.pk:
+        _guard_pending(row)
     was_completed = getattr(row, 'completed', None)
     _validated(row, fields, data, members)
     if kind == 'milestone' and row.completed != was_completed:
@@ -320,18 +322,25 @@ def _events(ids):
     ).order_by('-pk')
 
 
-def _record(row, actor, kind, value, priority, blocked, note):
+def _guard_pending(row):
+    # All Studio OKR writes already hold the workspace and milestone locks.
+    # An unrelated edit must not consume or hide an outstanding report.
+    if _events([row.pk]).values_list('detail__kind', flat=True).first() == 'report':
+        raise OkrError('okr_report_pending', 409)
+
+
+def _record(row, actor, kind, value, priority, blocked, note, *, report_id=None):
     obj = row.result.objective
     return record_activity(
         layer=ActivityEvent.Layer.CORE, action=REVIEW_ACTION, actor=actor,
         object_type=REVIEW_TYPE, object_id=row.pk,
-        detail=dict(kind=kind, result=row.result_id, objective=obj.pk, quarter=obj.quarter,
+        detail=dict(kind=kind, report_id=report_id, result=row.result_id, objective=obj.pk, quarter=obj.quarter,
                     month=row.month, progress=value, priority=priority, blocked=blocked, note=note),
     )
 
 
 def _record_change(row, actor):
-    previous = _events([row.pk]).exclude(detail__kind='report').first()
+    previous = _events([row.pk]).filter(detail__kind__in=['review', 'edit']).first()
     prior = previous.detail if previous else {}
     _record(row, actor, 'edit', row.progress_percent, prior.get('priority', ''),
             bool(prior.get('blocked')) and not row.completed, '')
@@ -343,27 +352,57 @@ def _review(workspace, data, user, admin):
         'result__objective').select_for_update(of=('self',)).filter(pk=_identifier(data.get('id'))).first()
     if not row or row.result.objective_id != _identifier(data.get('objective_id')):
         raise OkrError('okr_milestone_not_found', 404)
-    if not admin and user.pk not in (row.result.owner_id, row.result.objective.owner_id):
+    owns = user.pk in (row.result.owner_id, row.result.objective.owner_id)
+    if not admin and not owns:
         raise OkrError('permission_denied', 403)
-    latest = _events([row.pk]).values_list('pk', flat=True).first() or 0
+    previous = _events([row.pk]).first()
+    latest = previous.pk if previous else 0
     expected = data.get('expected_review')
     if (type(expected) is not int or expected != latest or type(data.get('month')) is not int
             or data['month'] != row.month or data.get('quarter') != row.result.objective.quarter):
         raise OkrError('okr_review_changed', 409)
-    progress, blocked = data.get('progress_percent'), data.get('blocked')
-    priority, note = data.get('priority', ''), data.get('note', '')
-    if (type(progress) is not int or not 0 <= progress <= 100 or type(blocked) is not bool
-            or (blocked and progress == 100) or priority not in ('', 'P0', 'P1', 'P2', 'P3', 'P4')
-            or not isinstance(note, str) or len(note) > 1600 or '\x00' in note
-            or ((blocked or not admin) and not note.strip())):
+    # Old clients used the role to distinguish a report from its approval.
+    decision = data.get('decision', 'approve' if admin else 'submit')
+    if decision not in ('submit', 'approve', 'request_changes'):
         raise OkrError('invalid_okr_review')
-    # Owners can submit reports like KR check-ins. Only admins may write the
-    # official milestone percentage, just as on the existing milestone card.
-    if admin:
-        row.progress_percent, row.completed = progress, progress == 100
-        row.save(update_fields=['progress_percent', 'completed'])
-    event = _record(row, user, 'review' if admin else 'report', progress, priority, blocked, note.strip())
-    return JsonResponse({'ok': True, 'id': row.pk, 'review_id': event.pk, 'applied': admin})
+    if (decision == 'submit' and not owns) or (decision != 'submit' and not admin):
+        raise OkrError('permission_denied', 403)
+    pending = previous and previous.detail.get('kind') == 'report'
+    note = data.get('note', '')
+    if (not isinstance(note, str) or len(note) > 1600 or '\x00' in note
+            or (decision != 'approve' and not note.strip())):
+        raise OkrError('invalid_okr_review')
+    if decision == 'submit':
+        if pending:
+            raise OkrError('okr_report_pending', 409)
+        progress, blocked, priority = data.get('progress_percent'), data.get('blocked'), data.get('priority', '')
+        if (type(progress) is not int or not 0 <= progress <= 100 or type(blocked) is not bool
+                or (blocked and progress == 100) or priority not in ('', 'P0', 'P1', 'P2', 'P3', 'P4')):
+            raise OkrError('invalid_okr_review')
+        event = _record(row, user, 'report', progress, priority, blocked, note.strip())
+    else:
+        if not pending:
+            raise OkrError('okr_review_changed' if 'decision' in data else 'invalid_okr_review',
+                           409 if 'decision' in data else 400)
+        if previous.actor_id == user.pk:
+            raise OkrError('okr_own_report', 403)
+        snapshot = previous.detail
+        if (snapshot.get('month'), snapshot.get('quarter'), snapshot.get('result'), snapshot.get('objective')) != (
+                row.month, row.result.objective.quarter, parent, row.result.objective_id):
+            raise OkrError('okr_review_changed', 409)
+        # Decide the exact reviewed snapshot. A reviewer cannot silently replace
+        # the member's progress with a different value in the submitted JSON.
+        progress, priority, blocked = snapshot['progress'], snapshot['priority'], snapshot['blocked']
+        if any(key in data and (type(data[key]) is not type(value) or data[key] != value)
+               for key, value in (('progress_percent', progress), ('priority', priority), ('blocked', blocked))):
+            raise OkrError('okr_review_changed', 409)
+        if decision == 'approve':
+            row.progress_percent, row.completed = progress, progress == 100
+            row.save(update_fields=['progress_percent', 'completed'])
+        event = _record(row, user, 'review' if decision == 'approve' else 'changes_requested',
+                        progress, priority, blocked, note.strip(), report_id=previous.pk)
+    return JsonResponse({'ok': True, 'id': row.pk, 'review_id': event.pk,
+                         'decision': decision, 'applied': decision == 'approve'})
 
 
 @require_POST
@@ -404,6 +443,7 @@ def studio_okrs(request, workspace):
             row = rows.select_for_update().filter(pk=_identifier(data.get('id'))).first()
             if not row:
                 raise OkrError('okr_milestone_not_found', 404)
+            _guard_pending(row)
             value, expected = data.get('progress_percent'), data.get('expected_progress')
             if type(value) is not int or not 0 <= value <= 100 or type(expected) is not int:
                 raise OkrError('invalid_okr_milestone_progress')
@@ -420,6 +460,7 @@ def studio_okrs(request, workspace):
             if row is None:
                 raise OkrError('okr_not_found', 404)
             if action == 'remove' and kind == 'milestone':
+                _guard_pending(row)
                 row.delete()
             elif action == 'archive' and kind != 'milestone':
                 row.status = WorkStatus.ARCHIVED

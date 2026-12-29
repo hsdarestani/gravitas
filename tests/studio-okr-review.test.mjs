@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source=readFileSync(new URL('../assets/workspace-v2/okr-review.js',import.meta.url));
-const {reviewRows,visibleReviews,reviewSummary}=await import('data:text/javascript;base64,'+source.toString('base64'));
+const {reviewRows,visibleReviews,reviewSummary,reviewMode}=await import('data:text/javascript;base64,'+source.toString('base64'));
 const result={label:'Adoption',priority:'p2',monthly:[
   {month:1,title:'Pilot',progress_percent:null},
   {month:2,title:'Launch',progress_percent:0},
@@ -27,4 +27,24 @@ test('filters compose across the hierarchy and never mutate board order',()=>{
   assert.equal(visibleReviews(rows,{period:'Q2'}).length,0);
   assert.equal(visibleReviews(rows,{order:'Priority'})[0].row.month,4);
   assert.equal(rows[0].row.month,1);
+});
+test('a correction request never becomes official and is filterable',()=>{
+  const returned={kind:'changes_requested',progress:90,priority:'P4',blocked:false};
+  const item={...result.monthly[3],reviews:[returned,...result.monthly[3].reviews]};
+  const entries=reviewRows([{results:[{monthly:[item]}]}]);
+  assert.equal(entries[0].pending,null);
+  assert.equal(entries[0].returned,returned);
+  assert.equal(entries[0].priority,'P0');
+  assert.equal(entries[0].status,'Blocked');
+  assert.equal(reviewSummary(entries).average,40);
+  assert.deepEqual(visibleReviews(entries,{status:'Changes requested'}),entries);
+  assert.deepEqual(visibleReviews(entries,{status:'Needs review'}),[]);
+});
+test('admin owners report separately and cannot decide their own reports',()=>{
+  const actor='12',pending={actor:12};
+  assert.equal(reviewMode({admin:true,owns:true,actor}),'submit');
+  assert.equal(reviewMode({admin:true,owns:false,actor}),'history');
+  assert.equal(reviewMode({admin:true,owns:true,actor,pending}),'history');
+  assert.equal(reviewMode({admin:true,owns:false,actor:'25',pending}),'decide');
+  assert.equal(reviewMode({admin:false,owns:true,actor:'25',pending}),'history');
 });
