@@ -51,10 +51,23 @@ async function verify(browser,width,height,mobile,onVerified) {
     hostCookie(await ctx.cookies(origin),'sessionid');
     step('Check release '+release.revision);
     await receipt();
-    check((await get('/api/auth/me/')).authenticated===true);
+    const auth=await get('/api/auth/me/');
+    check(auth.authenticated===true);
     const originalStatus=()=>get(bank+'sync-status/?jobs='+original);
     const card=await checkCard();
-    const retry=needsRetry(card,await originalStatus());
+    const preflight=await originalStatus();
+    // Safe diagnostics only. Never print identities, bodies, shared IDs or native IDs.
+    console.log('QA preflight '+JSON.stringify({
+      cardId:card.id,
+      kind:card.kind,
+      syncStatus:card.sync.status,
+      lastError:card.sync.lastError||null,
+      hasRevision:!!card.sync.revision,
+      hasSharedId:!!card.sync.sharedId,
+      hasNativeFileId:!!card.sync.nativeFileId,
+      receipt:{ok:preflight?.ok===true,pending:preflight?.pending,failed:preflight?.failed}
+    }));
+    const retry=needsRetry(card,preflight);
     check(!retry || !retrySubmitted);
     const page=await ctx.newPage();
     page.setDefaultTimeout(22000);
@@ -266,6 +279,9 @@ try {
     // Hold the first independent session across the second session's logout.
     // Stop on any failure rather than retrying a possibly delivered write.
     try {await verify(browser,1440,900,false,()=>verify(browser,390,844,true));}
-    catch {console.error('Failed at '+phase);process.exitCode=1;}
+    catch (error) {
+      console.error('Failed at '+phase, error instanceof Error ? error.message : String(error));
+      process.exitCode=1;
+    }
   } finally {await browser.close()}
 } catch {console.error('Browser setup/cleanup failed');process.exitCode=1}
