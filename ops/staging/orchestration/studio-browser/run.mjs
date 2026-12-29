@@ -1,7 +1,7 @@
 // Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
 const reviewMode=process.env.QA901_SCOPE==='review-81';
 import {chromium} from 'playwright';
-import {release, origin, root, check, live, hostCookie, receiptId} from './check.mjs';
+import {release, origin, root, check, live, hostCookie, receiptId, reviewCredentials} from './check.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 
 import {publicPages} from './public.mjs';
@@ -13,9 +13,9 @@ const original=receiptId('f2b65e02-9387-4ca8-8610-83a3ea780883');
 const failures=[];
 const title='GQ QA 901 listener';
 const bank=root+'content-bank/';
-const credentials={email:process.env.STAGE_OWNER_EMAIL,password:process.env.STAGE_OWNER_PASSWORD,keep:false};
-delete process.env.STAGE_OWNER_EMAIL;
-delete process.env.STAGE_OWNER_PASSWORD;
+const credentials=reviewCredentials(process.env,reviewMode);
+for (const key of ['STAGE_OWNER_EMAIL','STAGE_OWNER_PASSWORD','STAGE_QA_OWNER_EMAIL','STAGE_QA_OWNER_PASSWORD'])
+  delete process.env[key];
 const step=s=>{phase=s; console.log(s)};
 const button=(p,name)=>p.getByRole('button',{name,exact:true});
 async function verify(browser,width,height,mobile,onVerified) {
