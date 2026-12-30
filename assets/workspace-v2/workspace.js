@@ -1200,7 +1200,7 @@ function applyPreset(form) {
 function markdownWorkflowDialog(source='', replaceTarget='') {
   const flows=data.areas.filter(group=>/^area-\d+$/.test(group.id)&&canManageArea(group.id));
   const defaultArea=currentProject()?.area;
-  const targets=data.projects.filter(flow=>flow.id!=='unassigned'&&flow.can_edit&&!flow.archived);
+  const targets=data.projects.filter(flow=>flow.id!=='unassigned'&&canManageProject(flow));
   const defaultTarget=replaceTarget||currentProject()?.id||targets[0]?.id||'';
   formDialog('Workflow files','workflow-md-form',`<div class="workflow-transfer-actions">
     <label class="workflow-upload btn ghost">${symbol('file')} Open file<input name="file" type="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
@@ -1217,7 +1217,7 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
   <div class="workflow-import-footer">
     ${selectField('mode','Import mode',option('create','Create new workflow')+option('replace','Replace existing workflow',replaceTarget?'replace':'create'))}
     <label class="field" data-workflow-target hidden>Replace workflow
-      <select name="target">${targets.map(flow=>option(flow.id,flow.title,Number(defaultTarget)||defaultTarget)).join('')}</select>
+      <select name="target">${targets.map(flow=>option(flow.id,flow.title,String(defaultTarget))).join('')}</select>
     </label>
     <label class="field" data-workflow-area>Import into
       <select name="area">${flows.map(group=>option(group.id,group.title,defaultArea)).join('')}</select>
@@ -1251,6 +1251,10 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
     previewNode.hidden=false;
   };
   const validate=()=>{
+    const serial=++previewSerial;
+    delete form.dataset.replacementFingerprint;
+    delete form.dataset.replacementRevision;
+    form.elements.confirm.disabled=true;
     const mode=modeInput.value;
     targetField.hidden=mode!=='replace';
     areaFieldNode.hidden=mode==='replace';
@@ -1266,8 +1270,7 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
       if (mode==='replace') {
         if (legacy) throw new Error('Replace existing workflow supports graviquest.workflow/v2 only.');
         const target=project(form.elements.target.value);
-        if (!target||!target.can_edit) throw new Error('Choose a workflow you can edit.');
-        const serial=++previewSerial;
+        if (!canManageProject(target)) throw new Error('Choose a workflow you can edit.');
         submit.disabled=true;
         report.textContent='Calculating replacement preview…';
         workspaceApi.template({action:'preview_workflow_replacement',document:doc,project_id:Number(target.id)}).then(result=>{
@@ -1275,6 +1278,7 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
           form.dataset.replacementFingerprint=result.fingerprint;
           form.dataset.replacementRevision=result.canvas_revision;
           renderPreview(result.preview);
+          form.elements.confirm.disabled=false;
           report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
           submit.disabled=!form.elements.confirm.checked;
         }).catch(error=>{

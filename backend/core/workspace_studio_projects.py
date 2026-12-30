@@ -1278,7 +1278,7 @@ def studio_template(request, workspace):
         layout, _ = WorkspaceStudioCanvas.objects.select_for_update().get_or_create(
             project=project, defaults={'canvas': {'start_date': timezone.localdate().isoformat()}},
         )
-        plan = _replacement_plan(project, snapshot, layout)
+        plan = _replacement_plan(project, snapshot, layout, workspace, user, document)
         if plan.get('error'):
             return error(plan['error'], 409)
         if action == 'preview_workflow_replacement':
@@ -1534,13 +1534,12 @@ def _workflow_import_key(task):
     return value if isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', value) else f'step-{task.pk}'
 
 
-def _replacement_rows(project):
-    return list(OperatingTask.objects.select_for_update().filter(
-        project=project,
-    ).exclude(status=WorkStatus.ARCHIVED).select_related('project').prefetch_related('checklist_items').order_by('board_order', 'pk'))
+def _replacement_rows(project, workspace):
+    tasks = exclude_trashed(studio_scope.tasks(workspace).filter(project=project), workspace, 'task')
+    return list(tasks.select_for_update(of=('self',)).exclude(status=WorkStatus.ARCHIVED).select_related('project').prefetch_related('checklist_items').order_by('board_order', 'pk'))
 
 
-def _replacement_fingerprint(project, rows, layout):
+def _replacement_fingerprint(project, rows, layout, document):
     from .operating_models import OperatingTaskPredecessor
     additional = sorted(OperatingTaskPredecessor.objects.filter(
         task__project=project, predecessor__project=project,
@@ -1549,6 +1548,7 @@ def _replacement_fingerprint(project, rows, layout):
                      .values_list('pk', 'dependency_id'))
     payload = {
         'project': project.pk,
+        'document': document,
         'project_updated_at': project.updated_at.isoformat(),
         'canvas_revision': layout.revision,
         'tasks': [
@@ -1563,8 +1563,13 @@ def _replacement_fingerprint(project, rows, layout):
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _replacement_plan(project, snapshot, layout):
-    rows = _replacement_rows(project)
+def _replacement_plan(project, snapshot, layout, workspace, user, document):
+    rows = _replacement_rows(project, workspace)
+    # A portable export omits restricted work. Never treat it as removed or expose it in the diff.
+    with access_batch(user, rows):
+        if any(not can_view(user, row) or not can_edit(user, row)
+               or getattr(policy_for(row), 'visibility', None) in ('private', 'specific') for row in rows):
+            return {'error': 'workflow_review_scope_required'}
     existing = {}
     duplicate_existing = []
     for row in rows:
@@ -1648,7 +1653,7 @@ def _replacement_plan(project, snapshot, layout):
     }
     return {
         'rows': rows, 'existing': existing, 'matched': matched, 'added': added, 'removed': removed,
-        'preview': preview, 'fingerprint': _replacement_fingerprint(project, rows, layout),
+        'preview': preview, 'fingerprint': _replacement_fingerprint(project, rows, layout, document),
     }
 
 
@@ -1663,7 +1668,8 @@ def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layo
             task = OperatingTask.objects.create(
                 workspace=workspace, project=project, owner_id=project.owner_id, title=item['title'],
                 description=item.get('description', ''), priority=priority, due_date=item.get('due'),
-                source_metadata={'studio_workflow_id': item['id']},
+                source_metadata={'studio_workflow_id': item['id'],
+                                 **({'studio_schedule': {'start_date': item['start']}} if item.get('start') else {})},
                 definition_of_done='\n'.join(item.get('dod') or [item['title']]),
                 status=WorkStatus.DRAFT if item.get('idea') else WorkStatus.READY,
                 studio_duration_days=item.get('durationDays'),

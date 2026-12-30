@@ -1183,6 +1183,15 @@ class WorkspaceStudioTests(TestCase):
                    'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint']}
         self.assertEqual(self.post('templates/', payload).status_code, 400)
         self.assertEqual(self.post('templates/', {**payload, 'confirm': True, 'fingerprint': 'stale'}).status_code, 409)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True, 'document': doc}).status_code, 409)
+        private = self.task('Private follow-up', project=ResearchProject.objects.get(pk=project_id))
+        policy_for(private, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        denied = self.post('templates/', {**payload, 'action': 'preview_workflow_replacement'})
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(private.title.encode(), denied.content)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True}).status_code, 409)
+        private.refresh_from_db()
+        self.assertEqual(private.status, WorkStatus.READY)
         self.client.force_login(self.external)
         self.assertEqual(self.post('templates/', {'action': 'preview_workflow_replacement', 'document': replacement,
                                                   'project_id': project_id}).status_code, 403)
