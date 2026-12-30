@@ -271,3 +271,8 @@ systemctl show "$worker" -p Result -p ExecMainStatus -p ExecMainStartTimestampMo
 test "$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value)" -gt 0
 test "$(systemctl show "$worker" -p Result --value)" = success
 systemctl is-active --quiet "$worker.timer"
+if [[ "$pr" = 920 ]]; then
+  check_live
+  # Read-only diagnostics after successful worker verification. No Tutor launch or credential changes.
+  stage_python "$work/idea_metrics.py" --inventory-920 2>/dev/null || echo staging_acceptance_inventory=unavailable
+fi

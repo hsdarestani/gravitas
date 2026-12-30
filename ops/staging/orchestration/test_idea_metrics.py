@@ -46,3 +46,16 @@ class Metrics(unittest.TestCase):
         event.status = 'processed'
         event.payload = {}
         self.assertIsNone(sample(row)[2])
+
+
+class CapacityInventory(unittest.TestCase):
+    def test_only_capacity_fields_and_never_eligible_on_shared_host(self):
+        from idea_metrics import capacity
+        info = 'MemTotal: 33554432 kB\nMemAvailable: 31457280 kB\nPrivate: 17 kB\nSwapFree: 0 kB\nSwapTotal: 0 kB'
+        result = capacity(info, cpus=8, available_bytes=1024**3, load=(1, 2, 3))
+        self.assertEqual(result, {'MemTotal_MiB': 32768, 'MemAvailable_MiB': 30720, 'SwapFree_MiB': 0,
+                                  'SwapTotal_MiB': 0, 'cpus': 8, 'free_disk_MiB': 1024,
+                                  'load': [1, 2, 3], 'eligible_dedicated_tutor_host': False})
+        for invalid in (info.replace('MemTotal:', 'Missing:'), info.replace('kB', 'MB')):
+            with self.assertRaises(ValueError):
+                capacity(invalid, cpus=2, available_bytes=1, load=(1, 1, 1))
