@@ -1,4 +1,5 @@
-import { contentBankUI } from './content-bank.js';
+import { inboxCopy } from './inbox-copy.js';
+import { contentBankUI } from './content-bank.js?v=studio901-1';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';
@@ -11,6 +12,7 @@ import {dataManagement} from './data-management.js';
 import {reviewIntervals} from './admin-insights.js';
 import {kpiDisplay} from './kpi-display.js';
 import {focusedLayout,relationshipLayout} from './network-layout.js';
+import {priorities,reviewRows,visibleReviews,reviewSummary} from './okr-review.js';
 import {objectives,northStar,objectiveById,resultById,metricValue,resultProgress,setObjectives} from './roadmap-okrs.js';
 import {daysLabel,taskDayLoad} from './workload-days.js';
 import {uniqueDailyBlocks} from './daily-dedupe.js';
@@ -32,7 +34,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
-import { workspaceApi } from './studio-api.js';
+import { workspaceApi } from './studio-api.js?v=studio901-1';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
 import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
@@ -1440,8 +1442,105 @@ function krSummary(kr) {
 }
 
 
+const reviewFilters={period:'',month:'',priority:'',status:'',progress:'',owner:'',order:'',query:''};
+function reviewPage(lanes) {
+  const rows=reviewRows(lanes).map(item=>({...item,
+    owner:data.okrs.owners[item.result.id]||data.okrs.owners[item.objective.id]||''}));
+  const unique=values=>[...new Set(values.filter(Boolean))];
+  const periods=unique(lanes.map(item=>item.quarter));
+  const months=unique(rows.map(item=>String(item.row.month))).sort();
+  const periodRows=visibleReviews(rows,{period:reviewFilters.period});
+  const monthRows=visibleReviews(periodRows,{month:reviewFilters.month});
+  const filtered=visibleReviews(rows,reviewFilters);
+  const control=(name,label,values,format=value=>value)=>`<label class="field">${label}
+    <select id="okr-filter-${name}" data-okr-filter="${name}">${option('',name==='order'?'Board order':'All',reviewFilters[name])}
+      ${values.map(value=>option(value,format(value),reviewFilters[name])).join('')}</select></label>`;
+  const summary=(name,list)=>{
+    const {count,done,blocked,unreported,pending,average}=reviewSummary(list);
+    return `<article class="panel okr-review-summary"><strong>${esc(name)}</strong>
+      <span>${count?average+'%':'No plan'}</span>
+      ${count?`<progress max="100" value="${average}" aria-label="${esc(name)} progress"></progress>
+        <small>${done} of ${count} complete · ${blocked} blocked · ${unreported} unreported · ${pending} awaiting review</small>`:''}</article>`;
+  };
+  return `<div class="okr-page okr-review" dir="ltr">
+    <header class="okr-board-header">
+      <div class="okr-board-heading"><span class="okr-board-mark">${symbol('calendar')}</span><div>
+        <h1 tabindex="-1">Monthly review</h1><p>Each planned milestone has equal weight. Unreported milestones count as zero.</p>
+      </div></div>${button('okr-review-view','Objectives board','left','ghost','results')}
+    </header>
+    <div class="okr-review-controls">
+      ${control('period','Reporting period',periods)}
+      ${control('month','Month',months,value=>'Month '+value)}
+      ${control('owner','Owner',unique(rows.map(item=>item.owner)),ownerName)}
+      ${control('priority','Priority',[...priorities,'None'])}
+      ${control('status','Status',['Needs review','Blocked','In progress','Not started','Unreported','Complete'])}
+      ${control('progress','Progress',['Missing','Below 50%','50% or more'])}
+      ${control('order','Sort by',['Month','Priority','Lowest progress'])}
+      <label class="field">Search<input type="search" data-okr-filter="query" id="okr-filter-query"
+        placeholder="Objective, KR or milestone" value="${esc(reviewFilters.query)}"></label>
+    </div>
+    <div class="okr-overview">${summary(reviewFilters.period||'All periods',periodRows)}
+      ${reviewFilters.month?summary('Month '+reviewFilters.month,monthRows):
+        months.map(m=>summary('Month '+m,periodRows.filter(item=>String(item.row.month)===m))).join('')}</div>
+    <div class="okr-card-header"><strong aria-live="polite">${filtered.length} of ${monthRows.length} milestones</strong>
+      ${button('okr-review-clear','Clear filters','close','ghost')}</div>
+    <div class="panel okr-review-list">${filtered.map(({objective,result,row,owner,progress,status,priority,pending,official})=>`
+      <article>
+        <div><small>${esc([objective.quarter,objective.code,objective.title].filter(Boolean).join(' · '))}</small>
+          <div>${esc([result.code,result.label].filter(Boolean).join(' · '))}</div>
+          <strong>${esc(row.title)}</strong>
+          <small>Month ${row.month} · ${esc(priority||'No priority')} · ${owner?esc(ownerName(owner)):'Unassigned'}${row.due_date?' · Due '+asDate(row.due_date,true):''}</small>
+          ${official?.note?`<p dir="auto">${esc(official.note)}</p>`:''}</div>
+        <div><strong>${status}${progress===null?'':' · '+progress+'%'}</strong>
+          ${progress===null?'':`<progress value="${progress}" max="100" aria-label="Milestone progress"></progress>`}
+          ${pending?`<small>Report awaiting review · ${pending.progress}%</small>`:''}</div>
+        ${button('okr-review-open',isAdmin()?'Review':krEdit(result.id)?'Report':'History','right','ghost',row.id)}
+      </article>`).join('')||'<p class="empty">No milestones match these filters.</p>'}</div>
+  </div>`;
+}
+
+function openMonthlyReview(id) {
+  const item=reviewRows(boardObjectives()).find(entry=>String(entry.row.id)===id);
+  if (!item) return;
+  const {objective,result,row,history,official,pending,progress,status,inherited}=item;
+  const source=pending||official;
+  const heading=`<div class="okr-review-context"><small>${esc([objective.quarter,objective.title,result.label].filter(Boolean).join(' · '))}</small>
+    <h3>Month ${row.month} · ${esc(row.title)}</h3><p>Current progress · ${status}${progress===null?'':' · '+progress+'%'}</p></div>`;
+  const log=`<section class="okr-history"><h3>Review history</h3>${history.map(entry=>`<article>
+    <strong>${entry.kind==='report'?'Member report':entry.kind==='review'?'Review':'Milestone edit'} · ${entry.progress==null?'Unreported':entry.progress+'%'}${entry.blocked?' · Blocked':''}${entry.priority?' · '+esc(entry.priority):''}</strong>
+    <small>${entry.actor?esc(ownerName(String(entry.actor))):'Former member'} · ${shortTime(entry.at)} · ${esc(entry.quarter)} Month ${entry.month}</small>
+    ${entry.note?`<p dir="auto">${esc(entry.note)}</p>`:''}</article>`).join('')||'<p>No reports or reviews yet.</p>'}</section>`;
+  if (!krEdit(result.id)) return showDialog('Milestone history',heading+log,'target');
+  const admin=isAdmin();
+  formDialog(admin?'Review milestone':'Report progress','okr-review-form',heading+
+    `<input type="hidden" name="milestone" value="${row.id}"><input type="hidden" name="version" value="${history[0]?.id||0}">
+    <input type="hidden" name="month" value="${row.month}"><input type="hidden" name="quarter" value="${esc(objective.quarter)}">
+    <input type="hidden" name="objective" value="${esc(objective.id)}"><input type="hidden" name="result" value="${esc(result.id)}">
+    <p class="help">${admin?(pending?'The latest report is prefilled. Saving applies your review to the board.':'Saving updates the milestone on the board.'):
+      'An administrator reviews your report before progress changes on the board.'}</p>`+
+    okrInput('progress','Progress (%)',pending?.progress??progress??'','number','min="0" max="100" step="1" required')+
+    selectField('priority','Monthly priority',option('','Use KR priority'+(inherited?' · '+inherited:''),source?.priority||'')+
+      priorities.map(value=>option(value,value,source?.priority)).join(''))+
+    `<label><input type="checkbox" name="blocked" ${source?.blocked?'checked':''}> Blocked</label>
+      <label class="field">${admin?'Review note (required when blocked)':'Report and next steps'}
+        <textarea name="note" dir="auto" maxlength="1600" ${admin?'':'required'}></textarea></label>`+log,
+    admin?'Save review':'Submit report');
+}
+
+function saveMonthlyReview(form,fields) {
+  const value=Number(fields.get('progress')),note=fields.get('note').trim(),blocked=fields.has('blocked');
+  if (blocked&&value===100) return formError(form,'Clear Blocked before marking this milestone complete.');
+  if (!note&&(blocked||!isAdmin())) return formError(form,'Add a brief explanation before submitting.');
+  return runWrite(()=>workspaceApi.okrs({
+    action:'milestone_review',id:Number(fields.get('milestone')),parent_id:okrItemId(fields.get('result')),
+    objective_id:okrItemId(fields.get('objective')),month:Number(fields.get('month')),quarter:fields.get('quarter'),
+    expected_review:Number(fields.get('version')),progress_percent:value,priority:fields.get('priority'),blocked,note,
+  }),()=>dialog.close(),form,{scope:'okr-milestone:'+fields.get('milestone')});
+}
+
 function okrPage() {
   const lanes=boardObjectives();
+  if (ui.okrsView==='monthly') return reviewPage(lanes);
   const actions=isAdmin()?button('okr-edit','New objective','plus','primary','objective')+
     button('okr-import','Import OKRs','upload','ghost'):'';
   return `<div class="okr-page okr-board-page" dir="ltr">
@@ -1450,7 +1549,7 @@ function okrPage() {
         <h1 tabindex="-1">OKRs</h1>
         <p>${lanes.length} ${lanes.length===1?'objective':'objectives'} <span aria-hidden="true">·</span> ${lanes.reduce((total,lane)=>total+lane.results.length,0)} key results</p>
       </div></div>
-      ${actions?`<div class="okr-board-actions">${actions}</div>`:''}
+      <div class="okr-board-actions">${button('okr-review-view','Monthly review','calendar','ghost','monthly')}${actions}</div>
     </header>
     ${lanes.length?`<div class="okr-board" role="region" aria-label="Objectives board" tabindex="0">
       ${lanes.map((lane,index)=>okrLane(lane,index)).join('')}
@@ -1480,7 +1579,7 @@ function okrBoardCard(result) {
   const priorities=[...new Set((result.priority||'').match(/\bP[0-2]\b/gi)||[])].map(code=>code.toUpperCase());
   const total=result.monthly.length;
   const complete=result.monthly.filter(row=>okrMilestoneProgress(row)===100).length;
-  const milestones=result.monthly.slice(0,3);
+  const milestones=result.monthly;
   const average=milestones.length?milestones.reduce((sum,row)=>sum+okrMilestoneProgress(row),0)/milestones.length:null;
   const percent=average===null?null:Math.round(average);
   return `<button type="button" class="okr-board-card" data-action="select-kr" data-value="${esc(result.id)}"
@@ -1491,7 +1590,7 @@ function okrBoardCard(result) {
     <strong>${esc(result.label)}</strong>
     <span class="okr-milestone-average">${percent===null?'<small>No milestone progress</small>':
       `<span><small>Milestone progress</small><strong>${percent}%</strong></span>
-      <progress value="${average}" max="100" aria-label="Average progress of ${milestones.length} ${milestones.length===1?'milestone':'milestones'}"${total>3?' title="Average of the first three milestones"':''}></progress>`}</span>
+      <progress value="${average}" max="100" aria-label="Average progress of ${milestones.length} ${milestones.length===1?'milestone':'milestones'}"></progress>`}</span>
     <span class="okr-board-card-footer"><span title="${complete} of ${total} milestones complete">${symbol('checklist')}
       ${total?complete+'/'+total+' milestones':'No milestones'}</span>
       ${owner?`<span title="${esc(owner.name)}">${avatar(owner,'small')}</span>`:''}</span>
@@ -1653,7 +1752,8 @@ function openOkrMonthCard(id) {
   if (!row) return;
   const value=okrMilestoneProgress(row);
   const admin=isAdmin();
-  const status=value===100?'Complete':value===0?'Not started':'In progress';
+  const current=row.reviews?.find(entry=>entry.kind!=='report');
+  const status=value===100?'Complete':current?.blocked?'Blocked':row.progress_percent==null?'Unreported':value===0?'Not started':'In progress';
   const indicator=`<div class="okr-progress-title">${admin?'<label for="okr-progress-slider">Milestone progress</label>':'<strong>Milestone progress</strong>'}
     <output id="okr-milestone-percent" ${admin?'for="okr-progress-slider"':''}>${value}%</output></div>
     ${admin?`<input class="okr-progress-slider" id="okr-progress-slider" type="range" name="percent" min="0" max="100" step="1"
@@ -1666,6 +1766,7 @@ function openOkrMonthCard(id) {
       <span class="okr-month-card-state">${status}</span></div>
     <h3>${esc(row.title)}</h3>
     ${row.description?`<p class="okr-text">${esc(row.description)}</p>`:''}
+    ${button('okr-review-open',row.reviews?.[0]?.kind==='report'?'Report awaiting review':'Monthly review and history','calendar','ghost',id)}
     ${admin?`<form id="okr-progress-form" class="okr-progress-panel">
       <input type="hidden" name="milestone" value="${esc(id)}">
       <input type="hidden" name="result" value="${esc(result.id)}">
@@ -2689,16 +2790,21 @@ function inbox() {
     <section class="panel inbox-feed" aria-label="Notifications">
       ${entries.map(event=>{
         const automatic=systemReminderTypes[event.reason];
-        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',event.url?event.text:'Sent an update'];
+        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',''];
         const item=task(event.task),idea=ideaRecord(event.idea);
+        const context=project(event.project||item?.project);
+        const copy=inboxCopy(event,person(event.actor),[
+          idea?area(idea.area)?.title:item?context?.title:area(context?.area)?.title,
+          idea?.title||item?.title||context?.title],label);
         return `<article class="inbox-event ${event.read?'read':'unread'}">
           ${automatic?`<a class="inbox-open inbox-system" href="${esc(systemReminderLink(event))}" data-action="inbox-open" data-value="${event.id}">`:
             `<button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">`}
             <span class="inbox-mark">${symbol(icon)}</span><span class="inbox-event-copy">
               ${automatic?`<strong>${esc(event.text)}</strong><span class="inbox-reference">${esc(label)}${event.reason==='meeting-agenda'?' · '+esc(ownerName(event.actor)):''}</span>`:
               event.reason==='personal-reminder'?`<strong>${esc(event.text)}</strong><span class="inbox-reference">Reminder · ${reminderTypes[event.reminderType]||'Personal'}</span>`:
-              `<strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
-              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>`}
+              `<strong>${esc(copy.title)}</strong>
+              ${copy.reference?`<span class="inbox-reference">${esc(copy.reference)}</span>`:''}
+              ${copy.action?`<span class="inbox-cta">${esc(copy.action)} ${symbol('chevron')}</span>`:''}`}
               ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}
               ${automatic?`<span class="inbox-cta">${esc(automatic.action)} ${symbol('chevron')}</span>`:''}</span>
             <time datetime="${event.at}">${shortTime(event.at)}</time>
@@ -3736,7 +3842,7 @@ dialog.addEventListener('close',()=>{
   if (dialog.open) return;
   dataManager.cancel();
   clearReportPreview();
-  const closingOkrResult=ui.page==='okrs'&&dialog.querySelector('.okr-result-drawer,.okr-month-card');
+  const closingOkrResult=ui.page==='okrs'&&dialog.querySelector('.okr-result-drawer,.okr-month-card,#okr-review-form,.okr-review-context');
   dialog.replaceChildren();
   if (closingOkrResult&&ui.kr) {
     const resultId=ui.kr;
@@ -5733,6 +5839,12 @@ const handlers = {
   'select-kr':id=>openOkrResult(id),
   'okr-objective-details':openOkrObjectiveDetails,
   'okr-drawer-view':view=>openOkrResult(ui.kr,view),
+  'okr-review-view':view=>{
+    Object.assign(ui,{okrsView:view,okr:'',kr:''});
+    render();app.querySelector('main h1')?.focus({preventScroll:true});
+  },
+  'okr-review-clear':()=>{for(const key of Object.keys(reviewFilters)) reviewFilters[key]='';render();},
+  'okr-review-open':openMonthlyReview,
   'okr-month-card':openOkrMonthCard,
   'okr-back-to-milestones':()=>openOkrResult(ui.kr),
   'okr-check-in':okrCheckInDialog,
@@ -6521,6 +6633,10 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   const field=event.target;
+  if (field.dataset.okrFilter&&Object.hasOwn(reviewFilters,field.dataset.okrFilter)) {
+    reviewFilters[field.dataset.okrFilter]=field.value;
+    render();document.getElementById(field.id)?.focus({preventScroll:true});return;
+  }
   if (['network-type','network-area','network-owner','network-archived','network-inspect'].includes(field.id)) {
     networkState()[field.id.slice(8)]=field.type==='checkbox'?field.checked:field.value;
     networkState().focus='';refreshNetwork();return;
@@ -7851,6 +7967,7 @@ const studioForms = new Map(Object.entries({
   'reset-staging-account-form': (form,fields)=>runWrite(()=>workspaceApi.resetTeamPassword(fields.get('id'),fields.get('password')),()=>dialog.close(),form),
   'area-form':saveArea,
   'task-preset-form':savePreset,
+  'okr-review-form':saveMonthlyReview,
   'okr-progress-form':saveOkrMilestoneProgress,
   'okr-manage-form':saveOkrManaged,
   'okr-import-form':saveOkrImport,
@@ -8124,10 +8241,12 @@ Object.assign(handlers,{
       else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
       else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
     } else if (entry.url?.startsWith('/workspace-v2#')) {
-      history.pushState(null,'',entry.url);
+      history.pushState(null,'',location.pathname+location.search+entry.url.slice(entry.url.indexOf('#')));
       restoreStudioRoute();
-    } else {
-      showTask(entry.task);
+    } else if (entry.task && task(entry.task)) {
+      showTask(entry.task,inboxCopy(entry,null,[]).detail);
+    } else if (entry.project && project(entry.project)) {
+      openProject(entry.project);
     }
     if (!entry.read) readInbox([id]);
   },
