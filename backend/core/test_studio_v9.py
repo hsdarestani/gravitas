@@ -58,6 +58,13 @@ class StudioVersionNine(TestCase):
         deliver(self.workspace, now)
         self.assertEqual(deliver(self.workspace, now), 0)
         self.assertEqual(TaskInAppNotification.objects.filter(event_type='meeting-agenda').count(), 2)
+        meeting.title = 'Renamed review'
+        meeting.save(update_fields=['title'])
+        self.assertEqual(deliver(self.workspace, now), 0)
+        for endpoint in (base.STUDIO+'reminders/', '/api/task-notifications/in-app/'):
+            notices = self.client.get(endpoint).json()['notifications']
+            agenda, = [item for item in notices if item['event_type'] == 'meeting-agenda']
+            self.assertEqual(agenda['title'], meeting.title)
         details.participant_ids = []
         details.save()
         meeting.scheduled_for += timedelta(minutes=10)
