@@ -185,7 +185,7 @@ def deliver(workspace, now=None):
         day = now.date().isoformat()
         if admin and now.strftime('%H:%M') >= settings.get('reportTime', '18:00'):
             count += send(workspace, user, admin, 'daily-report:'+day, 'daily-report', 'Daily work report',
-                          'Write your report for '+day, 'personal', user.pk, '/workspace-v2#page=daily&date='+day)
+                          'Write your report for '+day, 'personal', user.pk, '/workspace/core/studio#page=daily&date='+day)
         for meeting in sessions:
             start = meeting['scheduled_for']
             if (not admin or user.pk not in [meeting['owner']['id'], *meeting.get('participant_ids', [])]

@@ -1,6 +1,7 @@
 /* Real Chromium, real Django and SQLite persistence. Only disposable local
  * fixtures may be edited. Production navigation is inspected separately. */
 import fs from 'node:fs';
+import { verifyImport } from './studio-import.mjs';
 import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
 const fixture = JSON.parse(fs.readFileSync(process.env.E2E_FIXTURE, 'utf8'));
@@ -125,7 +126,19 @@ try {
     assert(dimensions.doc <= dimensions.width + 24, JSON.stringify(dimensions));
     for (const route of ['dashboard','core','core/meetings','core/work-reports','core/content','core/assets','core/planning','core/team','research','research/projects','learning','learning/catalog','learning/my']) {
       await page.goto(base + '/workspace/' + route);
-      await page.locator('#ws-view h1').first().waitFor();
+      if (route === 'core') {
+        await page.waitForURL(base + '/workspace/core/studio');
+        for (const refresh of [false, true]) {
+          if (refresh) await page.reload();
+          await page.locator('#app #main h1').first().waitFor();
+          assert.equal(await page.locator('#app > aside.sidebar').count(), 1);
+          assert.equal(await page.locator('#ws, #ws-view, #ws-index-body').count(), 0);
+          assert.equal(await page.locator('a.studio-admin-link[href="/workspace/core/admin"]').count(), 1);
+        }
+        await verifyImport(page, base, 'CI '+viewport.width, async () => {});
+      } else {
+        await page.locator('#ws-view h1').first().waitFor();
+      }
     }
     assert.deepEqual(errors, [], errors.join('\n'));
     results.push({ viewport, modalShiftPx: Math.abs(frame.y-after.y), saveConfirmationMs: Math.round(elapsed), patchCount: mutations.length, conflictDraftRetained: true, inFlightDraftRetained: true, leakedTaskObservers: await page.evaluate(() => window.__taskObservers), apiRequests: timings.length });

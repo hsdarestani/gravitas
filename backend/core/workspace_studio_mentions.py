@@ -62,7 +62,7 @@ def _local_studio_url(raw):
         split = urlsplit(raw)
     except ValueError:
         return ''
-    if split.scheme or split.netloc or split.path not in ('/workspace-v2', '/workspace-v2/'):
+    if split.scheme or split.netloc or split.path not in ('/workspace/core/studio', '/workspace/core/studio/', '/workspace-v2', '/workspace-v2/'):
         return ''
     return split.geturl()
 

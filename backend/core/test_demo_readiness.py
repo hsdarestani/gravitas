@@ -485,7 +485,9 @@ class DemoReadinessTests(TestCase):
                 self.assertIn(route, navigation)
 
         self.assertIn('/assets/ws/ws.css', shell)
-        self.assertIn("import { start } from '/assets/ws/ws-app.js?v=20261016-task1", shell)
+        self.assertIn("const { start } = await import('/assets/ws/ws-app.js?v=20261016-task1", shell)
+        self.assertIn("const STUDIO = '/workspace/core/studio'", shell)
+        self.assertIn("import('/assets/workspace-v2/workspace.js?", shell)
 
         runtime_assets = [
             'ws-app.js',

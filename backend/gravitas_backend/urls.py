@@ -89,7 +89,7 @@ from core.shared_service_access import (
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
 from core.workspace_studio_api import (
-    studio_google_calendar,
+    studio_google_calendar, canonical_studio_redirect,
     studio_task_schedule,
     studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
 )
@@ -117,6 +117,10 @@ from core.workspace_studio_activity import studio_admin_activity
 
 urlpatterns = [
     path('api/workspace-v2/studio/', studio_shell),
+    path('workspace/core', canonical_studio_redirect),
+    path('workspace/core/', canonical_studio_redirect),
+    path('workspace/core/studio', studio_shell),
+    path('workspace/core/studio/', studio_shell),
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),

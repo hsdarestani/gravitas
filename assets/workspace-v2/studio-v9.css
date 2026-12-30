@@ -114,6 +114,15 @@
 .workflow-upload:focus-within { outline: 2px solid var(--accent); }
 .workflow-import-footer { align-items: end; flex-wrap: wrap; margin-bottom: 6px; }
 .workflow-import-footer output { padding-bottom: 10px; font-size: .83rem; }
+.workflow-replacement-preview { margin: 14px 0; padding: 14px; border: 1px solid var(--line, #d7e2ea); border-radius: 12px; background: color-mix(in srgb, var(--well, #f7fbfd) 72%, transparent); }
+.workflow-replacement-preview h3, .workflow-replacement-preview h4 { margin: 0 0 8px; }
+.workflow-preview-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 7px; padding: 0; margin: 0 0 12px; list-style: none; }
+.workflow-preview-summary li { display: flex; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 8px; background: var(--surface, #fff); }
+.workflow-preview-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.workflow-preview-columns ul { margin: 0; padding-inline-start: 18px; max-height: 140px; overflow: auto; }
+.workflow-preview-warning { color: #9b4b00; font-weight: 600; }
+.workflow-replacement-confirm { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0; font-size: .9rem; }
+@media (max-width: 700px) { .workflow-preview-columns { grid-template-columns: 1fr; } .workflow-preview-summary { grid-template-columns: 1fr 1fr; } }
 .workflow-prompt { border: 1px solid var(--border); padding: 6px 12px 10px; border-radius: 8px; margin-bottom: 15px; }
 .workflow-prompt p { font-size: 13px; color: var(--muted); margin-top: 5px; }
 .workflow-prompt textarea, #workflow-md-form textarea { width: 100%; font: 12px/1.5 ui-monospace,monospace; }

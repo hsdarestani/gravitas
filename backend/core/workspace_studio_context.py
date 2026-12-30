@@ -109,7 +109,7 @@ class StudioContext:
             'title': self.title, 'page': page or route.get('page', 'mine'), 'view': view,
             'task_id': task_id, 'project_id': project_id, 'workflow_id': project_id, 'area_id': self.area_id,
             'object_id': self.identity if self.kind in ('canvas', 'kpi', 'milestone', 'checklist') else None,
-            'url': '/workspace-v2' + ('#' + urlencode(route) if route else ''),
+            'url': '/workspace/core/studio' + ('#' + urlencode(route) if route else ''),
         }
 
 

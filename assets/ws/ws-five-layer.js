@@ -80,7 +80,7 @@ const ADMIN_INDEX = [
   // had their colours, and they keep them.
   ['Nextcloud Mirror', '/workspace/core/admin/nextcloud', 'storage', 'Files, Notes and Deck in sync', '3'],
   ['Deck', '/workspace/core/admin/deck', 'board', 'Core tasks as Nextcloud boards'],
-  ['Core', '/workspace/core', 'space-core', 'Return to the Core workspace'],
+  ['Core', '/workspace/core/studio', 'space-core', 'Return to the Core workspace'],
 ];
 
 function pathKind(path = location.pathname) {
@@ -532,7 +532,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
   }
 
   if (route.kind === 'work-reports') {
-    setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Daily Work Reports' }]);
+    setCrumbs([{ label: 'Core', path: '/workspace/core/studio' }, { label: 'Daily Work Reports' }]);
     await renderWorkReports(host, ctx); return true;
   }
   if (route.kind === 'research-project') {
@@ -543,7 +543,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
 
   if (route.kind === 'admin') {
     if (!P.isCoreAdmin()) {
-      go('/workspace/core', { replace: true });
+      go('/workspace/core/studio', { replace: true });
       return true;
     }
     const pulsarEnabled = P.platform.boot?.access?.pulsar_control;
@@ -554,7 +554,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     renderIndex('Platform Admin', ADMIN_INDEX.filter(([title]) => pulsarEnabled || title !== 'Pulsar'),
       'Core owner/admin only');
     if (route.page === 'nextcloud') mirrorCrumbs();
-    else setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Platform Admin', path: '/workspace/core/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
+    else setCrumbs([{ label: 'Core', path: '/workspace/core/studio' }, { label: 'Platform Admin', path: '/workspace/core/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
     if (route.page === 'pulsar') {
       await import('./ws-pulsar-control.js?v=20261016-task1&patch=20261210capture');
       if (pathKind()?.page === 'pulsar') host.replaceChildren(document.createElement('pulsar-control'));

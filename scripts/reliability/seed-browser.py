@@ -25,6 +25,8 @@ ResearchProjectProfile.objects.get_or_create(project=project)
 ProjectMembership.objects.get_or_create(project=project, user=user, defaults={'role': 'owner'})
 task, _ = OperatingTask.objects.get_or_create(workspace=spaces['core'], project=project, owner=user,
     title='Reliability task fixture', defaults={'definition_of_done': 'Browser save survives reload.', 'due_date': '2026-12-31'})
+from core.operating_models import OperatingProcess
+OperatingProcess.objects.get_or_create(workspace=spaces['core'], key='qa-studio', defaults={'name': 'QA Studio', 'owner': user})
 client = Client(HTTP_HOST='localhost')
 client.force_login(user)
 Path(os.environ['E2E_FIXTURE']).write_text(json.dumps({
