@@ -91,7 +91,8 @@ async function verify(browser,width,height,mobile,onVerified) {
       // Discourse revokes by external ID, so exercise the two viewports serially.
       const state=await get(root+'state/');
       check(state.ok && state.actor.role==='owner' && state.actor.id===auth.user.id);
-      services=await checkServices(ctx,page,auth.user.id,step);
+      step('Staging owner verified email='+String(auth.user.email_verified===true));
+      services=await checkServices(ctx,page,auth.user.id,step,failures);
       await receipt();
       return;
     }
@@ -607,8 +608,8 @@ async function verify(browser,width,height,mobile,onVerified) {
           check(denied.status()===401 && (await denied.json()).error==='authentication_required');
         }
         check((await get('/api/auth/me/')).authenticated===false);
-        if(services) await checkSignedOut(ctx,services,step);
         console.log(width+' isolated Core logout and Core, Studio and local LMS denial verified');
+        if(services) await checkSignedOut(ctx,services,step);
       }
     } finally { await ctx.close(); }
   }
@@ -621,8 +622,10 @@ try {
     // Report independent failures after both read-only sessions log out.
     try {
       if(ssoMode) {
-        await verify(browser,1440,900,false);
-        await verify(browser,390,844,true);
+        for(const [w,h,m] of [[1440,900,false],[390,844,true]]) {
+          try { await verify(browser,w,h,m); }
+          catch { failures.push(w+' failed during '+phase); }
+        }
       } else await verify(browser,1440,900,false,()=>verify(browser,390,844,true));
       if(failures.length) throw new Error(failures.join(', '));}
     catch (error) {
