@@ -200,8 +200,9 @@ async function verify(browser,width,height,mobile,onVerified) {
       };
       const category='GraviQuest Team Ideas/QA901';
       const ideaTitle='GQ QA901 Idea Bank Acceptance '+String(process.env.GITHUB_RUN_ID||'manual')+'-'+String(process.env.GITHUB_RUN_ATTEMPT||'1');
+      const isQaNote=item=>item.title===ideaTitle && String(item.category||'').replace(/\\/+$/,'')===category;
       let notes=await listNotes();
-      let noteMatches=notes.filter(item=>item.title===ideaTitle && item.category===category);
+      let noteMatches=notes.filter(isQaNote);
       check(noteMatches.length<=1);
       let note=noteMatches[0];
       if(!note){
@@ -212,7 +213,7 @@ async function verify(browser,width,height,mobile,onVerified) {
         });
         check(created.ok());
         note=await waitFor(async()=>{
-          const rows=(await listNotes()).filter(item=>item.title===ideaTitle && item.category===category);
+          const rows=(await listNotes()).filter(isQaNote);
           check(rows.length<=1);
           return rows[0]||null;
         },'Nextcloud Notes API did not expose the newly created QA fixture',30000);
@@ -291,7 +292,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       check(deleted.items.some(item=>String(item.id)===cardId && String(item.revision)===String(removed.revision)));
       notes=await waitFor(async()=>{
         const rows=await listNotes();
-        return rows.some(item=>item.title===ideaTitle && item.category===category)?null:rows;
+        return rows.some(isQaNote)?null:rows;
       },'Deleted QA note remained visible in Nextcloud Notes',30000);
       const restoreSource=nonTombstone[0];
       check(!!restoreSource);
