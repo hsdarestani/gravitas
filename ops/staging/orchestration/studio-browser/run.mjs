@@ -2,7 +2,7 @@
 const reviewMode=process.env.QA901_SCOPE==='review-81';
 const ideaMode=process.env.QA901_SCOPE==='idea-920';
 import {chromium} from 'playwright';
-import {release, origin, root, check, live, hostCookie, receiptId, reviewCredentials, contributorCredentials} from './check.mjs';
+import {release, origin, root, check, live, hostCookie, receiptId, reviewCredentials, contributorCredentials, checkMemberBinding} from './check.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 
 import {publicPages} from './public.mjs';
@@ -146,6 +146,12 @@ async function verify(browser,width,height,mobile,onVerified) {
       check(!!requestToken);
       const ncBase=origin+'/nextcloud/index.php/apps/notes/api/v1';
       const ncHeaders={'Accept':'application/json','Content-Type':'application/json','OCS-APIRequest':'true','requesttoken':requestToken,Origin:origin,Referer:origin+'/nextcloud/apps/notes/'};
+      const who=await ctx.request.get(origin+'/nextcloud/ocs/v2.php/cloud/user?format=json',{
+        headers:ncHeaders,maxRedirects:0,timeout:15000});
+      check(who.status()===200);
+      const account=(await who.json()).ocs;
+      check(account?.meta?.status==='ok');
+      checkMemberBinding(identity.actor,auth.user.id,account.data?.id);
       const listNotes=async()=>{
         const response=await ctx.request.get(ncBase+'/notes',{headers:ncHeaders,maxRedirects:0,timeout:25000});
         check(response.status()===200);

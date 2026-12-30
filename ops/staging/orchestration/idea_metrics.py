@@ -59,6 +59,10 @@ def capacity(meminfo, *, cpus, available_bytes, load):
             'eligible_dedicated_tutor_host': False}
 
 
+# Include the original role-named synthetic fixture. Never match arbitrary QA accounts.
+CONTRIBUTOR_PATTERN = r'^workspace-staging-qa-(member|contributor-[^@]+)@example[.]test$'
+
+
 def acceptance_inventory():
     """Only boolean predicates and counts. No chat, member, secret, note or course identifiers."""
     import os
@@ -106,7 +110,7 @@ def acceptance_inventory():
                 user__email__iregex=r'^workspace-staging-qa-[^@]+@example[.]test$')
             owner = assignment['result__owner_id']
             contributors = members.filter(role='member',
-                user__email__iregex=r'^workspace-staging-qa-contributor-[^@]+@example[.]test$')
+                user__email__iregex=CONTRIBUTOR_PATTERN, user__is_staff=False, user__is_superuser=False)
             candidate = contributors.select_related('user').first() if contributors.count() == 1 else None
             snapshot.update(
                 designated_owner_matches=bool(owner and owner == assignment['result__objective__owner_id']

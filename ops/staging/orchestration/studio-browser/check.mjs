@@ -41,7 +41,7 @@ export function contributorCredentials(env) {
   const email = env.STAGE_QA_CONTRIBUTOR_EMAIL;
   const password = env.STAGE_QA_CONTRIBUTOR_PASSWORD;
   check(typeof email === 'string' &&
-        /^workspace-staging-qa-contributor-[^@]+@example\.test$/.test(email.trim().toLowerCase()));
+        /^workspace-staging-qa-(?:member|contributor-[^@]+)@example\.test$/.test(email.trim().toLowerCase()));
   check(typeof password === 'string' && !!password);
   return {email:email.trim(),password,keep:false};
 }
@@ -95,4 +95,10 @@ export function needsRetry(card, record) {
   }
   check(card.sync.status==='failed' && card.sync.lastError==='notes_http_423' && record.failed===1);
   return true;
+}
+
+export function checkMemberBinding(actor,subject,cloudUser) {
+  check(actor?.role==='member' && actor.qa_assignment_identity===true &&
+        Number.isSafeInteger(subject) && subject>0 && actor.id===subject &&
+        cloudUser==='gravitas-u-'+subject);
 }

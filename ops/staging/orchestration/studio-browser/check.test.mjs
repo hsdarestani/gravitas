@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
-import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials, contributorCredentials} from './check.mjs';
+import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials, contributorCredentials, checkMemberBinding} from './check.mjs';
 
 test('require every receipt field including deployment, PR and live revision', () => {
   live(release);
@@ -108,4 +108,20 @@ test('authenticated browser runner has valid JavaScript syntax',()=>{
   const path=new URL('./run.mjs',import.meta.url).pathname;
   const result=spawnSync(process.execPath,['--check',path],{encoding:'utf8'});
   assert.equal(result.status,0,result.stderr||result.stdout||'run.mjs syntax check failed');
+});
+
+test('QA901 accepts the exact member alias and rejects lookalikes or mixed subjects',()=>{
+  const credentials=part=>contributorCredentials({
+    STAGE_QA_CONTRIBUTOR_EMAIL:'workspace-staging-qa-'+part+'@example.test',
+    STAGE_QA_CONTRIBUTOR_PASSWORD:'isolated-test-value'
+  });
+  assert.ok(credentials('member'));
+  for(const other of ['member-other','owner','admin','member+test','contributor'])
+    assert.throws(()=>credentials(other));
+  const actor={role:'member',id:7,qa_assignment_identity:true};
+  checkMemberBinding(actor,7,'gravitas-u-7');
+  assert.throws(()=>checkMemberBinding(actor,7,'gravitas-u-8'));
+  assert.throws(()=>checkMemberBinding(actor,8,'gravitas-u-8'));
+  assert.throws(()=>checkMemberBinding({...actor,role:'owner'},7,'gravitas-u-7'));
+  assert.throws(()=>checkMemberBinding({...actor,qa_assignment_identity:false},7,'gravitas-u-7'));
 });
