@@ -23,6 +23,9 @@ def configured():
 
 
 def _base():
+    # Also guard anonymous course lookups, which do not call configured().
+    if getattr(settings, 'GRAVIQUEST_STAGING', False):
+        raise OpenEdXError('openedx_not_configured')
     return str(getattr(settings, 'OPENEDX_INTERNAL_URL', '') or '').rstrip('/')
 
 

@@ -738,17 +738,26 @@
   }
 
 
-  /* ---- Tags & badges ------------------------------------------------------- */
+  /* ---- Tags & badges -------------------------------------------------------
+     The outlined pill means "press me" and belongs to controls. A tag only
+     says something, so it is a quiet filled label with small corners and no
+     outline. The border stays, transparent, so forced-colours mode still
+     draws an edge. A tag that is a real link or button takes the pill back. */
   .g-tag {
     display: inline-flex; align-items: center; gap: var(--g-space-3xs);
     font-size: var(--g-fs-caption); font-weight: var(--g-w-medium);
     color: var(--g-text-muted);
-    border: 1px solid var(--g-border);
-    border-radius: var(--g-radius-pill);
-    padding: 0.1875rem 0.625rem;
+    background: rgb(var(--g-tint) / 0.12);
+    border: 1px solid transparent;
+    border-radius: var(--g-radius-sm);
+    padding: 0.1875rem 0.5rem;
     text-decoration: none;
   }
-  a.g-tag:hover { color: var(--g-text); border-color: var(--g-border-strong); }
+  a.g-tag, button.g-tag {
+    background: none; border-color: var(--g-border);
+    border-radius: var(--g-radius-pill); padding-inline: 0.625rem;
+  }
+  a.g-tag:hover, button.g-tag:hover { color: var(--g-text); border-color: var(--g-border-strong); }
   .g-tag--solid { background: var(--g-sisal); color: var(--g-cosmos-600); border-color: transparent; font-weight: var(--g-w-semibold); }
 
   .g-badge {

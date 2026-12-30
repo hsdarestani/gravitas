@@ -17,13 +17,24 @@ from .oidc_sessions import end_login, parent_session
 
 
 def registration():
-    if getattr(settings, "GRAVIQUEST_STAGING", False):
+    stage = getattr(settings, "GRAVIQUEST_STAGING", False)
+    site = "https://staging.graviquest.com" if stage else "https://graviquest.com"
+    lms = "https://learn-staging.graviquest.com" if stage else "https://learn.graviquest.com"
+    if stage and (
+        not getattr(settings, "OPENEDX_STAGING_FEDERATION", False)
+        or not getattr(settings, "OPENEDX_STAGING_QA_IDS", ())
+        or not getattr(settings, "OPENEDX_STAGING_COURSE_KEYS", ())
+        or settings.OPENEDX_CMS_URL != "https://studio-staging.graviquest.com"
+        or settings.OPENEDX_INTERNAL_URL != lms or settings.OPENEDX_ENABLED
+        or settings.OPENEDX_CLIENT_ID or settings.OPENEDX_CLIENT_SECRET
+    ):
         return None
-    site = "https://graviquest.com"
-    lms = "https://learn.graviquest.com"
     secret = getattr(settings, "OPENEDX_OIDC_CLIENT_SECRET", "")
     if (
-        not settings.OPENEDX_ENABLED
+        (not stage and not settings.OPENEDX_ENABLED)
+        or (stage and (not re.fullmatch(r"[A-Za-z0-9_-]{48,128}", secret)
+                       or secret in {getattr(settings, "STAGING_RP_SECRET", ""),
+                                     getattr(settings, "GRAVITAS_DISCOURSE_CONNECT_SECRET", "")}))
         or settings.PUBLIC_BASE_URL.rstrip("/") != site
         or settings.GRAVITAS_OIDC_ISSUER.rstrip("/") != site + "/api/oidc"
         or settings.OPENEDX_LMS_URL.rstrip("/") != lms
@@ -38,7 +49,7 @@ def registration():
     ):
         return None
     return (
-        "graviquest-openedx",
+        "graviquest-openedx-staging" if stage else "graviquest-openedx",
         lms + "/auth/complete/oidc/",
         secret,
     )
@@ -48,6 +59,29 @@ def eligible(user):
     profile = getattr(user, "gravitas_community_profile", None)
     return bool(user.is_active and user.email and is_email_verified(user)
                 and getattr(profile, "status", "active") == "active")
+
+
+def allowed_learner(user):
+    """Enforce the QA grant only for this RP. Core, Forum and cloud have separate policies."""
+    if not getattr(settings, "GRAVIQUEST_STAGING", False):
+        return True
+    return bool(str(user.pk) in getattr(settings, "OPENEDX_STAGING_QA_IDS", ())
+                and not user.is_staff and not user.is_superuser
+                and re.fullmatch(r"workspace-staging-qa-[^@]+@example[.]test", user.email.lower()))
+
+
+def staging_course(course, user):
+    return (user is not None and user.is_authenticated and course.provider == "openedx"
+            and course.openedx_course_key in getattr(settings, "OPENEDX_STAGING_COURSE_KEYS", ())
+            and registration() and allowed_learner(user) and eligible(user))
+
+
+def studio_url(course, user):
+    if not getattr(settings, "GRAVIQUEST_STAGING", False):
+        return course.openedx_studio_url
+    if not staging_course(course, user):
+        return ""
+    return f"{settings.OPENEDX_CMS_URL}/course/{course.openedx_course_key}"
 
 
 def claims(user):
@@ -60,7 +94,12 @@ def claims(user):
     }
 
 
-def launch_url(course, *, approved_url=None):
+def launch_url(course, *, approved_url=None, user=None):
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        if not staging_course(course, user):
+            return ""
+        # Never follow a legacy URL copied from a shared course or an editor-supplied host.
+        approved_url = f"{settings.OPENEDX_LMS_URL}/courses/{course.openedx_course_key}/course/"
     if course.provider != "openedx" or not course.openedx_course_key:
         return course.openedx_course_url or ""
     key = course.openedx_course_key
@@ -115,7 +154,7 @@ def session_status(request):
         )
         .first()
     )
-    if not token or not eligible(token.user):
+    if not token or not eligible(token.user) or not allowed_learner(token.user):
         return JsonResponse({"active": False})
     parent = parent_session(token.token_hash, token.user)
     if not parent:
