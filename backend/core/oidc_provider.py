@@ -241,6 +241,8 @@ def oidc_authorize(request):
 
     if not request.user.is_authenticated:
         return _continue_after_login(request)
+    if edx and not openedx_sso.allowed_learner(request.user):
+        return _oauth_error('access_denied', 'LMS membership required', 403)
     if readly and not readly_eligible(request.user):
         return _oauth_error('access_denied', 'Verified pilot membership required', 403)
     if not openedx_sso.eligible(request.user):
@@ -328,6 +330,8 @@ def oidc_token(request):
         return _oauth_error('invalid_grant', 'Authorization code is invalid or expired')
     if code.client_id != supplied_id or code.redirect_uri != redirect_uri:
         return _oauth_error('invalid_grant', 'Authorization code does not match this request')
+    if edx and not openedx_sso.allowed_learner(code.user):
+        return _oauth_error('invalid_grant', 'Account no longer eligible')
     if readly and not readly_eligible(code.user):
         return _oauth_error('invalid_grant', 'Account no longer eligible')
     parent = parent_session(code.code_hash, code.user)
@@ -433,7 +437,7 @@ def oidc_userinfo(request):
             return _oauth_error('invalid_token', 'Inactive account or client', 401)
         return _no_store(JsonResponse({'sub': f'gravitas:{token.user_id}'}))
     lms = openedx_sso.registration()
-    if lms and token.client_id == lms[0] and openedx_sso.eligible(token.user):
+    if lms and token.client_id == lms[0] and openedx_sso.allowed_learner(token.user):
         return _no_store(JsonResponse(openedx_sso.claims(token.user)))
     readly = registration()
     if token.client_id != _client_id() and not (readly and token.client_id == readly[0] and readly_eligible(token.user)):
