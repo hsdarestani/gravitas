@@ -41,7 +41,7 @@ export function contributorCredentials(env) {
   const email = env.STAGE_QA_CONTRIBUTOR_EMAIL;
   const password = env.STAGE_QA_CONTRIBUTOR_PASSWORD;
   check(typeof email === 'string' &&
-        /^workspace-staging-qa-contributor-[^@]+@example\\.test$/.test(email.trim().toLowerCase()));
+        /^workspace-staging-qa-contributor-[^@]+@example\.test$/.test(email.trim().toLowerCase()));
   check(typeof password === 'string' && !!password);
   return {email:email.trim(),password,keep:false};
 }
