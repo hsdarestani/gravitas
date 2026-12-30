@@ -6,6 +6,13 @@ from idea_metrics import sample, summarize
 
 
 class Metrics(unittest.TestCase):
+    def test_qa901_member_inventory_matches_browser_scope(self):
+        from idea_metrics import CONTRIBUTOR_PATTERN
+        for part in ('member', 'contributor-idea'):
+            self.assertRegex(f'workspace-staging-qa-{part}@example.test', CONTRIBUTOR_PATTERN)
+        for part in ('member-other', 'owner', 'admin', 'contributor', 'member+test'):
+            self.assertNotRegex(f'workspace-staging-qa-{part}@example.test', CONTRIBUTOR_PATTERN)
+
     def test_no_synthetic_samples(self):
         self.assertEqual(summarize([]), {})
         rows = [('studio-outbox-push', 'failed', None, 2),
