@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Staging operation. prepare-890 backs up and migrates QA. activate-890 installs Notes. rebind-908 / rebind-912 / rebind-920 / rebind-932 / rebind-939 verify the existing listener and update only its retry worker after deploy
+        description: Staging operation. prepare-890 backs up and migrates QA. activate-890 installs Notes. rebind-908 / rebind-912 / rebind-920 / rebind-932 / rebind-939 / rebind-941 verify the existing listener and update only its retry worker after deploy
         type: choice
-        options: [install, approval-probe, prepare-890, activate-890, rebind-908, rebind-912, rebind-920, rebind-932, rebind-939]
+        options: [install, approval-probe, prepare-890, activate-890, rebind-908, rebind-912, rebind-920, rebind-932, rebind-939, rebind-941]
         default: install
       live_staging_sha:
         description: Existing healthy Staging release to keep live
@@ -86,8 +86,8 @@ jobs:
             ' >/dev/null
           done
           base=release/consolidated-staging
-          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
-            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
               test "$LIVE" = "$CANDIDATE"
             else
               bash ops/staging/orchestration/verify-live.sh
@@ -131,13 +131,13 @@ jobs:
             .state == "open" and .base.ref == $base and
             .head.sha == $sha and .head.repo.full_name == $repo
           ' >/dev/null
-          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
             bash -n ops/staging/orchestration/prepare-window.sh
             bash -n ops/staging/orchestration/activate-ideas.sh
             blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")
             [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
             printf 'manifest=%s\n' "$blob" >> "$GITHUB_OUTPUT"
-            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
               echo "Verify the live Staging PR $PR receipt and backup. $MODE checks the Staging-only Notes route, binds the retry timer to the approved release and samples for three minutes." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
@@ -204,8 +204,8 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           gh api "$repo/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
           base=release/consolidated-staging
-          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
-            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
               test "$LIVE" = "$CANDIDATE"
             else
               bash ops/staging/orchestration/verify-live.sh
@@ -264,11 +264,11 @@ jobs:
           bootstrap='set -euo pipefail; umask 077; bundle=$(mktemp -d); trap "rm -rf -- \"$bundle\"" EXIT; tar -xf - -C "$bundle" --no-same-owner --no-same-permissions; /bin/bash "$bundle/install.sh" "$1" "$2"'
           live_arg=
           files=(ingress.py install.sh release.patch integration-release.patch integration-gate.patch)
-          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
             [[ "$MANIFEST" =~ ^[0-9a-f]{40}$ ]]
             test "$MANIFEST" = "$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")"
             files=(prepare-window.sh window.py window.patch idea_migrations.py)
-            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 || "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 || "$MODE" = rebind-941 ]]; then
               files=(activate-ideas.sh idea_metrics.py)
               bootstrap=${bootstrap/install.sh/activate-ideas.sh}
               if [[ "$MODE" = rebind-912 || "$MODE" = rebind-920 || "$MODE" = rebind-932 || "$MODE" = rebind-939 ]]; then
