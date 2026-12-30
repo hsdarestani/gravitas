@@ -6,6 +6,11 @@ const releasePins = Object.freeze({
     previous:'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784',
     ci:'52576413317', deployment:'52577534558', worker:'52578149998'
   }),
+  '939': Object.freeze({
+    revision:'91cfd8904d4ab579751d7962e6379e6b3d1a6d91',
+    previous:'dd8acc9f277cf56b1cca9a356fa7151bff877dd8',
+    ci:'52792379510', deployment:null, worker:null
+  }),
   '932': Object.freeze({
     revision:'dd8acc9f277cf56b1cca9a356fa7151bff877dd8',
     previous:'1e8ff95dc78db88abacaa3532ee5958561f1a931',

@@ -1,4 +1,10 @@
-// Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
+// Default read-only. Studio import uses only fresh QA project IDs on the pinned release.
+import {verifyImport} from './studio-import.mjs';
+const studioMode=process.env.QA901_SCOPE==='studio-939';
+if(studioMode) check(release.ref==='pr/939');
+if(release.ref==='pr/939') check(studioMode);
+const member=studioMode && process.env.STAGE_QA_CONTRIBUTOR_EMAIL && process.env.STAGE_QA_CONTRIBUTOR_PASSWORD
+  ? contributorCredentials(process.env) : null;
 import {checkServices, checkSignedOut} from './sso.mjs';
 const ssoMode=process.env.QA901_SCOPE==='sso-920';
 const guardedRelease=(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931') ||
@@ -89,6 +95,63 @@ async function verify(browser,width,height,mobile,onVerified) {
     let errors=0;
     page.on('pageerror',()=>errors++);
 
+    if(studioMode) {
+      const studio='/workspace/core/studio';
+      const admin='/workspace/core/admin';
+      const overview='/api/platform/admin/overview/';
+      const shell=async (tab,allowed)=>{
+        await tab.locator('#app > aside.sidebar nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
+        await tab.locator('#app #main h1').first().waitFor();
+        check(await tab.locator('#app > aside.sidebar').count()===1);
+        check(await tab.locator('#ws, #ws-view, #ws-index-body').count()===0);
+        check(await tab.locator('a.studio-admin-link, [data-action=page][data-value=admin]').count()===(allowed?2:0));
+        check(await tab.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+      };
+      step(width+' canonical redirect, direct load, refresh and both aliases');
+      await page.goto('/workspace/core?qa=939#page=templates');
+      await page.waitForURL(u=>u.origin===origin && u.pathname===studio && u.search==='?qa=939' && u.hash.includes('page=templates'));
+      await shell(page,true);
+      for(const path of ['/workspace-v2',root+'studio/',studio]){
+        check((await page.goto(path)).ok());
+        await shell(page,true);
+      }
+      await page.reload();
+      await shell(page,true);
+      step(width+' owner Admin entry and authenticated overview');
+      if(mobile) await button(page,'Toggle navigation').tap();
+      await page.locator('a.studio-admin-link').click();
+      await page.waitForURL(origin+admin);
+      await page.locator('#ws-view h1').first().waitFor();
+      check((await ctx.request.get(overview,{maxRedirects:0})).status()===200);
+      const denied=await browser.newContext({baseURL:origin,viewport:{width,height},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});
+      try {
+        step(width+' anonymous Admin denied');
+        check([401,403].includes((await denied.request.get(overview,{maxRedirects:0})).status()));
+        if(member) {
+          step(width+' mapped member Admin denied');
+          check((await denied.request.get('/api/auth/csrf/',{maxRedirects:0})).ok());
+          const headers={'X-CSRFToken':hostCookie(await denied.cookies(origin),'csrftoken'),Origin:origin,Referer:origin+'/login'};
+          check((await denied.request.post('/api/auth/login/',{headers,data:member,maxRedirects:0})).ok());
+          try {
+            const state=await (await denied.request.get(root+'state/')).json();
+            check(state.actor.role==='member' && state.actor.qa_assignment_identity);
+            const tab=await denied.newPage();
+            await tab.goto(admin);
+            await tab.waitForURL(u=>u.pathname===studio);
+            await shell(tab,false);
+            check((await denied.request.get(overview,{maxRedirects:0})).status()===403);
+          } finally {
+            headers['X-CSRFToken']=hostCookie(await denied.cookies(origin),'csrftoken');
+            await denied.request.post('/api/auth/logout/',{headers,data:{},maxRedirects:0});
+          }
+        } else console.log('Member credentials unavailable. Only owner and anonymous roles checked live.');
+      } finally {await denied.close()}
+      step(width+' Create and Replace with comment, checklist and ID retention');
+      await verifyImport(page,origin,release.run_id+' '+width,receipt);
+      check(errors===0);
+      step(width+' focused Studio acceptance passed');
+      return;
+    }
     if(ssoMode) {
       // Discourse revokes by external ID, so exercise the two viewports serially.
       const state=await get(root+'state/');
@@ -623,10 +686,10 @@ try {
     // Hold the first independent session across the second session's logout.
     // Report independent failures after both read-only sessions log out.
     try {
-      if(ssoMode) {
+      if(ssoMode || studioMode) {
         for(const [w,h,m] of [[1440,900,false],[390,844,true]]) {
           try { await verify(browser,w,h,m); }
-          catch { failures.push(w+' failed during '+phase); }
+          catch (error) { failures.push(w+' failed during '+phase+' '+error.name+' '+(error.stack?.match(/(?:run|studio-import)\.mjs:\d+:\d+/)?.[0]||'')); }
         }
       } else await verify(browser,1440,900,false,()=>verify(browser,390,844,true));
       if(failures.length) throw new Error(failures.join(', '));}

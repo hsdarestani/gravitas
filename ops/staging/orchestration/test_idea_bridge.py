@@ -34,7 +34,7 @@ class BridgeGuardTests(unittest.TestCase):
 
     def test_rebind_only_accepts_the_deployed_listener(self):
         activated = (BRIDGE / 'lib/Listener/StudioIdeaNoteEventListener.php').exists()
-        for pr in ('908', '912', '920', '932'):
+        for pr in ('908', '912', '920', '932', '939'):
             self.assertNotEqual(self.validate(legacy=True, pr=pr).returncode, 0)
             self.assertEqual(self.validate(pr=pr).returncode == 0, activated)
 
@@ -48,6 +48,7 @@ class BridgeGuardTests(unittest.TestCase):
             ('d32892b3dffba0b22765ed07630efdbd4f0ba7cd', '912 52576413317'),
             ('1e8ff95dc78db88abacaa3532ee5958561f1a931', '920 52634327914'),
             ('dd8acc9f277cf56b1cca9a356fa7151bff877dd8', '932 52701315859'),
+            ('91cfd8904d4ab579751d7962e6379e6b3d1a6d91', '939 52792379510'),
             ('4e5b73ff85f462097115dfe4bf3570fae76ba17e', ''),
             ('0a39b17c15e99ae887097a3da6dce9f444a72700', ''),
             ('a' * 40, ''), ('ad6ff2c8', ''),
