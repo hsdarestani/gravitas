@@ -405,3 +405,7 @@ Reviewed #933 796a0643d1fc77e6a8c7a60dc6d34c1c7bd6c38c after Platform 5270159484
 ## 2026-12-30 · Queue #932 for protected review
 
 [Deployment 52703327313](https://github.com/hsdarestani/gravitas/actions/runs/52703327313) on main a9fe4b8040120bbd665b95a2ae07524830a872f4 passed select for pr/932 dd8acc9f277cf56b1cca9a356fa7151bff877dd8 with previous #920 1e8ff95dc78db88abacaa3532ee5958561f1a931 and CI 52701315859. Waiting for workspace-staging owner approval. Do not redispatch. Verify live SHA and success before rebind-932. Last successful receipts 52695858225 / 52697042459.
+
+## 2026-12-30 · Confirm the live #932 switch
+
+Deployment 52703327313 job 163107907122 reported staging_live_revision=dd8acc9f277cf56b1cca9a356fa7151bff877dd8 at 07:30:43 UTC after #920. Operator #933 on main a9fe4b8040120bbd665b95a2ae07524830a872f4, CI 52701315859. Last documented Worker receipt 52697042459 covers #920 only. Check for an existing rebind-932 before dispatch. Independent monthly review remains unverified. Draft #934 d0f636a395cad38d490ff0a476d23ae2b423d10f combines #932 and #927, CI 52703551218 in progress. Hold that switch. Telegram and SSO blockers from 52699514866 remain.
