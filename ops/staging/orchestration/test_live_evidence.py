@@ -107,3 +107,11 @@ class RebindEvidence(unittest.TestCase):
         self.assertEqual(self.check_run(), 0)
         for value in (prior, 'pr/920', '52634327914'):
             self.assertNotEqual(self.check_run(job={'name': self.job['name'].replace(value, 'wrong')}), 0)
+
+    def test_admin_reporting_pins_the_920_predecessor_and_932_ci(self):
+        self.sha = 'dd8acc9f277cf56b1cca9a356fa7151bff877dd8'
+        prior = '1e8ff95dc78db88abacaa3532ee5958561f1a931'
+        self.job['name'] = f'stage deploy {self.sha} {prior} pr/932 52701315859'
+        self.assertEqual(self.check_run(), 0)
+        for value in (prior, 'pr/932', '52701315859'):
+            self.assertNotEqual(self.check_run(job={'name': self.job['name'].replace(value, 'wrong')}), 0)

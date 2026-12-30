@@ -12,6 +12,7 @@ WORKER=${STAGING_WORKER_REBIND_RUN:-52578149998}
 case "$PR:$SHA:$PREVIOUS:$CI" in
   912:d32892b3dffba0b22765ed07630efdbd4f0ba7cd:ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784:52576413317) ;;
   920:1e8ff95dc78db88abacaa3532ee5958561f1a931:d32892b3dffba0b22765ed07630efdbd4f0ba7cd:52634327914) ;;
+  932:dd8acc9f277cf56b1cca9a356fa7151bff877dd8:1e8ff95dc78db88abacaa3532ee5958561f1a931:52701315859) ;;
   *) echo 'Unreviewed Staging release tuple' >&2; exit 1 ;;
 esac
 [[ "$DEPLOY" =~ ^[1-9][0-9]{0,18}$ && "$WORKER" =~ ^[1-9][0-9]{0,18}$ ]]

@@ -64,7 +64,7 @@ test('review-81 uses only the explicitly designated QA owner credentials',()=>{
   assert.throws(()=>reviewCredentials({...env,STAGE_QA_OWNER_PASSWORD:''},true));
 });
 
-test('browser acceptance accepts only the pinned #912 or #920 release tuples',()=>{
+test('browser acceptance accepts only pinned release tuples',()=>{
   assert.deepEqual(releaseEvidence({}),{
     pr:'912',revision:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd',
     previous:'ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784',
@@ -124,4 +124,15 @@ test('QA901 accepts the exact member alias and rejects lookalikes or mixed subje
   assert.throws(()=>checkMemberBinding(actor,8,'gravitas-u-8'));
   assert.throws(()=>checkMemberBinding({...actor,role:'owner'},7,'gravitas-u-7'));
   assert.throws(()=>checkMemberBinding({...actor,qa_assignment_identity:false},7,'gravitas-u-7'));
+});
+
+test('932 requires its own CI and #920 predecessor with both fresh receipts',()=>{
+  const env={STAGING_PR:'932',STAGING_DEPLOYMENT_RUN:'100',STAGING_WORKER_REBIND_RUN:'101'};
+  const evidence=releaseEvidence(env);
+  assert.equal(evidence.revision,'dd8acc9f277cf56b1cca9a356fa7151bff877dd8');
+  assert.equal(evidence.previous,'1e8ff95dc78db88abacaa3532ee5958561f1a931');
+  assert.equal(evidence.ci,'52701315859');
+  assert.throws(()=>releaseEvidence({...env,STAGING_CI_RUN:'52634327914'}));
+  assert.throws(()=>releaseEvidence({...env,STAGING_PREVIOUS_SHA:evidence.revision}));
+  assert.throws(()=>releaseEvidence({...env,STAGING_DEPLOYMENT_RUN:''}));
 });

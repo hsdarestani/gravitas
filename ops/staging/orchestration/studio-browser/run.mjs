@@ -1,7 +1,9 @@
 // Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
 import {checkServices, checkSignedOut} from './sso.mjs';
 const ssoMode=process.env.QA901_SCOPE==='sso-920';
-if(ssoMode) check(process.env.STAGING_PR==='920' && release.ref==='pr/920');
+const guardedRelease=(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931') ||
+  (release.ref==='pr/932' && release.revision==='dd8acc9f277cf56b1cca9a356fa7151bff877dd8');
+if(ssoMode) check(guardedRelease);
 const reviewMode=process.env.QA901_SCOPE==='review-81';
 const ideaMode=process.env.QA901_SCOPE==='idea-920';
 import {chromium} from 'playwright';
@@ -120,7 +122,7 @@ async function verify(browser,width,height,mobile,onVerified) {
 
     if(ideaMode && mobile){
       step('Mobile contributor view of restored Idea Bank fixture');
-      check(!!ideaFixture && release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
+      check(!!ideaFixture && guardedRelease);
       const state=await get(root+'state/');
       check(state.actor?.role==='member' && state.actor?.qa_assignment_identity===true);
       const matches=(state.content_bank?.workspace?.cards||[]).filter(card=>String(card.id)===ideaFixture.cardId);
@@ -148,7 +150,7 @@ async function verify(browser,width,height,mobile,onVerified) {
     }
     if(ideaMode){
       step('Staging contributor identity and Nextcloud Notes session');
-      check(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
+      check(guardedRelease);
       const identity=await get(root+'state/');
       check(identity.ok && identity.actor?.role==='member' && identity.actor?.qa_assignment_identity===true);
       const ncPage=await ctx.newPage();
