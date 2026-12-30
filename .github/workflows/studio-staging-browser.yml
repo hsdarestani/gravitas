@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Staging only. review-81 uses the designated QA owner account for two synthetic reports and waits for separate admin decisions.
+        description: Staging only. review-81 uses the designated QA owner; idea-920 uses a mapped QA contributor to exercise live Idea Bank push/pull/conflict/delete/restore.
         type: choice
-        options: [read-only, review-81]
+        options: [read-only, review-81, idea-920]
         default: read-only
         required: true
       staging_pr:
@@ -108,6 +108,8 @@ jobs:
           STAGE_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
           STAGE_QA_OWNER_EMAIL: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_EMAIL }}
           STAGE_QA_OWNER_PASSWORD: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_PASSWORD }}
+          STAGE_QA_CONTRIBUTOR_EMAIL: ${{ secrets.WORKSPACE_STAGING_QA_CONTRIBUTOR_EMAIL }}
+          STAGE_QA_CONTRIBUTOR_PASSWORD: ${{ secrets.WORKSPACE_STAGING_QA_CONTRIBUTOR_PASSWORD }}
           STAGING_PR: ${{ inputs.staging_pr }}
           STAGING_REVISION: ${{ inputs.staging_revision }}
           STAGING_PREVIOUS_SHA: ${{ inputs.staging_previous_sha }}
