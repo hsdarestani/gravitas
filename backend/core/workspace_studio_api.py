@@ -85,7 +85,8 @@ def studio_save_timing(metric):
 @require_GET
 def canonical_studio_redirect(request):
     """Send the old Core landing route to the canonical Work Studio URL."""
-    return redirect('/workspace/core/studio', permanent=False)
+    query = request.META.get('QUERY_STRING', '')
+    return redirect('/workspace/core/studio' + ('?' + query if query else ''), permanent=False)
 
 
 @require_GET

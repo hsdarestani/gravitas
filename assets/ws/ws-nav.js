@@ -72,7 +72,7 @@ const any = (...tests) => (here) => tests.some((test) => test(here));
 export const CORE_SECTIONS = [
   {
     id: 'core-overview',
-    label: 'Overview',
+    label: 'Work Studio',
     hint: "The team's week at a glance",
     icon: 'overview',
     path: '/workspace/core/studio',

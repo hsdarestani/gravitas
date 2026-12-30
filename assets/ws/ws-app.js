@@ -217,6 +217,12 @@ function parse(path) {
 }
 
 export function go(path, { replace = false } = {}) {
+  // Studio owns its document. A history-only change leaves the legacy shell mounted.
+  if (/^\/workspace\/core(?:\/studio)?\/?(?:[?#]|$)/.test(path)) {
+    if (replace) location.replace(path);
+    else location.assign(path);
+    return;
+  }
   // Public pages and paths leave the workspace shell rather than falling
   // through to its Home route.
   if (!String(path || '').startsWith('/workspace')) {
@@ -545,10 +551,6 @@ function renderIndex() {
   }
 
   body.append(tree);
-  if (ui.area === 'core' && P.canOpenCore()) {
-    tree.prepend(sectionRow({ label: 'Studio', mark: 'space-core', depth: 0,
-      active: false, onClick: () => location.assign('/workspace/core/studio') }));
-  }
   // Owners and admins reach Platform Admin from the top of the Core index.
   if (ui.area === 'core' && P.isCoreAdmin()) body.prepend(coreAdminEntry(go));
   foot.textContent = '';

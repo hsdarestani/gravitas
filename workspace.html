@@ -172,7 +172,7 @@
         <div id="toast" class="toast" role="status"></div>
         <noscript><p class="noscript">Enable JavaScript to use the interactive GraviQuest Work Studio.</p></noscript>`;
       studioStyles();
-      import('/assets/workspace-v2/workspace.js?v=studio9');
+      import('/assets/workspace-v2/workspace.js?v=core938');
     }
 
     if (path === '/workspace/core') {
@@ -182,7 +182,7 @@
     } else if (path === STUDIO) {
       mountStudio();
     } else {
-      const { start } = await import('/assets/ws/ws-app.js?v=20261016-task1&patch=20261110qa1&taskux=20261110compact1&workflowattach=20261111&seam=20261125essaysource1&survey=20261201topic1&pulsar=20261210capture&studio=v9&copy=20261224f');
+      const { start } = await import('/assets/ws/ws-app.js?v=20261016-task1&patch=20261110qa1&taskux=20261110compact1&workflowattach=20261111&seam=20261125essaysource1&survey=20261201topic1&pulsar=20261210capture&studio=v9&copy=20261224f&core=938');
       const { platform } = await import('/assets/ws/ws-platform.js?v=20261016-task1&patch=20261027reliability1');
       const { installNextcloudSsoBridge } = await import('/assets/ws/ws-nextcloud-sso.js?v=20261016-task1&sso=20261226');
       const { installMathRendering } = await import('/assets/ws/ws-math.js?v=20261016-task1');
