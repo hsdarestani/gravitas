@@ -62,6 +62,7 @@ jobs:
       - run: |
           set -euo pipefail
           node --test ops/staging/orchestration/studio-browser/check.test.mjs
+          node --check ops/staging/orchestration/studio-browser/run.mjs
           bash ops/staging/orchestration/studio-browser/evidence.sh
         env:
           GH_TOKEN: ${{ github.token }}
