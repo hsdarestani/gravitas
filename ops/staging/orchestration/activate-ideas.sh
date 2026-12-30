@@ -10,11 +10,12 @@ case "$revision" in
   d32892b3dffba0b22765ed07630efdbd4f0ba7cd) pr=912; ci=52576413317 ;;
   1e8ff95dc78db88abacaa3532ee5958561f1a931) pr=920; ci=52634327914 ;;
   dd8acc9f277cf56b1cca9a356fa7151bff877dd8) pr=932; ci=52701315859 ;;
+  91cfd8904d4ab579751d7962e6379e6b3d1a6d91) pr=939; ci=52792379510 ;;
   *) exit 1 ;;
 esac
 [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
 deployment=${3:-}
-if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
+if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   [[ "$deployment" =~ ^[1-9][0-9]{0,18}$ ]]
 fi
 test "$(id -u)" = 0
@@ -56,7 +57,7 @@ if not re.fullmatch('[1-9][0-9]{0,19}',str(r['run_id'])):
     raise SystemExit('Invalid run')
 if read(Path(config)/'deployments'/(rev+'.json')) != r:
     raise SystemExit('Different receipt')
-if pr in ('912', '920', '932') and str(r['run_id']) != deployment:
+if pr in ('912', '920', '932', '939') and str(r['run_id']) != deployment:
     raise SystemExit('Wrong deployment run')
 record = read(Path(config)/'managed-runs'/str(r['run_id']))
 if (record['revision'],record['ci'],record['ref']) != (rev,ci,'pr/'+pr):
@@ -98,7 +99,7 @@ grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}$' "$config/application.e
 for suffix in service timer; do
   test ! -L "$unit/$worker.$suffix"
   if test -f "$unit/$worker.$suffix"; then
-    grep -Exq '# Managed Staging PR (890|908|912|920|932)' "$unit/$worker.$suffix"
+    grep -Exq '# Managed Staging PR (890|908|912|920|932|939)' "$unit/$worker.$suffix"
     cp -p "$unit/$worker.$suffix" "$backup/$suffix"
   fi
 done
@@ -139,7 +140,7 @@ manifest = ''.join(f'{files[name]}  {name}\n' for name in sorted(files))
 digest = hashlib.sha256(manifest.encode('ascii')).hexdigest()
 if digest not in reviewed:
     raise SystemExit(f'Unreviewed Nextcloud bridge manifest {digest}. No change.')
-if len(sys.argv) > 2 and sys.argv[2] in ('908', '912', '920', '932') and reviewed[digest] != '881b369f55':
+if len(sys.argv) > 2 and sys.argv[2] in ('908', '912', '920', '932', '939') and reviewed[digest] != '881b369f55':
     raise SystemExit('Rebinding needs the exact previously activated listener')
 print('staging_bridge_source=' + reviewed[digest])
 BRIDGE
@@ -215,7 +216,7 @@ import json, sys
 routes=json.load(sys.stdin)
 if set(routes)!={"staging"} or routes["staging"]["url"]!="https://staging.graviquest.com/api/nextcloud/idea-events/":
     raise SystemExit("Incorrect Notes target")'
-if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   # Never interrupt an in-flight recovery. The old condition already blocks
   # new executions from the previous release directory.
   systemctl stop "$worker.timer"
@@ -227,9 +228,9 @@ install -m 0644 "$work/timer" "$unit/$worker.timer"
 systemctl daemon-reload
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
-if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   test "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$backend"
-  if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
+  if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
     test "$(systemctl show "$worker" -p User --value)" = gq-workspace-stage
     test "$(systemctl show "$worker" -p FragmentPath --value)" = "$unit/$worker.service"
     test -z "$(systemctl show "$worker" -p DropInPaths --value)"
@@ -239,7 +240,7 @@ if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
   fi
   trap - ERR
 fi
-if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 ]]; then
+if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   stage_python "$work/idea_metrics.py" --qa-receipt
   # Only public registration flags are logged. Never print provider JSON.
   occ user_oidc:provider gravitas-staging --output=json | python3 -I -c '
@@ -272,7 +273,7 @@ systemctl show "$worker" -p Result -p ExecMainStatus -p ExecMainStartTimestampMo
 test "$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value)" -gt 0
 test "$(systemctl show "$worker" -p Result --value)" = success
 systemctl is-active --quiet "$worker.timer"
-if [[ "$pr" = 920 || "$pr" = 932 ]]; then
+if [[ "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   check_live
   # Read-only diagnostics after successful worker verification. No Tutor launch or credential changes.
   stage_python "$work/idea_metrics.py" --inventory-920 2>/dev/null || echo staging_acceptance_inventory=unavailable

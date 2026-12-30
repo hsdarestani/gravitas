@@ -136,3 +136,14 @@ test('932 requires its own CI and #920 predecessor with both fresh receipts',()=
   assert.throws(()=>releaseEvidence({...env,STAGING_PREVIOUS_SHA:evidence.revision}));
   assert.throws(()=>releaseEvidence({...env,STAGING_DEPLOYMENT_RUN:''}));
 });
+
+test('939 requires its own CI and #932 predecessor with both fresh receipts',()=>{
+  const env={STAGING_PR:'939',STAGING_DEPLOYMENT_RUN:'100',STAGING_WORKER_REBIND_RUN:'101'};
+  const evidence=releaseEvidence(env);
+  assert.equal(evidence.revision,'91cfd8904d4ab579751d7962e6379e6b3d1a6d91');
+  assert.equal(evidence.previous,'dd8acc9f277cf56b1cca9a356fa7151bff877dd8');
+  assert.equal(evidence.ci,'52792379510');
+  assert.throws(()=>releaseEvidence({...env,STAGING_CI_RUN:'52701315859'}));
+  assert.throws(()=>releaseEvidence({...env,STAGING_PREVIOUS_SHA:evidence.revision}));
+  assert.throws(()=>releaseEvidence({...env,STAGING_DEPLOYMENT_RUN:''}));
+});
