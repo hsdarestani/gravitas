@@ -116,11 +116,25 @@ async function verify(browser,width,height,mobile,onVerified) {
       const history=await get(bank+ideaFixture.cardId+'/history/');
       check(history.items.some(item=>item.source==='restore') && history.items.some(item=>item.tombstone));
       await fit();
-      console.log(width+' mobile contributor sees one restored, synced card');
+      const cleanup=await post(bank,{
+        scope:'workspace',action:'remove-card',id:ideaFixture.cardId,expected_revision:matches[0].sync.revision
+      });
+      const cleanupDeadline=Date.now()+120000;
+      let cleanupReceipt=null;
+      while(Date.now()<cleanupDeadline){
+        cleanupReceipt=await get(bank+'sync-status/?jobs='+cleanup.outbox_id);
+        if(cleanupReceipt.pending===0 && cleanupReceipt.failed===0) break;
+        await delay(1200);
+      }
+      check(cleanupReceipt?.pending===0 && cleanupReceipt?.failed===0);
+      const cleaned=await get(bank+'sync-status/?deleted=1');
+      check(cleaned.items.some(item=>String(item.id)===ideaFixture.cardId));
+      console.log(width+' mobile contributor sees one restored, synced card; QA fixture safely retired');
       return;
     }
     if(ideaMode){
       step('Staging contributor identity and Nextcloud Notes session');
+      check(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
       const identity=await get(root+'state/');
       check(identity.ok && identity.actor?.role==='contributor' && identity.actor?.qa_assignment_identity===true);
       const ncPage=await ctx.newPage();
@@ -130,7 +144,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       const requestToken=await ncPage.evaluate(()=>window.OC?.requestToken||'');
       check(!!requestToken);
       const ncBase=origin+'/nextcloud/index.php/apps/notes/api/v1';
-      const ncHeaders={'Accept':'application/json','Content-Type':'application/json','OCS-APIRequest':'true','requesttoken':requestToken};
+      const ncHeaders={'Accept':'application/json','Content-Type':'application/json','OCS-APIRequest':'true','requesttoken':requestToken,Origin:origin,Referer:origin+'/nextcloud/apps/notes/'};
       const listNotes=async()=>{
         const response=await ctx.request.get(ncBase+'/notes',{headers:ncHeaders,maxRedirects:0,timeout:25000});
         check(response.status()===200);
@@ -226,13 +240,15 @@ async function verify(browser,width,height,mobile,onVerified) {
         const remote=await getRemote(note.id);
         const localBody='Concurrent Studio edit '+attempt+' '+String(process.env.GITHUB_RUN_ID||'manual');
         const remoteBody='Concurrent Nextcloud edit '+attempt+' '+String(process.env.GITHUB_RUN_ID||'manual');
-        const [localWrite,remoteWrite]=await Promise.all([
+        const writes=await Promise.allSettled([
           post(bank,{
             scope:'workspace',action:'save-card',id:cardId,thread:current.card.thread,
             title:current.card.title,body:localBody,kind:'note',expected_revision:current.card.sync.revision
           }),
           writeRemote(remote,remoteBody)
         ]);
+        if(writes.some(result=>result.status==='rejected')) { await delay(1200); continue; }
+        const [localWrite,remoteWrite]=writes.map(result=>result.value);
         const found=await waitForCard(cardId,card=>!!card.sync.conflictId,
           'Concurrent edit did not produce an explicit conflict',45000).catch(()=>null);
         if(found) conflictResult={found,remoteBody,localWrite,remoteWrite};
@@ -252,9 +268,10 @@ async function verify(browser,width,height,mobile,onVerified) {
       const history=await get(bank+cardId+'/history/');
       check(history.items.length>=4 && history.items.some(item=>item.source==='studio') &&
         history.items.some(item=>item.source==='nextcloud'));
-      const baseRevision=history.items.find(item=>!item.tombstone)?.id;
-      const latestRevision=history.items[0]?.id;
-      check(!!baseRevision && !!latestRevision);
+      const nonTombstone=history.items.filter(item=>!item.tombstone);
+      const baseRevision=nonTombstone[nonTombstone.length-1]?.id;
+      const latestRevision=nonTombstone[0]?.id;
+      check(!!baseRevision && !!latestRevision && baseRevision!==latestRevision);
       const diff=await get(bank+cardId+'/diff/?from='+encodeURIComponent(baseRevision)+'&to='+encodeURIComponent(latestRevision));
       check(Object.keys(diff.fields||{}).length>0);
       step('Verify deletion and restore-as-new-revision without duplicates');
@@ -268,7 +285,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       check(deleted.items.some(item=>String(item.id)===cardId && String(item.revision)===String(removed.revision)));
       notes=await listNotes();
       check(!notes.some(item=>item.title===ideaTitle && item.category===category));
-      const restoreSource=history.items.find(item=>!item.tombstone);
+      const restoreSource=nonTombstone[0];
       check(!!restoreSource);
       const restored=await post(bank+cardId+'/restore/',{revision_id:restoreSource.id,expected_revision:removed.revision});
       await waitReceipts([restored.outbox_id],'Restore receipt did not complete');
