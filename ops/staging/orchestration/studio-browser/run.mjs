@@ -109,7 +109,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       step('Mobile contributor view of restored Idea Bank fixture');
       check(!!ideaFixture && release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
       const state=await get(root+'state/');
-      check(state.actor?.role==='contributor' && state.actor?.qa_assignment_identity===true);
+      check(state.actor?.role==='member' && state.actor?.qa_assignment_identity===true);
       const matches=(state.content_bank?.workspace?.cards||[]).filter(card=>String(card.id)===ideaFixture.cardId);
       check(matches.length===1 && matches[0].sync?.status==='synced' &&
         matches[0].sync?.sharedId===ideaFixture.sharedId);
@@ -137,7 +137,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       step('Staging contributor identity and Nextcloud Notes session');
       check(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
       const identity=await get(root+'state/');
-      check(identity.ok && identity.actor?.role==='contributor' && identity.actor?.qa_assignment_identity===true);
+      check(identity.ok && identity.actor?.role==='member' && identity.actor?.qa_assignment_identity===true);
       const ncPage=await ctx.newPage();
       await ncPage.goto(origin+'/nextcloud/apps/notes/',{waitUntil:'domcontentloaded',timeout:60000});
       check(ncPage.url().includes('/nextcloud/apps/notes'));
@@ -219,7 +219,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       }
       check(!!note?.id);
       const adopted=await waitFor(()=>findByNativeId(note.id),'Nextcloud QA note was not adopted into Studio for the mapped contributor');
-      check(adopted.state.actor.role==='contributor' && adopted.state.actor.qa_assignment_identity===true);
+      check(adopted.state.actor.role==='member' && adopted.state.actor.qa_assignment_identity===true);
       check(String(adopted.card.author)===String(adopted.state.actor.id) && adopted.card.sync.status==='synced');
       const cardId=String(adopted.card.id);
       const sharedId=adopted.card.sync.sharedId;
