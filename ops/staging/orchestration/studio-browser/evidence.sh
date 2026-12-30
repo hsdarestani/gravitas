@@ -21,7 +21,7 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 gh api "$repo/pulls/$PR" | jq -e --arg sha "$SHA" --arg repo "$GITHUB_REPOSITORY" '
-    .head.repo.full_name == $repo and .head.sha == $sha and .state == "open" and .base.ref == "main"' >/dev/null
+    .head.repo.full_name == $repo and .head.sha == $sha and .state == "open" and (.base.ref == "main" or .base.ref == "release/staging-studio-937-938")' >/dev/null
 gh api "$repo/actions/runs/$CI" >"$work/ci"
 gh api "$repo/actions/runs/$DEPLOY" >"$work/deployment"
 gh api "$repo/environments/workspace-staging" >"$work/environment"
