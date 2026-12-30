@@ -1,0 +1,100 @@
+name: Staging QA901 Telegram delivery
+run-name: Staging QA901 one silent group delivery for PR 920
+on:
+  workflow_dispatch:
+    inputs:
+      staging_deployment_run:
+        description: Successful protected deployment of PR 920
+        required: true
+        type: string
+      staging_worker_rebind_run:
+        description: Successful rebind-920 receipt
+        required: true
+        type: string
+      isolated_group:
+        description: The protected private destination is an isolated group with QA accounts only
+        type: boolean
+        default: false
+        required: true
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+concurrency:
+  group: gravitas-workspace-staging
+  queue: max
+env:
+  STAGING_PR: '920'
+  STAGING_REVISION: 1e8ff95dc78db88abacaa3532ee5958561f1a931
+  STAGING_PREVIOUS_SHA: d32892b3dffba0b22765ed07630efdbd4f0ba7cd
+  STAGING_CI_RUN: '52634327914'
+  STAGING_DEPLOYMENT_RUN: ${{ inputs.staging_deployment_run }}
+  STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
+jobs:
+  verify:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' &&
+      github.ref == 'refs/heads/main' && inputs.isolated_group && github.actor == 'hsdarestani' &&
+      github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/staging
+      - name: Validate release, operator and environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ops/staging/orchestration/studio-browser/evidence.sh
+  delivery:
+    needs: verify
+    environment: workspace-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/staging
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.STAGING_REVISION }}
+          persist-credentials: false
+          path: candidate
+      - name: Validate isolated delivery with a fake transport
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$STAGING_REVISION"
+          python3 -m venv "$RUNNER_TEMP/qa"
+          "$RUNNER_TEMP/qa/bin/pip" install --disable-pip-version-check -q -r candidate/backend/requirements.txt
+          QA_FIXTURE_TEST=1 PYTHONPATH="$PWD/candidate/backend" "$RUNNER_TEMP/qa/bin/python" -m unittest discover -s ops/staging/orchestration/telegram
+      - name: Recheck receipts and reject prior or ambiguous transmissions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/studio-browser/evidence.sh
+          repo="repos/$GITHUB_REPOSITORY/actions"
+          gh api --paginate "$repo/workflows/staging-telegram-901.yml/runs?event=workflow_dispatch&per_page=100" \
+            --jq '.workflow_runs[].id' > "$RUNNER_TEMP/runs"
+          grep -Fxq "$GITHUB_RUN_ID" "$RUNNER_TEMP/runs"
+          while read -r previous; do
+            [[ "$previous" =~ ^[0-9]+$ ]]
+            if [[ "$previous" == "$GITHUB_RUN_ID" ]]; then continue; fi
+            gh api "$repo/runs/$previous/jobs?filter=all&per_page=100" | jq -e '
+              (.total_count == (.jobs | length)) and
+              all(.jobs[].steps[]? | select(.name == "Send one silent QA message");
+                .conclusion == "skipped" or .status == "pending" or .status == "queued")' >/dev/null
+          done < "$RUNNER_TEMP/runs"
+      - name: Check authenticated live Staging and destination
+        env:
+          QA_EMAIL: ${{ secrets.WORKSPACE_STAGING_OWNER_EMAIL }}
+          QA_PASSWORD: ${{ secrets.WORKSPACE_STAGING_OWNER_PASSWORD }}
+        run: '"$RUNNER_TEMP/qa/bin/python" ops/staging/orchestration/telegram/accept.py receipt'
+      - name: Send one silent QA message
+        env:
+          QA_TOKEN: ${{ secrets.GRAVITAS_TELEGRAM_BOT_TOKEN }}
+          QA_GROUP: ${{ secrets.GQ_TELEGRAM_QA_CHAT_ID }}
+        run: |
+          PYTHONPATH="$PWD/candidate/backend" "$RUNNER_TEMP/qa/bin/python" ops/staging/orchestration/telegram/accept.py send
