@@ -258,8 +258,8 @@ def _course_json(course, user=None, *, include_structure=False):
         'certificate_enabled': course.certificate_enabled,
         'provider': course.provider,
         'openedx_course_key': course.openedx_course_key if author else '',
-        'openedx_launch_url': openedx_sso.launch_url(course) if entitled or admin else '',
-        'openedx_studio_url': course.openedx_studio_url if author else '',
+        'openedx_launch_url': openedx_sso.launch_url(course, user=user) if entitled or admin else '',
+        'openedx_studio_url': openedx_sso.studio_url(course, user) if author else '',
         'category': (
             {'id': course.category_id, 'slug': course.category.slug, 'name': course.category.name}
             if course.category_id else None

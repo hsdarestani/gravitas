@@ -120,6 +120,53 @@ class StudioNoteSyncTests(TestCase):
         card = StudioMaterial.objects.get()
         self.assertEqual((card.title, card.author), (self.note['title'], self.member))
 
+    @override_settings(STUDIO_IDEA_SYNC_DISABLE_AUTOWORKER=True)
+    def test_restore_keeps_both_importers_from_adopting_the_replacement(self):
+        from uuid import uuid4
+        from .studio_idea_sync import (
+            _apply_missing_remote, _bind_native, process_outbox, record_remote_event, restore_revision,
+        )
+        from .studio_note_sync import _apply
+        self.assertEqual(self.sync(self.note)['created'], 1)
+        card = StudioMaterial.objects.get()
+        state = _apply_missing_remote(card.idea_sync_state, card, actor=self.member)
+        restored, job = restore_revision(state, state.local_revision_id, actor=self.member, return_job=True)
+        job.status = 'processing'
+        job.save(update_fields=['status'])
+        state.refresh_from_db()
+        self.assertIsNotNone(state.deleted_at)
+        self.assertEqual(state.native_file_id, 45)
+        new = dict(self.note, id=46)
+        self.assertEqual(_apply(self.workspace, self.identity, 46, new, timezone.now()), 'deferred')
+        key = str(uuid4())
+        event, _ = record_remote_event(
+            dict(event_id=key, event_type='written', file_id=46, owner_uid=self.identity.username),
+            event_key=key,
+        )
+        receipt = event.outbox
+        process_outbox(outbox_id=receipt.pk)
+        receipt.refresh_from_db()
+        self.assertEqual((receipt.status, receipt.last_error), ('pending', 'native_note_not_visible'))
+        self.assertEqual(StudioMaterial.objects.count(), 1)
+        self.assertEqual(StudioNoteSource.objects.get().file_id, 45)
+        # Complete the creator's readback. A redelivery finds the exact ID.
+        _bind_native(state, self.identity, new)
+        state.common_revision = state.remote_revision = restored
+        state.status, state.deleted_at = 'synced', None
+        state.save()
+        job.status = 'succeeded'
+        job.save(update_fields=['status'])
+        receipt.available_at = timezone.now()
+        receipt.save(update_fields=['available_at'])
+        with patch('core.nextcloud_bridge.ensure_user', return_value=self.identity), \
+                patch('core.studio_idea_sync._get_remote', return_value=new):
+            self.assertEqual(process_outbox(outbox_id=receipt.pk)['succeeded'], 1)
+            self.assertEqual(process_outbox(outbox_id=receipt.pk)['processed'], 0)
+        self.assertEqual(StudioMaterial.objects.get().pk, card.pk)
+        self.assertEqual(StudioNoteSource.objects.get().file_id, 46)
+        self.assertEqual(state.revisions.count(), 3)
+        self.assertEqual(state.revisions.filter(is_tombstone=True).count(), 1)
+
     def test_missing_list_entry_needs_confirmation_and_can_be_restored(self):
         self.sync(self.note)
         card = StudioMaterial.objects.get()

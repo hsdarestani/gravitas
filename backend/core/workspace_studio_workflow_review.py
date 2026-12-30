@@ -2,6 +2,7 @@
 import hashlib
 import json
 
+from django.conf import settings
 from django.db.models import OuterRef, Q, Subquery
 from django.http import JsonResponse
 from django.utils import timezone
@@ -182,11 +183,47 @@ def _revision_json(row, *, viewer=None, workspace=None, project=None):
 def _notice(workspace, project, review, actor, users, kind, title):
     from .workspace_studio_mentions import notify_studio_members
 
+    from .task_notifications import _user_name
+    from .operating_models import TaskNotificationPreference, TaskNotificationOutbox
+
+    key = f'workflow-review:{review.pk}:{kind}'
+    link = _project_link(project.pk)
+    absolute = settings.PUBLIC_BASE_URL.rstrip('/') + '/api/workspace-v2/studio/' + link[link.index('#'):]
+    users = {u.pk: u for u in users if u and u.pk != actor.pk and u.is_active and can_view(u, project)}
+    summary = f'Revision {review.revision}'
     notify_studio_members(
-        workspace, actor, users, event_key=f'workflow-review:{review.pk}:{kind}',
+        workspace, actor, users.values(), event_key=key,
         event_type=f'workflow_review.{kind}', context={'type': 'project', 'id': str(project.pk)},
-        title=title, target=_project_link(project.pk),
+        title=title, body=summary, target=link,
     )
+    # Reuse the opted-in channel. Never copy review comments or task snapshots.
+    for pref in TaskNotificationPreference.objects.filter(
+        user_id__in=users, telegram_enabled=True, task_changes_enabled=True, telegram_chat_id__isnull=False,
+    ):
+        TaskNotificationOutbox.objects.get_or_create(
+            recipient_id=pref.user_id, channel=TaskNotificationOutbox.Channel.TELEGRAM, event_key=key,
+            defaults=dict(event_type=f'workflow_review.{kind}', subject=f'{title} · {project.title}'[:300],
+                          body=f'{_user_name(actor)} · {summary}\n\nOpen review: {absolute}',
+                          payload={'url': absolute, 'project_id': project.pk, 'review_id': review.pk,
+                                   'workspace_id': workspace.pk}),
+        )
+
+
+def review_delivery_allowed(row):
+    """Suppress withdrawn/superseded requests and decisions after access revocation."""
+    data = row.payload
+    workspace = Workspace.objects.filter(pk=data.get('workspace_id')).first()
+    if not workspace or not core_access(row.recipient, workspace):
+        return False
+    project = _review_projects(workspace).filter(pk=data.get('project_id')).first()
+    if not project or not can_view(row.recipient, project):
+        return False
+    latest = _latest(project.pk)
+    if not latest or latest.pk != data.get('review_id') or not _snapshot_access(row.recipient, workspace, latest.snapshot):
+        return False
+    if row.event_type == 'workflow_review.submitted':
+        return latest.status == Status.PENDING and _can_review(row.recipient, workspace, project)
+    return row.event_type == f'workflow_review.{latest.decision}'
 
 
 def _reviewers(workspace, project, snapshot):

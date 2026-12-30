@@ -242,7 +242,13 @@
       life.copyPage = name === 'index' ? 'home' : name;
       for (const [href,link] of styles) link.media = wanted.has(href) ? 'all' : 'not all';
       // Restore the server's cascade order even after visiting a page twice.
-      for (const href of wanted) document.head.append(styles.get(href));
+      // Moving a <link> makes the browser apply its sheet again a moment later.
+      const restyled = Promise.all(Array.from(wanted, href => new Promise(resolve => {
+        const link = styles.get(href);
+        link.addEventListener('load', resolve, {once:true});
+        link.addEventListener('error', resolve, {once:true});
+        document.head.append(link);
+      })));
       document.body.toggleAttribute('data-forum-community', name === 'community');
       syncHead(doc, target);
       old.replaceWith(main);
@@ -252,6 +258,11 @@
       if (!main.hasAttribute('tabindex')) main.tabIndex = -1;
       main.focus({preventScroll:true});
       position(target, destination);
+      // An anchor measured before those sheets apply is thousands of pixels
+      // out, so it is found again once they have.
+      if (target.hash && destination == null) restyled.then(() => {
+        if (main.isConnected && location.href === target.href) position(target);
+      });
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches && main.animate) {
         main.animate([{opacity:0.94,translate:'0 4px'},{opacity:1,translate:'0 0'}],
           {duration:160, easing:'ease-out'});

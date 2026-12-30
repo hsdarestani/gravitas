@@ -24,6 +24,8 @@ systemctl stop gravitas-nextcloud-mirror.timer >/dev/null 2>&1 || true
 systemctl stop gravitas-nextcloud-mirror.service >/dev/null 2>&1 || true
 systemctl stop gravitas-nextcloud-notes-mirror.timer >/dev/null 2>&1 || true
 systemctl stop gravitas-nextcloud-notes-mirror.service >/dev/null 2>&1 || true
+systemctl stop gravitas-studio-idea-sync.timer >/dev/null 2>&1 || true
+systemctl stop gravitas-studio-idea-sync.service >/dev/null 2>&1 || true
 
 # Nextcloud's brute-force protection records the address that reaches Apache.
 # With Docker port publishing that address is not guaranteed to equal the
@@ -184,6 +186,41 @@ Persistent=false
 WantedBy=timers.target
 EOF
 
+# Idea Bank changes are processed from a durable transactional outbox. This
+# lightweight worker never scans all Notes and only handles changed objects.
+cat > /etc/systemd/system/gravitas-studio-idea-sync.service <<EOF
+[Unit]
+Description=Process GraviQuest Idea Bank synchronization outbox
+After=network-online.target gravitas-backend.service docker.service
+Wants=network-online.target
+Requires=gravitas-backend.service docker.service
+
+[Service]
+Type=oneshot
+User=gravitas
+Group=gravitas
+WorkingDirectory=$BACKEND_PATH
+EnvironmentFile=$ENV_FILE
+Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings
+Environment=PYTHONPATH=$BACKEND_PATH
+ExecStart=/usr/bin/flock -w 300 $IDENTITY_LOCK $BACKEND_PATH/.venv/bin/django-admin process_studio_idea_sync --limit 50
+Nice=10
+EOF
+
+cat > /etc/systemd/system/gravitas-studio-idea-sync.timer <<'EOF'
+[Unit]
+Description=Durable event-driven GraviQuest Idea Bank worker
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=5s
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
 cat > /etc/systemd/system/gravitas-nextcloud-mirror.timer <<'EOF'
 [Unit]
 Description=Keep GraviQuest execution tasks mirrored with Nextcloud Deck
@@ -301,6 +338,7 @@ reset_internal_bruteforce
 systemctl enable --now gravitas-operating-e2e-janitor.timer
 systemctl enable --now gravitas-nextcloud-mirror.timer
 systemctl enable --now gravitas-nextcloud-notes-mirror.timer
+systemctl enable --now gravitas-studio-idea-sync.timer
 systemctl reset-failed gravitas-nextcloud-mirror.service >/dev/null 2>&1 || true
 
 # Reconcile once now as part of deploy. Keep infrastructure provisioning
@@ -315,8 +353,10 @@ systemctl is-enabled gravitas-nextcloud-mirror.timer >/dev/null
 systemctl is-active gravitas-nextcloud-mirror.timer >/dev/null
 systemctl is-enabled gravitas-nextcloud-notes-mirror.timer >/dev/null
 systemctl is-active gravitas-nextcloud-notes-mirror.timer >/dev/null
+systemctl is-enabled gravitas-studio-idea-sync.timer >/dev/null
+systemctl is-active gravitas-studio-idea-sync.timer >/dev/null
 systemctl is-enabled gravitas-operating-e2e-janitor.timer >/dev/null
 systemctl is-active gravitas-operating-e2e-janitor.timer >/dev/null
 
-echo "Gravitas Deck mirror installed (2 minute cadence); Notes reconciles independently every 15 minutes."
+echo "Gravitas Deck mirror installed (2 minute cadence); Notes reconciles independently every 15 minutes; Idea Bank outbox worker processes changed objects every 5 seconds."
 echo "Gravitas Operating E2E janitor installed (2 minute cadence, 5 minute age guard, shared identity lock)."

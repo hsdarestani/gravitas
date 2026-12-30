@@ -1480,3 +1480,10 @@ body .wf9-menu section .btn{border-radius:9px;justify-content:flex-start;text-al
  body .main .wf9-editor .builder-layout:has([data-builder-inspector] > *) .canvas{height:310px;min-height:260px}
  .wf9-menu section{grid-template-columns:1fr}
 }
+
+/* Compact, contextual Idea Bank synchronization status and actions. */
+.bank-sync-state{display:inline-flex;align-items:center;gap:4px;font-size:.68rem;font-weight:650;letter-spacing:.01em;color:var(--muted,#6f7480);white-space:nowrap}
+.bank-sync-synced{color:#2c7a59}.bank-sync-local_changes,.bank-sync-incoming_changes{color:#9a6b1a}.bank-sync-syncing,.bank-sync-pending{color:#5278ad}.bank-sync-conflict,.bank-sync-failed{color:#b24b4b}.bank-sync-offline{color:#976c54}
+.bank-card-body>.bank-sync-state{margin-top:5px}.bank-sync-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--line,#d8dce2) 70%,transparent)}
+.bank-history{display:grid;gap:10px;padding-left:22px;max-height:55vh;overflow:auto}.bank-history li{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line,#d8dce2);border-radius:8px}.bank-history small{color:var(--muted,#6f7480)}.bank-history em{font-size:.75rem;color:#b24b4b}
+@media (max-width:640px){.bank-sync-actions{align-items:stretch}.bank-sync-actions button{flex:1 1 44%}.bank-head{align-items:flex-start;flex-wrap:wrap}}

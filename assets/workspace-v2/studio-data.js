@@ -114,7 +114,7 @@ export function applyConfirmedWorkArea(areas, row) {
 }
 
 export function notificationRecord(row,tasksById) {
-  return {id:id(row.id),actor:id(row.actor?.id),text:row.title,reason:row.event_type,
+  return {id:id(row.id),actor:id(row.actor?.id),actorName:row.actor?.name,actionable:row.actionable,text:row.title,reason:row.event_type,
     task:id(row.task_id),project:id(row.project_id)||(tasksById instanceof Map?tasksById.get(id(row.task_id))?.project:undefined),
     at:row.created_at,read:row.read,body:row.body,url:row.url,
     reminderType:row.reminder_type,reminderTarget:row.reminder_target};
