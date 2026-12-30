@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials, contributorCredentials} from './check.mjs';
 
 test('require every receipt field including deployment, PR and live revision', () => {
@@ -101,4 +102,10 @@ test('idea-920 requires an isolated designated QA contributor identity',()=>{
     STAGE_QA_CONTRIBUTOR_EMAIL:'workspace-staging-qa-contributor-idea@example.test',
     STAGE_QA_CONTRIBUTOR_PASSWORD:''
   }));
+});
+
+test('authenticated browser runner has valid JavaScript syntax',()=>{
+  const path=new URL('./run.mjs',import.meta.url).pathname;
+  const result=spawnSync(process.execPath,['--check',path],{encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr||result.stdout||'run.mjs syntax check failed');
 });
