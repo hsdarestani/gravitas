@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Staging only. review-81 uses the designated QA owner; idea-920 uses a mapped QA contributor to exercise live Idea Bank push/pull/conflict/delete/restore.
+        description: Staging only. sso-920 checks sign-in, reload and Core logout across Studio, Forum and Nextcloud. review-81 uses the designated QA owner; idea-920 uses a mapped QA contributor to exercise live Idea Bank push/pull/conflict/delete/restore.
         type: choice
-        options: [read-only, review-81, idea-920]
+        options: [read-only, review-81, idea-920, sso-920]
         default: read-only
         required: true
       staging_pr:
@@ -63,6 +63,7 @@ jobs:
           set -euo pipefail
           node --test ops/staging/orchestration/studio-browser/check.test.mjs
           node --check ops/staging/orchestration/studio-browser/run.mjs
+          node --test ops/staging/orchestration/studio-browser/sso.test.mjs
           bash ops/staging/orchestration/studio-browser/evidence.sh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,7 +89,7 @@ jobs:
           set -euo pipefail
           dest="$RUNNER_TEMP/studio-browser"
           mkdir "$dest"
-          cp ops/staging/orchestration/studio-browser/{check,run,public}.mjs "$dest/"
+          cp ops/staging/orchestration/studio-browser/{check,run,public,sso}.mjs "$dest/"
           cd "$dest"
           npm install --ignore-scripts --no-audit --no-fund --save-exact playwright@1.55.0
           ./node_modules/.bin/playwright install --with-deps chromium
