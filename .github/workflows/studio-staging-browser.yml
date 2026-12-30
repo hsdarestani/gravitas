@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       scope:
-        description: Staging only. sso-920 checks sign-in, reload and Core logout across Studio, Forum and Nextcloud. review-81 uses the designated QA owner; idea-920 uses a mapped QA contributor to exercise live Idea Bank push/pull/conflict/delete/restore.
+        description: Staging only. inspect-private checks the configured owner chat with getChat only. sso-920 checks Studio, Forum and Nextcloud. review-81 uses the assigned owner. idea-920 uses the mapped QA contributor.
         type: choice
-        options: [read-only, review-81, idea-920, sso-920]
+        options: [read-only, review-81, idea-920, sso-920, inspect-private]
         default: read-only
         required: true
       inspect_qa_destination:
@@ -42,7 +42,7 @@ on:
         required: true
         type: string
         default: "52578149998"
-run-name: Authenticated Studio desktop and mobile PR ${{ inputs.staging_pr }}
+run-name: Studio Staging ${{ inputs.scope }} PR ${{ inputs.staging_pr }}
 permissions:
   contents: read
   actions: read
@@ -65,11 +65,17 @@ jobs:
           sparse-checkout: ops/staging
       - run: |
           set -euo pipefail
+          if [[ "$SCOPE" == inspect-private ]]; then
+            test "$STAGING_PR" = 932
+            test "$STAGING_DEPLOYMENT_RUN" = 52703327313
+            test "$STAGING_WORKER_REBIND_RUN" = 52704700826
+          fi
           node --test ops/staging/orchestration/studio-browser/check.test.mjs
           node --check ops/staging/orchestration/studio-browser/run.mjs
           node --test ops/staging/orchestration/studio-browser/sso.test.mjs
           bash ops/staging/orchestration/studio-browser/evidence.sh
         env:
+          SCOPE: ${{ inputs.scope }}
           GH_TOKEN: ${{ github.token }}
           STAGING_PR: ${{ inputs.staging_pr }}
           STAGING_REVISION: ${{ inputs.staging_revision }}
@@ -79,6 +85,7 @@ jobs:
           STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
   browser:
     needs: verify
+    if: inputs.scope != 'inspect-private'
     environment: workspace-staging
     # Playwright 1.55.0 does not support Chromium on the ubuntu-latest image.
     runs-on: ubuntu-24.04
@@ -126,19 +133,20 @@ jobs:
   inspect-destination:
     needs: verify
     if: >-
-      inputs.scope == 'sso-920' && inputs.inspect_qa_destination &&
-      (inputs.staging_pr == '920' ||
-       (inputs.staging_pr == '932' && inputs.staging_deployment_run == '52703327313' &&
-        inputs.staging_worker_rebind_run == '52704700826'))
+      (inputs.scope == 'sso-920' && inputs.inspect_qa_destination && inputs.staging_pr == '920') ||
+      (inputs.staging_pr == '932' && inputs.staging_deployment_run == '52703327313' &&
+       inputs.staging_worker_rebind_run == '52704700826' &&
+       (inputs.scope == 'inspect-private' || (inputs.scope == 'sso-920' && inputs.inspect_qa_destination)))
     environment: workspace-staging
     permissions: {}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Check existing shared bot and group without sending
+      - name: Check only the selected destination type without sending
         env:
           QA_TOKEN: ${{ secrets.GRAVITAS_TELEGRAM_BOT_TOKEN }}
-          QA_GROUP: ${{ secrets.GQ_TELEGRAM_QA_CHAT_ID }}
+          DESTINATION_TYPE: ${{ inputs.scope == 'inspect-private' && 'private' || 'group' }}
+          QA_CHAT: ${{ secrets.GQ_TELEGRAM_QA_CHAT_ID }}
         run: |
           python3 -I - <<'PY'
           import json, os, re, sys, urllib.error, urllib.request
@@ -149,34 +157,43 @@ jobs:
               def redirect_request(self, *args):
                   return None
           token = os.environ.pop('QA_TOKEN', '')
-          group = os.environ.pop('QA_GROUP', '')
+          chat = os.environ.pop('QA_CHAT', '')
           token_ok = bool(re.fullmatch(r'[1-9][0-9]{4,15}:[A-Za-z0-9_-]{30,100}', token))
-          group_ok = bool(re.fullmatch(r'-[1-9][0-9]{1,15}', group))
-          print('token_format_valid=%s group_format_valid=%s' % (token_ok, group_ok))
-          if not group_ok:
-              if not group.strip():
+          mode = os.environ.pop('DESTINATION_TYPE', '')
+          require(mode in ('private', 'group'), 'Missing destination policy.')
+          pattern = r'[1-9][0-9]{0,15}' if mode == 'private' else r'-[1-9][0-9]{1,15}'
+          chat_ok = bool(re.fullmatch(pattern, chat))
+          print('token_format_valid=%s chat_format_valid=%s' % (token_ok, chat_ok))
+          if not chat_ok:
+              if not chat.strip():
                   sys.exit('QA destination missing or blank.')
-              if group != group.strip():
+              if chat != chat.strip():
                   sys.exit('QA destination has surrounding whitespace.')
-              if re.fullmatch(r'[0-9]+', group):
-                  sys.exit('Unsigned ID. Verify the private group ID independently. Do not infer a sign.')
-              if group.startswith(('https://', 'http://', 't.me/', '@')):
+              if mode == 'private':
+                  sys.exit('Owner chat requires the exact positive decimal ID. Do not infer or change a sign.')
+              if re.fullmatch(r'[0-9]+', chat):
+                  sys.exit('Positive ID in group mode. For an owner chat choose inspect-private. Do not change the sign.')
+              if chat.startswith(('https://', 'http://', 't.me/', '@')):
                   sys.exit('QA destination is a link or handle. A private group ID is required.')
-              if re.fullmatch(r'-[0-9]+', group):
+              if re.fullmatch(r'-[0-9]+', chat):
                   sys.exit('Negative ID has invalid digit count or a leading zero.')
               sys.exit('QA destination contains unexpected characters. Use the original signed decimal ID.')
-          require(token_ok and group_ok, 'Existing delivery input validation would stop before getChat.')
+          require(token_ok and chat_ok, 'Input rejected before getChat.')
           try:
               req = urllib.request.Request('https://api.telegram.org/bot' + token + '/getChat',
-                  data=json.dumps({'chat_id': int(group)}).encode(), headers={'Content-Type':'application/json'})
+                  data=json.dumps({'chat_id': int(chat)}).encode(), headers={'Content-Type':'application/json'})
               with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as result:
                   payload = json.load(result)
               row = payload['result']
-              require(payload['ok'] is True and row['id'] == int(group), 'Destination mismatch')
-              require(row['type'] in ('group','supergroup') and not row.get('username')
-                      and not row.get('active_usernames') and not row.get('linked_chat_id'),
-                      'Destination does not meet the private group policy')
-              print('Private group lookup passed. No delivery attempted.')
+              require(payload['ok'] is True and type(row['id']) is int
+                      and row['id'] == int(chat), 'Destination mismatch')
+              if mode == 'private':
+                  require(row['type'] == 'private', 'Expected the configured private chat.')
+              else:
+                  require(row['type'] in ('group','supergroup') and not row.get('username')
+                          and not row.get('active_usernames') and not row.get('linked_chat_id'),
+                          'Destination does not meet the private group policy')
+              print('Exact %s chat lookup passed. No delivery attempted.' % mode)
           except urllib.error.HTTPError as error:
               sys.exit('getChat HTTP status %d' % error.code)
           except Exception:
