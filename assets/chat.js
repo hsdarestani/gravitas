@@ -448,15 +448,15 @@
   var publicTopicsPromise = null;
 
   function readPublicTopicCards(doc) {
-    return Array.prototype.slice.call(doc.querySelectorAll('#all a.entry'), 0, 40)
+    return Array.prototype.slice.call(doc.querySelectorAll('#all [data-topic-live], #all [data-topic-planned]'), 0, 40)
       .map(function (card) {
         var title = card.querySelector('h3');
-        var planned = card.classList.contains('is-soon') ||
-          card.getAttribute('aria-disabled') === 'true';
+        var link = card.querySelector('a.tp-card[href]');
+        var planned = card.classList.contains('is-soon');
         return {
           title: title ? title.textContent.trim().slice(0, 220) : '',
           status: planned ? 'planned' : 'open',
-          href: planned ? '' : (card.getAttribute('href') || '')
+          href: planned || !link ? '' : link.getAttribute('href')
         };
       })
       .filter(function (row) { return Boolean(row.title); });

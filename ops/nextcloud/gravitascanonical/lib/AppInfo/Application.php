@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace OCA\GravitasCanonical\AppInfo;
 
 use OCA\GravitasCanonical\Listener\EssayFileEventListener;
+use OCA\GravitasCanonical\Listener\StudioIdeaNoteEventListener;
 use OCP\AppFramework\App;
 use OCP\AppFramework\Bootstrap\IBootstrap;
 use OCP\AppFramework\Bootstrap\IBootContext;
@@ -30,6 +31,13 @@ class Application extends App implements IBootstrap {
         $context->registerEventListener(NodeDeletedEvent::class, $listener);
         $context->registerEventListener(NodeRenamedEvent::class, $listener);
         $context->registerEventListener(NodeCopiedEvent::class, $listener);
+        $ideaListener = StudioIdeaNoteEventListener::class;
+        $context->registerEventListener(NodeCreatedEvent::class, $ideaListener);
+        $context->registerEventListener(NodeWrittenEvent::class, $ideaListener);
+        $context->registerEventListener(NodeTouchedEvent::class, $ideaListener);
+        $context->registerEventListener(NodeDeletedEvent::class, $ideaListener);
+        $context->registerEventListener(NodeRenamedEvent::class, $ideaListener);
+        $context->registerEventListener(NodeCopiedEvent::class, $ideaListener);
     }
 
     public function boot(IBootContext $context): void {
