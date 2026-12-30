@@ -274,3 +274,13 @@ Both checks passed on #910 `2f255f393adcd3f5d70fef061924b496fd55484b`. Squash [e
 * Only use the #912 tuple for `review-81` if the owner explicitly chooses to complete Milestone 81 before the #920 deployment. Once #920 is live, the #912 tuple is no longer the correct live release evidence.
 
 * Post-merge checks for #925/main commit `f326e8f7ef45076e3010f2e085ab95feb48435c4` are now all green: Platform CI [52648991644](https://github.com/hsdarestani/gravitas/actions/runs/52648991644), Demo Readiness [52648991548](https://github.com/hsdarestani/gravitas/actions/runs/52648991548), and Performance Budget [52648991603](https://github.com/hsdarestani/gravitas/actions/runs/52648991603).
+
+## 2026-12-30 06:16 UTC · Dispatched the protected #920 deployment and revised SSO scope
+
+Live /api/staging/release/ returned healthy pr/912 `d32892b3dffba0b22765ed07630efdbd4f0ba7cd`, run 52577534558. No later deployment in Actions. #920 is open, draft, one commit ahead with zero behind. The 12 changed files leave Kiarash’s #898/#899 port in place. Heads checked: staging `5b3a95144bc9f417c70401951737f495fe61c42b`, release/consolidated-staging `a6328e909bff0a6fb772bcab167b51052aabe515`, main `f326e8f7ef45076e3010f2e085ab95feb48435c4`. All 33 #920 runs passed.
+
+Dispatched [52693078931](https://github.com/hsdarestani/gravitas/actions/runs/52693078931) on main with operation=deploy, source=pr, revision=920, expected_current_sha=`d32892b3dffba0b22765ed07630efdbd4f0ba7cd`, ci_run=52634327914 and no qa_reference. Select 163074277185 passed for `1e8ff95dc78db88abacaa3532ee5958561f1a931`. Job 163074372519 is waiting for workspace-staging owner review. Next verify actual release and job success, then rebind-920 with live_staging_run=52693078931 only if successful. Do not redispatch while pending.
+
+Protected inventory by name only: both WORKSPACE_STAGING_QA_OWNER and WORKSPACE_STAGING_QA_CONTRIBUTOR email/password pairs are absent. Existing owner and annotation identities do not establish the required mappings. No repository secrets. Telegram bot names occur only under workspace-production. No external send, fixture change, or Production operation.
+
+**Owner decision superseding earlier notes** — Readly requires no independent Staging instance. Retain the non-production contract checks and defer authenticated Readly Production acceptance to a separately authorized release. Require independent Staging Open edX LMS and Studio with separate storage, DB, clients and QA identities. Do not target Production endpoints, use the Production bot or message a real user.
