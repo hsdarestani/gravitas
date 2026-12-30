@@ -1244,7 +1244,7 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
   let previewSerial=0;
   const renderPreview=(preview)=>{
     const row=(label,value)=>`<li><strong>${esc(label)}</strong><span>${esc(String(value))}</span></li>`;
-    const list=(items,empty)=>items?.length?items.map(item=>`<li>${esc(item.title||item.workflow_id||`${item.from||''} → ${item.to||''}`)}</li>`).join(''):`<li class="dim">${esc(empty)}</li>`;
+    const list=(items,empty)=>items?.length?items.map(item=>{ const label=item.title||item.name||item.label||item.workflow_id||(item.from!==undefined||item.to!==undefined?`${item.from||''} → ${item.to||''}`:''); return `<li data-workflow-preview-item="${esc(label)}">${esc(label||'Unnamed workflow item')}</li>`; }).join(''):`<li class="dim">${esc(empty)}</li>`;
     previewNode.innerHTML=`<h3>Replacement preview</h3><ul class="workflow-preview-summary">
       ${row('Tasks to add',preview.added?.length||0)}${row('Tasks to update',preview.updated?.length||0)}${row('Tasks to archive',preview.removed?.length||0)}
       ${row('Dependency changes',preview.dependencies?.length||0)}${row('Sections',`${preview.sections?.from||0} → ${preview.sections?.to||0}`)}
