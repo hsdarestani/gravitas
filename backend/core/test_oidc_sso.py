@@ -141,6 +141,115 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertEqual(self.client.get(target).status_code, 400)
         self.assertNotIn('pending_oidc', self.client.session)
 
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com',
+                       GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc',
+                       OPENEDX_ENABLED=False, OPENEDX_CLIENT_ID='', OPENEDX_CLIENT_SECRET='',
+                       OPENEDX_STAGING_FEDERATION=True, OPENEDX_OIDC_CLIENT_SECRET='m'*64,
+                       OPENEDX_LMS_URL='https://learn-staging.graviquest.com',
+                       OPENEDX_INTERNAL_URL='https://learn-staging.graviquest.com',
+                       OPENEDX_CMS_URL='https://studio-staging.graviquest.com',
+                       OPENEDX_STAGING_COURSE_KEYS={'course-v1:GraviQuestStaging+OLXAcceptance+QA20261216'})
+    def test_isolated_staging_edx_grant_and_termination(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.utils import timezone
+        from . import openedx_sso, readly_access
+        from .email_verification import mark_email_verified
+
+        self.user.email = 'workspace-staging-qa-learner@example.test'
+        self.user.save(update_fields=['email'])
+        mark_email_verified(self.user)
+        self.client.force_login(self.user)
+        self.assertIsNone(openedx_sso.registration())
+        self.assertIsNone(readly_access.registration())
+        key = 'course-v1:GraviQuestStaging+OLXAcceptance+QA20261216'
+        course = SimpleNamespace(provider='openedx', openedx_course_key=key,
+            openedx_course_url='https://learn.graviquest.com/old',
+            openedx_studio_url='https://studio.graviquest.com/old')
+        with override_settings(OPENEDX_STAGING_QA_IDS={str(self.user.pk)}):
+            client, callback, secret = openedx_sso.registration()
+            self.assertEqual(client, 'graviquest-openedx-staging')
+            self.assertEqual(callback, 'https://learn-staging.graviquest.com/auth/complete/oidc/')
+            self.assertEqual(openedx_sso.studio_url(course, self.user),
+                             'https://studio-staging.graviquest.com/course/' + key)
+            launch = urlparse(openedx_sso.launch_url(course, user=self.user))
+            self.assertEqual(launch.netloc, 'learn-staging.graviquest.com')
+            self.assertEqual(parse_qs(launch.query)['next'], ['/courses/'+key+'/course/'])
+            course.openedx_course_key = 'course-v1:Other+Private+QA'
+            self.assertEqual(openedx_sso.launch_url(course, user=self.user), '')
+            self.assertEqual(openedx_sso.studio_url(course, self.user), '')
+            for name, value in [('OPENEDX_STAGING_FEDERATION', False), ('OPENEDX_ENABLED', True),
+                                ('OPENEDX_LMS_URL', 'https://learn.graviquest.com'),
+                                ('OPENEDX_INTERNAL_URL', 'http://127.0.0.1:8181'),
+                                ('OPENEDX_CMS_URL', 'https://studio.graviquest.com'),
+                                ('GRAVITAS_OIDC_ISSUER', 'https://graviquest.com/api/oidc'),
+                                ('GRAVITAS_OIDC_CLIENT_SECRET', secret), ('STAGING_RP_SECRET', secret)]:
+                with self.subTest(name=name), override_settings(**{name: value}):
+                    self.assertIsNone(openedx_sso.registration())
+            verifier = 'x'*64
+            params = dict(client_id=client, redirect_uri=callback, response_type='code',
+                          scope='openid email profile', nonce='nonce', state='state',
+                          code_challenge_method='S256',
+                          code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()))
+            auth = '/api/oidc/authorize/'
+            for override in ({'client_id':'graviquest-openedx'}, {'code_challenge':''},
+                             {'redirect_uri':'https://learn.graviquest.com/auth/complete/oidc/'}):
+                self.assertEqual(self.client.get(auth, {**params, **override}).status_code, 400)
+            with override_settings(OPENEDX_STAGING_QA_IDS={'999999'}):
+                self.assertEqual(self.client.get(auth, params).status_code, 403)
+            def login():
+                redirect = self.client.get(auth, params)['Location']
+                self.assertTrue(redirect.startswith(callback+'?'))
+                body = dict(client_id=client, client_secret=secret, grant_type='authorization_code',
+                            redirect_uri=callback, code=parse_qs(urlparse(redirect).query)['code'][0],
+                            code_verifier=verifier)
+                with override_settings(OPENEDX_STAGING_QA_IDS={'999999'}):
+                    self.assertEqual(self.client.post('/api/oidc/token/', body).status_code, 400)
+                tokens = self.client.post('/api/oidc/token/', body).json()
+                claims = _decode_part(tokens['id_token'].split('.')[1])
+                self.assertEqual(claims['aud'], client)
+                self.assertEqual(claims['iss'], 'https://staging.graviquest.com/api/oidc')
+                self.assertEqual(claims['sub'], f'gravitas:{self.user.pk}')
+                return tokens['access_token'], claims['sid']
+
+            def active(session, scope='session'):
+                return self.client.post('/api/oidc/openedx/', {'session':session, 'scope':scope},
+                    HTTP_AUTHORIZATION='Bearer '+secret).json()['active']
+
+            token, sid = login()
+            self.assertTrue(active(sid))
+            with override_settings(OPENEDX_STAGING_QA_IDS={'999999'}):
+                self.assertFalse(active(sid))
+                self.assertEqual(self.client.get('/api/oidc/userinfo/',
+                    HTTP_AUTHORIZATION='Bearer '+token).status_code, 401)
+            # Interactive reauthorization via the still-valid Core login, no password replay.
+            new_token, refreshed = login()
+            self.assertNotEqual(token, new_token)
+            self.assertNotEqual(sid, refreshed)
+            self.assertTrue(active(refreshed))
+            self.assertFalse(active(refreshed, 'global_logout'))
+            self.assertFalse(active(sid))
+            self.client.force_login(self.user)
+            _, expiring = login()
+            Session.objects.filter(session_key=self.client.session.session_key).update(
+                expire_date=timezone.now()-timedelta(seconds=1))
+            self.assertFalse(active(expiring))
+            self.ensure_identity.assert_not_called()
+
+    @override_settings(GRAVIQUEST_STAGING=True, OPENEDX_ENABLED=False)
+    def test_isolated_staging_edx_disallows_legacy_bridge(self):
+        from . import openedx_bridge, openedx_sso
+        with patch('core.openedx_bridge.requests.request') as transport:
+            with self.assertRaises(openedx_bridge.OpenEdXError):
+                openedx_bridge.course_details('course-v1:GraviQuestStaging+Test+QA')
+            transport.assert_not_called()
+        for email, staff, admin in [('real@example.org', False, False),
+                                   ('workspace-staging-qa-admin@example.test', True, False),
+                                   ('workspace-staging-qa-admin@example.test', False, True)]:
+            with override_settings(OPENEDX_STAGING_QA_IDS={'1'}):
+                self.assertFalse(openedx_sso.allowed_learner(
+                    SimpleNamespace(pk=1, email=email, is_staff=staff, is_superuser=admin)))
+
     @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
                        OPENEDX_ENABLED=True, OPENEDX_LMS_URL='https://learn.graviquest.com',
                        OPENEDX_OIDC_CLIENT_SECRET='m'*48, READLY_OIDC_CLIENT_SECRET='r'*48)

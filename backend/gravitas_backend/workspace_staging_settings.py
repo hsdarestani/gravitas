@@ -94,11 +94,6 @@ GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 
 # Readly has only a production instance. Do not register it on this issuer.
 READLY_OIDC_CLIENT_SECRET = ''
-# The shared course API is not a staging identity provider.
-OPENEDX_OIDC_CLIENT_SECRET = os.getenv('GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET', '')
-if OPENEDX_OIDC_CLIENT_SECRET == os.getenv('OPENEDX_OIDC_CLIENT_SECRET'):
-    OPENEDX_OIDC_CLIENT_SECRET = ''
-
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
 GOOGLE_CALENDAR_OAUTH_CLIENT_ID = os.environ.get('GQ_STAGING_GOOGLE_CALENDAR_CLIENT_ID', '').strip()
@@ -134,22 +129,34 @@ MIDDLEWARE = [
     'gravitas_backend.staging_metadata.staging_release_metadata',
     *MIDDLEWARE[MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1:],
 ]
-OPENEDX_ENABLED = os.environ.get('GQ_STAGING_OPENEDX_ENABLED') == '1'
-OPENEDX_LMS_URL = 'https://learn.graviquest.com'
-OPENEDX_CMS_URL = 'https://studio.graviquest.com'
+# The former shared course bridge and its credentials are never valid here.
+# Native OIDC sign-in is independent of the course administration API.
+OPENEDX_ENABLED = False
+OPENEDX_LMS_URL = 'https://learn-staging.graviquest.com'
+OPENEDX_CMS_URL = 'https://studio-staging.graviquest.com'
 OPENEDX_INTERNAL_URL = OPENEDX_LMS_URL
-OPENEDX_CLIENT_ID = _required('GQ_STAGING_OPENEDX_CLIENT_ID') if OPENEDX_ENABLED else ''
-OPENEDX_CLIENT_SECRET = _required('GQ_STAGING_OPENEDX_CLIENT_SECRET') if OPENEDX_ENABLED else ''
-OPENEDX_SERVICE_USERNAME = 'gravitas_staging_bridge'
-OPENEDX_STAGING_COURSE_KEYS = frozenset(
-    key.strip() for key in _required('GQ_STAGING_OPENEDX_COURSE_KEYS').split(',') if key.strip()
-) if OPENEDX_ENABLED else frozenset()
-if OPENEDX_ENABLED and (
-    not OPENEDX_STAGING_COURSE_KEYS
-    or any(len(key) > 255 or not re.fullmatch(r'course-v1:GraviQuestStaging\+[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+', key)
-           for key in OPENEDX_STAGING_COURSE_KEYS)
-):
-    raise ImproperlyConfigured('GQ_STAGING_OPENEDX_COURSE_KEYS must contain approved GraviQuestStaging course keys.')
+OPENEDX_CLIENT_ID = OPENEDX_CLIENT_SECRET = OPENEDX_SERVICE_USERNAME = ''
+OPENEDX_STAGING_FEDERATION = os.environ.get('GQ_STAGING_OPENEDX_FEDERATION') == '1'
+OPENEDX_OIDC_CLIENT_SECRET = ''
+OPENEDX_STAGING_QA_IDS = frozenset()
+OPENEDX_STAGING_COURSE_KEYS = frozenset()
+if OPENEDX_STAGING_FEDERATION:
+    OPENEDX_OIDC_CLIENT_SECRET = _required('GQ_STAGING_EDX_FEDERATION_SECRET')
+    if (not re.fullmatch(r'[A-Za-z0-9_-]{48,128}', OPENEDX_OIDC_CLIENT_SECRET)
+            or OPENEDX_OIDC_CLIENT_SECRET in (
+                SECRET_KEY, GRAVITAS_OIDC_CLIENT_SECRET, GRAVITAS_DISCOURSE_CONNECT_SECRET,
+                *[os.getenv(key) for key in ('OPENEDX_OIDC_CLIENT_SECRET', 'OPENEDX_CLIENT_SECRET',
+                    'GQ_STAGING_OPENEDX_CLIENT_SECRET', 'GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET',
+                    'READLY_OIDC_CLIENT_SECRET', 'GQ_STAGING_RP_SECRET')])):
+        raise ImproperlyConfigured('An independent Staging LMS federation secret is required.')
+    OPENEDX_STAGING_QA_IDS = frozenset(v.strip() for v in _required('GQ_STAGING_EDX_QA_IDS').split(','))
+    OPENEDX_STAGING_COURSE_KEYS = frozenset(
+        v.strip() for v in _required('GQ_STAGING_EDX_COURSE_KEYS').split(','))
+    if (any(not re.fullmatch(r'[1-9][0-9]{0,17}', value) for value in OPENEDX_STAGING_QA_IDS)
+            or any(len(key) > 255 or not re.fullmatch(
+                r'course-v1:GraviQuestStaging[+][A-Za-z0-9_.-]+[+][A-Za-z0-9_.-]+', key)
+                for key in OPENEDX_STAGING_COURSE_KEYS)):
+        raise ImproperlyConfigured('Only explicit Staging QA accounts and GraviQuestStaging courses are allowed.')
 CLOUDFLARE_AI_ACCOUNT_ID = ''
 CLOUDFLARE_AI_API_TOKEN = ''
 PULSAR_OPENAI_API_KEY = ''
