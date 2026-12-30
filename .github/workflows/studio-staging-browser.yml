@@ -125,7 +125,11 @@ jobs:
         run: node "$RUNNER_TEMP/studio-browser/run.mjs"
   inspect-destination:
     needs: verify
-    if: inputs.scope == 'sso-920' && inputs.staging_pr == '920' && inputs.inspect_qa_destination
+    if: >-
+      inputs.scope == 'sso-920' && inputs.inspect_qa_destination &&
+      (inputs.staging_pr == '920' ||
+       (inputs.staging_pr == '932' && inputs.staging_deployment_run == '52703327313' &&
+        inputs.staging_worker_rebind_run == '52704700826'))
     environment: workspace-staging
     permissions: {}
     runs-on: ubuntu-latest
@@ -149,6 +153,18 @@ jobs:
           token_ok = bool(re.fullmatch(r'[1-9][0-9]{4,15}:[A-Za-z0-9_-]{30,100}', token))
           group_ok = bool(re.fullmatch(r'-[1-9][0-9]{1,15}', group))
           print('token_format_valid=%s group_format_valid=%s' % (token_ok, group_ok))
+          if not group_ok:
+              if not group.strip():
+                  sys.exit('QA destination missing or blank.')
+              if group != group.strip():
+                  sys.exit('QA destination has surrounding whitespace.')
+              if re.fullmatch(r'[0-9]+', group):
+                  sys.exit('Unsigned ID. Verify the private group ID independently. Do not infer a sign.')
+              if group.startswith(('https://', 'http://', 't.me/', '@')):
+                  sys.exit('QA destination is a link or handle. A private group ID is required.')
+              if re.fullmatch(r'-[0-9]+', group):
+                  sys.exit('Negative ID has invalid digit count or a leading zero.')
+              sys.exit('QA destination contains unexpected characters. Use the original signed decimal ID.')
           require(token_ok and group_ok, 'Existing delivery input validation would stop before getChat.')
           try:
               req = urllib.request.Request('https://api.telegram.org/bot' + token + '/getChat',
