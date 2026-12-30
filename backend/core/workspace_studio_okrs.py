@@ -365,7 +365,9 @@ def _review(workspace, data, user, admin):
     decision = data.get('decision', 'approve' if admin else 'submit')
     if decision not in ('submit', 'approve', 'request_changes'):
         raise OkrError('invalid_okr_review')
-    if (decision == 'submit' and not owns) or (decision != 'submit' and not admin):
+    # The workspace administrator or assigned owner may report as themselves.
+    # Only a different administrator may decide the recorded submission.
+    if decision != 'submit' and not admin:
         raise OkrError('permission_denied', 403)
     pending = previous and previous.detail.get('kind') == 'report'
     note = data.get('note', '')

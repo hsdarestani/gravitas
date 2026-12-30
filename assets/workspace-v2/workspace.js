@@ -12,7 +12,7 @@ import {dataManagement} from './data-management.js';
 import {reviewIntervals} from './admin-insights.js';
 import {kpiDisplay} from './kpi-display.js';
 import {focusedLayout,relationshipLayout} from './network-layout.js';
-import {priorities,reviewRows,visibleReviews,reviewSummary,reviewMode} from './okr-review.js?v=studio901-3';
+import {priorities,reviewRows,visibleReviews,reviewSummary,reviewMode} from './okr-review.js?v=studio901-4';
 import {objectives,northStar,objectiveById,resultById,metricValue,resultProgress,setObjectives} from './roadmap-okrs.js';
 import {daysLabel,taskDayLoad} from './workload-days.js';
 import {uniqueDailyBlocks} from './daily-dedupe.js';
@@ -1526,7 +1526,7 @@ function openMonthlyReview(id) {
        <option value="request_changes">Request corrections</option>
      </select></label>`:
     `<input type="hidden" name="decision" value="submit">
-     <p class="help">An administrator reviews your report before progress changes on the board.</p>
+     <p class="help">Your report is saved under your name. A different administrator must approve it before the board changes.</p>
      ${returned?`<p dir="auto">Changes requested · ${esc(returned.note)}</p>`:''}`+
     okrInput('progress','Progress (%)',returned?.progress??progress??'','number','min="0" max="100" step="1" required')+
     selectField('priority','Monthly priority',option('','Use KR priority'+(inherited?' · '+inherited:''),source?.priority||'')+

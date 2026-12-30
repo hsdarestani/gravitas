@@ -44,6 +44,6 @@ export function visibleReviews(rows,filters) {
 }
 
 export function reviewMode({pending,admin,actor,owns}) {
-  if (!pending) return owns?'submit':'history';
+  if (!pending) return (admin || owns)?'submit':'history';
   return admin&&String(pending.actor)!==String(actor)?'decide':'history';
 }

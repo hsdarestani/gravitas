@@ -40,10 +40,13 @@ test('a correction request never becomes official and is filterable',()=>{
   assert.deepEqual(visibleReviews(entries,{status:'Changes requested'}),entries);
   assert.deepEqual(visibleReviews(entries,{status:'Needs review'}),[]);
 });
-test('admin owners report separately and cannot decide their own reports',()=>{
+test('administrators may report without reassignment but cannot decide their own reports',()=>{
   const actor='12',pending={actor:12};
   assert.equal(reviewMode({admin:true,owns:true,actor}),'submit');
-  assert.equal(reviewMode({admin:true,owns:false,actor}),'history');
+  assert.equal(reviewMode({admin:true,owns:false,actor}),'submit');
+  assert.equal(reviewMode({admin:false,owns:false,actor}),'history');
+  assert.equal(reviewMode({admin:false,owns:true,actor}),'submit');
+  assert.equal(reviewMode({admin:true,owns:false,actor,pending}),'history');
   assert.equal(reviewMode({admin:true,owns:true,actor,pending}),'history');
   assert.equal(reviewMode({admin:true,owns:false,actor:'25',pending}),'decide');
   assert.equal(reviewMode({admin:false,owns:true,actor:'25',pending}),'history');
