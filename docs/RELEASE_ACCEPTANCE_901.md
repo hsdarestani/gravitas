@@ -425,3 +425,9 @@ Operator #933 796a0643d1fc77e6a8c7a60dc6d34c1c7bd6c38c (52701594849) merged at m
 #932 dd8acc9f277cf56b1cca9a356fa7151bff877dd8 (CI 52701315859, deployment 52703327313) passed [Worker 52704700826](https://github.com/hsdarestani/gravitas/actions/runs/52704700826/job/163112369854) via #933 main a9fe4b8040120bbd665b95a2ae07524830a872f4. Protected job confirmed the deployment and staging_ideas_ready at that SHA.
 
 Live Work Studio → OKRs → Monthly review, QA901.KR1 Month 1 milestone 81. Existing administrator saw Report, no history and Unreported. Submitted 25% once. Saved, Report awaiting review 25%, official Unreported, assigned QA owner unchanged, reporter only has History. Browser went offline during the post-refresh history check. Do not resubmit or run review-81 against this pending row. A different administrator must request changes, then original reporter revises to 60%, independent administrator approves and we verify history and board. Hold #934. No Telegram retry, assignment changes or Production deployment.
+
+## 2026-12-30 · Pin the read-only destination diagnostic to #932
+
+[Operator #935](https://github.com/hsdarestani/gravitas/pull/935) fa5b10dd41dd15059458c9f21dba38d0e7b298da fixes the #920-only diagnostic condition. CI 52706228775 / Demo 52706228786 queued. Requires verified #932 deployment 52703327313 and Worker 52704700826, keeps workspace-staging review and getChat only. No send. Do not retry 52698085212. GQ_TELEGRAM_QA_CHAT_ID failed validation in 52699514866. Secret contents unknown.
+
+Worker job 163112369854 returned Result=success, ExecMainStatus=0. Inventory shows 7854 MiB RAM, Tutor ineligible, edX URLs not isolated, no Staging registration, one mapped contributor unverified, runtime Telegram bot and QA binding false. Hold #934. Browser and shell offline. Milestone 81 awaits independent correction.
