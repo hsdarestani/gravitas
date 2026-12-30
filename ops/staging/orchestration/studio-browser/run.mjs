@@ -200,7 +200,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       };
       const category='GraviQuest Team Ideas/QA901';
       const ideaTitle='GQ QA901 Idea Bank Acceptance '+String(process.env.GITHUB_RUN_ID||'manual')+'-'+String(process.env.GITHUB_RUN_ATTEMPT||'1');
-      const isQaNote=item=>item.title===ideaTitle && String(item.category||'').replace(/\\/+$/,'')===category;
+      const isQaNote=item=>item.title===ideaTitle && String(item.category||'').replace(/\/+$/,'')===category;
       let notes=await listNotes();
       let noteMatches=notes.filter(isQaNote);
       check(noteMatches.length<=1);
