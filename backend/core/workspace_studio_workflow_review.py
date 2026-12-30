@@ -88,7 +88,7 @@ def _review_projects(workspace):
 
 
 def _project_link(project_id):
-    return f'/workspace-v2#page=area&project={project_id}&view=workflow-review'
+    return f'/workspace/core/studio#page=area&project={project_id}&view=workflow-review'
 
 
 def _workflow_tasks(workspace, project):

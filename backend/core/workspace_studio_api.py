@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
 from django.utils import timezone
@@ -81,6 +81,12 @@ def studio_save_timing(metric):
             return response
         return timed
     return decorate
+
+@require_GET
+def canonical_studio_redirect(request):
+    """Send the old Core landing route to the canonical Work Studio URL."""
+    return redirect('/workspace/core/studio', permanent=False)
+
 
 @require_GET
 @ensure_csrf_cookie

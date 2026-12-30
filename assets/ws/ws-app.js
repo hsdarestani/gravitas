@@ -331,7 +331,7 @@ function renderRail() {
 
   if (P.canOpenLms() || area === 'learning') rail.append(railButton('space-knowledge', 'Learning', area === 'learning', () => go('/workspace/learning')));
   if (P.canOpenResearch() || area === 'research') rail.append(railButton('space-research', 'Research', area === 'research', () => go('/workspace/research')));
-  if (P.canOpenCore() || area === 'core') rail.append(railButton('space-core', 'Core', area === 'core', () => go('/workspace/core')));
+  if (P.canOpenCore() || area === 'core') rail.append(railButton('space-core', 'Core', area === 'core', () => go('/workspace/core/studio')));
 
   rail.append(el('div', 'ws-rail__spacer'));
 
@@ -547,7 +547,7 @@ function renderIndex() {
   body.append(tree);
   if (ui.area === 'core' && P.canOpenCore()) {
     tree.prepend(sectionRow({ label: 'Studio', mark: 'space-core', depth: 0,
-      active: false, onClick: () => location.assign('/api/workspace-v2/studio/') }));
+      active: false, onClick: () => location.assign('/workspace/core/studio') }));
   }
   // Owners and admins reach Platform Admin from the top of the Core index.
   if (ui.area === 'core' && P.isCoreAdmin()) body.prepend(coreAdminEntry(go));
