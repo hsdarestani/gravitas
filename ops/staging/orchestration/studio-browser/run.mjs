@@ -182,7 +182,7 @@ async function verify(browser,width,height,mobile,onVerified) {
         const matches=cards.filter(card=>String(card.sync?.nativeFileId||'')===String(noteId));
         return matches.length===1?{state,card:matches[0]}:null;
       };
-      const waitForCard=async(id,predicate,label,timeout=120000)=>{
+      const waitForCard=async(id,predicate,label,timeout=60000)=>{
         return await waitFor(async()=>{
           const state=await get(root+'state/');
           const matches=(state.content_bank?.workspace?.cards||[]).filter(card=>String(card.id)===String(id));
