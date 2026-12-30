@@ -1099,6 +1099,94 @@ class WorkspaceStudioTests(TestCase):
         doc['workflow']['tasks'][0]['after']=['b']
         self.assertEqual(self.post('templates/', payload).status_code, 400)
 
+    def test_workflow_replace_preserves_project_task_ids_history_and_is_idempotent(self):
+        from .operating_models import OperatingTaskChecklistItem, OperatingTaskComment
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Replace QA', 'description': 'Initial', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan', 'checklist': ['Outline'], 'definitionOfDone': ['Plan approved']},
+                {'id': 'build', 'title': 'Build', 'after': ['plan'], 'checklist': ['Implement'], 'definitionOfDone': ['Build ready']},
+                {'id': 'ship', 'title': 'Ship', 'after': ['build']},
+            ],
+            'sections': [{'title': 'Delivery', 'tasks': ['build', 'ship']}],
+            'parallel': [],
+            'arrowNames': [{'from': 'plan', 'to': 'build', 'name': 'Approved'}],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project_id = created.json()['id']
+        project = ResearchProject.objects.get(pk=project_id)
+        rows = {task.source_metadata['studio_workflow_id']: task for task in OperatingTask.objects.filter(project=project)}
+        rows['plan'].status = WorkStatus.DONE
+        rows['plan'].completed_at = timezone.now()
+        rows['plan'].save(update_fields=['status', 'completed_at'])
+        rows['build'].status = WorkStatus.ACTIVE
+        rows['build'].save(update_fields=['status'])
+        rows['build'].studio_contributors.add(self.member)
+        OperatingTaskComment.objects.create(task=rows['build'], author=self.admin, body='Keep this history')
+        check = rows['build'].checklist_items.first()
+        check.is_completed = True
+        check.completed_by = self.admin
+        check.save(update_fields=['is_completed', 'completed_by'])
+        original_ids = {key: task.pk for key, task in rows.items()}
+        modified = {'schema': 'graviquest.workflow/v2', 'name': 'Replace QA', 'description': 'Updated', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan updated', 'checklist': ['Outline', 'Review'], 'definitionOfDone': ['Plan approved']},
+                {'id': 'build', 'title': 'Build updated', 'after': ['plan'], 'checklist': ['Implement', 'Test'], 'definitionOfDone': ['Build ready']},
+                {'id': 'launch', 'title': 'Launch', 'after': ['build'], 'checklist': ['Publish']},
+            ],
+            'sections': [{'title': 'Launch', 'tasks': ['build', 'launch']}],
+            'parallel': [],
+            'arrowNames': [{'from': 'plan', 'to': 'build', 'name': 'Approved'}],
+        }}
+        preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': modified, 'project_id': project_id})
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(len(preview.json()['preview']['added']), 1)
+        self.assertEqual(len(preview.json()['preview']['removed']), 1)
+        result = self.post('templates/', {
+            'action': 'replace_workflow', 'document': modified, 'project_id': project_id,
+            'confirm': True, 'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint'],
+        })
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()['project_id'], project_id)
+        current = {task.source_metadata.get('studio_workflow_id'): task for task in OperatingTask.objects.filter(project=project).exclude(status=WorkStatus.ARCHIVED)}
+        self.assertEqual(current['plan'].pk, original_ids['plan'])
+        self.assertEqual(current['build'].pk, original_ids['build'])
+        self.assertEqual(current['build'].status, WorkStatus.ACTIVE)
+        self.assertEqual(current['build'].studio_contributors.get().pk, self.member.pk)
+        self.assertTrue(OperatingTaskComment.objects.filter(task_id=original_ids['build'], body='Keep this history').exists())
+        self.assertEqual(current['build'].checklist_items.filter(is_completed=True).count(), 1)
+        self.assertTrue(OperatingTask.objects.filter(project=project, pk=original_ids['ship'], status=WorkStatus.ARCHIVED).exists())
+        self.assertEqual(OperatingTask.objects.filter(project=project, source_metadata__studio_workflow_id='launch').count(), 1)
+        repeat_preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': modified, 'project_id': project_id})
+        self.assertEqual(repeat_preview.status_code, 200, repeat_preview.content)
+        repeat = self.post('templates/', {
+            'action': 'replace_workflow', 'document': modified, 'project_id': project_id,
+            'confirm': True, 'canvas_revision': repeat_preview.json()['canvas_revision'], 'fingerprint': repeat_preview.json()['fingerprint'],
+        })
+        self.assertEqual(repeat.status_code, 200, repeat.content)
+        self.assertEqual(OperatingTask.objects.filter(project=project, source_metadata__studio_workflow_id='launch').count(), 1)
+        self.assertNotEqual(result.json()['revision'], repeat.json()['revision'])
+
+    def test_workflow_replace_requires_confirmation_and_rejects_stale_or_unauthorized_requests(self):
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {
+            'tasks': [{'id': 'one', 'title': 'One'}], 'sections': [], 'parallel': [], 'arrowNames': [],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project_id = created.json()['id']
+        replacement = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {
+            'tasks': [{'id': 'one', 'title': 'One changed'}], 'sections': [], 'parallel': [], 'arrowNames': [],
+        }}
+        preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': replacement, 'project_id': project_id})
+        self.assertEqual(preview.status_code, 200, preview.content)
+        payload = {'action': 'replace_workflow', 'document': replacement, 'project_id': project_id,
+                   'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint']}
+        self.assertEqual(self.post('templates/', payload).status_code, 400)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True, 'fingerprint': 'stale'}).status_code, 409)
+        self.client.force_login(self.external)
+        self.assertEqual(self.post('templates/', {'action': 'preview_workflow_replacement', 'document': replacement,
+                                                  'project_id': project_id}).status_code, 403)
+
     def test_template_revision_preserves_private_history_and_pinned_instantiation(self):
         source = self.task('Original step', project=self.project)
         draft = {'project_id':self.project.pk, 'name':'QA checklist', 'description':'First draft'}
