@@ -37,6 +37,14 @@ export const release = Object.freeze({
 export function check(value) {
   if (!value) throw new Error('Rejected browser evidence');
 }
+export function contributorCredentials(env) {
+  const email = env.STAGE_QA_CONTRIBUTOR_EMAIL;
+  const password = env.STAGE_QA_CONTRIBUTOR_PASSWORD;
+  check(typeof email === 'string' &&
+        /^workspace-staging-qa-contributor-[^@]+@example\.test$/.test(email.trim().toLowerCase()));
+  check(typeof password === 'string' && !!password);
+  return {email:email.trim(),password,keep:false};
+}
 export function reviewCredentials(env, reviewMode) {
   const email = reviewMode ? env.STAGE_QA_OWNER_EMAIL : env.STAGE_OWNER_EMAIL;
   const password = reviewMode ? env.STAGE_QA_OWNER_PASSWORD : env.STAGE_OWNER_PASSWORD;

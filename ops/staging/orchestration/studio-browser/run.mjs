@@ -1,7 +1,8 @@
 // Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
 const reviewMode=process.env.QA901_SCOPE==='review-81';
+const ideaMode=process.env.QA901_SCOPE==='idea-920';
 import {chromium} from 'playwright';
-import {release, origin, root, check, live, hostCookie, receiptId, reviewCredentials} from './check.mjs';
+import {release, origin, root, check, live, hostCookie, receiptId, reviewCredentials, contributorCredentials} from './check.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
 
 import {publicPages} from './public.mjs';
@@ -13,9 +14,10 @@ const original=receiptId('f2b65e02-9387-4ca8-8610-83a3ea780883');
 const failures=[];
 const title='GQ QA 901 listener';
 const bank=root+'content-bank/';
-const credentials=reviewCredentials(process.env,reviewMode);
-for (const key of ['STAGE_OWNER_EMAIL','STAGE_OWNER_PASSWORD','STAGE_QA_OWNER_EMAIL','STAGE_QA_OWNER_PASSWORD'])
+const credentials=ideaMode ? contributorCredentials(process.env) : reviewCredentials(process.env,reviewMode);
+for (const key of ['STAGE_OWNER_EMAIL','STAGE_OWNER_PASSWORD','STAGE_QA_OWNER_EMAIL','STAGE_QA_OWNER_PASSWORD','STAGE_QA_CONTRIBUTOR_EMAIL','STAGE_QA_CONTRIBUTOR_PASSWORD'])
   delete process.env[key];
+let ideaFixture=null;
 const step=s=>{phase=s; console.log(s)};
 const button=(p,name)=>p.getByRole('button',{name,exact:true});
 async function verify(browser,width,height,mobile,onVerified) {
@@ -30,7 +32,7 @@ async function verify(browser,width,height,mobile,onVerified) {
     const csrf=hostCookie(await ctx.cookies(origin),'csrftoken');
     const r=await ctx.request.post(path,{data,maxRedirects:0,timeout:25000,
       headers:{'X-CSRFToken':csrf,Origin:origin,Referer:origin+'/login'}});
-    check(r.status()===200 && new URL(r.url()).origin===origin);
+    check(r.ok() && new URL(r.url()).origin===origin);
     return r.json();
   };
   const receipt=async()=>live(await get('/api/staging/release/'));
@@ -102,6 +104,219 @@ async function verify(browser,width,height,mobile,onVerified) {
     check((await page.goto(root+'studio/',{waitUntil:'domcontentloaded'})).ok());
     await page.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
     check(await page.evaluate(([w,h])=>window.innerWidth===w && window.innerHeight===h,[width,height]));
+
+    if(ideaMode && mobile){
+      step('Mobile contributor view of restored Idea Bank fixture');
+      check(!!ideaFixture && release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
+      const state=await get(root+'state/');
+      check(state.actor?.role==='member' && state.actor?.qa_assignment_identity===true);
+      const matches=(state.content_bank?.workspace?.cards||[]).filter(card=>String(card.id)===ideaFixture.cardId);
+      check(matches.length===1 && matches[0].sync?.status==='synced' &&
+        matches[0].sync?.sharedId===ideaFixture.sharedId);
+      const history=await get(bank+ideaFixture.cardId+'/history/');
+      check(history.items.some(item=>item.source==='restore') && history.items.some(item=>item.tombstone));
+      await fit();
+      const cleanup=await post(bank,{
+        scope:'workspace',action:'remove-card',id:ideaFixture.cardId,expected_revision:matches[0].sync.revision
+      });
+      check(!!cleanup.outbox_id);
+      const cleanupDeadline=Date.now()+60000;
+      let cleanupReceipt=null;
+      while(Date.now()<cleanupDeadline){
+        cleanupReceipt=await get(bank+'sync-status/?jobs='+cleanup.outbox_id);
+        if(cleanupReceipt.pending===0 && cleanupReceipt.failed===0) break;
+        await delay(1200);
+      }
+      check(cleanupReceipt?.pending===0 && cleanupReceipt?.failed===0);
+      const cleaned=await get(bank+'sync-status/?deleted=1');
+      check(cleaned.items.some(item=>String(item.id)===ideaFixture.cardId));
+      console.log(width+' mobile contributor sees one restored, synced card; QA fixture safely retired');
+      return;
+    }
+    if(ideaMode){
+      step('Staging contributor identity and Nextcloud Notes session');
+      check(release.ref==='pr/920' && release.revision==='1e8ff95dc78db88abacaa3532ee5958561f1a931');
+      const identity=await get(root+'state/');
+      check(identity.ok && identity.actor?.role==='member' && identity.actor?.qa_assignment_identity===true);
+      const ncPage=await ctx.newPage();
+      await ncPage.goto(origin+'/nextcloud/apps/notes/',{waitUntil:'domcontentloaded',timeout:60000});
+      check(ncPage.url().includes('/nextcloud/apps/notes'));
+      await ncPage.waitForFunction(()=>!!window.OC?.requestToken,null,{timeout:30000});
+      const requestToken=await ncPage.evaluate(()=>window.OC?.requestToken||'');
+      check(!!requestToken);
+      const ncBase=origin+'/nextcloud/index.php/apps/notes/api/v1';
+      const ncHeaders={'Accept':'application/json','Content-Type':'application/json','OCS-APIRequest':'true','requesttoken':requestToken,Origin:origin,Referer:origin+'/nextcloud/apps/notes/'};
+      const listNotes=async()=>{
+        const response=await ctx.request.get(ncBase+'/notes',{headers:ncHeaders,maxRedirects:0,timeout:25000});
+        check(response.status()===200);
+        const payload=await response.json();
+        return Array.isArray(payload)?payload:(Array.isArray(payload?.notes)?payload.notes:(Array.isArray(payload?.data)?payload.data:[]));
+      };
+      const getRemote=async id=>{
+        const response=await ctx.request.get(ncBase+'/notes/'+encodeURIComponent(id),{headers:ncHeaders,maxRedirects:0,timeout:25000});
+        check(response.status()===200);
+        return await response.json();
+      };
+      const writeRemote=async(note,content)=>{
+        const headers={...ncHeaders};
+        const etag=String(note.etag||'');
+        if(etag) headers['If-Match']=(etag.startsWith('"')||etag.startsWith('W/"'))?etag:'"'+etag+'"';
+        const response=await ctx.request.put(ncBase+'/notes/'+encodeURIComponent(note.id),{
+          headers,data:{title:note.title,content,category:note.category},maxRedirects:0,timeout:25000
+        });
+        check(response.ok());
+        return await getRemote(note.id);
+      };
+      const waitFor=async(probe,label,timeout=60000)=>{
+        const deadline=Date.now()+timeout;
+        while(Date.now()<deadline){
+          const value=await probe();
+          if(value) return value;
+          await page.waitForTimeout(1200);
+        }
+        throw new Error(label);
+      };
+      const findByNativeId=async noteId=>{
+        const state=await get(root+'state/');
+        const cards=state.content_bank?.workspace?.cards||[];
+        const matches=cards.filter(card=>String(card.sync?.nativeFileId||'')===String(noteId));
+        return matches.length===1?{state,card:matches[0]}:null;
+      };
+      const waitForCard=async(id,predicate,label,timeout=60000)=>{
+        return await waitFor(async()=>{
+          const state=await get(root+'state/');
+          const matches=(state.content_bank?.workspace?.cards||[]).filter(card=>String(card.id)===String(id));
+          if(matches.length!==1) return null;
+          return predicate(matches[0],state)?{state,card:matches[0]}:null;
+        },label,timeout);
+      };
+      const waitReceipts=async(ids,label)=>{
+        const values=(ids||[]).filter(Boolean);
+        if(!values.length) return null;
+        return await waitFor(async()=>{
+          const receipt=await get(bank+'sync-status/?jobs='+values.join(','));
+          return receipt.pending===0 && receipt.failed===0?receipt:null;
+        },label,60000);
+      };
+      const category='GraviQuest Team Ideas/QA901';
+      const ideaTitle='GQ QA901 Idea Bank Acceptance '+String(process.env.GITHUB_RUN_ID||'manual')+'-'+String(process.env.GITHUB_RUN_ATTEMPT||'1');
+      const isQaNote=item=>item.title===ideaTitle && String(item.category||'').replace(/\/+$/,'')===category;
+      let notes=await listNotes();
+      let noteMatches=notes.filter(isQaNote);
+      check(noteMatches.length<=1);
+      let note=noteMatches[0];
+      if(!note){
+        const created=await ctx.request.post(ncBase+'/notes',{
+          headers:ncHeaders,
+          data:{title:ideaTitle,content:'Isolated Staging QA contributor fixture. No business data.',category},
+          maxRedirects:0,timeout:25000
+        });
+        check(created.ok());
+        note=await waitFor(async()=>{
+          const rows=(await listNotes()).filter(isQaNote);
+          check(rows.length<=1);
+          return rows[0]||null;
+        },'Nextcloud Notes API did not expose the newly created QA fixture',30000);
+      }
+      check(!!note?.id);
+      const adopted=await waitFor(()=>findByNativeId(note.id),'Nextcloud QA note was not adopted into Studio for the mapped contributor');
+      check(adopted.state.actor.role==='member' && adopted.state.actor.qa_assignment_identity===true);
+      check(String(adopted.card.author)===String(adopted.state.actor.id) && adopted.card.sync.status==='synced');
+      const cardId=String(adopted.card.id);
+      const sharedId=adopted.card.sync.sharedId;
+      step('Contributor Push from Studio to Nextcloud');
+      const studioBody='Studio push acceptance '+String(process.env.GITHUB_RUN_ID||'manual');
+      const pushed=await post(bank,{
+        scope:'workspace',action:'save-card',id:cardId,thread:adopted.card.thread,
+        title:adopted.card.title,body:studioBody,kind:'note',expected_revision:adopted.card.sync.revision
+      });
+      await waitReceipts([pushed.outbox_id],'Studio Push receipt did not complete');
+      note=await getRemote(note.id);
+      check(note.content===studioBody);
+      step('Nextcloud event pull and explicit Pull');
+      const nextcloudBody='Nextcloud event acceptance '+String(process.env.GITHUB_RUN_ID||'manual');
+      note=await writeRemote(note,nextcloudBody);
+      await waitForCard(cardId,card=>card.body===nextcloudBody && card.sync.status==='synced',
+        'Nextcloud event did not update the contributor card');
+      const pull=await post(bank+'sync/',{action:'pull',id:cardId});
+      await waitReceipts(pull.outbox_ids,'Explicit Pull receipt did not complete');
+      let conflictResult=null;
+      for(let attempt=1;attempt<=3&&!conflictResult;attempt++){
+        const current=await waitForCard(cardId,card=>card.sync.status==='synced'&&!card.sync.conflictId,
+          'Card was not stable before concurrent-edit acceptance',30000);
+        const remote=await getRemote(note.id);
+        const localBody='Concurrent Studio edit '+attempt+' '+String(process.env.GITHUB_RUN_ID||'manual');
+        const remoteBody='Concurrent Nextcloud edit '+attempt+' '+String(process.env.GITHUB_RUN_ID||'manual');
+        const writes=await Promise.allSettled([
+          post(bank,{
+            scope:'workspace',action:'save-card',id:cardId,thread:current.card.thread,
+            title:current.card.title,body:localBody,kind:'note',expected_revision:current.card.sync.revision
+          }),
+          writeRemote(remote,remoteBody)
+        ]);
+        if(writes.some(result=>result.status==='rejected')) { await delay(1200); continue; }
+        const [localWrite,remoteWrite]=writes.map(result=>result.value);
+        const found=await waitForCard(cardId,card=>!!card.sync.conflictId,
+          'Concurrent edit did not produce an explicit conflict',30000).catch(()=>null);
+        if(found) conflictResult={found,remoteBody,localWrite,remoteWrite};
+      }
+      check(!!conflictResult);
+      step('Resolve concurrent edit explicitly');
+      const conflictId=conflictResult.found.card.sync.conflictId;
+      const conflict=await get(bank+'conflicts/'+encodeURIComponent(conflictId)+'/');
+      check(conflict.status==='open');
+      const resolution=await post(bank+'conflicts/'+encodeURIComponent(conflictId)+'/',{strategy:'keep_nextcloud'});
+      await waitReceipts([resolution.outbox_id],'Conflict resolution receipt did not complete');
+      const resolved=await waitForCard(cardId,card=>card.sync.status==='synced'&&!card.sync.conflictId,
+        'Conflict did not return to synced state');
+      note=await getRemote(note.id);
+      check(resolved.card.body===note.content && note.content===conflictResult.remoteBody);
+      step('Verify immutable revision history and diff');
+      const history=await get(bank+cardId+'/history/');
+      check(history.items.length>=4 && history.items.some(item=>item.source==='studio') &&
+        history.items.some(item=>item.source==='nextcloud'));
+      const nonTombstone=history.items.filter(item=>!item.tombstone);
+      const baseRevision=nonTombstone[nonTombstone.length-1]?.id;
+      const latestRevision=nonTombstone[0]?.id;
+      check(!!baseRevision && !!latestRevision && baseRevision!==latestRevision);
+      const diff=await get(bank+cardId+'/diff/?from='+encodeURIComponent(baseRevision)+'&to='+encodeURIComponent(latestRevision));
+      check(Object.keys(diff.fields||{}).length>0);
+      step('Verify deletion and restore-as-new-revision without duplicates');
+      const beforeDelete=await waitForCard(cardId,card=>card.sync.status==='synced'&&!card.sync.conflictId,
+        'Card was not synced before deletion');
+      const removed=await post(bank,{
+        scope:'workspace',action:'remove-card',id:cardId,expected_revision:beforeDelete.card.sync.revision
+      });
+      await waitReceipts([removed.outbox_id],'Delete receipt did not complete');
+      const deleted=await get(bank+'sync-status/?deleted=1');
+      check(deleted.items.some(item=>String(item.id)===cardId && String(item.revision)===String(removed.revision)));
+      notes=await waitFor(async()=>{
+        const rows=await listNotes();
+        return rows.some(isQaNote)?null:rows;
+      },'Deleted QA note remained visible in Nextcloud Notes',30000);
+      const restoreSource=nonTombstone[0];
+      check(!!restoreSource);
+      const restored=await post(bank+cardId+'/restore/',{revision_id:restoreSource.id,expected_revision:removed.revision});
+      await waitReceipts([restored.outbox_id],'Restore receipt did not complete');
+      const afterRestore=await waitForCard(cardId,card=>card.sync.status==='synced'&&!card.sync.conflictId&&!!card.sync.nativeFileId,
+        'Restored card did not return to synced state');
+      const restoredNotes=await waitFor(async()=>{
+        const rows=(await listNotes()).filter(item=>item.title===ideaTitle && item.category===category);
+        return rows.length===1?rows:null;
+      },'Restore did not produce exactly one Nextcloud note',60000);
+      note=restoredNotes[0];
+      check(String(afterRestore.card.sync.nativeFileId)===String(note.id));
+      check(afterRestore.card.sync.sharedId===sharedId);
+      const restoredHistory=await get(bank+cardId+'/history/');
+      check(restoredHistory.items.some(item=>item.source==='restore') && restoredHistory.items.some(item=>item.tombstone));
+      const sameIdentity=afterRestore.state.content_bank.workspace.cards.filter(card=>card.sync?.sharedId===sharedId);
+      check(sameIdentity.length===1);
+      ideaFixture={cardId,sharedId,title:ideaTitle,category,noteId:String(note.id)};
+      step('Desktop Idea Bank contributor acceptance passed');
+      if(onVerified) await onVerified();
+      await ncPage.close();
+      return;
+    }
     if(reviewMode) {
       const localLms=await get('/api/lms/me/');
       check(localLms.ok && typeof localLms.access==='boolean');
