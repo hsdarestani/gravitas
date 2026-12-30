@@ -22,3 +22,11 @@ Updated 2026-12-30.
 
 - No Production deployment or bot configuration change was made during this recovery checkpoint.
 - No Staging-only candidate was merged into `main`.
+
+
+## 2026-12-31 continuation
+
+- PR #941 CI passed in Platform CI run `52827277798` and the fix was integrated at `aa655438a4dd0de4422883542abbd37586f0d22f`.
+- Protected Staging deployment run `52829031890` completed successfully after owner approval. The deployed immutable candidate is `aa655438a4dd0de4422883542abbd37586f0d22f`.
+- Unintended documentation-only Production run `52827396201` was rejected and completed cancelled. No Production deployment occurred from that run.
+- Readly Production activation run `52829421052` was dispatched and owner-approved. Final live completion and SSO verification remain pending while the protected job runs.
