@@ -37,51 +37,69 @@ async function current(ctx,kind,predicate,id,token) {
   } finally {await r.dispose()}
 }
 
-export async function checkServices(ctx,page,id,step) {
+export function destination(kind,url) {
+  const u=new URL(url);
+  if(u.origin===origin && u.pathname==='/login')
+    return u.searchParams.has('forum_email_verification')?'verification required':'returned to login';
+  if(kind==='forum' && u.origin===forum) return 'expected';
+  if(kind==='cloud' && u.origin===origin && u.pathname.startsWith('/nextcloud/apps/')) return 'expected';
+  if(kind==='studio' && u.origin===origin && u.pathname===root+'studio/') return 'expected';
+  return 'unexpected destination';
+}
+
+export async function checkServices(ctx,page,id,step,failures) {
   await ctx.route('**/*',route=>{
     const req=route.request();
     return allowed(req.url(),req.method())?route.continue():route.abort();
   });
-  const urls=[origin+root+'studio/',origin+'/api/forum/resume/',
-    origin+'/api/platform/nextcloud/sso/?next=%2Fapps%2Fdashboard%2F'];
-  const pages=[page,await ctx.newPage(),await ctx.newPage()];
-  for(const reload of [false,true]) {
-    step(reload?'Authenticated refresh across Staging services':'Start fresh Staging SSO sessions');
-    for(const [i,p] of pages.entries()) {
-      const options={waitUntil:'domcontentloaded',timeout:45000};
-      const response=await (reload?p.reload(options):p.goto(urls[i],options));
-      check(response?.ok());
-      const u=new URL(p.url());
-      check(u.origin===(i===1?forum:origin));
-      if(i===0) {
-        check(u.pathname===root+'studio/');
-        await p.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
-      } else {
-        const kind=i===1?'forum':'cloud';
-        step(kind+(reload?' refreshed subject':' authenticated subject'));
-        let token;
-        if(i===2) {
-          check(u.pathname.startsWith('/nextcloud/apps/'));
-          await p.waitForFunction(()=>!!window.OC?.requestToken,null,{timeout:30000});
-          token=await p.evaluate(()=>window.OC.requestToken);
+  const urls={studio:origin+root+'studio/',forum:origin+'/api/forum/resume/',
+    cloud:origin+'/api/platform/nextcloud/sso/?next=%2Fapps%2Fdashboard%2F'};
+  const signedIn=[];
+  for(const [kind,url] of Object.entries(urls)) {
+    const p=kind==='studio'?page:await ctx.newPage();
+    let phase='open';
+    try {
+      for(const reload of [false,true]) {
+        phase=reload?'refresh':'sign-in';
+        step(kind+' '+phase);
+        const options={waitUntil:'domcontentloaded',timeout:45000};
+        const response=await (reload?p.reload(options):p.goto(url,options));
+        const dest=destination(kind,p.url());
+        step(kind+' '+phase+' HTTP '+response?.status()+' '+dest);
+        check(response?.ok() && dest==='expected');
+        if(kind==='studio') {
+          await p.locator('nav[aria-label="Workspace navigation"]').waitFor({state:'attached'});
+          const result=await ctx.request.get(root+'state/',{maxRedirects:0});
+          check(result.ok() && (await result.json()).actor?.id===id);
+        } else {
+          let token;
+          if(kind==='cloud') {
+            await p.waitForFunction(()=>!!window.OC?.requestToken,null,{timeout:30000});
+            token=await p.evaluate(()=>window.OC.requestToken);
+          }
+          check(await current(ctx,kind,identified,id,token));
+          if(!reload) signedIn.push(kind);
         }
-        check(await current(ctx,kind,identified,id,token));
+        step(kind+' '+phase+' subject matched');
       }
+    } catch {
+      failures.push(kind+' '+phase+' failed');
+      step(kind+' '+phase+' failed, continuing independent checks');
     }
-    const result=await ctx.request.get('/api/auth/me/',{maxRedirects:0});
-    const state=await result.json();
-    check(result.ok() && state.authenticated===true && state.user.id===id);
   }
-  return pages;
+  const result=await ctx.request.get('/api/auth/me/',{maxRedirects:0});
+  const state=await result.json();
+  check(result.ok() && state.authenticated===true && state.user.id===id);
+  return signedIn;
 }
 
-export async function checkSignedOut(ctx,pages,step) {
+export async function checkSignedOut(ctx,signedIn,step) {
   // No resume or OIDC login after Core logout. Check the original browser cookie jar.
-  const pending=new Set(['forum','cloud']);
+  const pending=new Set(signedIn);
   for(const wait of [0,2000,5000,10000,15000,30000]) {
     if(wait) await delay(wait);
     for(const kind of pending) {
-      if(await current(ctx,kind,anonymous)) {
+      if(await current(ctx,kind,anonymous).catch(()=>false)) {
         pending.delete(kind);
         step(kind+' session denied after central logout');
       }
@@ -90,5 +108,5 @@ export async function checkSignedOut(ctx,pages,step) {
   }
   if(pending.size) step('Missing signed-out evidence for '+[...pending].join(', '));
   check(!pending.size);
-  for(const p of pages) await p.close();
+
 }

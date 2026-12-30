@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allowed,identified,anonymous} from './sso.mjs';
+import {allowed,identified,anonymous,destination} from './sso.mjs';
 
 test('route policy restricts requests to read-only Staging origins',()=>{
   for(const host of ['staging','forum-staging']) {
@@ -48,6 +48,21 @@ test('logout probes use the existing jar and never follow a redirect',async()=>{
       json:async()=>forum?{current_user:null}:{ocs:{meta:{status:'failure',statuscode:401}}},
       dispose:async()=>{}};
   }}};
-  await checkSignedOut(ctx,[],()=>{});
+  await checkSignedOut(ctx,['forum','cloud'],()=>{});
   assert.deepEqual(probes,['forum-staging.graviquest.com','staging.graviquest.com']);
+});
+
+test('redirect evidence classifies login without leaking the query',()=>{
+  const base='https://staging.graviquest.com';
+  assert.equal(destination('forum',base+'/login?forum_email_verification=required&extra=private'),'verification required');
+  assert.equal(destination('forum',base+'/login?continue=forum'),'returned to login');
+  assert.equal(destination('cloud',base+'/nextcloud/apps/dashboard/'),'expected');
+  assert.equal(destination('cloud','https://cloud.graviquest.com/nextcloud/apps/files/'),'unexpected destination');
+});
+
+test('never claim that an unauthenticated service logged out',async()=>{
+  const {checkSignedOut}=await import('./sso.mjs');
+  const called=[];
+  await checkSignedOut({request:{get:async()=>called.push(true)}},[],()=>{});
+  assert.equal(called.length,0);
 });

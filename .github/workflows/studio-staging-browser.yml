@@ -8,6 +8,10 @@ on:
         options: [read-only, review-81, idea-920, sso-920]
         default: read-only
         required: true
+      inspect_qa_destination:
+        description: With sso-920 only, run a separate read-only Telegram getChat on the confirmed isolated QA group. Never send.
+        type: boolean
+        default: false
       staging_pr:
         description: Exact open Staging candidate PR (912 or 920)
         required: true
@@ -119,3 +123,46 @@ jobs:
           STAGING_DEPLOYMENT_RUN: ${{ inputs.staging_deployment_run }}
           STAGING_WORKER_REBIND_RUN: ${{ inputs.staging_worker_rebind_run }}
         run: node "$RUNNER_TEMP/studio-browser/run.mjs"
+  inspect-destination:
+    needs: verify
+    if: inputs.scope == 'sso-920' && inputs.staging_pr == '920' && inputs.inspect_qa_destination
+    environment: workspace-staging
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check existing shared bot and group without sending
+        env:
+          QA_TOKEN: ${{ secrets.GRAVITAS_TELEGRAM_BOT_TOKEN }}
+          QA_GROUP: ${{ secrets.GQ_TELEGRAM_QA_CHAT_ID }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys, urllib.error, urllib.request
+          def require(value, message):
+              if not value:
+                  sys.exit(message)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          token = os.environ.pop('QA_TOKEN', '')
+          group = os.environ.pop('QA_GROUP', '')
+          token_ok = bool(re.fullmatch(r'[1-9][0-9]{4,15}:[A-Za-z0-9_-]{30,100}', token))
+          group_ok = bool(re.fullmatch(r'-[1-9][0-9]{1,15}', group))
+          print('token_format_valid=%s group_format_valid=%s' % (token_ok, group_ok))
+          require(token_ok and group_ok, 'Existing delivery input validation would stop before getChat.')
+          try:
+              req = urllib.request.Request('https://api.telegram.org/bot' + token + '/getChat',
+                  data=json.dumps({'chat_id': int(group)}).encode(), headers={'Content-Type':'application/json'})
+              with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as result:
+                  payload = json.load(result)
+              row = payload['result']
+              require(payload['ok'] is True and row['id'] == int(group), 'Destination mismatch')
+              require(row['type'] in ('group','supergroup') and not row.get('username')
+                      and not row.get('active_usernames') and not row.get('linked_chat_id'),
+                      'Destination does not meet the private group policy')
+              print('Private group lookup passed. No delivery attempted.')
+          except urllib.error.HTTPError as error:
+              sys.exit('getChat HTTP status %d' % error.code)
+          except Exception:
+              sys.exit('getChat unavailable or invalid response')
+          PY
