@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials} from './check.mjs';
+import {release, releaseEvidence, live, hostCookie, job, done, reviewCredentials, contributorCredentials} from './check.mjs';
 
 test('require every receipt field including deployment, PR and live revision', () => {
   live(release);
@@ -85,4 +85,20 @@ test('browser acceptance accepts only the pinned #912 or #920 release tuples',()
   assert.throws(()=>releaseEvidence({STAGING_PR:'920',STAGING_REVISION:'d32892b3dffba0b22765ed07630efdbd4f0ba7cd'}));
   assert.throws(()=>releaseEvidence({STAGING_PR:'912',STAGING_CI_RUN:'52634327914'}));
   assert.throws(()=>releaseEvidence({STAGING_PR:'999'}));
+});
+
+test('idea-920 requires an isolated designated QA contributor identity',()=>{
+  const credentials=contributorCredentials({
+    STAGE_QA_CONTRIBUTOR_EMAIL:'workspace-staging-qa-contributor-idea@example.test',
+    STAGE_QA_CONTRIBUTOR_PASSWORD:'contributor-test-password'
+  });
+  assert.equal(credentials.email,'workspace-staging-qa-contributor-idea@example.test');
+  assert.throws(()=>contributorCredentials({
+    STAGE_QA_CONTRIBUTOR_EMAIL:'sajjad@example.com',
+    STAGE_QA_CONTRIBUTOR_PASSWORD:'contributor-test-password'
+  }));
+  assert.throws(()=>contributorCredentials({
+    STAGE_QA_CONTRIBUTOR_EMAIL:'workspace-staging-qa-contributor-idea@example.test',
+    STAGE_QA_CONTRIBUTOR_PASSWORD:''
+  }));
 });
