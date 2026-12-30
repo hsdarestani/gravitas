@@ -1,4 +1,7 @@
 // Default read-only. Only the explicit QA901 review mode permits a report on milestone 81.
+import {checkServices, checkSignedOut} from './sso.mjs';
+const ssoMode=process.env.QA901_SCOPE==='sso-920';
+if(ssoMode) check(process.env.STAGING_PR==='920' && release.ref==='pr/920');
 const reviewMode=process.env.QA901_SCOPE==='review-81';
 const ideaMode=process.env.QA901_SCOPE==='idea-920';
 import {chromium} from 'playwright';
@@ -65,6 +68,7 @@ async function verify(browser,width,height,mobile,onVerified) {
       c.sync.nativeFileId===previous.sync.nativeFileId);
     return c;
   };
+  let services;
   let logged=false;
   try {
     step(width+'x'+height+' Staging-only sign-in');
@@ -83,6 +87,14 @@ async function verify(browser,width,height,mobile,onVerified) {
     let errors=0;
     page.on('pageerror',()=>errors++);
 
+    if(ssoMode) {
+      // Discourse revokes by external ID, so exercise the two viewports serially.
+      const state=await get(root+'state/');
+      check(state.ok && state.actor.role==='owner' && state.actor.id===auth.user.id);
+      services=await checkServices(ctx,page,auth.user.id,step);
+      await receipt();
+      return;
+    }
     await ctx.route('**/*',route=>{
       const r=route.request(), u=new URL(r.url());
       if (u.origin!==origin) return route.abort();
@@ -589,6 +601,7 @@ async function verify(browser,width,height,mobile,onVerified) {
           check(denied.status()===401 && (await denied.json()).error==='authentication_required');
         }
         check((await get('/api/auth/me/')).authenticated===false);
+        if(services) await checkSignedOut(ctx,services,step);
         console.log(width+' isolated Core logout and Core, Studio and local LMS denial verified');
       }
     } finally { await ctx.close(); }
@@ -600,7 +613,11 @@ try {
   try {
     // Hold the first independent session across the second session's logout.
     // Report independent failures after both read-only sessions log out.
-    try {await verify(browser,1440,900,false,()=>verify(browser,390,844,true));
+    try {
+      if(ssoMode) {
+        await verify(browser,1440,900,false);
+        await verify(browser,390,844,true);
+      } else await verify(browser,1440,900,false,()=>verify(browser,390,844,true));
       if(failures.length) throw new Error(failures.join(', '));}
     catch (error) {
       console.error('Failed at '+phase, error.name, error.stack?.match(/run\.mjs:\d+:\d+/)?.[0], failures);
