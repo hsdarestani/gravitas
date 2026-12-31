@@ -53,8 +53,12 @@ class WorkspaceShellContractTests(SimpleTestCase):
     def test_workspace_html_boots_the_v4_shell(self):
         html = self.read('workspace.html')
         self.assertIn('/assets/ws/ws.css', html)
-        self.assertIn("const { start } = await import('/assets/ws/ws-app.js?v=20261016-task1", html)
-        self.assertIn("const STUDIO = '/workspace/core/studio'", html)
+        self.assertIn("const workspaceModule = '/assets/ws/ws-app.js?v=20261016-task1", html)
+        self.assertIn("const { start } = await import(workspaceModule)", html)
+        self.assertIn("const { startStudioShell } = await import(workspaceModule)", html)
+        self.assertIn("if (location.pathname === '/workspace/studio')", html)
+        self.assertIn("await mountStudio()", html)
+        self.assertNotIn("document.body.innerHTML =", html)
         self.assertIn("import('/assets/workspace-v2/workspace.js?", html)
 
 

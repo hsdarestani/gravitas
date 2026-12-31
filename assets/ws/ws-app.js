@@ -338,7 +338,13 @@ export async function startStudioShell() {
   await P.loadBootstrap();
   if (!P.platform.boot || !P.canOpenCore()) {
     if (P.platform.boot) location.replace('/workspace/dashboard');
-    else document.querySelector('#ws-view').textContent = 'Workspace access could not be verified. Reload to retry.';
+    else if (P.platform.error === 'signed-out') {
+      const login = el('a', 'ws-btn', 'Sign in to open Work Studio');
+      login.href = '/login';
+      login.target = '_blank';
+      login.rel = 'noopener';
+      $('#ws-view').replaceChildren(login, document.createTextNode(' Then reload this page.'));
+    } else $('#ws-view').textContent = 'Workspace access could not be verified. Reload to retry.';
     return false;
   }
   renderRail();
