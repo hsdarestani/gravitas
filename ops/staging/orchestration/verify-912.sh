@@ -9,11 +9,14 @@ case "$LIVE" in
   1e8ff95dc78db88abacaa3532ee5958561f1a931) prior=d32892b3dffba0b22765ed07630efdbd4f0ba7cd; pr=920; ci=52634327914 ;;
   dd8acc9f277cf56b1cca9a356fa7151bff877dd8) prior=1e8ff95dc78db88abacaa3532ee5958561f1a931; pr=932; ci=52701315859 ;;
   91cfd8904d4ab579751d7962e6379e6b3d1a6d91) prior=dd8acc9f277cf56b1cca9a356fa7151bff877dd8; pr=939; ci=52792379510 ;;
+  4a42b1f2cfbdf3185a425b22498212edb047ce80) prior=abe35b68174fa442afb07e67f481810cb2670165; pr=951; ci=53041898519; test "$LIVE_RUN" = 53042500062 ;;
   *) exit 1 ;;
 esac
 repo="repos/$GITHUB_REPOSITORY"
 run="$repo/actions/runs/$LIVE_RUN"
-name="stage deploy $LIVE $prior pr/$pr $ci"
+ref=pr/$pr
+if [[ "$pr" = 951 ]]; then ref=$LIVE; fi
+name="stage deploy $LIVE $prior $ref $ci"
 operator=$(gh api "$run" | jq -er --arg repo "$GITHUB_REPOSITORY" --arg id "$LIVE_RUN" '
   select((.id|tostring) == $id and .repository.full_name == $repo and .head_repository.full_name == $repo
     and .path == ".github/workflows/platform-staging.yml" and .head_branch == "main"
