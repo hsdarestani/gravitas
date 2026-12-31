@@ -1,3 +1,4 @@
+import { inboxCopy } from './inbox-copy.js';
 import { contentBankUI } from './content-bank.js';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
@@ -2689,16 +2690,21 @@ function inbox() {
     <section class="panel inbox-feed" aria-label="Notifications">
       ${entries.map(event=>{
         const automatic=systemReminderTypes[event.reason];
-        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',event.url?event.text:'Sent an update'];
+        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',''];
         const item=task(event.task),idea=ideaRecord(event.idea);
+        const context=project(event.project||item?.project);
+        const copy=inboxCopy(event,person(event.actor),[
+          idea?area(idea.area)?.title:item?context?.title:area(context?.area)?.title,
+          idea?.title||item?.title||context?.title],label);
         return `<article class="inbox-event ${event.read?'read':'unread'}">
           ${automatic?`<a class="inbox-open inbox-system" href="${esc(systemReminderLink(event))}" data-action="inbox-open" data-value="${event.id}">`:
             `<button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">`}
             <span class="inbox-mark">${symbol(icon)}</span><span class="inbox-event-copy">
               ${automatic?`<strong>${esc(event.text)}</strong><span class="inbox-reference">${esc(label)}${event.reason==='meeting-agenda'?' · '+esc(ownerName(event.actor)):''}</span>`:
               event.reason==='personal-reminder'?`<strong>${esc(event.text)}</strong><span class="inbox-reference">Reminder · ${reminderTypes[event.reminderType]||'Personal'}</span>`:
-              `<strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
-              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>`}
+              `<strong>${esc(copy.title)}</strong>
+              ${copy.reference?`<span class="inbox-reference">${esc(copy.reference)}</span>`:''}
+              ${copy.action?`<span class="inbox-cta">${esc(copy.action)} ${symbol('chevron')}</span>`:''}`}
               ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}
               ${automatic?`<span class="inbox-cta">${esc(automatic.action)} ${symbol('chevron')}</span>`:''}</span>
             <time datetime="${event.at}">${shortTime(event.at)}</time>
@@ -8124,10 +8130,12 @@ Object.assign(handlers,{
       else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
       else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
     } else if (entry.url?.startsWith('/workspace-v2#')) {
-      history.pushState(null,'',entry.url);
+      history.pushState(null,'',location.pathname+location.search+entry.url.slice(entry.url.indexOf('#')));
       restoreStudioRoute();
-    } else {
-      showTask(entry.task);
+    } else if (entry.task && task(entry.task)) {
+      showTask(entry.task,inboxCopy(entry,null,[]).detail);
+    } else if (entry.project && project(entry.project)) {
+      openProject(entry.project);
     }
     if (!entry.read) readInbox([id]);
   },
