@@ -1,3 +1,4 @@
+import { inboxCopy } from './inbox-copy.js';
 import { contentBankUI } from './content-bank.js';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
@@ -1197,9 +1198,11 @@ function applyPreset(form) {
   announce('Preset checklist and done criteria added.');
 }
 
-function markdownWorkflowDialog(source='') {
+function markdownWorkflowDialog(source='', replaceTarget='') {
   const flows=data.areas.filter(group=>/^area-\d+$/.test(group.id)&&canManageArea(group.id));
   const defaultArea=currentProject()?.area;
+  const targets=data.projects.filter(flow=>flow.id!=='unassigned'&&canManageProject(flow));
+  const defaultTarget=replaceTarget||currentProject()?.id||targets[0]?.id||'';
   formDialog('Workflow files','workflow-md-form',`<div class="workflow-transfer-actions">
     <label class="workflow-upload btn ghost">${symbol('file')} Open file<input name="file" type="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
     ${source?button('workflow-md-download','Export .md','download','ghost')+button('workflow-json-download','Export .json','download','ghost'):''}
@@ -1212,23 +1215,81 @@ function markdownWorkflowDialog(source='') {
   <label class="field">Workflow Markdown or JSON
     <textarea name="source" rows="10" spellcheck="false" placeholder="Paste your workflow here">${esc(source)}</textarea>
   </label>
-  <div class="workflow-import-footer">${selectField('area','Import into',flows.map(group=>option(group.id,group.title,defaultArea)).join(''))}
-    <output class="dim" data-workflow-validation></output></div>
+  <div class="workflow-import-footer">
+    ${selectField('mode','Import mode',option('create','Create new workflow')+option('replace','Replace existing workflow',replaceTarget?'replace':'create'))}
+    <label class="field" data-workflow-target hidden>Replace workflow
+      <select name="target">${targets.map(flow=>option(flow.id,flow.title,String(defaultTarget))).join('')}</select>
+    </label>
+    <label class="field" data-workflow-area>Import into
+      <select name="area">${flows.map(group=>option(group.id,group.title,defaultArea)).join('')}</select>
+    </label>
+    <output class="dim" data-workflow-validation></output>
+  </div>
+  <section class="workflow-replacement-preview" data-workflow-replacement-preview hidden aria-live="polite"></section>
+  <label class="workflow-replacement-confirm" data-workflow-replacement-confirm hidden><input type="checkbox" name="confirm"> I reviewed the changes and understand that unmatched tasks will be archived.</label>
   ${source?'<small class="dim">Export includes tasks, dates, checklists, dependencies and sections. Named dependencies are included. Project links and activity stay in the original project.</small>':''}`,
   'Create workflow');
   const form=dialog.querySelector('#workflow-md-form');
   const report=form.querySelector('[data-workflow-validation]');
   const submit=form.querySelector('[type="submit"]');
+  const modeInput=form.elements.mode;
+  const targetField=form.querySelector('[data-workflow-target]');
+  const areaFieldNode=form.querySelector('[data-workflow-area]');
+  const previewNode=form.querySelector('[data-workflow-replacement-preview]');
+  const confirmNode=form.querySelector('[data-workflow-replacement-confirm]');
   const download=form.querySelector('[data-action="workflow-md-download"]');
   const sourceInput=form.elements.source;
+  let previewSerial=0;
+  const renderPreview=(preview)=>{
+    const row=(label,value)=>`<li><strong>${esc(label)}</strong><span>${esc(String(value))}</span></li>`;
+    const list=(items,empty)=>items?.length?items.map(item=>{ const label=item.title||item.name||item.label||item.workflow_id||(item.from!==undefined||item.to!==undefined?`${item.from||''} → ${item.to||''}`:''); return `<li data-workflow-preview-item="${esc(label)}">${esc(label||'Unnamed workflow item')}</li>`; }).join(''):`<li class="dim">${esc(empty)}</li>`;
+    previewNode.innerHTML=`<h3>Replacement preview</h3><ul class="workflow-preview-summary">
+      ${row('Tasks to add',preview.added?.length||0)}${row('Tasks to update',preview.updated?.length||0)}${row('Tasks to archive',preview.removed?.length||0)}
+      ${row('Dependency changes',preview.dependencies?.length||0)}${row('Sections',`${preview.sections?.from||0} → ${preview.sections?.to||0}`)}
+      ${row('Parallel groups',`${preview.parallel?.from||0} → ${preview.parallel?.to||0}`)}${row('Checklist changes',preview.checklists||0)}${row('Review loops',`${preview.reviewLoops?.from||0} → ${preview.reviewLoops?.to||0}`)}
+    </ul><div class="workflow-preview-columns"><div><h4>Added</h4><ul>${list(preview.added,'No tasks will be added.')}</ul></div><div><h4>Updated</h4><ul>${list(preview.updated,'No tasks will be updated.')}</ul></div><div><h4>Removed or archived</h4><ul>${list(preview.removed,'No tasks will be archived.')}</ul></div></div>
+    ${preview.externalRelationships?.length?`<p class="workflow-preview-warning">External relationships remain attached to archived tasks. Review ${preview.externalRelationships.length} conflict(s) before confirming.</p>`:''}`;
+    previewNode.hidden=false;
+  };
   const validate=()=>{
+    const serial=++previewSerial;
+    delete form.dataset.replacementFingerprint;
+    delete form.dataset.replacementRevision;
+    form.elements.confirm.disabled=true;
+    const mode=modeInput.value;
+    targetField.hidden=mode!=='replace';
+    areaFieldNode.hidden=mode==='replace';
+    confirmNode.hidden=mode!=='replace';
+    submit.textContent=mode==='replace'?'Replace workflow':'Create workflow';
+    previewNode.hidden=true;
+    form.elements.confirm.checked=false;
     try {
       const doc=parseWorkflowMarkdown(sourceInput.value);
       const count=doc.workflow.tasks.length;
       report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
       const legacy=doc.schema==='graviquest.workflow/v1';
-      submit.textContent=legacy?'Import V1 template':'Create workflow';
-      submit.disabled=!legacy&&!flows.length;
+      if (mode==='replace') {
+        if (legacy) throw new Error('Replace existing workflow supports graviquest.workflow/v2 only.');
+        const target=project(form.elements.target.value);
+        if (!canManageProject(target)) throw new Error('Choose a workflow you can edit.');
+        submit.disabled=true;
+        report.textContent='Calculating replacement preview…';
+        workspaceApi.template({action:'preview_workflow_replacement',document:doc,project_id:Number(target.id)}).then(result=>{
+          if (serial!==previewSerial||!form.isConnected) return;
+          form.dataset.replacementFingerprint=result.fingerprint;
+          form.dataset.replacementRevision=result.canvas_revision;
+          renderPreview(result.preview);
+          form.elements.confirm.disabled=false;
+          report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
+          submit.disabled=!form.elements.confirm.checked;
+        }).catch(error=>{
+          if (serial!==previewSerial||!form.isConnected) return;
+          report.textContent=error.message;
+          submit.disabled=true;
+        });
+      } else {
+        submit.disabled=!legacy&&!flows.length;
+      }
       if (download) download.disabled=false;
     } catch (error) {
       report.textContent=sourceInput.value.trim()?error.message:'Import creates a new project.';
@@ -1237,6 +1298,11 @@ function markdownWorkflowDialog(source='') {
     }
   };
   sourceInput.addEventListener('input',validate);
+  modeInput.addEventListener('change',validate);
+  form.elements.target.addEventListener('change',validate);
+  form.elements.confirm.addEventListener('change',()=>{
+    if (modeInput.value==='replace'&&form.dataset.replacementFingerprint) submit.disabled=!form.elements.confirm.checked;
+  });
   validate();
   form.elements.file.addEventListener('change',async()=>{
     const file=form.elements.file.files[0];
@@ -1253,7 +1319,7 @@ async function openWorkflowMarkdown(id) {
   if (flow.id==='unassigned'||!projectTasks(id).some(item=>item.status!=='idea'&&item.visibility!=='private')) return markdownWorkflowDialog();
   try {
     const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id)});
-    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document));
+    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document),id);
   } catch(error){announce(error.message,'danger');}
 }
 function importWorkflowMarkdown(form,fields) {
@@ -1262,6 +1328,15 @@ function importWorkflowMarkdown(form,fields) {
   catch(error){return formError(form,error.message);}
   if(document.schema==='graviquest.workflow/v1')
     return runWrite(()=>workspaceApi.template({action:'import_markdown',document}),({id})=>previewTemplate(id),form);
+  if(fields.get('mode')==='replace') {
+    const target=project(fields.get('target'));
+    const fingerprint=form.dataset.replacementFingerprint;
+    const revision=Number(form.dataset.replacementRevision);
+    if (!target||!fingerprint||!Number.isInteger(revision)||fields.get('confirm')!=='on') return formError(form,'Review the replacement preview and confirm the changes.');
+    if (!window.confirm('Replace this workflow in place? Matching tasks keep their history, assignments and status. Unmatched tasks will be archived.')) return;
+    return runWrite(()=>workspaceApi.template({action:'replace_workflow',document,project_id:Number(target.id),confirm:true,canvas_revision:revision,fingerprint}),
+      result=>{dialog.close();openProject(String(result.project_id),null,'flow',true);},form);
+  }
   const group=fields.get('area');
   if (!/^area-\d+$/.test(group)||!canManageArea(group)) return formError(form,'Choose a work area.');
   return runWrite(()=>workspaceApi.template({action:'import_workflow',document,process_id:Number(group.slice(5))}),
@@ -2689,16 +2764,21 @@ function inbox() {
     <section class="panel inbox-feed" aria-label="Notifications">
       ${entries.map(event=>{
         const automatic=systemReminderTypes[event.reason];
-        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',event.url?event.text:'Sent an update'];
+        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',''];
         const item=task(event.task),idea=ideaRecord(event.idea);
+        const context=project(event.project||item?.project);
+        const copy=inboxCopy(event,person(event.actor),[
+          idea?area(idea.area)?.title:item?context?.title:area(context?.area)?.title,
+          idea?.title||item?.title||context?.title],label);
         return `<article class="inbox-event ${event.read?'read':'unread'}">
           ${automatic?`<a class="inbox-open inbox-system" href="${esc(systemReminderLink(event))}" data-action="inbox-open" data-value="${event.id}">`:
             `<button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">`}
             <span class="inbox-mark">${symbol(icon)}</span><span class="inbox-event-copy">
               ${automatic?`<strong>${esc(event.text)}</strong><span class="inbox-reference">${esc(label)}${event.reason==='meeting-agenda'?' · '+esc(ownerName(event.actor)):''}</span>`:
               event.reason==='personal-reminder'?`<strong>${esc(event.text)}</strong><span class="inbox-reference">Reminder · ${reminderTypes[event.reminderType]||'Personal'}</span>`:
-              `<strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
-              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>`}
+              `<strong>${esc(copy.title)}</strong>
+              ${copy.reference?`<span class="inbox-reference">${esc(copy.reference)}</span>`:''}
+              ${copy.action?`<span class="inbox-cta">${esc(copy.action)} ${symbol('chevron')}</span>`:''}`}
               ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}
               ${automatic?`<span class="inbox-cta">${esc(automatic.action)} ${symbol('chevron')}</span>`:''}</span>
             <time datetime="${event.at}">${shortTime(event.at)}</time>
@@ -8124,10 +8204,12 @@ Object.assign(handlers,{
       else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
       else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
     } else if (entry.url?.startsWith('/workspace-v2#')) {
-      history.pushState(null,'',entry.url);
+      history.pushState(null,'',location.pathname+location.search+entry.url.slice(entry.url.indexOf('#')));
       restoreStudioRoute();
-    } else {
-      showTask(entry.task);
+    } else if (entry.task && task(entry.task)) {
+      showTask(entry.task,inboxCopy(entry,null,[]).detail);
+    } else if (entry.project && project(entry.project)) {
+      openProject(entry.project);
     }
     if (!entry.read) readInbox([id]);
   },

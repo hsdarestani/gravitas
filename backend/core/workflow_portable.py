@@ -205,7 +205,10 @@ def v2_snapshot(document):
 
 
 def v2_document(project, rows, snapshot, canvas):
-    by_id = {str(t.pk): f'step-{i}' for i,t in enumerate(rows,1)}
+    def stable_id(task, index):
+        value = (task.source_metadata or {}).get('studio_workflow_id') if isinstance(task.source_metadata, dict) else None
+        return value if isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', value) else f'step-{task.pk}'
+    by_id = {str(t.pk): stable_id(t, i) for i,t in enumerate(rows,1)}
     labels = canvas.get('arrow_labels',{})
     flow = {'tasks': [], 'sections': [], 'parallel': [], 'arrowNames': [], 'reviewLoops': []}
     for item,row in zip(snapshot['tasks'],rows):

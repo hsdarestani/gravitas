@@ -8,7 +8,7 @@ from django.db import transaction
 from django.conf import settings
 from django.http import JsonResponse
 from . import cloud
-from .canonical_projects import CanonicalConflict, _pending
+from .canonical_projects import CanonicalConflict, _pending, refresh_workflow_scope
 from .canonical_models import CanonicalProject
 from .platform_access import can_view
 from .canonical_journal import write_batch, commit_witness
@@ -167,6 +167,21 @@ class StudioProjectMiddleware(legacy.CanonicalProjectMiddleware):
             relevant = True
         else:
             project_scope = set()
+        # The portable workflow replaces project/task projections, not just
+        # its canvas. Preview and commit must enter the same canonical journal
+        # boundary as other native project writes, even for large documents.
+        workflow_replace = False
+        if request.method == 'POST' and request.path == '/api/workspace-v2/templates/':
+            from .workspace_studio_api import _body
+            payload = _body(request)
+            if isinstance(payload, dict) and payload.get('action') in (
+                'preview_workflow_replacement', 'replace_workflow',
+            ):
+                workflow_replace = True
+                relevant = True
+                project_id = payload.get('project_id')
+                if type(project_id) is int and project_id > 0:
+                    project_scope = {project_id}
         if not relevant:
             return None
         # Studio details, task notes and checklists use Django records. The
@@ -219,7 +234,7 @@ class StudioProjectMiddleware(legacy.CanonicalProjectMiddleware):
             studio_root_write = action in (
                 'access', 'access_bulk', 'access_policy', 'edit', 'done', 'failed', 'reopen',
             )
-        project_ids = project_scope | project_scope_for(request, view_kwargs)
+        project_ids = project_scope if workflow_replace else project_scope | project_scope_for(request, view_kwargs)
         if project_ids:
             from .workspace_studio_trash_models import WorkspaceStudioTrash
             if WorkspaceStudioTrash.objects.filter(kind='project', object_id__in=map(str, project_ids)).exists():
@@ -240,7 +255,9 @@ class StudioProjectMiddleware(legacy.CanonicalProjectMiddleware):
                 )
                 for state in states:
                     if can_view(request.user, state.project):
-                        if studio_root_write or report_read:
+                        if workflow_replace:
+                            refresh_workflow_scope(state.project, request.user)
+                        elif studio_root_write or report_read:
                             # Recover any unfinished journal and refresh the root;
                             # do not crawl unrelated files for root metadata changes.
                             # Native writes and ACL reconciliation still precede confirmation.

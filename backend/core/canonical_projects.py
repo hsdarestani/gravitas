@@ -483,6 +483,20 @@ def refresh_project(project, user=None):
 
 
 @transaction.atomic
+def refresh_workflow_scope(project, user=None):
+    """Refresh only native projections that the portable workflow can replace."""
+    if not active(project):
+        return
+    CanonicalProject.objects.select_for_update().get(project=project)
+    from .canonical_journal import recover_project
+    recover_project(project)
+    for file in CanonicalFile.objects.filter(
+        project=project, deleted=False, object_type__in=('ResearchProject', 'OperatingTask'),
+    ).select_related('project').order_by('object_type', 'pk'):
+        refresh_file(file, user)
+
+
+@transaction.atomic
 def refresh_task_scope(project, user=None, task_id=None, *, require_task_file=True):
     """Refresh the addressed Core task, without crawling unrelated history."""
     if not active(project):
