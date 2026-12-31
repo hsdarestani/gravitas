@@ -1272,7 +1272,9 @@ def studio_template(request, workspace):
         project_id = data.get('project_id')
         if type(project_id) is not int:
             return error('invalid_project', 400)
-        project = _projects_for_workspace(workspace).select_for_update(of=('self',)).filter(pk=project_id, archived=False).first()
+        # Keep nullable profile and canvas joins out of the PostgreSQL locking query.
+        project = (_projects_for_workspace(workspace).select_related(None)
+                   .select_for_update(of=('self',)).filter(pk=project_id, archived=False).first())
         if not operating_api._editable(request, workspace) or not _project_scope(user, workspace, project):
             return error('project_not_found', 404)
         layout, _ = WorkspaceStudioCanvas.objects.select_for_update().get_or_create(
