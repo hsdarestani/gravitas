@@ -127,13 +127,39 @@ try {
     for (const route of ['dashboard','core','core/meetings','core/work-reports','core/content','core/assets','core/planning','core/team','research','research/projects','learning','learning/catalog','learning/my']) {
       await page.goto(base + '/workspace/' + route);
       if (route === 'core') {
-        await page.waitForURL(base + '/workspace/core/studio');
+        await page.waitForURL(base + '/workspace/studio');
         for (const refresh of [false, true]) {
           if (refresh) await page.reload();
           await page.locator('#app #main h1').first().waitFor();
           assert.equal(await page.locator('#app > aside.sidebar').count(), 1);
-          assert.equal(await page.locator('#ws, #ws-view, #ws-index-body').count(), 0);
-          assert.equal(await page.locator('a.studio-admin-link[href="/workspace/core/admin"]').count(), 1);
+          assert.equal(page.url(), base + '/workspace/studio');
+          for (const selector of ['#ws', '#ws-rail', '#ws-view', '#ws-view > #app', '#ws > header.ws-topbar', '#ws-studio-tools > .topbar']) {
+            assert.equal(await page.locator(selector).count(), 1, selector);
+          }
+          assert.equal(await page.locator('#app > header, #app .studio-admin-link, #ws-view iframe, #ws-index-body:visible').count(), 0);
+          const rail = page.locator('#ws-rail');
+          assert.equal(await rail.locator('[aria-current="page"]').getAttribute('aria-label'), 'Work Studio');
+          assert.equal(await rail.getByRole('button', { name: 'Platform Admin', exact: true }).count(), 1);
+        }
+        await page.getByRole('button', { name: 'Platform Admin', exact: true }).click();
+        await page.waitForURL(base + '/workspace/admin');
+        await page.locator('#ws-index-body nav[aria-label="Platform Admin sections"]').waitFor({ state: 'attached' });
+        assert.equal(await page.locator('#ws-rail [aria-current="page"]').getAttribute('aria-label'), 'Platform Admin');
+        assert.equal(await page.locator('#app').count(), 0);
+        const suffix = '?via=a%20b&via=2';
+        for (const [legacy, canonical, hash] of [
+          ['core/admin/users', 'admin/users', '#accounts'],
+          ['core/studio', 'studio', '#page=templates'],
+        ]) {
+          await page.goto(base + '/workspace/' + legacy + suffix + hash);
+          await page.waitForURL(base + '/workspace/' + canonical + suffix + hash);
+          await page.locator(legacy === 'core/studio' ? '#app [data-action=workflow-md-import]' : '#ws-view h1').first().waitFor();
+          if (canonical === 'admin/users') {
+            const active = page.locator('#ws-index-body .fl-index-link[aria-current="page"]');
+            await active.waitFor({ state: 'attached' });
+            assert.match(await active.textContent(), /^Users/);
+          }
+          assert.equal(page.url(), base + '/workspace/' + canonical + suffix + hash);
         }
         await verifyImport(page, base, 'CI '+viewport.width, async () => {});
       } else {

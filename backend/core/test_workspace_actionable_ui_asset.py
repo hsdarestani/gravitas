@@ -33,8 +33,10 @@ class WorkspaceActionableUiAssetTests(SimpleTestCase):
         for label in ("menu: 'Tasks',", "menu: 'Content',", "menu: 'Team',"):
             self.assertIn(label, nav)
         five = self.read('ws-five-layer.js')
-        for entry in ("['Catalog', '/workspace/learning/catalog'", "['Users', '/workspace/core/admin/users'", "['Deck', '/workspace/core/admin/deck'"):
+        for entry in ("['Catalog', '/workspace/learning/catalog'", "['Users', '/workspace/admin/users'", "['Deck', '/workspace/admin/deck'"):
             self.assertIn(entry, five)
+        self.assertIn("if (!P.isCoreAdmin())", five)
+        self.assertIn("P.canOpenCore() && P.isCoreAdmin()", self.read('ws-app.js'))
 
     def test_core_team_is_one_renderer_with_real_actions(self):
         team = self.read('ws-core-team.js')
