@@ -589,10 +589,11 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 
 /* ---------- Topic shelf (topics.html, filled by cms-live.js) -------------
    Each Topic is the brand book's video card in .g-grid--3. A published Topic
-   is a .tp-item: the card is the link, and its Follow control is the link's
-   sibling, laid over the card's foot, so neither is nested in the other. A
-   planned Topic is the book's card that is not a link, with its Planned chip
-   on the picture. */
+   is a .tp-item: the card is the link, and Discuss is that link's sibling,
+   laid over the card's foot, so neither is nested in the other. A Topic that
+   is not open is the book's card without a link, its status on the picture.
+   Every card ends the same way, subjects and then its state, held to the foot,
+   so those two lines run level along a row whatever the cards hold. */
 .tp-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--g-space-xs) var(--g-space-sm);
   margin-bottom: var(--g-space-md);
@@ -610,6 +611,7 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 @media (max-width: 900px) { .tp-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
   .tp-shelf { grid-template-columns: minmax(0, 1fr); }
+  .tp-card.is-soon .tp-card__state { min-height: 0; }
   /* The section's own space above is shorter here than the fixed header. */
   #all:has(> .g-container > .tp-bar) { scroll-margin-top: var(--g-space-lg); }
   .tp-search { flex-basis: 100%; }
@@ -620,7 +622,7 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 .tp-card .g-video-card__thumb img { position: relative; display: block; z-index: 1; }
 .tp-card .g-video-card__content { gap: var(--g-space-2xs); }
 .tp-card .g-card__title, .tp-card .g-card__body { margin: 0; }
-.tp-card__tags { display: flex; flex-wrap: wrap; gap: var(--g-space-3xs); margin-top: var(--g-space-3xs); }
+.tp-card__tags { display: flex; flex-wrap: wrap; gap: var(--g-space-3xs); margin-top: auto; padding-top: var(--g-space-2xs); }
 .tp-card__has { margin: 0; color: var(--g-text-subtle); font-size: var(--g-fs-caption); }
 .tp-item { position: relative; display: flex; transition: transform var(--g-dur) var(--g-ease-orbit); }
 .tp-item > .tp-card { flex: 1; min-width: 0; }
@@ -628,24 +630,24 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 .tp-item:hover { transform: translateY(-3px); }
 .tp-item > .tp-card:hover { transform: none; }
 .tp-card__state {
-  display: grid; gap: .2rem; align-content: center; min-height: 2.75rem; min-width: 0;
-  margin-top: auto; padding-top: var(--g-space-sm); box-sizing: content-box;
+  display: grid; gap: .2rem; align-content: center; min-height: 2.9rem; min-width: 0;
+  padding-top: var(--g-space-2xs); box-sizing: content-box;
   color: var(--g-text-subtle); font-size: var(--g-fs-caption);
 }
-.tp-item > .rl-slot {
-  position: absolute; right: var(--g-space-md); bottom: var(--g-space-md);
-  min-height: 2.75rem; display: flex; align-items: center;
-}
-.tp-item .rl-save[aria-pressed="true"] { border-color: var(--g-accent); color: var(--g-text); }
+.tp-item > .tp-item__talk { position: absolute; right: var(--g-space-md); bottom: var(--g-space-md); min-height: 2.75rem; }
 @media (prefers-reduced-motion: reduce) { .tp-item, .tp-item:hover { transform: none; transition: none; } }
-/* Planned: the picture steps back and the words stay readable, where .is-soon
-   would fade the whole card. */
+/* Not open: an outline on the page where an open Topic is a filled card, and a
+   picture without its colour. The words stay readable, where .is-soon would
+   fade the whole card. The one in progress keeps more of its picture and a
+   filled label. */
+.tp-card.is-soon, .tp-card.is-soon:hover { background: none; box-shadow: none; border-style: dashed; border-color: var(--g-border) !important; }
 .tp-card.is-soon > .g-video-card__content, .tp-card.is-soon > .g-video-card__thumb { opacity: 1; }
-.tp-card.is-soon .g-video-card__thumb { background: var(--g-cosmos-blue); }
-.tp-card.is-soon .g-video-card__thumb img { opacity: .7; }
-.tp-card.is-soon .tp-card__tags { margin-top: auto; padding-top: var(--g-space-2xs); }
+.tp-card.is-soon .g-video-card__thumb { background: var(--g-surface); }
+.tp-card.is-soon .g-video-card__thumb img { opacity: .4; filter: grayscale(1); }
+.tp-card[data-topic-progress] .g-video-card__thumb img { opacity: .7; filter: grayscale(.6); }
 .tp-card.is-soon .g-card__title { color: var(--g-text-muted); }
 .tp-card.is-soon .soon-chip { color: var(--g-text); }
+.tp-card.is-soon .soon-chip--now { background: var(--g-solid-bg); color: var(--g-solid-fg); }
 .tp-card--note { padding: var(--g-space-md); gap: var(--g-space-sm); align-items: flex-start; justify-content: center; }
 .tp-card--note p { margin: 0; }
 .tp-card--callout { gap: var(--g-space-2xs); }

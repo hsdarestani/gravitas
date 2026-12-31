@@ -360,18 +360,22 @@ async function testTopicShelf(browser) {
   await cards.nth(2).locator("img").waitFor({ state: "detached" });
   assert.equal(await cards.nth(2).locator(".g-well").count(), 1);
   assert.equal(await page.locator("[data-topic-shelf-fallback]").isVisible(), false);
-  // A hashtag filters by subject alone: #AI is not #AI in biology.
+  assert.equal(await page.getByRole("link", { name: "Discuss: Test research topic" }).getAttribute("href"), "/topic-answer-that-looked-right#talk");
+  assert.equal(await page.locator("[data-topic-progress] a.tp-card, [data-topic-planned] a.tp-card").count(), 0);
+  // A hashtag filters by subject alone, and takes narrower subjects with it.
   const visible = page.locator(".tp-shelf > :not(.is-hidden)");
   const box = page.getByRole("searchbox", { name: "Search Topics" });
   await cards.first().locator('[data-tag="AI"]').click();
   assert.equal(await box.inputValue(), "#AI");
-  assert.equal(await visible.count(), 1);
+  assert.equal(await visible.count(), 4);
+  assert.equal(await visible.locator('[data-tag="AI in Biology"]').count(), 1);
+  assert.equal(await visible.locator('[data-tag="Physics"]').count(), 0);
   assert.equal(new URL(page.url()).searchParams.get("tag"), "AI");
   await box.fill("");
   assert.equal(new URL(page.url()).search, "");
   await page.goto(origin + "/topics?tag=AI%20in%20biology#all");
   await cards.first().waitFor({ state: "attached" });
-  assert.equal(await box.inputValue(), "#AI in biology");
+  assert.equal(await box.inputValue(), "#AI in Biology");
   assert.equal(await visible.count(), 1);
   assert.equal(await visible.getAttribute("data-topic-planned"), "");
   await box.fill("");

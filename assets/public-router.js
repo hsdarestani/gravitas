@@ -117,7 +117,7 @@
 
   async function prepare(name) {
     const jobs = routes.get(name).filter(id => !factories.has(id))
-      .map(id => import('/assets/' + id + '.js?v=spa3'));
+      .map(id => import('/assets/' + id + '.js?v=spa4'));
     if (name === 'lab' || name === topic) {
       if (!window.GravitasIcons) jobs.push(import('./gravitas-icons.js?v=20261121-src1'));
     }
