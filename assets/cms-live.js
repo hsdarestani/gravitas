@@ -8,6 +8,8 @@
   shelf.setAttribute('data-cms-topics-mounted', '');
 
   function esc(value){return String(value==null?'':value).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');}
+  /* A subject is shown in title case however the record spells it. */
+  function subject(tag){return String(tag).trim().replace(/\S+/g,function(w,at){return at&&/^(a|an|and|as|at|by|for|in|of|on|or|the|to|with)$/.test(w)?w:w.charAt(0).toUpperCase()+w.slice(1);});}
   function dateLabel(value){if(!value)return'';var d=new Date(value);return Number.isNaN(d.getTime())?'':d.toLocaleDateString('en-GB',{year:'numeric',month:'short',day:'numeric'});}
   function href(item){var page=(item.topic_data||{}).page_url;return /^\/[a-z0-9-]+(?:\.html)?$/.test(page||'')?page.replace(/\.html$/,''):'/topic?slug='+encodeURIComponent(item.slug);}
 
@@ -88,11 +90,10 @@
        and not a link, because the whole card is already the link around it.
      - "Updated" is the record's updated_at. Nothing promises how often
        something is added, because nothing decides that.
-     Follow is the reader library's own slot (production-bridge-core.js mounts
-     the button), keyed as the Topic page keys it, so following in one place
-     shows in the other. It sits beside the link, laid over the card's foot, so
-     a button is never nested in a link. It used to be a small round button over
-     the corner of the picture, where it covered the art and had no word. */
+     Discuss opens the Topic at its Discussion. It sits beside the card's link,
+     laid over the card's foot, so one link is never nested in another. Follow
+     was here until 2026-12-31; it asks for a commitment before the Topic has
+     been read, so it is on the Topic's own page only. */
   function playable(v){return v&&(v.youtube_url||v.self_hosted_url)&&v.source_type!=='none';}
   function planned(v){return v&&!playable(v)&&String(v.title||'').trim();}
   // Only serve same-origin media; reject protocol-relative and backslash URLs.
@@ -106,6 +107,7 @@
     urls.unshift(art[slug]);
     return urls.map(localUrl).filter(function(url,i,all){return url&&all.indexOf(url)===i;});
   }
+  var TALK='<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5.5h11a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H10l-4 3.2v-3.2H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2z"/></svg>';
   var EMPTY_FRAME='<span class="g-well g-well--faint" aria-hidden="true"></span>';
   function mountPicture(frame, urls){
     if(!urls.length)return;
@@ -125,7 +127,7 @@
     var videos=Array.isArray(topic.videos)&&topic.videos.length?topic.videos:(topic.video?[topic.video]:[]);
     var watch=videos.filter(playable),ready=watch.length;
     var coming=videos.filter(planned).length;
-    var tags=(Array.isArray(topic.tags)?topic.tags:[]).filter(function(tag){return typeof tag==='string'&&tag.trim();});
+    var tags=(Array.isArray(topic.tags)?topic.tags:[]).filter(function(tag){return typeof tag==='string'&&tag.trim();}).map(subject);
     var layers=[];
     if(ready>1)layers.push(ready+' videos');
     else if(ready===1)layers.push(watch[0].duration?watch[0].duration+' video':'Video');
@@ -145,14 +147,12 @@
       '<span class="g-video-card__content">'+
         '<h3 class="g-card__title">'+esc(item.title)+'</h3>'+
         '<p class="g-card__body">'+esc(item.summary||'')+'</p>'+
-        (tags.length?'<span class="tp-card__tags">'+tags.map(function(tag){return '<span class="g-tag g-tag--hash" data-tag="'+esc(tag)+'">'+esc(tag)+'</span>';}).join('')+'</span>':'')+
         (layers.length?'<p class="tp-card__has">'+layers.map(function(layer){return '<span class="tp-nobreak">'+esc(layer)+'</span>';}).join(' &middot; ')+'</p>':'')+
+        (tags.length?'<span class="tp-card__tags">'+tags.map(function(tag){return '<span class="g-tag g-tag--hash" data-tag="'+esc(tag)+'">'+esc(tag)+'</span>';}).join('')+'</span>':'')+
         '<span class="tp-card__state"><span class="g-badge g-badge--positive">Open, still growing</span>'+
           (updated?'<span>Updated '+esc(updated)+'</span>':'')+'</span>'+
       '</span></a>'+
-      '<span class="rl-slot" data-rl-slot data-rl-relation="following" data-rl-kind="topic" data-rl-key="'+esc('topic-'+item.slug)+'"'+
-        ' data-rl-title="'+esc(item.title)+'" data-rl-url="'+esc(url)+'" data-rl-summary="'+esc(topic.hero_lead||item.summary||'')+'"'+
-        (tags.length?' data-rl-detail="'+esc(tags[0])+'"':'')+'></span></article>');
+      '<a class="g-btn g-btn--secondary g-btn--sm tp-item__talk" href="'+esc(url)+'#talk" aria-label="Discuss: '+esc(item.title)+'">'+TALK+'<span>Discuss</span></a></article>');
     mountPicture(el.querySelector('.g-video-card__thumb'),pictures(item.slug,topic,videos));
     return el;
   }
@@ -163,9 +163,10 @@
      anywhere, "ai" would find "explain" and every card would answer.
 
      Hashtags. A query that starts with # looks at subjects only, never at the
-     words of a card. A subject typed in full shows the Topics that carry
-     exactly it, so #AI is not also #AI in biology; until then it matches as a
-     beginning. A hashtag anywhere on the site links to /topics?tag=<subject>,
+     words of a card. It finds the subject itself and every narrower one that
+     has it as whole words: #AI also shows #AI in biology. (It was exact at
+     first, and pressing #AI hid the other AI Topics.) A word still being typed
+     matches as a beginning. A hashtag anywhere on the site links to /topics?tag=<subject>,
      which fills the box the same way, so what filtered the list is in sight
      and is cleared like any other search. On this page pressing one does it in
      place. The address keeps the tag: such a view can be shared, and Back from
@@ -177,22 +178,23 @@
   function subjects(el){return [].map.call(el.querySelectorAll('[data-tag]'),function(t){return phrase(t.getAttribute('data-tag'));});}
   function search(){
     if(!box)return;
-    var query=words(box.value), open=0, soon=0, loading=false;
+    var query=words(box.value), open=0, doing=0, soon=0, loading=false;
     var hash=box.value.trim().charAt(0)==='#'?phrase(box.value):'';
     var whole=hash&&subjects(shelf).indexOf(hash)>=0;
     [].forEach.call(shelf.children,function(el){
       if(el.matches('.skel, .tp-card--note')){loading=true;return;}
       var hit, hay=words(el.textContent+' '+(el.dataset.tags||''));
-      if(hash)hit=subjects(el).some(function(s){return whole?s===hash:s.indexOf(hash)===0;});
+      if(hash)hit=subjects(el).some(function(s){return whole?(' '+s+' ').indexOf(' '+hash+' ')>=0:(' '+s).indexOf(' '+hash)>=0;});
       else hit=query.every(function(q){return hay.some(function(word){return word.indexOf(q)===0;});});
       el.classList.toggle('is-hidden',!hit);
-      if(hit){if(el.hasAttribute('data-topic-planned'))soon++;else open++;}
+      if(hit){if(el.hasAttribute('data-topic-progress'))doing++;else if(el.hasAttribute('data-topic-planned'))soon++;else open++;}
     });
     var parts=[];
     if(open)parts.push(open+' open');
+    if(doing)parts.push(doing+' in progress');
     if(soon)parts.push(soon+' planned');
     count.textContent=loading&&!query.length?'':parts.join(' \u00b7 ');
-    if(empty)empty.classList.toggle('is-hidden',loading||!query.length||open+soon>0);
+    if(empty)empty.classList.toggle('is-hidden',loading||!query.length||open+doing+soon>0);
   }
   if(box){
     bar.hidden=false;
@@ -203,7 +205,7 @@
       history.replaceState(history.state,'',url.href);
     };
     var tagged=new URL(location.href).searchParams.get('tag');
-    if(tagged&&phrase(tagged))box.value='#'+tagged.trim();
+    if(tagged&&phrase(tagged))box.value='#'+subject(tagged);
     box.addEventListener('input',function(){address('');search();});
     shelf.addEventListener('click',function(event){
       var tag=event.target.closest('[data-tag]');
