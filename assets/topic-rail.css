@@ -95,6 +95,30 @@
 .trail__arrow svg { width: 1.1rem; height: 1.1rem; }
 .trail__arrow:hover { border-color: var(--g-accent); }
 .trail__arrow:active { transform: scale(.94); }
+/* On the last panel the forward arrow becomes a return arrow, and the way back
+   is named beside the count. The arrows themselves never move, so repeated
+   clicks always land on the same button. */
+.trail__again { display: none; }
+.trail.is-last .trail__go { display: none; }
+.trail.is-last .trail__again { display: block; }
+.trail__back {
+  min-height: 2.5rem;
+  padding: 0;
+  margin-right: var(--g-space-2xs);
+  border: 0;
+  background: none;
+  color: var(--g-text);
+  font: inherit;
+  font-size: var(--g-fs-small);
+  font-weight: var(--g-w-medium);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--g-accent);
+  text-underline-offset: .3em;
+  cursor: pointer;
+}
+.trail__back:hover { text-decoration-color: currentColor; }
+.trail__back[hidden] { display: none; }
 .trail__arrow:disabled { opacity: .35; cursor: default; border-color: var(--g-hairline); transform: none; }
 
 /* The rail ---------------------------------------------------------------- */
@@ -193,6 +217,8 @@
 @media (max-width: 599px) {
   .trail__steps { display: none; }
   .trail__bar { justify-content: flex-end; }
+  .trail__nav { flex: 1 1 auto; justify-content: flex-end; }
+  .trail__back { margin-right: auto; }
   .trail__panel { padding: var(--g-space-sm); }
   .trail__act .g-btn { flex: 1 1 auto; justify-content: center; }
 }
