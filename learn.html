@@ -22,14 +22,14 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <meta name="theme-color" content="#00263a">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
 <link rel="stylesheet" href="assets/gravitas.css?v=20261231-hashtags">
-<link rel="stylesheet" href="assets/site.css?v=20261231-hashtags">
-<link rel="stylesheet" href="assets/hero.css?v=20261224-hold&amp;route=1">
-<link rel="stylesheet" href="assets/landing.css?v=20261228-course">
+<link rel="stylesheet" href="assets/site.css?v=20261231-hashtags3">
+<link rel="stylesheet" href="assets/hero.css?v=20261231-five&amp;route=1">
+<link rel="stylesheet" href="assets/landing.css?v=20261231-seemore">
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
 <link rel="stylesheet" href="assets/production-overrides.css?v=20261216-session">
   <link rel="canonical" href="https://graviquest.com/learn">
 <script src="/assets/website-analytics.js?v=20261226-ga1" defer></script>
-<script src="/assets/public-router.js?v=spa3"></script>
+<script src="/assets/public-router.js?v=spa4"></script>
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -63,9 +63,9 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <!-- Learn hero --------------------------------------------------------------
      This page used to open on the plain page head the Legal Notice uses. It
      now opens the way the home and community pages do: the grid, stars and
-     comet from hero.js, and a figure of its own (learn-hero.js) that draws
-     the lede literally: a scattered archive with one numbered route through
-     it. The pointer is a mass that bends the route; the numbering holds. -->
+     comet from hero.js, and a figure of its own (learn-hero.js): a
+     scattered archive and one numbered route through it. The reader points,
+     and the route finds its way through the sources nearest to them. -->
 <section class="g-hero lp-hero ln-hero" id="top">
   <canvas class="lp-grid" id="lp-grid" aria-hidden="true"></canvas>
   <div class="g-starfield" aria-hidden="true"></div>
@@ -87,10 +87,10 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
       <div class="lp-orbit ln-fig">
         <div class="lp-orbit__stage">
           <canvas id="ln-path" role="img"
-            aria-label="Animated scatter of sources with one numbered route of eight steps threaded through them; moving the pointer near it, or dragging on it, adds a mass that bends the route while the order of the steps stays the same"></canvas>
+            aria-label="Animated scatter of sources with one route of eight numbered steps through them; moving the pointer over it, or dragging on it, leads the route through the sources nearest the pointer while its start, its goal and the order of its steps stay the same"></canvas>
           <div class="lp-orbit__hit" aria-hidden="true"></div>
         </div>
-        <p class="lp-orbit__cap"><span id="ln-path-name">Many sources, one order</span>: <span id="ln-path-sub">eight steps, start to finish</span></p>
+        <p class="lp-orbit__cap"><span id="ln-path-name">Many sources, one order</span>: <span id="ln-path-sub">point to choose the way</span></p>
         <p class="lp-orbit__cap lp-orbit__hint">Hold and drag to play</p>
       </div>
     </div>
@@ -133,7 +133,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
         <p class="lp-soon__top"><span class="soon-chip">Planned</span><span class="lp-soon__k">Live online course</span></p>
         <h3 data-visual-field="copy_course_ai_title" class="lp-soon__h" id="lp-course-title">Applications of AI in Scientific Research</h3>
         <p data-visual-field="copy_course_ai_summary" class="lp-soon__say">Use AI on your own research project, and check what it produces with methods that don&rsquo;t depend on it.</p>
-        <p class="crs__by"><span data-visual-field="copy_course_ai_by">Taught by</span> <a data-visual-field="copy_course_ai_teacher" href="/about#sajad">Dr. Sajad Aghapour</a></p>
+        <p class="crs__by"><span data-visual-field="copy_course_ai_by">Instructor:</span> <a data-visual-field="copy_course_ai_teacher" href="/about#sajad">Dr. Sajad Aghapour</a></p>
         <dl class="crs__facts">
           <div><dt data-visual-field="copy_course_ai_fact_length">6 weeks</dt><dd data-visual-field="copy_course_ai_fact_length_text">12 live online sessions</dd></div>
           <div><dt data-visual-field="copy_course_ai_fact_group">Small group</dt><dd data-visual-field="copy_course_ai_fact_group_text">2 sessions a week, with tutors</dd></div>
@@ -141,7 +141,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
           <div><dt data-visual-field="copy_course_ai_fact_need">No AI background needed</dt><dd data-visual-field="copy_course_ai_fact_need_text">For PhD students, postdocs and researchers</dd></div>
         </dl>
         <div class="lp-soon__act">
-          <button class="g-btn g-btn--primary crs__toggle" type="button" data-course-toggle aria-expanded="false" aria-controls="course-details"><span class="crs__when-closed" data-visual-field="copy_course_ai_open">See All 12 Sessions</span><span class="crs__when-open">Show Less</span><svg class="g-ic g-ic--sm crs__chev" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9.5 6 6 6-6"/></svg></button>
+          <button class="crs__toggle" type="button" data-course-toggle aria-expanded="false" aria-controls="course-details"><span class="crs__when-closed" data-visual-field="copy_course_ai_open">See More</span><span class="crs__when-open">See Less</span></button>
         </div>
       </div>
       <!-- Closed by landing.js's own rule in landing.css: only a page that ran
@@ -232,7 +232,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
         <label class="g-label" for="lp-wish-email">Tell me when it opens</label>
         <div class="g-inline-form">
           <input class="g-input" id="lp-wish-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
-          <button data-visual-field="copy_notify_me" class="g-btn g-btn--secondary" type="submit">Notify Me</button>
+          <button data-visual-field="copy_notify_me" class="g-btn g-btn--primary" type="submit">Notify Me</button>
         </div>
         <p data-visual-field="copy_one_email_when_it_opens" class="lp-wish__note" data-wish-note role="status" aria-live="polite">One email when it opens. Nothing else.</p>
       </form>
@@ -262,8 +262,8 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   </div>
 </footer>
 <script src="assets/site.js?v=20261226-p0-ux&amp;route=1"></script>
-<script src="assets/hero.js?v=20261224-hold&amp;route=1"></script>
-<script src="assets/learn-hero.js?v=20261102-1&amp;route=1"></script>
+<script src="assets/hero.js?v=20261231-rest&amp;route=1"></script>
+<script src="assets/learn-hero.js?v=20261231-route&amp;route=1"></script>
 <script src="assets/chat.js?v=20261228-topic-cards&amp;route=1" defer></script>
 <script src="assets/landing.js?v=20261229-course&amp;route=1" defer></script>
 <script src="/assets/public-session.js?v=20261216-session" defer></script>

@@ -6,7 +6,7 @@
   const topic = 'topic-answer-that-looked-right';
   const copy = 'ws/copy-published';
   const routes = new Map(Object.entries({
-    index: ['hero','landing','topic-01-live','topic-01-essay','topic-rail','forum-live',copy],
+    index: ['hero','home-fields','landing','topic-01-live','topic-01-essay','topic-rail','forum-live',copy],
     learn: ['hero','learn-hero','landing','public-integrations',copy],
     lab: ['hero','lab-hero','lab-learning-workspace','lab-studio','landing',copy],
     topics: ['hero','topics-hero','cms-live',copy],
@@ -117,7 +117,7 @@
 
   async function prepare(name) {
     const jobs = routes.get(name).filter(id => !factories.has(id))
-      .map(id => import('/assets/' + id + '.js?v=spa3'));
+      .map(id => import('/assets/' + id + '.js?v=spa4'));
     if (name === 'lab' || name === topic) {
       if (!window.GravitasIcons) jobs.push(import('./gravitas-icons.js?v=20261121-src1'));
     }
