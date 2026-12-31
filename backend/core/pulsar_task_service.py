@@ -192,7 +192,7 @@ def create_operating_task(
                     event_type='pulsar.kr_unmatched',
                     title='Pulsar task needs KR review',
                     body=f'{task.title} was saved without a confident KR match.',
-                    url=f'/workspace/core/tasks?task={task.pk}',
+                    url=f'/api/workspace-v2/studio/#page=mine&task={task.pk}',
                     # The project manager may also be the reporter; never
                     # suppress the reminder as a self-notification.
                     actor=None,

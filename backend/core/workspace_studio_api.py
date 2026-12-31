@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import redirect, render
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods
 from django.utils import timezone
@@ -34,7 +34,7 @@ from .task_board_api import (
 )
 from .task_consolidation import canonical_id
 from .workspace_studio_trash_models import WorkspaceStudioTrash, exclude_trashed, is_trashed
-from .task_notifications import enqueue_studio_task_notice, task_in_app_notifications
+from .task_notifications import enqueue_studio_task_notice, studio_notice, task_in_app_notifications
 from .pulsar_runtime.observation import enabled as pulsar_observations_enabled
 from .studio_canvas import (incomplete_project_handoff, valid_position, validate_canvas,
                             validate_dependency_addition, validate_links, visible_canvas)
@@ -81,6 +81,13 @@ def studio_save_timing(metric):
             return response
         return timed
     return decorate
+
+@require_GET
+def canonical_studio_redirect(request):
+    """Send the old Core landing route to the canonical Work Studio URL."""
+    query = request.META.get('QUERY_STRING', '')
+    return redirect('/workspace/core/studio' + ('?' + query if query else ''), permanent=False)
+
 
 @require_GET
 @ensure_csrf_cookie
@@ -354,13 +361,7 @@ def studio_state(request, workspace):
         'objectives': studio_okr_state(workspace, trashed, project_ids,
                                        {row.pk for row in visible_milestones},
                                        {row['id'] for row in tasks}, {row['id'] for row in areas}),
-        'notifications': [
-            {**{key: row[key] for key in (
-                'id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at',
-            )}, **({'reminder_target': row['payload'].get('reminder_target'), 'reminder_type': row['payload'].get('reminder_type'), 'project_id': row['payload']['project_id'], 'body': row['body'], 'url': row['payload']['url']}
-                    if row['payload'].get('studio') else {})}
-            for row in notifications if row['task_id'] is None or row['task_id'] in visible_ids
-        ],
+        'notifications': [studio_notice(row) for row in notifications],
     })
 
 

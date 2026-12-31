@@ -1,6 +1,7 @@
 """Settings for the Workspace V2 team preview on staging.graviquest.com."""
 
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -73,8 +74,16 @@ TOPIC_MEDIA_ROOT = STAGING_STATE / 'topic-media'
 LMS_MEDIA_ROOT = STAGING_STATE / 'lms-media'
 NEXTCLOUD_INTERNAL_URL = _staging_url('GQ_STAGING_NEXTCLOUD_INTERNAL_URL', public=False)
 NEXTCLOUD_PUBLIC_URL = _staging_url('GQ_STAGING_NEXTCLOUD_PUBLIC_URL', public=True)
+NEXTCLOUD_OIDC_LOGOUT_ENABLED = os.environ.get('GQ_STAGING_NEXTCLOUD_OIDC_LOGOUT_ENABLED') == '1'
 NEXTCLOUD_ADMIN_USER = _required('GQ_STAGING_NEXTCLOUD_ADMIN_USER')
 NEXTCLOUD_ADMIN_PASSWORD = _required('GQ_STAGING_NEXTCLOUD_ADMIN_PASSWORD')
+_shared_essay_username = os.environ.get('GQ_STAGING_SHARED_ESSAY_DAV_USER', '')
+_shared_essay_password = os.environ.get('GQ_STAGING_SHARED_ESSAY_DAV_PASSWORD', '')
+if bool(_shared_essay_username) != bool(_shared_essay_password):
+    raise ImproperlyConfigured('Staging requires both shared essay DAV credentials.')
+TOPIC_ESSAY_SHARED_NEXTCLOUD_READER = (
+    (_shared_essay_username, _shared_essay_password) if _shared_essay_username else None
+)
 NEXTCLOUD_OIDC_PROVIDER_ID = _required('GQ_STAGING_NEXTCLOUD_OIDC_PROVIDER_ID')
 if not NEXTCLOUD_OIDC_PROVIDER_ID.isdecimal() or int(NEXTCLOUD_OIDC_PROVIDER_ID) < 1:
     raise ImproperlyConfigured('Staging Nextcloud requires a numeric OIDC provider ID.')
@@ -83,19 +92,41 @@ GRAVITAS_OIDC_CLIENT_ID = 'gravitas-nextcloud-staging'
 GRAVITAS_OIDC_CLIENT_SECRET = _required('GQ_STAGING_OIDC_CLIENT_SECRET')
 GRAVITAS_OIDC_PRIVATE_KEY_B64 = _required('GQ_STAGING_OIDC_PRIVATE_KEY_B64')
 
+# Readly has only a production instance. Do not register it on this issuer.
+READLY_OIDC_CLIENT_SECRET = ''
+# The shared course API is not a staging identity provider.
+OPENEDX_OIDC_CLIENT_SECRET = os.getenv('GQ_STAGING_OPENEDX_OIDC_CLIENT_SECRET', '')
+if OPENEDX_OIDC_CLIENT_SECRET == os.getenv('OPENEDX_OIDC_CLIENT_SECRET'):
+    OPENEDX_OIDC_CLIENT_SECRET = ''
+
 GOOGLE_OAUTH_CLIENT_ID = ''
 GOOGLE_OAUTH_CLIENT_SECRET = ''
+GOOGLE_CALENDAR_OAUTH_CLIENT_ID = os.environ.get('GQ_STAGING_GOOGLE_CALENDAR_CLIENT_ID', '').strip()
+GOOGLE_CALENDAR_OAUTH_CLIENT_SECRET = os.environ.get('GQ_STAGING_GOOGLE_CALENDAR_CLIENT_SECRET', '').strip()
+GOOGLE_CALENDAR_OAUTH_REDIRECT_URI = f'{STAGING_ORIGIN}/api/auth/google/callback/'
+GOOGLE_MEETINGS_CALENDAR_ID = os.environ.get('GQ_STAGING_GOOGLE_MEETINGS_CALENDAR_ID', '').strip()
 EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
 GRAVITAS_TELEGRAM_BOT_TOKEN = ''
 GRAVITAS_TELEGRAM_WEBHOOK_SECRET = ''
 GRAVITAS_PROJECT_GITHUB_TOKENS = {}
 
-# The QA environment has no permission to send to external providers by default.
-GRAVITAS_FORUM_URL = ''
-GRAVITAS_DISCOURSE_CONNECT_SECRET = ''
-GRAVITAS_DISCOURSE_API_KEY = ''
-GRAVITAS_DISCOURSE_API_USERNAME = ''
-GRAVITAS_FORUM_MODERATION_TOKEN = ''
+# Staging never inherits a production Discourse destination or credential.
+GRAVITAS_FORUM_URL = os.environ.get('GQ_STAGING_FORUM_URL', '').strip().rstrip('/')
+if GRAVITAS_FORUM_URL and GRAVITAS_FORUM_URL != 'https://forum-staging.graviquest.com':
+    raise ImproperlyConfigured('The staged forum must use the isolated forum hostname.')
+GRAVITAS_DISCOURSE_CONNECT_SECRET = os.environ.get('GQ_STAGING_DISCOURSE_CONNECT_SECRET', '').strip()
+GRAVITAS_DISCOURSE_API_KEY = os.environ.get('GQ_STAGING_DISCOURSE_LOGOUT_API_KEY', '').strip()
+GRAVITAS_DISCOURSE_API_USERNAME = 'system'
+GRAVITAS_FORUM_MODERATION_TOKEN = os.environ.get('GQ_STAGING_FORUM_MODERATION_TOKEN', '').strip()
+GRAVITAS_ANNOTATION_FORUM_ENABLED = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_ENABLED') == '1'
+GRAVITAS_ANNOTATION_FORUM_API_KEY = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_API_KEY', '').strip()
+GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET = os.environ.get('GQ_STAGING_ANNOTATION_FORUM_WEBHOOK_SECRET', '').strip()
+if GRAVITAS_ANNOTATION_FORUM_ENABLED and (
+    not GRAVITAS_FORUM_URL or not GRAVITAS_ANNOTATION_FORUM_API_KEY
+    or len(GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET) < 32 or len(GRAVITAS_DISCOURSE_CONNECT_SECRET) < 32
+    or GRAVITAS_DISCOURSE_CONNECT_SECRET == GRAVITAS_ANNOTATION_FORUM_WEBHOOK_SECRET
+):
+    raise ImproperlyConfigured('Staging annotation sync requires independent Connect, webhook and API credentials.')
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
                       'LOCATION': 'gravitas-workspace-staging'}}
 MIDDLEWARE = [
@@ -103,11 +134,22 @@ MIDDLEWARE = [
     'gravitas_backend.staging_metadata.staging_release_metadata',
     *MIDDLEWARE[MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1:],
 ]
-OPENEDX_ENABLED = False
-OPENEDX_LMS_URL = ''
-OPENEDX_CMS_URL = ''
-OPENEDX_CLIENT_ID = ''
-OPENEDX_CLIENT_SECRET = ''
+OPENEDX_ENABLED = os.environ.get('GQ_STAGING_OPENEDX_ENABLED') == '1'
+OPENEDX_LMS_URL = 'https://learn.graviquest.com'
+OPENEDX_CMS_URL = 'https://studio.graviquest.com'
+OPENEDX_INTERNAL_URL = OPENEDX_LMS_URL
+OPENEDX_CLIENT_ID = _required('GQ_STAGING_OPENEDX_CLIENT_ID') if OPENEDX_ENABLED else ''
+OPENEDX_CLIENT_SECRET = _required('GQ_STAGING_OPENEDX_CLIENT_SECRET') if OPENEDX_ENABLED else ''
+OPENEDX_SERVICE_USERNAME = 'gravitas_staging_bridge'
+OPENEDX_STAGING_COURSE_KEYS = frozenset(
+    key.strip() for key in _required('GQ_STAGING_OPENEDX_COURSE_KEYS').split(',') if key.strip()
+) if OPENEDX_ENABLED else frozenset()
+if OPENEDX_ENABLED and (
+    not OPENEDX_STAGING_COURSE_KEYS
+    or any(len(key) > 255 or not re.fullmatch(r'course-v1:GraviQuestStaging\+[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+', key)
+           for key in OPENEDX_STAGING_COURSE_KEYS)
+):
+    raise ImproperlyConfigured('GQ_STAGING_OPENEDX_COURSE_KEYS must contain approved GraviQuestStaging course keys.')
 CLOUDFLARE_AI_ACCOUNT_ID = ''
 CLOUDFLARE_AI_API_TOKEN = ''
 PULSAR_OPENAI_API_KEY = ''
@@ -118,3 +160,12 @@ PULSAR_SEMANTIC_ENABLED = False
 GRAVITAS_PRIVATE_PULSAR_MERGE_ENABLED = False
 GRAVITAS_PROJECT_DATABASE_ALIASES = {}
 GRAVITAS_PROJECT_DATABASE_DATASETS = {}
+
+STAGING_RP_SECRET = os.getenv('GQ_STAGING_RP_SECRET', '')
+STAGING_RP_LINKS = os.getenv('GQ_STAGING_RP_LINKS', '[]')
+MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
+                  'core.staging_signin.check_session')
+
+# Preserve the migration history on the independent QA database. Production
+# continues to load core.migrations without these Staging aliases.
+MIGRATION_MODULES = {'core': 'core.staging_migrations'}

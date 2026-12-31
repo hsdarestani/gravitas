@@ -37,17 +37,17 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="mask-icon" href="assets/logos/Logo_White.svg" color="#003049">
 <meta name="theme-color" content="#00263a">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/site.css?v=20261226-p0-ux">
-<link rel="stylesheet" href="assets/hero.css?v=20261213-hero-pan&amp;route=1">
-<link rel="stylesheet" href="assets/landing.css?v=20261201-lp17">
-<link rel="stylesheet" href="assets/topic-rail.css?v=20261201-reel13">
+<link rel="stylesheet" href="assets/gravitas.css?v=20261228-topic-cards">
+<link rel="stylesheet" href="assets/site.css?v=20261228-topic-cards">
+<link rel="stylesheet" href="assets/hero.css?v=20261224-hold&amp;route=1">
+<link rel="stylesheet" href="assets/landing.css?v=20261228-course">
+<link rel="stylesheet" href="assets/topic-rail.css?v=20261224-tags">
 <link rel="stylesheet" href="assets/forum.css?v=20261118-fm11">
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
 <link rel="stylesheet" href="assets/production-overrides.css?v=20261216-session">
 <link rel="stylesheet" href="/assets/forum-live.css?v=20261215-skel1">
 <script src="/assets/website-analytics.js?v=20261226-ga1" defer></script>
-<script src="/assets/public-router.js?v=spa1"></script>
+<script src="/assets/public-router.js?v=spa2"></script>
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -125,6 +125,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
           <div class="lp-orbit__hit" id="lp-orbit-hit" aria-hidden="true"></div>
         </div>
         <p class="lp-orbit__cap"><span id="lp-orbit-name">Two-body orbit</span>: <span id="lp-orbit-sub">closed, periodic, exactly solvable</span></p>
+        <p class="lp-orbit__cap lp-orbit__hint">Hold and drag to play</p>
       </div>
     </div>
   </div>
@@ -355,9 +356,9 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 
 <!-- 03 · Learn -----------------------------------------------------------------
      Under construction on the landing since 2026-11-17, built like Lab: one
-     course as a card with its start button switched off, and the way to
-     /learn under it. Beside the card a visitor can
-     and leave an email (the keenness chips left on 2026-11-18; only the
+     course as a card and the way to /learn under it. Since 2026-12-28 the
+     card's button opens the same course's details on /learn (it used to be a
+     start button switched off). Beside the card a visitor can leave an email (the keenness chips left on 2026-11-18; only the
      email is asked now); landing.js posts it to /api/learn/interest/, which
      keeps it (course_interest.py). Since 2026-11-26 nothing is mailed back;
      the note just thanks the visitor. Links sent before then still land here
@@ -367,16 +368,22 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     <header class="lp-chap__head rv">
       <span class="lp-chap__n">03 &middot; Learning Paths</span>
       <h2 data-visual-field="copy_courses_waiting_for_liftoff" id="ch-learn">Courses Waiting for Liftoff</h2>
-      <p data-visual-field="copy_step_by_step_courses_that" class="g-lead">Step-by-step courses that carry you from a first question to confident practice are being built now. Tell us how keen you are, and we&rsquo;ll write once yours opens.</p>
+      <p data-visual-field="copy_learn_chapter_lead" class="g-lead">Step-by-step courses that carry you from a first question to confident practice are being built now. Leave your email, and we&rsquo;ll write once yours opens.</p>
     </header>
     <article class="g-card lp-soon lp-soon--split rv" aria-labelledby="lp-course-title">
       <div class="lp-soon__main">
-        <p class="lp-soon__top"><span class="soon-chip">Under construction</span><span class="lp-soon__k">Course</span></p>
-        <h3 data-visual-field="copy_ai_applications_in_scientific_research" class="lp-soon__h" id="lp-course-title">AI Applications in Scientific Research</h3>
-        <p data-visual-field="copy_from_what_these_models_actually" class="lp-soon__say">From what these models actually do, to using one on your own data without fooling yourself.</p>
+        <p class="lp-soon__top"><span class="soon-chip">Planned</span><span class="lp-soon__k">Live online course</span></p>
+        <h3 data-visual-field="copy_course_ai_title" class="lp-soon__h" id="lp-course-title">Applications of AI in Scientific Research</h3>
+        <p data-visual-field="copy_course_ai_summary" class="lp-soon__say">Use AI on your own research project, and check what it produces with methods that don&rsquo;t depend on it.</p>
+        <p class="crs__by"><span data-visual-field="copy_course_ai_by">Taught by</span> <a data-visual-field="copy_course_ai_teacher" href="/about#sajad">Dr. Sajad Aghapour</a></p>
+        <dl class="crs__facts">
+          <div><dt data-visual-field="copy_course_ai_fact_length">6 weeks</dt><dd data-visual-field="copy_course_ai_fact_length_text">12 live online sessions</dd></div>
+          <div><dt data-visual-field="copy_course_ai_fact_group">Small group</dt><dd data-visual-field="copy_course_ai_fact_group_text">2 sessions a week, with tutors</dd></div>
+          <div><dt data-visual-field="copy_course_ai_fact_hours">6+ hours a week</dt><dd data-visual-field="copy_course_ai_fact_hours_text">Sessions and preparation</dd></div>
+          <div><dt data-visual-field="copy_course_ai_fact_need">No AI background needed</dt><dd data-visual-field="copy_course_ai_fact_need_text">For PhD students, postdocs and researchers</dd></div>
+        </dl>
         <div class="lp-soon__act">
-          <button data-visual-field="copy_start_this_course" class="g-btn g-btn--secondary" type="button" disabled aria-describedby="lp-course-when">Start This Course</button>
-          <span class="lp-soon__when" id="lp-course-when">Not open yet.</span>
+          <a data-visual-field="copy_course_ai_open" class="g-btn g-btn--secondary" href="/learn#ai-in-research">See All 12 Sessions</a>
         </div>
       </div>
       <form class="lp-wish" data-course-interest data-course="ai-in-research" novalidate>
@@ -471,14 +478,14 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   </div>
 </footer>
 <script src="assets/site.js?v=20261226-p0-ux&amp;route=1"></script>
-<script src="assets/hero.js?v=20261109-stars2&amp;route=1"></script>
-<script src="assets/landing.js?v=20261126-soon4&amp;route=1" defer></script>
+<script src="assets/hero.js?v=20261224-hold&amp;route=1"></script>
+<script src="assets/landing.js?v=20261229-course&amp;route=1" defer></script>
 <script src="assets/topic-01-live.js?v=published-social-metadata-1&amp;route=1" defer></script>
 <script src="assets/topic-01-essay.js?v=published-social-metadata-1&amp;route=1&amp;annotation=2" defer></script>
 <script src="assets/topic-rail.js?v=20261213-reel-wrap&amp;route=1" defer></script>
-<script src="assets/chat.js?v=20261210-pulsar11&amp;route=1" defer></script>
+<script src="assets/chat.js?v=20261228-topic-cards&amp;route=1" defer></script>
 <script src="/assets/public-session.js?v=20261216-session" defer></script>
-<script src="assets/production-bridge.js?v=20261216-session-94791747dd73&amp;route=1" defer></script>
+<script src="assets/production-bridge.js?v=20261216-session-b7c2c9a0769e&amp;route=1" defer></script>
 <script src="/assets/forum-live.js?v=20261215-skel1&amp;route=1" defer></script>
 <script src="/assets/ws/copy-published.js?v=20261226-p0-ux&amp;route=1" data-copy-page="home" defer></script>
 </body>

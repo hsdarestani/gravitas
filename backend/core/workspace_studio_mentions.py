@@ -62,7 +62,7 @@ def _local_studio_url(raw):
         split = urlsplit(raw)
     except ValueError:
         return ''
-    if split.scheme or split.netloc or split.path not in ('/workspace-v2', '/workspace-v2/'):
+    if split.scheme or split.netloc or split.path not in ('/workspace/core/studio', '/workspace/core/studio/', '/workspace-v2', '/workspace-v2/'):
         return ''
     return split.geturl()
 
@@ -150,7 +150,10 @@ def studio_notification_access(user):
             target = context.data(page=note.page, view=note.view, note_id=note.pk)['url']
             preview = _preview(note.body)
         data = context.data()
-        return {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        result = {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        if row.event_type == 'meeting-agenda':
+            result['meeting_title'] = context.title
+        return result
 
     return scope_data
 

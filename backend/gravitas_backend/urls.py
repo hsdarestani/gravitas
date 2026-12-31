@@ -89,7 +89,7 @@ from core.shared_service_access import (
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
 from core.workspace_studio_api import (
-    studio_google_calendar,
+    studio_google_calendar, canonical_studio_redirect,
     studio_task_schedule,
     studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
 )
@@ -110,12 +110,17 @@ from core.workspace_studio_okrs import studio_okrs
 from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
 from core.workspace_studio_my_work import studio_my_work, peer_board
 from core.studio_bank import content_bank, bank_image
+from core.studio_idea_api import (idea_conflict, idea_diff, idea_history, idea_restore, idea_sync_control, idea_sync_status)
 from core.studio_reminders import reminders, remind_task
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
 from core.workspace_studio_activity import studio_admin_activity
 
 urlpatterns = [
     path('api/workspace-v2/studio/', studio_shell),
+    path('workspace/core', canonical_studio_redirect),
+    path('workspace/core/', canonical_studio_redirect),
+    path('workspace/core/studio', studio_shell),
+    path('workspace/core/studio/', studio_shell),
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
@@ -126,6 +131,12 @@ urlpatterns = [
     path('api/workspace-v2/data-management/', studio_data_management),
     path('api/workspace-v2/my-work/<int:member_id>/', peer_board),
     path('api/workspace-v2/content-bank/', content_bank),
+    path('api/workspace-v2/content-bank/sync/', idea_sync_control),
+    path('api/workspace-v2/content-bank/sync-status/', idea_sync_status),
+    path('api/workspace-v2/content-bank/<int:card_id>/history/', idea_history),
+    path('api/workspace-v2/content-bank/<int:card_id>/diff/', idea_diff),
+    path('api/workspace-v2/content-bank/<int:card_id>/restore/', idea_restore),
+    path('api/workspace-v2/content-bank/conflicts/<uuid:conflict_id>/', idea_conflict),
     path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
     path('api/workspace-v2/reminders/', reminders),
     path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),

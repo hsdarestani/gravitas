@@ -88,21 +88,31 @@ def _apply(workspace, identity, file_id, note, observed_at):
                 ModuleGrant.AccessLevel.EDIT, ModuleGrant.AccessLevel.MANAGE,
                 ModuleGrant.AccessLevel.PARTICIPATE}):
         return 'denied'
-    link = StudioNoteSource.objects.select_for_update().select_related('material__thread').filter(
-        workspace=workspace, file_id=file_id).first()
+    from .studio_idea_sync import binding_collision, publishing_native_file
+    links = StudioNoteSource.objects.select_for_update().select_related('material__thread').filter(
+        workspace=workspace, file_id=file_id)
+    link = links.first()
+    if not link and note is not None:
+        if publishing_native_file(workspace, user.pk):
+            return 'deferred'
+        # A sender may have committed between the first lookup and the
+        # outbox check. Re-read the exact file identity before creating.
+        link = links.first()
+    card = link.material if link else None
     if link:
-        card = link.material
         if card.author_id != user.pk or card.thread.workspace_id != workspace.pk:
             return 'denied'
+        state = getattr(card, 'idea_sync_state', None)
+        if state and binding_collision(state):
+            return 'conflicts'
         if observed_at <= link.observed_at:
             return 'stale'
         link.observed_at = observed_at
         link.save(update_fields=['observed_at'])
-        # A team member can remove or edit a card in Studio. Respect those changes.
+        # A team member can remove a card in Studio. Respect that tombstone
+        # until the owner explicitly restores or pushes it.
         if card.retired and not link.withdrawn:
             return 'removed'
-        if _digest(card) != link.snapshot:
-            return 'conflicts'
     if note is not None and (note.get('error') or not isinstance(note.get('category'), str)):
         raise ValueError('incomplete_note')
     parts = _target(note['category']) if note is not None else None
@@ -115,6 +125,13 @@ def _apply(workspace, identity, file_id, note, observed_at):
         return 'withdrawn'
     if note.get('readonly') or note.get('shared'):
         return 'denied'
+    # A native reappearance explicitly restores the remote tombstone. Clear
+    # the legacy flag before the revision engine compares the two sides.
+    if link and link.withdrawn and card.retired:
+        card.retired = False
+        card.save(update_fields=['retired'])
+        link.withdrawn = False
+        link.save(update_fields=['withdrawn'])
     title, body = note.get('title'), note.get('content')
     if (not isinstance(title, str) or not 1 <= len(title.strip()) <= 120 or not title.isprintable()
             or not isinstance(body, str) or not body.strip() or len(body) > 163840 or '\x00' in body):
@@ -124,20 +141,26 @@ def _apply(workspace, identity, file_id, note, observed_at):
             raise ValueError('material_limit')
     thread = _thread(workspace, user, parts)
     if not link:
-        card = StudioMaterial(author=user)
-        link = StudioNoteSource(workspace=workspace, file_id=file_id, observed_at=observed_at)
-    card.thread, card.title, card.body = thread, title.strip(), body.strip()
-    card.kind = 'note' if len(card.body) <= 6000 else 'markdown'
-    card.filename = f'idea-{file_id}.md' if card.kind == 'markdown' else ''
-    digest = _digest(card)
-    if link.snapshot == digest and not link.withdrawn:
+        card = StudioMaterial(author=user, thread=thread, title=title.strip(), body=body.strip(),
+                              kind='note' if len(body.strip()) <= 6000 else 'markdown',
+                              filename=f'idea-{file_id}.md' if len(body.strip()) > 6000 else '')
+        card.save()
+        link = StudioNoteSource.objects.create(
+            workspace=workspace, file_id=file_id, observed_at=observed_at,
+            snapshot=_digest(card), material=card,
+        )
+        from .studio_idea_sync import record_remote_baseline
+        record_remote_baseline(card, note, actor=user)
+        return 'created'
+
+    # All edits after the baseline pass through the immutable revision graph.
+    from .studio_idea_sync import apply_remote_note
+    result, conflict = apply_remote_note(card, note, actor=user, observed_at=observed_at)
+    if conflict:
+        return 'conflicts'
+    if result == 'unchanged':
         return 'unchanged'
-    action = 'updated' if card.pk else 'created'
-    card.retired = link.withdrawn = False
-    card.save()
-    link.material, link.snapshot = card, digest
-    link.save()
-    return action
+    return 'updated'
 
 
 def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):
@@ -149,9 +172,16 @@ def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):
     workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
     if not workspace or not WorkspaceMembership.objects.filter(workspace=workspace, user=user).exists():
         return counts
-    active = set(StudioNoteSource.objects.filter(
-        workspace=workspace, material__author=user, material__retired=False,
-    ).values_list('file_id', flat=True))
+    # Event delivery is the primary path. The periodic Notes reconciliation
+    # remains a bounded recovery pass and skips linked objects whose remote and
+    # local revision hashes have not changed since the common baseline.
+    links = {
+        row.file_id: row for row in StudioNoteSource.objects.filter(
+            workspace=workspace, material__author=user,
+        ).select_related('material__thread', 'material__idea_sync_state__local_revision',
+                         'material__idea_sync_state__remote_revision')
+    }
+    active = set(links)
     seen = set()
     for note in notes:
         try:
@@ -161,6 +191,19 @@ def sync_ideas(user, identity, notes, *, observed_at, reserved_ids, get_note):
             seen.add(file_id)
             if file_id not in active and not _target(note.get('category')):
                 continue
+            link = links.get(file_id)
+            if link and observed_at > link.observed_at:
+                state = getattr(link.material, 'idea_sync_state', None)
+                if state and state.remote_revision_id and state.local_revision_id:
+                    from .studio_idea_sync import _json_hash, remote_snapshot, snapshot_for_material
+                    remote_hash = _json_hash(remote_snapshot(note, current=snapshot_for_material(link.material)))
+                    local_hash = _json_hash(snapshot_for_material(link.material))
+                    if (state.remote_revision.content_hash == remote_hash
+                            and state.local_revision.content_hash == local_hash
+                            and not link.withdrawn):
+                        link.observed_at = observed_at
+                        link.save(update_fields=['observed_at'])
+                        continue
             counts[_apply(workspace, identity, file_id, note, observed_at)] += 1
         except ValueError:
             counts['invalid'] += 1
