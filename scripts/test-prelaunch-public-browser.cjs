@@ -107,7 +107,10 @@ async function assertAnchor(page, id) {
     let stableSince;
     function frame(now) {
       const top = heading.getBoundingClientRect().top;
-      const edge = header.offsetHeight + (matchMedia("(max-width: 1000px)").matches ? rail.offsetHeight : 0);
+      // On a phone the rail is a sheet; the section line and the essay switch stay over the text.
+      const over = matchMedia("(max-width: 760px)").matches ? [".tqm-bar", ".tq-modes"].map(s => document.querySelector(s))
+        : matchMedia("(max-width: 1000px)").matches ? [rail] : [];
+      const edge = header.offsetHeight + over.reduce((sum, el) => sum + (el ? el.offsetHeight : 0), 0);
       if (top >= edge + 6 && top <= edge + 35 && document.fonts.status === "loaded") {
         stableSince ??= now;
       } else {
@@ -207,10 +210,27 @@ async function testMobile(browser) {
     startLoading();
   }
   await assertAnchor(page, "essay-2-second-section-4");
-  const menu = page.getByRole("combobox", { name: "Jump to an Essay section" });
-  await menu.selectOption("essay-2-second-section-2");
+  const contents = page.getByRole("button", { name: /Open contents/ });
+  const sheet = page.getByRole("dialog");
+  // The line and Pulsar leave while reading down and return on the way up.
+  const launcher = page.locator(".gchat__btn");
+  // A first touch ends the opening alignment, as it does for a reader.
+  await page.evaluate(() => window.dispatchEvent(new Event("touchstart", { bubbles: true })));
+  await page.evaluate(() => scrollBy({ top: 200, behavior: "instant" }));
+  await contents.waitFor({ state: "hidden" });
+  await launcher.waitFor({ state: "hidden" });
+  await page.evaluate(() => scrollBy({ top: -100, behavior: "instant" }));
+  await launcher.waitFor({ state: "visible" });
+  await contents.click();
+  await sheet.locator('a[href="#essay-2-second-section-2"]').click();
+  await sheet.waitFor({ state: "detached" });
   await assertAnchor(page, "essay-2-second-section-2");
-  await page.locator(".tq-toc [data-toc-go=timeline]").click();
+  await page.evaluate(() => scrollBy({ top: -100, behavior: "instant" }));
+  await contents.click();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "detached" });
+  await contents.click();
+  await sheet.locator("[data-toc-go=timeline]").click();
   const track = page.locator("#timeline [role=tablist]");
   const documentY = () => track.evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
   const positions = [];
@@ -266,6 +286,82 @@ async function testTopicsAndReel(browser) {
   assert.equal((await count.innerText()).trim(), "01 / 0" + last);
   await page.locator(".trail__rail").press("ArrowLeft");
   assert.equal((await count.innerText()).trim(), "0" + last + " / 0" + last);
+  await context.close();
+}
+
+async function testTopicShelf(browser) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  await fixtures(context);
+  const poster = "/api/content/media/test-poster.svg/";
+  const still = "/api/content/media/test-still.svg/";
+  const missing = "/api/content/media/missing.svg/";
+  const media = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="#003049"/></svg>';
+  await context.route(origin + "/api/content/media/**", route => {
+    const pathname = new URL(route.request().url()).pathname;
+    return pathname === missing ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/svg+xml", body: media });
+  });
+  const published = { slug: "test-card", title: "Test research topic", summary: "Test summary", updated_at: "2026-12-17T00:00:00Z",
+    topic_data: { page_url: "/topic-answer-that-looked-right", tags: ["AI", "Life sciences"], essay_source: "publication", timeline: [{}], sources: [{}],
+      videos: [{ title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: poster },
+        { title: "Planned video", source_type: "none" }], stills: [{ image_url: still }] } };
+  const broken = { ...published, slug: "broken", title: "Fallback topic", topic_data: { videos: [
+    { title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: missing }], stills: [{ image_url: still }] } };
+  const empty = { ...published, slug: "empty", title: "No image topic", topic_data: { videos: [
+    { title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: missing }], stills: [{ image_url: "//external.invalid/image.png" }] } };
+  await context.route(/^https:\/\/graviquest\.test\/api\/content\/\?kind=topic&limit=50$/, route => route.fulfill({ json: { items: [published, broken, empty] } }));
+  const page = await context.newPage();
+  await page.goto(origin + "/topics#all");
+  const cards = page.locator("a.tp-card");
+  await cards.first().waitFor();
+  assert.equal(await cards.count(), 3);
+  assert.equal(await cards.first().getAttribute("href"), "/topic-answer-that-looked-right");
+  assert.match(await cards.first().innerText(), /Test summary/);
+  assert.match(await cards.first().innerText(), /\+1 video in the works/);
+  assert.match(await cards.first().innerText(), /Essay/);
+  assert.match(await cards.first().innerText(), /Updated 17 Dec 2026/);
+  assert.equal(await page.locator("div.tp-card").count(), 1);
+  assert.equal(await page.locator("div.tp-card a").getAttribute("href"), "/community");
+  for (const [index, expected] of [[0, poster], [1, still]]) {
+    const img = cards.nth(index).locator("img");
+    await img.scrollIntoViewIfNeeded();
+    await page.waitForFunction(({ index, expected }) => {
+      const img = document.querySelectorAll("a.tp-card")[index].querySelector("img");
+      return img && img.getAttribute("src") === expected && img.complete && img.naturalWidth > 0;
+    }, { index, expected });
+  }
+  await cards.nth(2).scrollIntoViewIfNeeded();
+  await cards.nth(2).locator("img").waitFor({ state: "detached" });
+  assert.equal(await cards.nth(2).locator(".g-well").count(), 1);
+  assert.equal(await page.locator("[data-topic-shelf-fallback]").isVisible(), false);
+  // A hashtag filters by subject alone: #AI is not #AI in biology.
+  const visible = page.locator(".tp-shelf > :not(.is-hidden)");
+  const box = page.getByRole("searchbox", { name: "Search Topics" });
+  await cards.first().locator('[data-tag="AI"]').click();
+  assert.equal(await box.inputValue(), "#AI");
+  assert.equal(await visible.count(), 1);
+  assert.equal(new URL(page.url()).searchParams.get("tag"), "AI");
+  await box.fill("");
+  assert.equal(new URL(page.url()).search, "");
+  await page.goto(origin + "/topics?tag=AI%20in%20biology#all");
+  await cards.first().waitFor({ state: "attached" });
+  assert.equal(await box.inputValue(), "#AI in biology");
+  assert.equal(await visible.count(), 1);
+  assert.equal(await visible.getAttribute("data-topic-planned"), "");
+  await box.fill("");
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    // WebKit can acknowledge a resize before the viewport media queries settle.
+    await page.waitForFunction(({ width, columns }) => {
+      const shelf = document.querySelector(".tp-shelf");
+      return Math.abs(innerWidth - width) <= 1 && shelf && getComputedStyle(shelf).gridTemplateColumns.split(" ").length === columns;
+    }, { width, columns: width === 1440 ? 3 : 1 });
+    const dimensions = await page.locator(".tp-shelf").evaluate(el => ({
+      columns: getComputedStyle(el).gridTemplateColumns.split(" ").length,
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+    }));
+    assert.equal(dimensions.columns, width === 1440 ? 3 : 1);
+    assert.ok(dimensions.overflow <= 1, JSON.stringify(dimensions));
+  }
   await context.close();
 }
 
@@ -536,7 +632,7 @@ async function testPublicNavigation(browser) {
   } : { headless: true });
   let failures = 0;
   try {
-    for (const test of [testShellHistory, testPublicNavigation, testDesktop, testMobile, testTopicsAndReel, testPublicLayout]) {
+    for (const test of [testShellHistory, testPublicNavigation, testDesktop, testMobile, testTopicsAndReel, testTopicShelf, testPublicLayout]) {
       try {
         await test(browser);
         console.log("PASS " + test.name);
