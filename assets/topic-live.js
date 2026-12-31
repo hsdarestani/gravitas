@@ -417,7 +417,7 @@
       '<p class="crumb"><a href="/">Home</a> / <a href="/topics">Topics</a>' +
       '</p>' +
       '<h1>' + esc(item.title) + '</h1><p class="g-lead">' + esc(data.hero_lead || item.summary || '') + '</p>' +
-      (tags.length ? '<div class="pill-row g-mt-md">' + tags.map(function (tag) { return '<span class="g-tag">' + esc(tag) + '</span>'; }).join('') + '</div>' : '') +
+      (tags.length ? '<div class="pill-row g-mt-md">' + tags.map(function (tag) { return '<a class="g-tag g-tag--hash" href="/topics?tag=' + encodeURIComponent(tag) + '#all">' + esc(tag) + '</a>'; }).join('') + '</div>' : '') +
       '</div></section>' +
       '<div class="topic-nav"><div class="g-container"><nav class="topic-nav__row" aria-label="In this topic">' +
       '<a href="#video">Video</a><a href="#essay">Essay</a><a href="#sources">Sources</a><a href="#timeline">Timeline</a><a href="#sim">Lab</a><a href="#views">Viewpoints</a><a href="#talk">Discussion</a>' +

@@ -22,8 +22,8 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <meta name="theme-color" content="#00263a">
 <meta name="robots" content="noindex, follow">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/gravitas.css?v=20261228-topic-cards">
-<link rel="stylesheet" href="assets/site.css?v=20261228-topic-cards">
+<link rel="stylesheet" href="assets/gravitas.css?v=20261231-hashtags">
+<link rel="stylesheet" href="assets/site.css?v=20261231-hashtags">
 
 <link rel="stylesheet" href="assets/brand.css?v=up-f706806e3a02-g1df6ff09-bb8">
 <link rel="stylesheet" href="assets/landing.css?v=20261108-lp14">
@@ -1365,8 +1365,8 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 
   <h3>Tags and Badges</h3>
   <div class="bk-demo bk-row">
-    <span class="g-tag">Life sciences</span>
-    <span class="g-tag">AI in research</span>
+    <a class="g-tag g-tag--hash" href="/topics?tag=Life%20sciences#all">Life sciences</a>
+    <span class="g-tag">Optional</span>
     <span class="g-tag g-tag--solid">Topic</span>
     <span class="g-badge g-badge--positive">Verified</span>
     <span class="g-badge g-badge--caution">Provisional</span>
@@ -1374,10 +1374,13 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
   </div>
   <p>A tag tells the reader something. A button does something. The two never share a shape:</p>
   <ul>
-    <li><b>A tag has small corners and a soft fill, with no outline.</b> This covers subject tags,
-      status labels such as Planned, and labels over a video still.</li>
-    <li><b>The outlined pill is for things that can be pressed.</b> If a tag becomes a link or a
-      filter, it takes the pill.</li>
+    <li><b>A tag has small corners and a soft fill, with no outline.</b> This covers status labels
+      such as Planned, and labels over a video still.</li>
+    <li><b>A Topic's subject is a hashtag.</b> It keeps the tag's shape and starts with #
+      (<code>.g-tag--hash</code>). Pressing it opens Topics and shows every Topic with that
+      subject.</li>
+    <li><b>The outlined pill is for everything else that can be pressed.</b> If any other tag
+      becomes a link or a filter, it takes the pill.</li>
   </ul>
   <p>Status labels are set in uppercase, at .6 to .62rem. Three rules keep them consistent:</p>
   <ul>
@@ -2258,7 +2261,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
       <span class="bk-dl__mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 8h18M3 16h18M8 3v18M16 3v18"/></svg></span>
       <span class="bk-dl__name">Spacetime well, the web texture</span><span class="bk-dl__type">SVG</span>
     </a>
-    <a href="assets/gravitas.css?v=20261228-topic-cards" download>
+    <a href="assets/gravitas.css?v=20261231-hashtags" download>
       <span class="bk-dl__mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7 4 12l5 5M15 7l5 5-5 5"/></svg></span>
       <span class="bk-dl__name">The design system stylesheet</span><span class="bk-dl__type">CSS</span>
     </a>

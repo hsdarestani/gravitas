@@ -10,7 +10,7 @@
     learn: ['hero','learn-hero','landing','public-integrations',copy],
     lab: ['hero','lab-hero','lab-learning-workspace','lab-studio','landing','experiment',copy],
     topics: ['hero','topics-hero','cms-live',copy],
-    [topic]: ['topic-talk','topic-annotations','topic-viewpoints','topic-01-live','topic-01-essay'],
+    [topic]: ['topic-talk','topic-annotations','topic-viewpoints','topic-mobile','topic-01-live','topic-01-essay'],
     topic: ['topic-live','forum-live'],
     community: ['hero','community-hero','community-page','forum-live',copy],
     about: ['about-page',copy],
@@ -117,7 +117,7 @@
 
   async function prepare(name) {
     const jobs = routes.get(name).filter(id => !factories.has(id))
-      .map(id => import('/assets/' + id + '.js?v=spa1'));
+      .map(id => import('/assets/' + id + '.js?v=spa3'));
     if (name === 'lab' || name === topic) {
       if (!window.GravitasIcons) jobs.push(import('./gravitas-icons.js?v=20261121-src1'));
     }

@@ -107,7 +107,10 @@ async function assertAnchor(page, id) {
     let stableSince;
     function frame(now) {
       const top = heading.getBoundingClientRect().top;
-      const edge = header.offsetHeight + (matchMedia("(max-width: 1000px)").matches ? rail.offsetHeight : 0);
+      // On a phone the rail is a sheet; the section line and the essay switch stay over the text.
+      const over = matchMedia("(max-width: 760px)").matches ? [".tqm-bar", ".tq-modes"].map(s => document.querySelector(s))
+        : matchMedia("(max-width: 1000px)").matches ? [rail] : [];
+      const edge = header.offsetHeight + over.reduce((sum, el) => sum + (el ? el.offsetHeight : 0), 0);
       if (top >= edge + 6 && top <= edge + 35 && document.fonts.status === "loaded") {
         stableSince ??= now;
       } else {
@@ -207,10 +210,27 @@ async function testMobile(browser) {
     startLoading();
   }
   await assertAnchor(page, "essay-2-second-section-4");
-  const menu = page.getByRole("combobox", { name: "Jump to an Essay section" });
-  await menu.selectOption("essay-2-second-section-2");
+  const contents = page.getByRole("button", { name: /Open contents/ });
+  const sheet = page.getByRole("dialog");
+  // The line and Pulsar leave while reading down and return on the way up.
+  const launcher = page.locator(".gchat__btn");
+  // A first touch ends the opening alignment, as it does for a reader.
+  await page.evaluate(() => window.dispatchEvent(new Event("touchstart", { bubbles: true })));
+  await page.evaluate(() => scrollBy({ top: 200, behavior: "instant" }));
+  await contents.waitFor({ state: "hidden" });
+  await launcher.waitFor({ state: "hidden" });
+  await page.evaluate(() => scrollBy({ top: -100, behavior: "instant" }));
+  await launcher.waitFor({ state: "visible" });
+  await contents.click();
+  await sheet.locator('a[href="#essay-2-second-section-2"]').click();
+  await sheet.waitFor({ state: "detached" });
   await assertAnchor(page, "essay-2-second-section-2");
-  await page.locator(".tq-toc [data-toc-go=timeline]").click();
+  await page.evaluate(() => scrollBy({ top: -100, behavior: "instant" }));
+  await contents.click();
+  await page.keyboard.press("Escape");
+  await sheet.waitFor({ state: "detached" });
+  await contents.click();
+  await sheet.locator("[data-toc-go=timeline]").click();
   const track = page.locator("#timeline [role=tablist]");
   const documentY = () => track.evaluate(el => Math.round(el.getBoundingClientRect().top + scrollY));
   const positions = [];
@@ -308,7 +328,7 @@ async function testTopicShelf(browser) {
     return pathname === missing ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/svg+xml", body: media });
   });
   const published = { slug: "test-card", title: "Test research topic", summary: "Test summary", updated_at: "2026-12-17T00:00:00Z",
-    topic_data: { page_url: "/topic-answer-that-looked-right", essay_source: "publication", timeline: [{}], sources: [{}],
+    topic_data: { page_url: "/topic-answer-that-looked-right", tags: ["AI", "Life sciences"], essay_source: "publication", timeline: [{}], sources: [{}],
       videos: [{ title: "First video", source_type: "youtube", youtube_url: "https://youtu.be/bbbbbbbbbbb", poster_url: poster },
         { title: "Planned video", source_type: "none" }], stills: [{ image_url: still }] } };
   const broken = { ...published, slug: "broken", title: "Fallback topic", topic_data: { videos: [
@@ -340,6 +360,21 @@ async function testTopicShelf(browser) {
   await cards.nth(2).locator("img").waitFor({ state: "detached" });
   assert.equal(await cards.nth(2).locator(".g-well").count(), 1);
   assert.equal(await page.locator("[data-topic-shelf-fallback]").isVisible(), false);
+  // A hashtag filters by subject alone: #AI is not #AI in biology.
+  const visible = page.locator(".tp-shelf > :not(.is-hidden)");
+  const box = page.getByRole("searchbox", { name: "Search Topics" });
+  await cards.first().locator('[data-tag="AI"]').click();
+  assert.equal(await box.inputValue(), "#AI");
+  assert.equal(await visible.count(), 1);
+  assert.equal(new URL(page.url()).searchParams.get("tag"), "AI");
+  await box.fill("");
+  assert.equal(new URL(page.url()).search, "");
+  await page.goto(origin + "/topics?tag=AI%20in%20biology#all");
+  await cards.first().waitFor({ state: "attached" });
+  assert.equal(await box.inputValue(), "#AI in biology");
+  assert.equal(await visible.count(), 1);
+  assert.equal(await visible.getAttribute("data-topic-planned"), "");
+  await box.fill("");
   for (const width of [1440, 390, 320]) {
     await page.setViewportSize({ width, height: 900 });
     // WebKit can acknowledge a resize before the viewport media queries settle.
