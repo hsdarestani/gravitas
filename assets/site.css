@@ -599,6 +599,7 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 }
 .tp-bar[hidden] { display: none; }
 .tp-bar .result-count { font-family: var(--g-font); }
+.tp-bar { scroll-margin-top: calc(var(--g-header-h) + var(--g-space-sm)); }
 .tp-search { position: relative; flex: 0 1 26rem; min-width: 0; display: flex; }
 .tp-search .search { width: 100%; min-width: 0; min-height: 2.75rem; padding-inline: 2.6rem 1rem; }
 .tp-search__ic {
@@ -609,6 +610,8 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 @media (max-width: 900px) { .tp-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 600px) {
   .tp-shelf { grid-template-columns: minmax(0, 1fr); }
+  /* The section's own space above is shorter here than the fixed header. */
+  #all:has(> .g-container > .tp-bar) { scroll-margin-top: var(--g-space-lg); }
   .tp-search { flex-basis: 100%; }
   /* Below 16px, iOS zooms the page when the field takes focus. */
   .tp-search .search { font-size: 1rem; }

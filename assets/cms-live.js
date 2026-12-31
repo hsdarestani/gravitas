@@ -84,6 +84,8 @@
        two sets ran together into eight labels of one kind.
      - A video counts once it is playable. The CMS keeps a titled slot with no
        source for the next one; that slot is what says the Topic is growing.
+       Pressing one filters this shelf (see Hashtags below). Here it is a span
+       and not a link, because the whole card is already the link around it.
      - "Updated" is the record's updated_at. Nothing promises how often
        something is added, because nothing decides that.
      Follow is the reader library's own slot (production-bridge-core.js mounts
@@ -143,7 +145,7 @@
       '<span class="g-video-card__content">'+
         '<h3 class="g-card__title">'+esc(item.title)+'</h3>'+
         '<p class="g-card__body">'+esc(item.summary||'')+'</p>'+
-        (tags.length?'<span class="tp-card__tags">'+tags.map(function(tag){return '<span class="g-tag">'+esc(tag)+'</span>';}).join('')+'</span>':'')+
+        (tags.length?'<span class="tp-card__tags">'+tags.map(function(tag){return '<span class="g-tag g-tag--hash" data-tag="'+esc(tag)+'">'+esc(tag)+'</span>';}).join('')+'</span>':'')+
         (layers.length?'<p class="tp-card__has">'+layers.map(function(layer){return '<span class="tp-nobreak">'+esc(layer)+'</span>';}).join(' &middot; ')+'</p>':'')+
         '<span class="tp-card__state"><span class="g-badge g-badge--positive">Open, still growing</span>'+
           (updated?'<span>Updated '+esc(updated)+'</span>':'')+'</span>'+
@@ -158,17 +160,31 @@
   /* ---- Search ---------------------------------------------------------------
      Over what a card says, plus a few related words a planned card carries in
      data-tags. Every word typed has to begin a word on the card: matched
-     anywhere, "ai" would find "explain" and every card would answer. */
+     anywhere, "ai" would find "explain" and every card would answer.
+
+     Hashtags. A query that starts with # looks at subjects only, never at the
+     words of a card. A subject typed in full shows the Topics that carry
+     exactly it, so #AI is not also #AI in biology; until then it matches as a
+     beginning. A hashtag anywhere on the site links to /topics?tag=<subject>,
+     which fills the box the same way, so what filtered the list is in sight
+     and is cleared like any other search. On this page pressing one does it in
+     place. The address keeps the tag: such a view can be shared, and Back from
+     a Topic returns to it. */
   var bar=document.querySelector('[data-topic-search]'), empty=document.querySelector('[data-topic-empty]');
   var box=bar&&bar.querySelector('input'), count=bar&&bar.querySelector('.result-count');
   function words(text){return String(text).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);}
+  function phrase(text){return words(text).join(' ');}
+  function subjects(el){return [].map.call(el.querySelectorAll('[data-tag]'),function(t){return phrase(t.getAttribute('data-tag'));});}
   function search(){
     if(!box)return;
     var query=words(box.value), open=0, soon=0, loading=false;
+    var hash=box.value.trim().charAt(0)==='#'?phrase(box.value):'';
+    var whole=hash&&subjects(shelf).indexOf(hash)>=0;
     [].forEach.call(shelf.children,function(el){
-      if(el.matches('.skel, .tp-card--note')){loading=true;el.classList.toggle('is-hidden',query.length>0);return;}
-      var hay=words(el.textContent+' '+(el.dataset.tags||''));
-      var hit=query.every(function(q){return hay.some(function(word){return word.indexOf(q)===0;});});
+      if(el.matches('.skel, .tp-card--note')){loading=true;return;}
+      var hit, hay=words(el.textContent+' '+(el.dataset.tags||''));
+      if(hash)hit=subjects(el).some(function(s){return whole?s===hash:s.indexOf(hash)===0;});
+      else hit=query.every(function(q){return hay.some(function(word){return word.indexOf(q)===0;});});
       el.classList.toggle('is-hidden',!hit);
       if(hit){if(el.hasAttribute('data-topic-planned'))soon++;else open++;}
     });
@@ -176,12 +192,29 @@
     if(open)parts.push(open+' open');
     if(soon)parts.push(soon+' planned');
     count.textContent=loading&&!query.length?'':parts.join(' \u00b7 ');
-    if(empty)empty.classList.toggle('is-hidden',!query.length||open+soon>0);
+    if(empty)empty.classList.toggle('is-hidden',loading||!query.length||open+soon>0);
   }
   if(box){
     bar.hidden=false;
-    box.addEventListener('input',search);
-    if(empty)empty.querySelector('button').addEventListener('click',function(){box.value='';search();box.focus();});
+    var address=function(tag){
+      var url=new URL(location.href);
+      if((url.searchParams.get('tag')||'')===tag)return;
+      if(tag)url.searchParams.set('tag',tag);else url.searchParams.delete('tag');
+      history.replaceState(history.state,'',url.href);
+    };
+    var tagged=new URL(location.href).searchParams.get('tag');
+    if(tagged&&phrase(tagged))box.value='#'+tagged.trim();
+    box.addEventListener('input',function(){address('');search();});
+    shelf.addEventListener('click',function(event){
+      var tag=event.target.closest('[data-tag]');
+      if(!tag||event.button||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();
+      box.value='#'+tag.getAttribute('data-tag');
+      address(tag.getAttribute('data-tag'));
+      search();
+      bar.scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
+    });
+    if(empty)empty.querySelector('button').addEventListener('click',function(){box.value='';address('');search();box.focus();});
   }
 
   load();

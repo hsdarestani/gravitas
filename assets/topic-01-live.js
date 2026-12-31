@@ -492,6 +492,8 @@
       var layout = shell.querySelector('.tq-layout');
       var header = document.querySelector('.g-header, header');
       var top = layout ? layout.getBoundingClientRect().top + window.scrollY - (header ? header.offsetHeight : 64) - 16 : 0;
+      /* On a phone the head is one line, the way back, so it stays in view. */
+      if (matchMedia('(max-width: 760px)').matches) top = 0;
       if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
     } else if (scroll && scroll.scrollIntoView) {
       scroll.scrollIntoView({ block: 'center', behavior: reduceMotion.matches ? 'auto' : 'smooth' });
@@ -1132,7 +1134,7 @@
       key: 'topic-' + SLUG, kind: 'topic', title: item.title, url: '/' + PAGE,
       summary: data.hero_lead || item.summary, detail: (data.tags || [])[0] || ''
     }));
-    fill('tags', (data.tags || []).map(function (tag) { return '<span class="g-tag">' + esc(tag) + '</span>'; }).join(''));
+    fill('tags', (data.tags || []).map(function (tag) { return '<a class="g-tag g-tag--hash" href="/topics?tag=' + encodeURIComponent(tag) + '#all">' + esc(tag) + '</a>'; }).join(''));
     var published = longDate(item.published_at), updated = longDate(item.updated_at);
     fill('facts', (published ? '<div><dt>Published</dt><dd>' + published + '</dd></div>' : '') +
       (updated && updated !== published ? '<div><dt>Updated</dt><dd>' + updated + '</dd></div>' : ''));

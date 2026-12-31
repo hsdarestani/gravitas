@@ -1157,7 +1157,11 @@
       heading.focus({ preventScroll: true });
       function scrollToHeading() {
         const header = document.querySelector('.g-header, header');
-        const railHeight = matchMedia('(max-width: 1000px)').matches ? (topicNav?.offsetHeight || 0) : 0;
+        /* On a phone the rail is a sheet and covers nothing; what stays over the
+           text there is the Summary / In depth switch, and above it the line that
+           names the section whenever the reader moves up (topic-mobile.css). */
+        const railHeight = matchMedia('(max-width: 760px)').matches ? modes.offsetHeight + (document.querySelector('.tqm-bar')?.offsetHeight || 0)
+          : matchMedia('(max-width: 1000px)').matches ? (topicNav?.offsetHeight || 0) : 0;
         const offset = (header?.offsetHeight || 0) + railHeight + 16;
         heading.style.scrollMarginTop = offset + 'px';
         const movement = heading.getBoundingClientRect().top - offset;
