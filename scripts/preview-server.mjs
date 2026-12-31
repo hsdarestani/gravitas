@@ -77,6 +77,7 @@ async function resolveFile(pathname) {
   if (redirects[pathname]) return { redirect: redirects[pathname] };
   // A real legacy public page redirects; an extensionless page serves the same HTML.
   if (/^\/[A-Za-z0-9_-]+\.html$/.test(pathname)) return { redirect: pathname.slice(0, -5) };
+  if (pathname === '/topic-is-ai-reliable-in-research') return { file: path.join(ROOT, 'topic-answer-that-looked-right.html') };
   if (pathname === '/community') return { file: path.join(ROOT, 'community.html') };
   if (pathname === '/login' || pathname === '/signup') return { file: path.join(ROOT, 'account.html') };
   if (pathname === '/workspace' || pathname.startsWith('/workspace/')) {

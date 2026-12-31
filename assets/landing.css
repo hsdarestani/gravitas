@@ -393,6 +393,14 @@ body:has(#lab-experiences[data-lab-slug]:not([data-lab-slug="directory"])) .lab-
    the form, so the form is what a reader reaches at the end of it. */
 .crs__by { margin: 0; font-size: var(--g-fs-small); color: var(--g-text-muted); }
 /* What a reader decides on, each a short answer over the line that explains it. */
+/* The way to the rest of the course is words, as the instructor's name is; the
+   card's one filled button is Notify Me. */
+.crs__toggle {
+  display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: var(--g-fs-small); color: var(--g-text); text-decoration: underline; text-decoration-color: var(--g-border-strong); text-underline-offset: .25em;
+}
+.crs__toggle:hover { text-decoration-color: currentColor; }
+.crs__toggle:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 2px; border-radius: var(--g-radius-sm); }
 .crs__facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--g-space-md) var(--g-space-lg); margin: var(--g-space-sm) 0 0; }
 .crs__facts dt { font-size: var(--g-fs-body); font-weight: var(--g-w-medium); line-height: var(--g-lh-snug); color: var(--g-text); }
 .crs__facts dd { margin: var(--g-space-3xs) 0 0; font-size: var(--g-fs-small); line-height: var(--g-lh-snug); color: var(--g-text-muted); }
@@ -407,7 +415,6 @@ body:has(#lab-experiences[data-lab-slug]:not([data-lab-slug="directory"])) .lab-
 .crs.is-open > .crs__more { animation: crs-in var(--g-dur-slow) var(--g-ease-orbit); }
 @keyframes crs-in { from { opacity: 0; transform: translateY(-.5rem); } }
 .crs__chev { transition: transform var(--g-dur) var(--g-ease-orbit); }
-.crs.is-open .crs__toggle .crs__chev { transform: rotate(180deg); }
 .crs__when-open, .crs.is-open .crs__when-closed { display: none; }
 .crs.is-open .crs__when-open { display: inline; }
 :root:not([data-theme]) .crs__toggle { display: none; }
