@@ -11,11 +11,12 @@ case "$revision" in
   1e8ff95dc78db88abacaa3532ee5958561f1a931) pr=920; ci=52634327914 ;;
   dd8acc9f277cf56b1cca9a356fa7151bff877dd8) pr=932; ci=52701315859 ;;
   91cfd8904d4ab579751d7962e6379e6b3d1a6d91) pr=939; ci=52792379510 ;;
+  4a42b1f2cfbdf3185a425b22498212edb047ce80) pr=951; ci=53041898519 ;;
   *) exit 1 ;;
 esac
 [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
 deployment=${3:-}
-if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
+if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 || "$pr" = 951 ]]; then
   [[ "$deployment" =~ ^[1-9][0-9]{0,18}$ ]]
 fi
 test "$(id -u)" = 0
@@ -50,21 +51,48 @@ def read(path):
     if path.resolve() != path or path.stat().st_uid or path.stat().st_mode & 0o022:
         raise SystemExit('Unsafe receipt')
     return json.loads(path.read_text())
+if pr == '951' and deployment != '53042500062':
+    raise SystemExit('Wrong deployment for 951')
+ref = rev if pr == '951' else 'pr/'+pr
 r = read(Path(state)/'release.json')
-if (r['status'], r['revision'], r['ref'], r['operation']) != ('healthy',rev,'pr/'+pr,'deploy'):
+if (r['status'], r['revision'], r['ref'], r['operation']) != ('healthy',rev,ref,'deploy'):
     raise SystemExit('Wrong release')
 if not re.fullmatch('[1-9][0-9]{0,19}',str(r['run_id'])):
     raise SystemExit('Invalid run')
 if read(Path(config)/'deployments'/(rev+'.json')) != r:
     raise SystemExit('Different receipt')
-if pr in ('912', '920', '932', '939') and str(r['run_id']) != deployment:
+if pr in ('912', '920', '932', '939', '951') and str(r['run_id']) != deployment:
     raise SystemExit('Wrong deployment run')
 record = read(Path(config)/'managed-runs'/str(r['run_id']))
-if (record['revision'],record['ci'],record['ref']) != (rev,ci,'pr/'+pr):
+if (record['revision'],record['ci'],record['ref']) != (rev,ci,ref):
     raise SystemExit('Missing exact authorization')
 PY
 }
 check_live
+if [[ "$pr" = 951 ]]; then
+  # Only emit fixed diagnostic labels and numeric source lines, never journal text.
+  journalctl -u "$service" --since '24 hours ago' -n 30000 -o cat --no-pager |
+    python3 -I -c '
+import re, sys
+frames = []
+last = None
+for line in sys.stdin:
+    if "Traceback (most recent call last)" in line:
+        frames = []
+    m = re.search(r"/core/(workspace_studio_projects|operating_models|execution_history|task_dates|space_signals)\.py\x22, line (\d{1,6}), in (\w+)", line)
+    if m and (frames or m[3] in ("studio_template", "_apply_workflow_replacement")):
+        frames.append((m[1], m[2]))
+    error = re.search(r"\b(IntegrityError|ProgrammingError|DataError|OperationalError|NotSupportedError|AttributeError|TypeError|ValueError|ValidationError|FieldError|RuntimeError|NameError|KeyError|IndexError):", line)
+    if frames and error:
+        last = (frames[-4:], error[1])
+        frames = []
+print("staging_template_trace", last or "unavailable")' || echo staging_template_trace_unavailable
+  if [[ "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$backend" ]]; then
+    echo worker_before=current
+  else
+    echo worker_before=other
+  fi
+fi
 test "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' "$cloud")" = "$state/nextcloud"
 test "$(realpath "$state/nextcloud")" = "$state/nextcloud"
 runtime=$(sed -n 's|^ExecStart=\(/opt/gravitas-workspace-staging/releases/[0-9a-f]\{40\}/venv\)/bin/gunicorn .*|\1|p' "$unit/$service.service")
@@ -99,7 +127,7 @@ grep -Eq '^GRAVITAS_NEXTCLOUD_EVENT_SECRET=[0-9a-f]{64}$' "$config/application.e
 for suffix in service timer; do
   test ! -L "$unit/$worker.$suffix"
   if test -f "$unit/$worker.$suffix"; then
-    grep -Exq '# Managed Staging PR (890|908|912|920|932|939)' "$unit/$worker.$suffix"
+    grep -Exq '# Managed Staging PR (890|908|912|920|932|939|951)' "$unit/$worker.$suffix"
     cp -p "$unit/$worker.$suffix" "$backup/$suffix"
   fi
 done
@@ -140,7 +168,7 @@ manifest = ''.join(f'{files[name]}  {name}\n' for name in sorted(files))
 digest = hashlib.sha256(manifest.encode('ascii')).hexdigest()
 if digest not in reviewed:
     raise SystemExit(f'Unreviewed Nextcloud bridge manifest {digest}. No change.')
-if len(sys.argv) > 2 and sys.argv[2] in ('908', '912', '920', '932', '939') and reviewed[digest] != '881b369f55':
+if len(sys.argv) > 2 and sys.argv[2] in ('908', '912', '920', '932', '939', '951') and reviewed[digest] != '881b369f55':
     raise SystemExit('Rebinding needs the exact previously activated listener')
 print('staging_bridge_source=' + reviewed[digest])
 BRIDGE
@@ -216,7 +244,7 @@ import json, sys
 routes=json.load(sys.stdin)
 if set(routes)!={"staging"} or routes["staging"]["url"]!="https://staging.graviquest.com/api/nextcloud/idea-events/":
     raise SystemExit("Incorrect Notes target")'
-if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 || "$pr" = 951 ]]; then
   # Never interrupt an in-flight recovery. The old condition already blocks
   # new executions from the previous release directory.
   systemctl stop "$worker.timer"
@@ -228,9 +256,9 @@ install -m 0644 "$work/timer" "$unit/$worker.timer"
 systemctl daemon-reload
 systemctl enable --now "$worker.timer"
 systemctl is-active --quiet "$worker.timer"
-if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
+if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 || "$pr" = 951 ]]; then
   test "$(systemctl show "$worker" -p WorkingDirectory --value)" = "$backend"
-  if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
+  if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 || "$pr" = 951 ]]; then
     test "$(systemctl show "$worker" -p User --value)" = gq-workspace-stage
     test "$(systemctl show "$worker" -p FragmentPath --value)" = "$unit/$worker.service"
     test -z "$(systemctl show "$worker" -p DropInPaths --value)"
@@ -240,7 +268,7 @@ if [[ "$pr" = 908 || "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]
   fi
   trap - ERR
 fi
-if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
+if [[ "$pr" = 912 || "$pr" = 920 || "$pr" = 932 || "$pr" = 939 || "$pr" = 951 ]]; then
   stage_python "$work/idea_metrics.py" --qa-receipt
   # Only public registration flags are logged. Never print provider JSON.
   occ user_oidc:provider gravitas-staging --output=json | python3 -I -c '
@@ -255,6 +283,7 @@ print("staging_nextcloud_logout_configured="+str(valid and row.get("settings",{}
       and row.get("postLogoutUri") in ("https://staging.graviquest.com/nextcloud/","https://staging.graviquest.com/nextcloud")).lower())' ||
     echo staging_nextcloud_provider_inspection=unavailable
 fi
+if [[ "$pr" = 951 ]]; then before_start=$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value); fi
 start=$(date +%s)
 echo "staging_ideas_ready=$revision sample_start=$start"
 for sample in {1..13}; do
@@ -272,6 +301,11 @@ docker logs --since "$start" "$cloud" 2>&1 | awk '
 systemctl show "$worker" -p Result -p ExecMainStatus -p ExecMainStartTimestampMonotonic
 test "$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value)" -gt 0
 test "$(systemctl show "$worker" -p Result --value)" = success
+if [[ "$pr" = 951 ]]; then
+  check_live
+  test "$(systemctl show "$worker" -p ExecMainStatus --value)" = 0
+  test "$(systemctl show "$worker" -p ExecMainStartTimestampMonotonic --value)" -gt "$before_start"
+fi
 systemctl is-active --quiet "$worker.timer"
 if [[ "$pr" = 920 || "$pr" = 932 || "$pr" = 939 ]]; then
   check_live
