@@ -1106,6 +1106,43 @@ class WorkspaceStudioTests(TestCase):
         doc['workflow']['tasks'][0]['after']=['b']
         self.assertEqual(self.post('templates/', payload).status_code, 400)
 
+    def test_replace_staging_48(self):
+        from .operating_models import OperatingTaskComment
+        from .layer_models import ActivityEvent
+        self.assertEqual(connection.vendor, 'postgresql')
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'GQ QA Studio 951 abe35b6',
+               'description': 'Isolated staging replacement acceptance',
+               'workflow': {'tasks': [{'id': 'plan', 'title': 'QA Plan', 'checklist': ['Keep history']},
+                                      {'id': 'old', 'title': 'QA Archive', 'after': ['plan']}],
+                            'sections': [], 'parallel': [], 'arrowNames': []}}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project = created.json()['id']
+        tasks = OperatingTask.objects.filter(project_id=project)
+        keep = tasks.get(title='QA Plan')
+        old = tasks.get(title='QA Archive')
+        note = OperatingTaskComment.objects.create(task=keep, author=self.admin, body='Keep this history')
+        events = ActivityEvent.objects.filter(object_type='operating_task', object_id=str(keep.pk))
+        history = set(events.values_list('pk', flat=True))
+        self.assertTrue(history)
+        doc['workflow']['tasks'][0]['title'] = 'QA Plan revised'
+        doc['workflow']['tasks'][1] = {'id': 'added', 'title': 'QA Added', 'after': ['plan']}
+        payload = {'project_id': project, 'document': doc}
+        preview = self.post('templates/', dict(payload, action='preview_workflow_replacement'))
+        self.assertEqual(preview.status_code, 200, preview.content)
+        p = preview.json()
+        self.assertEqual(p['preview']['removed'][0]['id'], old.pk)
+        applied = self.post('templates/', dict(payload, action='replace_workflow', confirm=True,
+                            fingerprint=p['fingerprint'], canvas_revision=p['canvas_revision']))
+        self.assertEqual(applied.status_code, 200, applied.content)
+        self.assertEqual(applied.json()['project_id'], project)
+        self.assertEqual(tasks.get(title='QA Plan revised').pk, keep.pk)
+        self.assertEqual(tasks.get(pk=keep.pk).owner_id, keep.owner_id)
+        self.assertEqual(tasks.get(pk=old.pk).status, WorkStatus.ARCHIVED)
+        self.assertTrue(OperatingTaskComment.objects.filter(pk=note.pk, task=keep, body=note.body).exists())
+        self.assertTrue(history.issubset(events.values_list('pk', flat=True)))
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task=tasks.get(title='QA Added'), predecessor=keep).exists())
+
     def test_workflow_replace_preserves_project_task_ids_history_and_is_idempotent(self):
         from .operating_models import OperatingTaskChecklistItem, OperatingTaskComment
         doc = {'schema': 'graviquest.workflow/v2', 'name': 'Replace QA', 'description': 'Initial', 'workflow': {

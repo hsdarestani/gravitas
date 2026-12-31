@@ -1,0 +1,64 @@
+name: Studio replacement PostgreSQL comparison
+on:
+  push:
+    branches: [qa/951-replace-postgres-48]
+permissions:
+  contents: read
+jobs:
+  replace:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [deployed, candidate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: gravitas_ci
+          POSTGRES_USER: gravitas_ci
+          POSTGRES_PASSWORD: gravitas_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gravitas_ci -d gravitas_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_SECRET_KEY: ci-only-secret
+      DJANGO_DEBUG: '0'
+      DJANGO_SETTINGS_MODULE: exact_candidate_pg_settings
+      PYTHONPATH: backend
+      DJANGO_DB_NAME: gravitas_ci
+      DJANGO_DB_USER: gravitas_ci
+      DJANGO_DB_PASSWORD: gravitas_ci
+      DJANGO_DB_HOST: 127.0.0.1
+      DJANGO_DB_PORT: '5432'
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Reproduce isolated replacement with the deployed and candidate queries
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          python3 -m venv "$RUNNER_TEMP/platform-pg"
+          "$RUNNER_TEMP/platform-pg/bin/pip" install --disable-pip-version-check -q -r backend/requirements.txt
+          cat > "$RUNNER_TEMP/exact_candidate_pg_settings.py" <<'PYSETTINGS'
+          from gravitas_backend.test_settings import *
+          from gravitas_backend.settings import DATABASES as POSTGRES_DATABASES
+          DATABASES = POSTGRES_DATABASES
+          PYSETTINGS
+          export PYTHONPATH="$PWD/backend:$RUNNER_TEMP"
+
+          if [[ "${{ matrix.version }}" = deployed ]]; then
+            git restore --source=4a42b1f2cfbdf3185a425b22498212edb047ce80 -- backend/core/workspace_studio_projects.py
+          fi
+          "$RUNNER_TEMP/platform-pg/bin/python" -m django test core.test_workspace_studio.WorkspaceStudioTests.test_replace_staging_48 --noinput -v 1
