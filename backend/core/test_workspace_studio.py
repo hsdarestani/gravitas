@@ -1174,6 +1174,81 @@ class WorkspaceStudioTests(TestCase):
         self.assertEqual(OperatingTask.objects.filter(project=project, source_metadata__studio_workflow_id='launch').count(), 1)
         self.assertNotEqual(result.json()['revision'], repeat.json()['revision'])
 
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_workflow_replace_canonical_project_journal_and_rollback(self):
+        from .canonical_models import CanonicalFile, CanonicalProject
+        from .cloud import CloudError
+        from .models import WorkspaceStudioProject
+        from .operating_models import OperatingTaskComment
+        from .platform_models import ProjectAuditEvent
+
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Canonical replace QA', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan', 'definitionOfDone': ['Keep history']},
+                {'id': 'old', 'title': 'Archive', 'after': ['plan']},
+            ],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project = ResearchProject.objects.get(pk=created.json()['id'])
+        plan = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='plan')
+        old = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='old')
+        comment = OperatingTaskComment.objects.create(task=plan, author=self.admin, body='Keep this history')
+        WorkspaceStudioProject.objects.filter(project=project).update(nextcloud_provision_at=None)
+        CanonicalProject.objects.create(project=project, enabled=True)
+        for object_type, object_id, path in (
+            ('ResearchProject', project.pk, 'project.md'),
+            ('OperatingTask', plan.pk, 'tasks/plan.json'),
+            ('OperatingTask', old.pk, 'tasks/old.json'),
+            ('KnowledgeResource', 12345, 'notes/unrelated.md'),
+        ):
+            CanonicalFile.objects.create(project=project, object_type=object_type, object_id=object_id, path=path)
+        replacement = {'schema': 'graviquest.workflow/v2', 'name': project.title, 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan revised', 'definitionOfDone': ['Keep history']},
+                {'id': 'new', 'title': 'New task', 'after': ['plan']},
+            ],
+        }}
+        with patch('core.canonical_journal.recover_project'), \
+             patch('core.canonical_projects.refresh_file') as refresh, \
+             patch('core.canonical_signals.export_object') as export:
+            preview = self.post('templates/', {'action': 'preview_workflow_replacement',
+                'document': replacement, 'project_id': project.pk})
+            self.assertEqual(preview.status_code, 200, preview.content)
+            self.assertEqual({call.args[0].object_type for call in refresh.call_args_list},
+                             {'ResearchProject', 'OperatingTask'})
+            self.assertEqual(refresh.call_count, 3)
+            export.assert_not_called()
+            payload = {'action': 'replace_workflow', 'document': replacement, 'project_id': project.pk,
+                       'confirm': True, 'canvas_revision': preview.json()['canvas_revision'],
+                       'fingerprint': preview.json()['fingerprint']}
+            export.side_effect = CloudError('Native write unavailable')
+            failed = self.post('templates/', payload)
+            self.assertEqual(failed.status_code, 503, failed.content)
+            self.assertEqual(failed.json()['error'], 'canonical_storage_unavailable')
+            plan.refresh_from_db()
+            old.refresh_from_db()
+            self.assertEqual(plan.title, 'Plan')
+            self.assertNotEqual(old.status, WorkStatus.ARCHIVED)
+            self.assertEqual(OperatingTask.objects.filter(project=project).count(), 2)
+            self.assertFalse(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
+
+            export.reset_mock()
+            export.side_effect = None
+            result = self.post('templates/', payload)
+            self.assertEqual(result.status_code, 200, result.content)
+            plan.refresh_from_db()
+            old.refresh_from_db()
+            self.assertEqual(plan.title, 'Plan revised')
+            self.assertEqual(old.status, WorkStatus.ARCHIVED)
+            new = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='new')
+            self.assertTrue(OperatingTaskPredecessor.objects.filter(task=new, predecessor=plan).exists())
+            self.assertTrue(OperatingTaskComment.objects.filter(pk=comment.pk, task=plan).exists())
+            self.assertTrue(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
+            projected = {(call.args[0].__class__.__name__, call.args[0].pk) for call in export.call_args_list}
+            self.assertTrue({('ResearchProject', project.pk), ('OperatingTask', plan.pk),
+                             ('OperatingTask', old.pk), ('OperatingTask', new.pk)} <= projected)
+
     def test_workflow_replace_requires_confirmation_and_rejects_stale_or_unauthorized_requests(self):
         doc = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {
             'tasks': [{'id': 'one', 'title': 'One'}], 'sections': [], 'parallel': [], 'arrowNames': [],
