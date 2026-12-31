@@ -755,6 +755,14 @@
         }
       }
 
+      // For home-fields.js, whose bodies form this orbit and lift off it: a point
+      // on one body's trail, 0 the tail and 1 the body, as a share of the canvas.
+      orbitCanvas.trailPoint = function (bi, f, out) {
+        var n = tcount[bi], r = (thead[bi] - n + Math.round(f * (n - 1)) + TRAILCAP * 2) % TRAILCAP;
+        out[0] = (n ? TX[bi][r] : X[bi]) / SPAN;
+        out[1] = (n ? TY[bi][r] : Y[bi]) / SPAN;
+      };
+
       function drawBody(bi, x, y, sc) {
         var px = cw + x * scale, py = ch + y * scale;
         var r = SPRITE_R[bi] * sc;
@@ -834,6 +842,8 @@
 
       function frame(now) {
         if (!W) { sizeOrbit(); requestAnimationFrame(frame); return; }
+        // home-fields.js has another field up over this one.
+        if (orbitCanvas.hasAttribute('data-resting')) { lastT = 0; requestAnimationFrame(frame); return; }
 
         var dtReal = lastT ? Math.min((now - lastT) / 1000, 0.05) : 1 / 60;
         lastT = now;

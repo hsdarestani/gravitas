@@ -19,9 +19,12 @@
 //                  not brighter, which is what makes the arcs read as real.
 //   The galaxy   , one small bright cluster that crosses behind the lens on
 //                  a slow loop. When it lines up, its images close into an
-//                  Einstein ring and the caption says so.
+//                  Einstein ring.
 //   The pointer  , moves the lens. The whole sky re-images around it, so the
 //                  reader moves the question and everything bends with it.
+//                  Brought near the galaxy, the lens leans towards it:
+//                  the ring closes, its arcs turn with every move of the
+//                  hand, and the caption names it.
 //
 // hero.js runs the grid, the starfield and the comet on this page as it does
 // on the home page; this file owns only the canvas in the right column. It
@@ -94,7 +97,14 @@
     SA[j] = 0.75 + rnd() * 0.25;
     SC[j] = 1;
   }
-  var GAL_T = 14;                   // seconds per crossing
+  var GAL_T = 24;                   // seconds per crossing
+  // Reaching the ring by hand. It used to need the lens within 0.12 of a
+  // galaxy that kept moving, so readers met it by accident and lost it at once
+  // (user testing, December 2026). RING_IN is the reach, RING_OUT is wider so
+  // the edge does not flicker. Within PULL the lens leans towards the galaxy,
+  // by LEAN at most. Never all the way: a lens locked onto it stops following
+  // the hand, and the arcs stop turning around the ring.
+  var RING_IN = 0.26, RING_OUT = 0.36, SNAP = 0.15, PULL = 0.55, LEAN = 0.4;
 
   // Per-frame images: two per source.
   var M = N * 2;
@@ -103,7 +113,7 @@
   var LEVELS = 5;
 
   // ---- Pointer -------------------------------------------------------------
-  var curX = 0, curY = 0, curOn = false, infl = 0, mX = 0, mY = 0;
+  var curX = 0, curY = 0, curOn = false, aim = 0, infl = 0, mX = 0, mY = 0;
   var W = 0, H = 0, dpr = 1, scale = 1, cx = 0, cy = 0, t0 = 0, lastT = 0;
   function pointerTo(x, y) {
     if (!scale) return;
@@ -144,7 +154,7 @@
   }
 
   // ---- Drawing -------------------------------------------------------------
-  var LX = 0, LY = 0, aligned = false;
+  var LX = 0, LY = 0, ring = false;
   function render(now, dt) {
     var time = (now || 0) / 1000;
 
@@ -156,18 +166,27 @@
       }
     }
     // The lens follows the pointer, capped so it stays inside the sky.
-    var lx = mX * infl * FOLLOW, ly = mY * infl * FOLLOW, ld = Math.sqrt(lx * lx + ly * ly);
-    if (ld > 0.8) { lx *= 0.8 / ld; ly *= 0.8 / ld; }
-    LX = lx; LY = ly;
-
+    // (hx, hy) is where the reader is holding it; (lx, ly) is how far it has
+    // come, since it eases in from the centre and back again.
+    var hx = mX * FOLLOW, hy = mY * FOLLOW, hd = Math.sqrt(hx * hx + hy * hy);
+    if (hd > 0.8) { hx *= 0.8 / hd; hy *= 0.8 / hd; }
+    var lx = hx * infl, ly = hy * infl;
     // The galaxy's centre crosses behind the rest position of the lens.
-    // It lingers near the middle, so the ring holds for a few seconds of
-    // every crossing instead of flashing past.
+    // It slows towards the middle, where it is easiest to reach, but never
+    // stops: a galaxy that halts under the pointer looks like a fault.
     var gp = reduce ? 0.5 : (time % GAL_T) / GAL_T, gs = 2 * gp - 1;
-    var gx = 1.5 * (gs < 0 ? -1 : 1) * Math.pow(Math.abs(gs), 1.7);
+    var gx = 1.5 * gs * (0.35 + 0.65 * gs * gs);
     var gy = 0.02 + 0.05 * gs;
-    var gdx = gx - LX, gdy = gy - LY;
-    aligned = gdx * gdx + gdy * gdy < 0.12 * 0.12;
+    // Measured from the reader's hold, not the lens: at rest the lens sits on
+    // the galaxy's path, so on its way out or home it would claim a ring.
+    var gdx = gx - hx, gdy = gy - hy, gd = Math.sqrt(gdx * gdx + gdy * gdy);
+    // The hold trails the pointer, so a quick pass across the sky drags it
+    // over the galaxy; the pointer itself has to be there too.
+    var pd = Math.hypot(gx - curX * FOLLOW, gy - curY * FOLLOW);
+    ring = curOn && infl > 0.2 && Math.max(gd, pd) < (ring ? RING_OUT : RING_IN);
+    var near = Math.max(0, Math.min(1, (PULL - gd) / (PULL - SNAP)));
+    near = near * near * (3 - 2 * near) * infl * LEAN;
+    LX = lx + (gx - lx) * near; LY = ly + (gy - ly) * near;
 
     // Image every source through the lens.
     var n = 0;
@@ -230,18 +249,30 @@
     ctx.drawImage(coreSprite, ox - qr, oy - qr, qr * 2, qr * 2);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
-    caption(aligned, infl > 0.2);
+    caption(reduce || ring ? 'ring' : aim > 0.2 ? 'lean' : 'rest', time);
   }
 
   // ---- Caption -------------------------------------------------------------
   var nameEl = document.getElementById('tp-well-name');
   var subEl = document.getElementById('tp-well-sub');
-  var shownA = null, shownL = null;
-  function caption(al, leaning) {
-    if (al === shownA && leaning === shownL) return;
-    shownA = al; shownL = leaning;
-    if (nameEl) nameEl.textContent = al ? 'Einstein ring' : 'Gravitational lens';
-    if (subEl) subEl.textContent = leaning ? 'move the question, the sky follows' : 'every field bends toward one question';
+  // The line answers the reader: it changes when they move the lens and when
+  // they close the ring, never because the galaxy drifted past by itself. It
+  // answers at once, and lets go LINGER seconds after they do: just enough
+  // that brushing an edge does not flicker it.
+  var LINGER = 0.5;
+  var LINES = {
+    rest: ['Gravitational lens', 'every field bends toward one question'],
+    lean: ['Gravitational lens', 'move the question, the sky follows'],
+    ring: ['Einstein ring', 'light from behind closes into a circle']
+  };
+  var RANK = { rest: 0, lean: 1, ring: 2 };
+  var shown = 'rest', heldAt = 0;
+  function caption(key, time) {
+    if (key === shown) { heldAt = time; return; }
+    if (RANK[key] < RANK[shown] && time - heldAt < LINGER) return;
+    shown = key; heldAt = time;
+    if (nameEl) nameEl.textContent = LINES[shown][0];
+    if (subEl) subEl.textContent = LINES[shown][1];
   }
 
   // ---- Loop ----------------------------------------------------------------
@@ -258,6 +289,7 @@
       target = target * target * (3 - 2 * target);
       mX += (curX - mX) * 0.12; mY += (curY - mY) * 0.12;
     }
+    aim = target;
     infl += (target - infl) * (target > infl ? 0.08 : 0.04);
     if (infl < 0.002) infl = 0;
     render(now, dt);
