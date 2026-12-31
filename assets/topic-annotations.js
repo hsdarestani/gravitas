@@ -219,16 +219,48 @@
       (canAnnotate ? '<button type="button" data-sel="annotate">' + ICON.pen + '<span>Annotate</span></button>' : '') +
       '<button type="button" data-sel="copy" aria-label="Copy the passage">' + ICON.copy + '</button>';
     barState = { text: text, range: range.cloneRange(), scope: scope };
+    seatBar();
+  }
+
+  /* Where the page's own chrome ends: the site header, and the Summary / In
+     depth row once it has stuck beneath it. Until that row sticks it is an
+     ordinary part of the page and takes no space from the bar. */
+  function chromeBottom() {
+    var header = document.querySelector('.g-header');
+    var bottom = header ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
+    var edge = bottom;
+    document.querySelectorAll('.tq-modes').forEach(function (row) {
+      var r = row.getBoundingClientRect();
+      if (r.height && r.top <= edge + 1) bottom = Math.max(bottom, r.bottom);
+    });
+    return bottom;
+  }
+
+  /* Seats the bar against its passage, and again on every scroll. It used to
+     be seated once: the bar then rode up with the text and, lying above the
+     header, came to rest on the site menu with its passage out of sight
+     (reported 2026-12-31). Now it moves below the passage when there is no
+     room above, leaves while the passage is out of view, and comes back with
+     it, for as long as the text stays selected. */
+  function seatBar() {
+    if (!bar || !barState) return;
+    var box = barState.range.getBoundingClientRect();
+    var top = chromeBottom();
+    if ((!box.width && !box.height) || box.bottom <= top || box.top >= window.innerHeight) { bar.hidden = true; return; }
     var wasHidden = bar.hidden;
     bar.hidden = false;
-    var header = (document.querySelector('.g-header') || {}).getBoundingClientRect ? document.querySelector('.g-header').getBoundingClientRect().bottom : 0;
-    var under = matchMedia('(pointer: coarse)').matches || box.top - bar.offsetHeight - 12 < header;
+    var under = matchMedia('(pointer: coarse)').matches || box.top - bar.offsetHeight - 12 < top;
     bar.style.left = (Math.max(12, Math.min(window.innerWidth - bar.offsetWidth - 12, box.left + box.width / 2 - bar.offsetWidth / 2)) + window.scrollX) + 'px';
     bar.style.top = ((under ? box.bottom + 12 : box.top - bar.offsetHeight - 12) + window.scrollY) + 'px';
     bar.style.transformOrigin = under ? '50% 0' : '50% 100%';
     if (wasHidden) { bar.classList.remove('is-in'); void bar.offsetWidth; bar.classList.add('is-in'); }
   }
 
+  var seating = 0;
+  listen(window, 'scroll', function () {
+    if (!barState || seating) return;
+    seating = requestAnimationFrame(function () { seating = 0; seatBar(); });
+  });
   listen(document, 'pointerdown', function (event) { if (!bar || !bar.contains(event.target)) pressing = true; });
   listen(document, 'pointerup', function () { pressing = false; setTimeout(placeBar, 0); });
   listen(document, 'pointercancel', function () { pressing = false; });
