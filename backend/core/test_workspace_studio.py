@@ -1099,6 +1099,205 @@ class WorkspaceStudioTests(TestCase):
         doc['workflow']['tasks'][0]['after']=['b']
         self.assertEqual(self.post('templates/', payload).status_code, 400)
 
+    def test_workflow_replace_preserves_project_task_ids_history_and_is_idempotent(self):
+        from .operating_models import OperatingTaskChecklistItem, OperatingTaskComment
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Replace QA', 'description': 'Initial', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan', 'checklist': ['Outline'], 'definitionOfDone': ['Plan approved']},
+                {'id': 'build', 'title': 'Build', 'after': ['plan'], 'checklist': ['Implement'], 'definitionOfDone': ['Build ready']},
+                {'id': 'ship', 'title': 'Ship', 'after': ['build']},
+            ],
+            'sections': [{'title': 'Delivery', 'tasks': ['build', 'ship']}],
+            'parallel': [],
+            'arrowNames': [{'from': 'plan', 'to': 'build', 'name': 'Approved'}],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project_id = created.json()['id']
+        project = ResearchProject.objects.get(pk=project_id)
+        rows = {task.source_metadata['studio_workflow_id']: task for task in OperatingTask.objects.filter(project=project)}
+        rows['plan'].status = WorkStatus.DONE
+        rows['plan'].completed_at = timezone.now()
+        rows['plan'].save(update_fields=['status', 'completed_at'])
+        rows['build'].status = WorkStatus.ACTIVE
+        rows['build'].save(update_fields=['status'])
+        rows['build'].studio_contributors.add(self.member)
+        OperatingTaskComment.objects.create(task=rows['build'], author=self.admin, body='Keep this history')
+        check = rows['build'].checklist_items.first()
+        check.is_completed = True
+        check.completed_by = self.admin
+        check.save(update_fields=['is_completed', 'completed_by'])
+        original_ids = {key: task.pk for key, task in rows.items()}
+        modified = {'schema': 'graviquest.workflow/v2', 'name': 'Replace QA', 'description': 'Updated', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan updated', 'checklist': ['Outline', 'Review'], 'definitionOfDone': ['Plan approved']},
+                {'id': 'build', 'title': 'Build updated', 'after': ['plan'], 'checklist': ['Implement', 'Test'], 'definitionOfDone': ['Build ready']},
+                {'id': 'launch', 'title': 'Launch', 'after': ['build'], 'checklist': ['Publish']},
+            ],
+            'sections': [{'title': 'Launch', 'tasks': ['build', 'launch']}],
+            'parallel': [],
+            'arrowNames': [{'from': 'plan', 'to': 'build', 'name': 'Approved'}],
+        }}
+        preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': modified, 'project_id': project_id})
+        self.assertEqual(preview.status_code, 200, preview.content)
+        self.assertEqual(len(preview.json()['preview']['added']), 1)
+        self.assertEqual(len(preview.json()['preview']['removed']), 1)
+        result = self.post('templates/', {
+            'action': 'replace_workflow', 'document': modified, 'project_id': project_id,
+            'confirm': True, 'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint'],
+        })
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json()['project_id'], project_id)
+        current = {task.source_metadata.get('studio_workflow_id'): task for task in OperatingTask.objects.filter(project=project).exclude(status=WorkStatus.ARCHIVED)}
+        self.assertEqual(current['plan'].pk, original_ids['plan'])
+        self.assertEqual(current['build'].pk, original_ids['build'])
+        self.assertEqual(current['build'].status, WorkStatus.ACTIVE)
+        self.assertEqual(current['build'].studio_contributors.get().pk, self.member.pk)
+        self.assertTrue(OperatingTaskComment.objects.filter(task_id=original_ids['build'], body='Keep this history').exists())
+        self.assertEqual(current['build'].checklist_items.filter(is_completed=True).count(), 1)
+        self.assertTrue(OperatingTask.objects.filter(project=project, pk=original_ids['ship'], status=WorkStatus.ARCHIVED).exists())
+        self.assertEqual(OperatingTask.objects.filter(project=project, source_metadata__studio_workflow_id='launch').count(), 1)
+        repeat_preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': modified, 'project_id': project_id})
+        self.assertEqual(repeat_preview.status_code, 200, repeat_preview.content)
+        repeat = self.post('templates/', {
+            'action': 'replace_workflow', 'document': modified, 'project_id': project_id,
+            'confirm': True, 'canvas_revision': repeat_preview.json()['canvas_revision'], 'fingerprint': repeat_preview.json()['fingerprint'],
+        })
+        self.assertEqual(repeat.status_code, 200, repeat.content)
+        self.assertEqual(OperatingTask.objects.filter(project=project, source_metadata__studio_workflow_id='launch').count(), 1)
+        self.assertNotEqual(result.json()['revision'], repeat.json()['revision'])
+
+    @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
+    def test_workflow_replace_canonical_project_journal_and_rollback(self):
+        from .canonical_models import CanonicalFile, CanonicalProject, CanonicalStudioExport, CanonicalTaskSyncOutbox
+        from .cloud import CloudError
+        from .models import WorkspaceStudioProject
+        from .operating_models import OperatingTaskComment
+        from .platform_models import ProjectAuditEvent
+
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Canonical replace QA', 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan', 'definitionOfDone': ['Keep history']},
+                {'id': 'old', 'title': 'Archive', 'after': ['plan']},
+            ],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project = ResearchProject.objects.get(pk=created.json()['id'])
+        plan = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='plan')
+        old = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='old')
+        comment = OperatingTaskComment.objects.create(task=plan, author=self.admin, body='Keep this history')
+        WorkspaceStudioProject.objects.filter(project=project).update(nextcloud_provision_at=None)
+        CanonicalProject.objects.create(project=project, enabled=True)
+        for object_type, object_id, path in (
+            ('ResearchProject', project.pk, 'project.md'),
+            ('OperatingTask', plan.pk, 'tasks/plan.json'),
+            ('OperatingTask', old.pk, 'tasks/old.json'),
+            ('KnowledgeResource', 12345, 'notes/unrelated.md'),
+        ):
+            CanonicalFile.objects.create(project=project, object_type=object_type, object_id=object_id, path=path)
+        replacement = {'schema': 'graviquest.workflow/v2', 'name': project.title, 'workflow': {
+            'tasks': [
+                {'id': 'plan', 'title': 'Plan revised', 'definitionOfDone': ['Keep history']},
+                {'id': 'new', 'title': 'New task', 'after': ['plan']},
+            ],
+        }}
+        with patch('core.canonical_journal.recover_project'), \
+             patch('core.canonical_projects.refresh_file') as refresh, \
+             patch('core.canonical_signals.export_object') as export:
+            preview = self.post('templates/', {'action': 'preview_workflow_replacement',
+                'document': replacement, 'project_id': project.pk})
+            self.assertEqual(preview.status_code, 200, preview.content)
+            self.assertEqual({call.args[0].object_type for call in refresh.call_args_list},
+                             {'ResearchProject', 'OperatingTask'})
+            self.assertEqual(refresh.call_count, 3)
+            export.assert_not_called()
+            payload = {'action': 'replace_workflow', 'document': replacement, 'project_id': project.pk,
+                       'confirm': True, 'canvas_revision': preview.json()['canvas_revision'],
+                       'fingerprint': preview.json()['fingerprint']}
+            with patch('core.canonical_task_outbox.queue_task_sync', side_effect=ValueError('Queue unavailable')):
+                failed = self.post('templates/', payload)
+            self.assertEqual(failed.status_code, 409, failed.content)
+            self.assertEqual(failed.json()['error'], 'workflow_replacement_failed')
+            plan.refresh_from_db()
+            old.refresh_from_db()
+            self.assertEqual(plan.title, 'Plan')
+            self.assertNotEqual(old.status, WorkStatus.ARCHIVED)
+            self.assertEqual(OperatingTask.objects.filter(project=project).count(), 2)
+            self.assertFalse(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
+
+            self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=project).exists())
+            self.assertFalse(CanonicalStudioExport.objects.filter(project=project).exists())
+            export.reset_mock()
+            export.side_effect = CloudError('Native write unavailable')
+            result = self.post('templates/', payload)
+            self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(result.json()['canonical_sync'], 'pending')
+            export.assert_not_called()
+            plan.refresh_from_db()
+            old.refresh_from_db()
+            self.assertEqual(plan.title, 'Plan revised')
+            self.assertEqual(old.status, WorkStatus.ARCHIVED)
+            new = OperatingTask.objects.get(project=project, source_metadata__studio_workflow_id='new')
+            self.assertTrue(OperatingTaskPredecessor.objects.filter(task=new, predecessor=plan).exists())
+            self.assertTrue(OperatingTaskComment.objects.filter(pk=comment.pk, task=plan).exists())
+            self.assertTrue(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
+            self.assertEqual(set(CanonicalTaskSyncOutbox.objects.filter(project=project).values_list('task_id', flat=True)),
+                             {plan.pk, old.pk, new.pk})
+            event = ProjectAuditEvent.objects.get(project=project, action='studio_workflow_replaced')
+            self.assertTrue(CanonicalStudioExport.objects.filter(
+                project=project, object_type='ProjectAuditEvent', object_id=event.pk).exists())
+
+            # A root metadata change remains behind the native journal. If
+            # Nextcloud rejects it, the full replacement transaction rolls back.
+            renamed = {**replacement, 'name': 'Canonical replace QA renamed'}
+            preview = self.post('templates/', {'action': 'preview_workflow_replacement',
+                'document': renamed, 'project_id': project.pk})
+            self.assertEqual(preview.status_code, 200, preview.content)
+            rename_payload = {**payload, 'document': renamed,
+                'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint']}
+            failed = self.post('templates/', rename_payload)
+            self.assertEqual(failed.status_code, 503, failed.content)
+            project.refresh_from_db()
+            self.assertEqual(project.title, replacement['name'])
+            export.reset_mock()
+            export.side_effect = None
+            result = self.post('templates/', rename_payload)
+            self.assertEqual(result.status_code, 200, result.content)
+            project.refresh_from_db()
+            self.assertEqual(project.title, renamed['name'])
+            self.assertEqual([(call.args[0].__class__.__name__, call.args[0].pk) for call in export.call_args_list],
+                             [('ResearchProject', project.pk)])
+
+    def test_workflow_replace_requires_confirmation_and_rejects_stale_or_unauthorized_requests(self):
+        doc = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {
+            'tasks': [{'id': 'one', 'title': 'One'}], 'sections': [], 'parallel': [], 'arrowNames': [],
+        }}
+        created = self.post('templates/', {'action': 'import_workflow', 'document': doc, 'process_id': self.area.pk})
+        self.assertEqual(created.status_code, 201, created.content)
+        project_id = created.json()['id']
+        replacement = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {
+            'tasks': [{'id': 'one', 'title': 'One changed'}], 'sections': [], 'parallel': [], 'arrowNames': [],
+        }}
+        preview = self.post('templates/', {'action': 'preview_workflow_replacement', 'document': replacement, 'project_id': project_id})
+        self.assertEqual(preview.status_code, 200, preview.content)
+        payload = {'action': 'replace_workflow', 'document': replacement, 'project_id': project_id,
+                   'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint']}
+        self.assertEqual(self.post('templates/', payload).status_code, 400)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True, 'fingerprint': 'stale'}).status_code, 409)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True, 'document': doc}).status_code, 409)
+        private = self.task('Private follow-up', project=ResearchProject.objects.get(pk=project_id))
+        policy_for(private, create=True, default_visibility=ObjectPolicy.Visibility.PRIVATE)
+        denied = self.post('templates/', {**payload, 'action': 'preview_workflow_replacement'})
+        self.assertEqual(denied.status_code, 409)
+        self.assertNotIn(private.title.encode(), denied.content)
+        self.assertEqual(self.post('templates/', {**payload, 'confirm': True}).status_code, 409)
+        private.refresh_from_db()
+        self.assertEqual(private.status, WorkStatus.READY)
+        self.client.force_login(self.external)
+        self.assertEqual(self.post('templates/', {'action': 'preview_workflow_replacement', 'document': replacement,
+                                                  'project_id': project_id}).status_code, 403)
+
     def test_template_revision_preserves_private_history_and_pinned_instantiation(self):
         source = self.task('Original step', project=self.project)
         draft = {'project_id':self.project.pk, 'name':'QA checklist', 'description':'First draft'}
