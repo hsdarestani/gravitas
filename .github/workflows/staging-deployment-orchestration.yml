@@ -94,9 +94,11 @@ jobs:
             fi
             if [[ "$MODE" = rebind-951 ]]; then
               test "$PR" = 951
-              test "$CANDIDATE" = 4a42b1f2cfbdf3185a425b22498212edb047ce80
-              test "$LIVE_RUN" = 53042500062
-              ci=53041898519
+              case "$CANDIDATE" in
+                4a42b1f2cfbdf3185a425b22498212edb047ce80) test "$LIVE_RUN" = 53042500062; ci=53041898519 ;;
+                9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012) test "$LIVE_RUN" = 53046113962; ci=53045663408 ;;
+                *) exit 1 ;;
+              esac
               bash ops/staging/orchestration/verify-912.sh
             elif [[ "$MODE" = rebind-939 ]]; then
               test "$PR" = 939
@@ -134,7 +136,17 @@ jobs:
               .status == "completed" and .repository.full_name == $repo and .head_repository.full_name == $repo
             ' >/dev/null
           fi
-          gh api "$repo/pulls/$PR" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
+          reviewed_sha="$CANDIDATE"
+          if [[ "$MODE" = rebind-951 && "$CANDIDATE" = 9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012 ]]; then
+            # The deployed release branch adds exactly the previously tested locking fix to the reviewed PR head.
+            reviewed_sha=4a42b1f2cfbdf3185a425b22498212edb047ce80
+            gh api "$repo/git/ref/heads/release/staging-951-replace-lock" | jq -e --arg sha "$CANDIDATE" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+            gh api "$repo/compare/$reviewed_sha...$CANDIDATE" | jq -e --arg old "$reviewed_sha" --arg new "$CANDIDATE" '
+              .status == "ahead" and .merge_base_commit.sha == $old and .ahead_by == 1 and
+              [.commits[].sha] == [$new] and [.files[] | [.status, .filename]] == [["modified", "backend/core/workspace_studio_projects.py"]]
+            ' >/dev/null
+          fi
+          gh api "$repo/pulls/$PR" | jq -e --arg sha "$reviewed_sha" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
             .state == "open" and .base.ref == $base and
             .head.sha == $sha and .head.repo.full_name == $repo
           ' >/dev/null
@@ -219,9 +231,11 @@ jobs:
             fi
             if [[ "$MODE" = rebind-951 ]]; then
               test "$PR" = 951
-              test "$CANDIDATE" = 4a42b1f2cfbdf3185a425b22498212edb047ce80
-              test "$LIVE_RUN" = 53042500062
-              ci=53041898519
+              case "$CANDIDATE" in
+                4a42b1f2cfbdf3185a425b22498212edb047ce80) test "$LIVE_RUN" = 53042500062; ci=53041898519 ;;
+                9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012) test "$LIVE_RUN" = 53046113962; ci=53045663408 ;;
+                *) exit 1 ;;
+              esac
               bash ops/staging/orchestration/verify-912.sh
             elif [[ "$MODE" = rebind-939 ]]; then
               test "$PR" = 939
@@ -259,7 +273,17 @@ jobs:
               .status == "completed" and .repository.full_name == $repo and .head_repository.full_name == $repo
             ' >/dev/null
           fi
-          gh api "$repo/pulls/$PR" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
+          reviewed_sha="$CANDIDATE"
+          if [[ "$MODE" = rebind-951 && "$CANDIDATE" = 9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012 ]]; then
+            # The deployed release branch adds exactly the previously tested locking fix to the reviewed PR head.
+            reviewed_sha=4a42b1f2cfbdf3185a425b22498212edb047ce80
+            gh api "$repo/git/ref/heads/release/staging-951-replace-lock" | jq -e --arg sha "$CANDIDATE" '.object.type == "commit" and .object.sha == $sha' >/dev/null
+            gh api "$repo/compare/$reviewed_sha...$CANDIDATE" | jq -e --arg old "$reviewed_sha" --arg new "$CANDIDATE" '
+              .status == "ahead" and .merge_base_commit.sha == $old and .ahead_by == 1 and
+              [.commits[].sha] == [$new] and [.files[] | [.status, .filename]] == [["modified", "backend/core/workspace_studio_projects.py"]]
+            ' >/dev/null
+          fi
+          gh api "$repo/pulls/$PR" | jq -e --arg sha "$reviewed_sha" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
             .state == "open" and .base.ref == $base and
             .head.sha == $sha and .head.repo.full_name == $repo
           ' >/dev/null

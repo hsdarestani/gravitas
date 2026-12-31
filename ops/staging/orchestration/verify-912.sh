@@ -10,6 +10,7 @@ case "$LIVE" in
   dd8acc9f277cf56b1cca9a356fa7151bff877dd8) prior=1e8ff95dc78db88abacaa3532ee5958561f1a931; pr=932; ci=52701315859 ;;
   91cfd8904d4ab579751d7962e6379e6b3d1a6d91) prior=dd8acc9f277cf56b1cca9a356fa7151bff877dd8; pr=939; ci=52792379510 ;;
   4a42b1f2cfbdf3185a425b22498212edb047ce80) prior=abe35b68174fa442afb07e67f481810cb2670165; pr=951; ci=53041898519; test "$LIVE_RUN" = 53042500062 ;;
+  9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012) prior=4a42b1f2cfbdf3185a425b22498212edb047ce80; pr=951; ci=53045663408; test "$LIVE_RUN" = 53046113962 ;;
   *) exit 1 ;;
 esac
 repo="repos/$GITHUB_REPOSITORY"

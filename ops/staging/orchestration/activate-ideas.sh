@@ -12,6 +12,7 @@ case "$revision" in
   dd8acc9f277cf56b1cca9a356fa7151bff877dd8) pr=932; ci=52701315859 ;;
   91cfd8904d4ab579751d7962e6379e6b3d1a6d91) pr=939; ci=52792379510 ;;
   4a42b1f2cfbdf3185a425b22498212edb047ce80) pr=951; ci=53041898519 ;;
+  9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012) pr=951; ci=53045663408 ;;
   *) exit 1 ;;
 esac
 [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
@@ -51,7 +52,7 @@ def read(path):
     if path.resolve() != path or path.stat().st_uid or path.stat().st_mode & 0o022:
         raise SystemExit('Unsafe receipt')
     return json.loads(path.read_text())
-if pr == '951' and deployment != '53042500062':
+if pr == '951' and deployment != {'4a42b1f2cfbdf3185a425b22498212edb047ce80': '53042500062', '9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012': '53046113962'}.get(rev):
     raise SystemExit('Wrong deployment for 951')
 ref = rev if pr == '951' else 'pr/'+pr
 r = read(Path(state)/'release.json')
@@ -71,7 +72,9 @@ PY
 check_live
 if [[ "$pr" = 951 ]]; then
   # Only emit fixed diagnostic labels and numeric source lines, never journal text.
-  journalctl -u "$service" --since '24 hours ago' -n 30000 -o cat --no-pager |
+  trace_since='24 hours ago'
+  if [[ "$revision" = 9b0b32ffc2a8a06b71a66b141d7c2ed3b8350012 ]]; then trace_since='2026-12-31 22:09:36 UTC'; fi
+  journalctl -u "$service" --since "$trace_since" -n 30000 -o cat --no-pager |
     python3 -I -c '
 import re, sys
 frames = []
