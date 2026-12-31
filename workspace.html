@@ -46,8 +46,10 @@
   <script>
     (function () {
       var path = location.pathname.replace(/\/$/, '') || '/';
-      if (path === '/workspace/core' || location.pathname === '/workspace/core/studio/') {
-        location.replace('/workspace/core/studio' + location.search + location.hash);
+      var target = path.replace(/^\/workspace\/core\/admin(?=\/|$)/, '/workspace/admin');
+      if (['/workspace/core', '/workspace/core/studio', '/workspace-v2'].includes(path)) target = '/workspace/studio';
+      if (target !== path || (target === '/workspace/studio' && location.pathname !== target)) {
+        location.replace(target + location.search + location.hash);
       }
     })();
   </script>
@@ -136,12 +138,7 @@
   </noscript>
 
   <script type="module">
-    const STUDIO = '/workspace/core/studio';
-    const path = location.pathname.replace(/\/$/, '') || '/';
-
-    // Core now opens Work Studio as its primary surface. Keep this redirect in
-    // the shared entry document so it works before the legacy shell can paint,
-    // while preserving query strings and Studio deep-link hashes.
+    const workspaceModule = '/assets/ws/ws-app.js?v=20261016-task1&patch=20261110qa1&taskux=20261110compact1&workflowattach=20261111&seam=20261125essaysource1&survey=20261201topic1&pulsar=20261210capture&studio=v9&copy=20261224f&core=951';
     function studioStyles() {
       const files = [
         'workspace.css', 'workspace-visual.css', 'workspace-cards.css',
@@ -159,30 +156,55 @@
       }
     }
 
-    function mountStudio() {
+    async function mountStudio() {
+      const { startStudioShell } = await import(workspaceModule);
+      if (!await startStudioShell()) return;
       document.documentElement.dataset.studioRoute = 'true';
       try {
-        if (localStorage.getItem('gq-flow-theme') === 'light') document.documentElement.dataset.theme = 'light';
+        document.documentElement.dataset.theme = localStorage.getItem('gq-flow-theme') === 'light' ? 'light' : 'dark';
       } catch { /* optional preference */ }
-      document.body.innerHTML = `
-        <a class="skip" href="#main">Skip to content</a>
+      const shell = document.getElementById('ws');
+      shell.dataset.index = shell.dataset.dock = 'off';
+      const view = document.getElementById('ws-view');
+      const host = document.createElement('div');
+      host.className = 'ws-main';
+      host.id = 'ws-main';
+      view.parentElement.replaceWith(host);
+      host.append(view);
+      const tools = document.createElement('div');
+      tools.id = 'ws-studio-tools';
+      shell.querySelector('.ws-topbar').replaceChildren(shell.querySelector('.ws-topbar__brand'), tools);
+      view.innerHTML = `
         <div id="app" class="app"></div>
         <dialog id="task-dialog" aria-labelledby="task-dialog-title"></dialog>
         <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
         <div id="toast" class="toast" role="status"></div>
         <noscript><p class="noscript">Enable JavaScript to use the interactive GraviQuest Work Studio.</p></noscript>`;
       studioStyles();
-      import('/assets/workspace-v2/workspace.js?v=studio937-938');
+      const style = document.createElement('style');
+      style.textContent = `
+        #ws { grid-template-rows: var(--ws-topbar-h) minmax(0,1fr); overflow:hidden }
+        #ws .ws-status, #ws .ws-grip, #ws .ws__index, #ws .ws__dock, #app .sidebar .brand { display:none }
+        #ws .ws-topbar { display:flex; background:var(--ground) }
+        #ws-studio-tools { flex:1; min-width:0 }
+        #ws-studio-tools .topbar { position:static; height:var(--ws-topbar-h); border:0 }
+        #ws-view { padding:0; overflow:auto }
+        #app { min-height:100%; grid-template-rows:0 1fr }
+        @media(min-width:721px){ #app .sidebar { height:calc(100dvh - var(--ws-topbar-h)) } }
+        @media(max-width:720px){ #app .sidebar { top:var(--ws-topbar-h); height:calc(100dvh - var(--ws-topbar-h)) } }
+        @media(max-width:640px){
+          #ws .ws-topbar__brand { display:none }
+          #ws .ws__body { margin-bottom:calc(var(--ws-rail-h) + var(--ws-safe-b)) }
+          #app .sidebar { height:calc(100dvh - var(--ws-topbar-h) - var(--ws-rail-h) - var(--ws-safe-b)) }
+        }`;
+      document.head.append(style);
+      import('/assets/workspace-v2/workspace.js?v=studio951');
     }
 
-    if (path === '/workspace/core') {
-      location.replace(STUDIO + location.search + location.hash);
-    } else if (location.pathname === '/workspace/core/studio/') {
-      location.replace(STUDIO + location.search + location.hash);
-    } else if (path === STUDIO) {
-      mountStudio();
+    if (location.pathname === '/workspace/studio') {
+      await mountStudio();
     } else {
-      const { start } = await import('/assets/ws/ws-app.js?v=20261016-task1&patch=20261110qa1&taskux=20261110compact1&workflowattach=20261111&seam=20261125essaysource1&survey=20261201topic1&pulsar=20261210capture&studio=v9&copy=20261224f&core=938');
+      const { start } = await import(workspaceModule);
       const { platform } = await import('/assets/ws/ws-platform.js?v=20261016-task1&patch=20261027reliability1');
       const { installNextcloudSsoBridge } = await import('/assets/ws/ws-nextcloud-sso.js?v=20261016-task1&sso=20261226');
       const { installMathRendering } = await import('/assets/ws/ws-math.js?v=20261016-task1');

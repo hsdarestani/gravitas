@@ -248,10 +248,10 @@ function announce(message,tone='') {
   toastTimer = setTimeout(() => node.classList.remove('show'), 3900);
 }
 try { document.documentElement.classList.toggle('wide-mode',localStorage.getItem('gq-wide')==='yes'); } catch {}
-function header() {
+function header(tag = "header") {
   const location = ui.page === 'area' ? [area(ui.area)?.title, currentProject()?.title].filter(Boolean) : [{mine:'My work', inbox:'Inbox', daily:'Daily log', showroom:'Showroom', ideas:'Content bank', meetings:'Meetings',calendar:'Calendar',profile:'My profile', admin:'Admin', areas:'All areas', workload:'Team workload', templates:'Templates',archive:'Archive',okrs:'OKRs', allgraph:'All work graph'}[ui.page]];
   const isLight = document.documentElement.dataset.theme === 'light';
-  return `<header class="topbar">
+  return `<${tag} class="topbar">
     ${iconButton('wide-mode',document.documentElement.classList.contains('wide-mode')?'Show sidebar':'Hide sidebar','layout','','icon-btn wide-switch')}
     ${iconButton('mobile-nav','Toggle navigation','menu','','icon-btn mobile-nav')}
     <div class="breadcrumbs" aria-label="Current location"><button class="home-crumb" data-action="page" data-value="mine" title="Go to My work">Workspace</button><span class="home-sep">${symbol('chevron')}</span>
@@ -260,7 +260,7 @@ function header() {
       <button type="button" class="btn top-search" data-action="search" aria-label="Search workspace">${symbol('search')} <span>Search workspace</span><kbd>Ctrl K</kbd></button>
       ${iconButton('theme',isLight?'Use dark theme':'Use light theme',isLight?'moon':'sun')}
     </div>
-  </header>`;
+  </${tag}>`;
 }
 function navButton(action, key, title, mark, active) {
   return `<button class="nav-button ${active ? 'active' : ''}" data-action="${action}" data-value="${key}" type="button" ${active?'aria-current="page"':''}>${symbol(mark)}<span>${esc(title)}</span>${active ? symbol('chevron','nav-arrow') : ''}</button>`;
@@ -357,7 +357,7 @@ function sidebar() {
           ${navButton('page','templates','Templates','layout',ui.page==='templates')}
           ${navButton('page','archive','Archive','inbox',ui.page==='archive'||(ui.page==='area'&&isArchivedProject(currentProject())))}
           ${isAdmin() ? navButton('page','admin','Admin','admin',ui.page==='admin') : ''}
-          ${isAdmin() ? `<a class="nav-button studio-admin-link" href="/workspace/core/admin" aria-label="Open Core Admin">${symbol('team')}<span>Core Admin</span></a>` : ''}
+
         </div>
         <div class="nav-group">
           <div class="eyebrow">Work areas</div>
@@ -3322,7 +3322,9 @@ function render() {
   if (observer) observer.disconnect();
   resizeWorkflowGraph=undefined;
   unmountGravityGrid?.();
-  app.innerHTML = sidebar() + header() + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
+  const toolbar = document.getElementById('ws-studio-tools');
+  if (toolbar) toolbar.innerHTML = header('div');
+  app.innerHTML = sidebar() + (toolbar ? '' : header()) + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
   boardNavigation();
   for(const tab of app.querySelectorAll('.views .tab[aria-selected=true]')){
     const tabs=tab.parentElement;
@@ -3359,7 +3361,7 @@ function render() {
   if (ui.page==='area' && currentProject() && ui.view==='board' && isActiveProject(currentProject()) ||
     areaDashboard()&&ui.areaViews.get(ui.area)==='board') bindBoard();
   renderTaskDialog();
-  if (navigate) window.scrollTo(0,0);
+  if (navigate) (document.getElementById('ws-view') || window).scrollTo(0,0);
   studioContextNotes.syncHost();
   updateStudioRoute();
   markUnsupported(app);
@@ -8337,7 +8339,7 @@ Object.assign(handlers,{
       else if (entry.reminderType==='project'&&project(entry.reminderTarget)) openProject(entry.reminderTarget);
       else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
       else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
-    } else if (entry.url?.startsWith('/workspace-v2#') || entry.url?.startsWith('/workspace/core/studio#')) {
+    } else if (entry.url?.startsWith('/workspace-v2#') || entry.url?.startsWith('/workspace/studio#') || entry.url?.startsWith('/workspace/core/studio#')) {
       history.pushState(null,'',location.pathname+location.search+entry.url.slice(entry.url.indexOf('#')));
       restoreStudioRoute();
     } else if (entry.task && task(entry.task)) {
