@@ -1176,7 +1176,7 @@ class WorkspaceStudioTests(TestCase):
 
     @override_settings(WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS=True)
     def test_workflow_replace_canonical_project_journal_and_rollback(self):
-        from .canonical_models import CanonicalFile, CanonicalProject
+        from .canonical_models import CanonicalFile, CanonicalProject, CanonicalStudioExport, CanonicalTaskSyncOutbox
         from .cloud import CloudError
         from .models import WorkspaceStudioProject
         from .operating_models import OperatingTaskComment
@@ -1222,10 +1222,10 @@ class WorkspaceStudioTests(TestCase):
             payload = {'action': 'replace_workflow', 'document': replacement, 'project_id': project.pk,
                        'confirm': True, 'canvas_revision': preview.json()['canvas_revision'],
                        'fingerprint': preview.json()['fingerprint']}
-            export.side_effect = CloudError('Native write unavailable')
-            failed = self.post('templates/', payload)
-            self.assertEqual(failed.status_code, 503, failed.content)
-            self.assertEqual(failed.json()['error'], 'canonical_storage_unavailable')
+            with patch('core.canonical_task_outbox.queue_task_sync', side_effect=ValueError('Queue unavailable')):
+                failed = self.post('templates/', payload)
+            self.assertEqual(failed.status_code, 409, failed.content)
+            self.assertEqual(failed.json()['error'], 'workflow_replacement_failed')
             plan.refresh_from_db()
             old.refresh_from_db()
             self.assertEqual(plan.title, 'Plan')
@@ -1233,10 +1233,14 @@ class WorkspaceStudioTests(TestCase):
             self.assertEqual(OperatingTask.objects.filter(project=project).count(), 2)
             self.assertFalse(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
 
+            self.assertFalse(CanonicalTaskSyncOutbox.objects.filter(project=project).exists())
+            self.assertFalse(CanonicalStudioExport.objects.filter(project=project).exists())
             export.reset_mock()
-            export.side_effect = None
+            export.side_effect = CloudError('Native write unavailable')
             result = self.post('templates/', payload)
             self.assertEqual(result.status_code, 200, result.content)
+            self.assertEqual(result.json()['canonical_sync'], 'pending')
+            export.assert_not_called()
             plan.refresh_from_db()
             old.refresh_from_db()
             self.assertEqual(plan.title, 'Plan revised')
@@ -1245,9 +1249,32 @@ class WorkspaceStudioTests(TestCase):
             self.assertTrue(OperatingTaskPredecessor.objects.filter(task=new, predecessor=plan).exists())
             self.assertTrue(OperatingTaskComment.objects.filter(pk=comment.pk, task=plan).exists())
             self.assertTrue(ProjectAuditEvent.objects.filter(project=project, action='studio_workflow_replaced').exists())
-            projected = {(call.args[0].__class__.__name__, call.args[0].pk) for call in export.call_args_list}
-            self.assertTrue({('ResearchProject', project.pk), ('OperatingTask', plan.pk),
-                             ('OperatingTask', old.pk), ('OperatingTask', new.pk)} <= projected)
+            self.assertEqual(set(CanonicalTaskSyncOutbox.objects.filter(project=project).values_list('task_id', flat=True)),
+                             {plan.pk, old.pk, new.pk})
+            event = ProjectAuditEvent.objects.get(project=project, action='studio_workflow_replaced')
+            self.assertTrue(CanonicalStudioExport.objects.filter(
+                project=project, object_type='ProjectAuditEvent', object_id=event.pk).exists())
+
+            # A root metadata change remains behind the native journal. If
+            # Nextcloud rejects it, the full replacement transaction rolls back.
+            renamed = {**replacement, 'name': 'Canonical replace QA renamed'}
+            preview = self.post('templates/', {'action': 'preview_workflow_replacement',
+                'document': renamed, 'project_id': project.pk})
+            self.assertEqual(preview.status_code, 200, preview.content)
+            rename_payload = {**payload, 'document': renamed,
+                'canvas_revision': preview.json()['canvas_revision'], 'fingerprint': preview.json()['fingerprint']}
+            failed = self.post('templates/', rename_payload)
+            self.assertEqual(failed.status_code, 503, failed.content)
+            project.refresh_from_db()
+            self.assertEqual(project.title, replacement['name'])
+            export.reset_mock()
+            export.side_effect = None
+            result = self.post('templates/', rename_payload)
+            self.assertEqual(result.status_code, 200, result.content)
+            project.refresh_from_db()
+            self.assertEqual(project.title, renamed['name'])
+            self.assertEqual([(call.args[0].__class__.__name__, call.args[0].pk) for call in export.call_args_list],
+                             [('ResearchProject', project.pk)])
 
     def test_workflow_replace_requires_confirmation_and_rejects_stale_or_unauthorized_requests(self):
         doc = {'schema': 'graviquest.workflow/v2', 'name': 'Safe replace', 'workflow': {

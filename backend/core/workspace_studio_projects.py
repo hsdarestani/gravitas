@@ -4,6 +4,7 @@ import json
 import hashlib
 import re
 from datetime import date
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -1301,10 +1302,20 @@ def studio_template(request, workspace):
                 title__iexact=document['name'].strip(),
             ).exclude(pk=project.pk).exists():
                 return error('project_name_exists', 409)
-            project.title = document['name'].strip()
-            project.description = document.get('description', '').strip()
-            project.save(update_fields=['title', 'description', 'updated_at'])
-            result = _apply_workflow_replacement(workspace, project, user, snapshot, plan, layout)
+            title = document['name'].strip()
+            description = document.get('description', '').strip()
+            if (project.title, project.description) != (title, description):
+                project.title, project.description = title, description
+                # A changed root still uses the canonical journal. Avoid a
+                # native write when replacing only the workflow graph.
+                project.save(update_fields=['title', 'description', 'updated_at'])
+            from .studio_storage import team_folder_pending
+            # Adoption clears its marker only once canonical storage is
+            # enabled. The established durable task/audit queues cover both states.
+            sync_pending = team_folder_pending(project.pk) or active(project)
+            with suppress() if sync_pending else nullcontext():
+                result = _apply_workflow_replacement(workspace, project, user, snapshot, plan, layout,
+                                                     sync_pending=sync_pending)
         except (ValidationError, ValueError, KeyError, TypeError, RecursionError):
             transaction.set_rollback(True)
             return error('workflow_replacement_failed', 409)
@@ -1659,7 +1670,7 @@ def _replacement_plan(project, snapshot, layout, workspace, user, document):
     }
 
 
-def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layout):
+def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layout, *, sync_pending=False):
     from .operating_models import OperatingTaskPredecessor, OperatingTaskChecklistItem
     by_key = dict(plan['matched'])
     new_tasks = []
@@ -1729,10 +1740,20 @@ def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layo
     layout.canvas = current
     layout.revision += 1
     layout.save(update_fields=['canvas', 'revision'])
-    _audit(project, author, 'studio_workflow_replaced', project,
-           added=[task.pk for task in new_tasks], updated=[entry['id'] for entry in plan['preview']['updated']],
-           archived=[row.pk for row in plan['removed']], fingerprint=plan['fingerprint'])
-    return {'revision': layout.revision, 'added': [task.pk for task in new_tasks], 'archived': [row.pk for row in plan['removed']]}
+    event = _audit(project, author, 'studio_workflow_replaced', project,
+                   added=[task.pk for task in new_tasks], updated=[entry['id'] for entry in plan['preview']['updated']],
+                   archived=[row.pk for row in plan['removed']], fingerprint=plan['fingerprint'])
+    if sync_pending:
+        from .canonical_task_outbox import queue_task_sync
+        # The task records, dependency graph, canvas, activity and durable
+        # synchronization witnesses commit together. Never perform a project-
+        # wide series of native file writes in the HTTP request.
+        for task in (*by_key.values(), *plan['removed']):
+            queue_task_sync(task)
+        queue_studio_export(event)
+    return {'revision': layout.revision, 'added': [task.pk for task in new_tasks],
+            'archived': [row.pk for row in plan['removed']],
+            **({'canonical_sync': 'pending'} if sync_pending else {})}
 
 
 def meeting_records(workspace, project_ids, task_ids, idea_ids):
