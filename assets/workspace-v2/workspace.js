@@ -355,6 +355,7 @@ function sidebar() {
           ${navButton('page','templates','Templates','layout',ui.page==='templates')}
           ${navButton('page','archive','Archive','inbox',ui.page==='archive'||(ui.page==='area'&&isArchivedProject(currentProject())))}
           ${isAdmin() ? navButton('page','admin','Admin','admin',ui.page==='admin') : ''}
+          ${isAdmin() ? `<a class="nav-button studio-admin-link" href="/workspace/core/admin" aria-label="Open Core Admin">${symbol('team')}<span>Core Admin</span></a>` : ''}
         </div>
         <div class="nav-group">
           <div class="eyebrow">Work areas</div>

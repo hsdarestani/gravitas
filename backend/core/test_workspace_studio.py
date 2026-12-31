@@ -438,6 +438,13 @@ class WorkspaceStudioTests(TestCase):
 
     def test_shell_gate_and_core_authorization(self):
         self.assertContains(self.client.get('/workspace-v2'), '/assets/workspace-v2/workspace.js')
+        self.assertEqual(self.client.get('/workspace/core/?view=a%20b&x=1&x=2')['Location'],
+                         '/workspace/core/studio?view=a%20b&x=1&x=2')
+        canonical = self.client.get('/workspace/core/studio')
+        self.assertContains(canonical, '/assets/workspace-v2/workspace.js')
+        self.assertEqual(self.client.get('/workspace/core', follow=False).status_code, 302)
+        self.assertEqual(self.client.get('/workspace/core', follow=False)['Location'], '/workspace/core/studio')
+        self.assertContains(self.client.get('/api/workspace-v2/studio/'), '/assets/workspace-v2/workspace.js')
         with self.settings(WORKSPACE_STUDIO_ENABLED=False):
             self.assertEqual(self.client.get('/workspace-v2').status_code, 404)
             self.assertEqual(self.client.get(STUDIO + 'state/').status_code, 404)

@@ -859,7 +859,7 @@ def _update_project_note_mentions(workspace, note, user):
     notify_studio_members(workspace, user, [member for member in users if member.pk not in previous],
                           event_key=f'project-note:{note.pk}:{note.updated_at.isoformat()}', event_type='project-note',
                           context={'type': 'project', 'id': note.project_id}, title='Mention in a project note',
-                          target=f'/workspace-v2#page=area&project={note.project_id}&view=project-notes')
+                          target=f'/workspace/core/studio#page=area&project={note.project_id}&view=project-notes')
 
 
 def _edit_project_note(request, workspace, project, note_id, payload):
