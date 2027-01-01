@@ -175,7 +175,7 @@ def studio_state(request, workspace):
     for identity, member in members.items():
         preference = preferences.get(identity)
         if preference:
-            public_fields = {'name','color','photo','handle','roleTitle','pronouns'}
+            public_fields = {'name','color','photo','handle','roleTitle','pronouns','timeZone','availability'}
             if identity == user.pk:
                 public_fields.add('gender')
             member.update({key:value for key,value in preference.profile.items() if key in public_fields})
@@ -336,6 +336,8 @@ def studio_state(request, workspace):
         'personal_checklist': preferences[user.pk].personal_checks if user.pk in preferences else [],
         'my_reminders': list(studio_scope.reminders(workspace, user, preferences[user.pk].reminders)) if user.pk in preferences else [],
         'reminder_settings': preferences[user.pk].reminder_settings if user.pk in preferences else {},
+        'inbox_preferences': (preferences[user.pk].profile.get('inbox', {}) if user.pk in preferences else {}),
+        'direct_messages': _direct_message_state(workspace, user),
         'content_bank': bank_state(workspace, ideas_by_project.values()),
         'my_work_columns': preferences[user.pk].my_work_columns if user.pk in preferences else [],
         'admin_review_days': workspace.platform_profile.studio_review_days,
@@ -363,6 +365,18 @@ def studio_state(request, workspace):
                                        {row['id'] for row in tasks}, {row['id'] for row in areas}),
         'notifications': [studio_notice(row) for row in notifications],
     })
+
+
+def _direct_message_state(workspace, user):
+    from .models import WorkspaceStudioDirectMessage
+    rows = WorkspaceStudioDirectMessage.objects.filter(workspace=workspace).filter(
+        sender=user) | WorkspaceStudioDirectMessage.objects.filter(workspace=workspace, recipient=user)
+    return [{
+        'id': row.pk, 'sender': _person(row.sender), 'recipient': _person(row.recipient),
+        'body': '' if row.deleted_at else row.body, 'references': [] if row.deleted_at else row.references,
+        'reply_to': row.reply_to_id, 'saved': user.pk in (row.saved_by or []), 'deleted': bool(row.deleted_at),
+        'edited_at': row.edited_at, 'read_at': row.read_at, 'created_at': row.created_at,
+    } for row in rows.select_related('sender','recipient','reply_to').order_by('-created_at')[:500]]
 
 
 def _predecessors(workspace, rows):
