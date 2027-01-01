@@ -1,11 +1,9 @@
 name: Publish approved Science Universe PR 357
 
-# Separate from normal deploy: only reviewed PR ancestry and a successful
-# production deployment can reach the explicit Lab Studio publication flag.
+# Separate from normal deploy. This historical publication is manual-only and
+# retains its reviewed ancestry and publication guards.
 on:
-  workflow_run:
-    workflows: ["Deploy Gravitas to Strato"]
-    types: [completed]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,14 +16,14 @@ jobs:
   approved-science-release:
     environment: workspace-production
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.head_commit.message, '[gq-558-search-static]') && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push')
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Check out exact successfully deployed revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Check explicit approval and production release source
@@ -42,7 +40,7 @@ jobs:
             exit 0
           fi
           echo 'authorized=true' >> "$GITHUB_OUTPUT"
-          test "$(git rev-parse HEAD)" = "${{ github.event.workflow_run.head_sha }}"
+          test "$(git rev-parse HEAD)" = "${{ github.sha }}"
           python3 -m py_compile ops/science_universe_release_357.py
           bash -n ops/science_universe_release_357.sh
           python3 - <<'PY'
@@ -89,7 +87,7 @@ jobs:
         shell: bash
         env:
           HOST: ${{ secrets.DEPLOY_HOST }}
-          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           ssh -i ~/.ssh/science_release -p "$RELEASE_PORT" -o BatchMode=yes \
