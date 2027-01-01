@@ -43,3 +43,14 @@ Updated 2026-12-30.
 - Resource measurements: production host measurements are pending the corrected readiness workflow. No infrastructure changes were made in this phase.
 - Remaining tasks: publish branch, open PR, run focused CI validation, merge only after checks pass, then dispatch readiness and continue LMS staging and SSO.
 - Exact next action: publish `codex/ci-cd-recovery-lms-staging-20270101` and create the dedicated PR against `main`.
+
+
+## Updated Readiness Run 18 — 2027-01-01
+
+- Workflow: [Open edX Readiness #18](https://github.com/hsdarestani/gravitas/actions/runs/53132340652), success
+- Main SHA: `5b0b1cb07d96dc0c298f2374dc4c6a2584db35dd`
+- New evidence: 7,854.9 MiB RAM, 3,777.3 MiB available and 191.6 MiB free at start. Swap 16,384 MiB total with 8,249 MiB used at start and 8,369 MiB after the 30-second sample. PSI avg300 0.03. Paging sample showed repeated swap activity including 202/5046, 233/6848 and 86/5187 swap-in/swap-out pages per interval. Existing Open edX peaks include LMS worker 1,708 MiB, CMS 1,093.7 MiB, CMS worker 1,220.9 MiB and Meilisearch 706.7 MiB. Existing Open edX containers have no cgroup memory ceilings.
+- Decision: capacity does not permit safe additional LMS Staging. Do not start duplicate Tutor services, and do not modify Production.
+- Persistent report: `docs/LMS_RUN18_CAPACITY_GATE.md`
+- Remaining blocker: approved physical-memory increase or isolated host. Future start workflow requires explicit limits, reserved headroom, swap-pressure gate and automatic abort.
+- Exact next action: keep LMS Staging provisioning and SSO deployment stopped until the capacity gate is satisfied.
