@@ -184,7 +184,7 @@ export function workspaceData(payload) {
     const start = new Date(row.scheduled_for);
     const end = new Date(start.getTime() + row.duration_minutes * 60000);
     const completed = row.google?.cancelled||['done', 'archived'].includes(row.status);
-    return {id:id(row.id), startAt:row.scheduled_for, date:dayFormat.format(start), time:timeFormat.format(start),
+    return {id:id(row.id), startAt:row.scheduled_for,durationMinutes:row.duration_minutes, date:dayFormat.format(start), time:timeFormat.format(start),
       google:row.google, seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
       end:dayFormat.format(start) === dayFormat.format(end) ? timeFormat.format(end) : '',
       owner:id(row.owner.id), participants:(row.participant_ids||[]).map(id), title:row.title,

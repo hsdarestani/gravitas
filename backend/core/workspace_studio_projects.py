@@ -1239,7 +1239,12 @@ def studio_profile(request, workspace, user_id=None):
             return error('invalid_profile_timezone', 400)
     if 'availability' in data:
         schedule = data['availability']
-        if (not isinstance(schedule, dict) or set(schedule) - {str(i) for i in range(7)}
+        if isinstance(schedule, dict) and 'slots' in schedule:
+            # Saturday through Friday, 48 half-hour cells per local day.
+            if (set(schedule) != {'slots'} or not isinstance(schedule['slots'], str)
+                    or not re.fullmatch(r'[AMBU]{336}', schedule['slots'])):
+                return error('invalid_profile_availability', 400)
+        elif (not isinstance(schedule, dict) or set(schedule) - {str(i) for i in range(7)}
                 or any(not isinstance(value, dict) or set(value) - {'status','start','end'}
                        or value.get('status') not in ('available','maybe','busy','unspecified')
                        or not all(isinstance(value.get(key, ''), str) and (not value.get(key) or re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value[key])) for key in ('start','end'))

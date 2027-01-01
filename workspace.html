@@ -146,7 +146,7 @@
         'workspace-studio.css', 'workspace-refined.css', 'workspace-calendar.css',
         'workspace-strategy.css?v=studio901-1', 'workspace-admin.css',
         'workspace-task-ui.css', 'workflow-builder.css', 'context-notes.css',
-        'my-work.css', 'studio-v9.css?v=studio-nav-v2-recovery1',
+        'my-work.css', 'studio-v9.css?v=studio-nav-v2-coord1',
       ];
       for (const file of files) {
         const link = document.createElement('link');
@@ -199,7 +199,7 @@
           #app .sidebar { height:calc(100dvh - var(--ws-topbar-h) - var(--ws-rail-h) - var(--ws-safe-b)) }
         }`;
       document.head.append(style);
-      import('/assets/workspace-v2/workspace.js?v=studio-nav-v2-recovery1');
+      import('/assets/workspace-v2/workspace.js?v=studio-nav-v2-coord1');
     }
 
     if (location.pathname === '/workspace/studio') {

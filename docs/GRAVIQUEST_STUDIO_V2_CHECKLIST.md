@@ -7,8 +7,16 @@ Continue on feature/ahmad-studio-v2 against release/consolidated-staging. No pro
 - [x] Confirmed ad98cbd175f98aaaf794f628950620aa15ec6c7d as the starting head. Diagnosed [browser failure](https://github.com/hsdarestani/gravitas/actions/runs/53182273963) and recovered the missing entry-module span from 1ef338f5fb50caf22c31235c5e0d41169c013881. See CI_FAILURES.md.
 - [x] Reconnected inbox filters, saved references, profile schedule and Talk UI to existing APIs. Moved photo validation back into the photo branch. Isolated the browser seed from remote Space provisioning.
 - [x] Local Node smoke with a simulated DOM and empty state checked My work, Inbox, Team availability, Profile, Messages and Templates headings. No live evidence yet.
-- [ ] On explicit continuation inspect this commit's Workspace Reliability result and any other failed jobs. Do not replay passing checks.
-- [ ] Next implementation batch should cover shared-time conversion and meeting coordination, calendar scopes, then editor and handoff gaps. Check existing modules first.
+- [x] [Workspace Reliability](https://github.com/hsdarestani/gravitas/actions/runs/53185252794) passed on cb92b506. The separate [public regression](https://github.com/hsdarestani/gravitas/actions/runs/53185252818) completed Chromium and Firefox. WebKit was cancelled during dependency installation.
+- [ ] Before deployment require the complete public browser matrix including WebKit and Workspace Reliability on the exact candidate. Check the new runs on explicit continuation. No rerun of the older head is needed.
+
+## Calendar and coordination implementation
+
+- [x] M071–077, C38–39 implemented in workspace.js and studio-v9.css using the supplied availability layout. Weekly slots use 336 Saturday-first half hours in the profile's local zone. Existing Sunday-indexed single intervals remain readable. Organizer is included automatically. Meeting proposals open the existing Tehran-time editor for confirmation.
+- [x] M094–100, C30–35 implemented for personal, team and project views. Selection prefills new task dates. Calendar reads existing permission-filtered records. Added Agenda, Daily load and grouped Timeline with 7/14/28 day windows.
+- [x] Sessions default to the next seven days. Local Node fixture exercised DST transitions, legacy schedules, Maybe opt-in, missing meeting duration, organizer and participant conflicts, calendar scope and seven layouts. Added real browser checks for scope, zoom and schedule editing. Browser results pending.
+- [ ] Check live mobile layout, calendar task creation and persistence, schedule reload, recurring conflicts and multi-user behavior. The acceptance matrix below remains unchecked until verified.
+- [ ] Next batch should complete admin-defined shared calendars (C36, M101, M258), meeting tabs and linked work, then workflow editor and handoffs. Preserve independent Platform Admin.
 - [ ] Finish Talk attachments, drawings, work links, search, replies, pagination and synchronized delivery/read behavior. Validate one-to-one and group access using mapped identities. No standalone chat store or iframe.
 - [ ] Deploy approved exact SHA to staging only. Record authenticated desktop and mobile results, screenshots, role checks and regression evidence here.
 

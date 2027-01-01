@@ -167,6 +167,25 @@ try {
           }
           assert.equal(page.url(), base + '/workspace/' + canonical + suffix + hash);
         }
+        // Exercise the real Studio entry points in both viewport sizes.
+        await page.goto(base + '/workspace/studio#page=calendar');
+        const picker=page.locator('#main [data-calendar-picker]');
+        assert.equal(await picker.inputValue(),'mine');
+        await picker.selectOption('team');
+        assert.equal(await picker.inputValue(),'team');
+        await page.locator('#main [data-action="calendar-mode"][data-value="timeline"]').click();
+        const zoom=page.locator('#main [data-calendar-filter="zoom"]');
+        await zoom.selectOption('7');
+        assert.equal(await page.locator('#main .cal-spans [data-action="calendar-date"]').count(),7);
+        await page.goto(base + '/workspace/studio#page=availability');
+        await page.locator('#main .top19 [data-action="edit20"]').click();
+        const schedule=page.locator('#schedule20');
+        assert.equal(await schedule.locator('[data-cell20]').count(),336);
+        await schedule.locator('[data-brush20="M"]').click();
+        const slot=schedule.locator('[data-cell20]:visible').first();
+        await slot.click();
+        assert.equal(await slot.getAttribute('data-s20'),'M');
+        await page.keyboard.press('Escape');
         await verifyImport(page, base, 'CI '+viewport.width, async () => {});
       } else {
         await page.locator('#ws-view h1').first().waitFor();

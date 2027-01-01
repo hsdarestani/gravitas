@@ -20,7 +20,7 @@ import {allowsProjectLink, linkedHalfWidth, linkedNode, projectGate, projectNode
 import {orderedTaskRows} from './task-table-sort.js';
 import {templateFlowLayout} from './template-flow.js';
 import { attachIdeaWorkflow, ideaArea, isArchivedProject, projectInWork, projectSignals } from './project-lifecycle.js';
-import { calendarRange, calendarState, calendarUI, inPeriod, periodChoices } from './calendar.js';
+import { calendarRange, calendarState, calendarUI, inPeriod, periodChoices } from './calendar.js?v=coordination1';
 
 
 import { downloadReport, httpLinkParts, reportPreview } from './report-export.js';
@@ -40,7 +40,7 @@ import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
 import './workspace-activity.js';
 import { attachMeetingImport, meetingImportForm } from './meeting-import.js';
-import { notificationRecord, canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from './studio-data.js';
+import { notificationRecord, canonicalStatus, priorityByImportance, taskDetailsData, workspaceData, insertConfirmedTask, updateConfirmedTask, applyConfirmedWorkArea, applyConfirmedChecklistItem } from './studio-data.js?v=coordination1';
 import { clearConfirmedNoteDraft, studioWrites } from './studio-writes.js';
 import { notebookSaves } from './notebook-saves.js';
 import { myWorkUI } from './my-work.js?v=studio-personal-v2';
@@ -81,7 +81,7 @@ const ui = {
   adminMeetingOwner:'', adminReportState:'', adminReportArea:'', adminActivityQuery:'', adminActivityType:'',
   adminActivityWindow:'', adminActivityLimit:30,
   ideasView:'bank',okr:'',kr:'',okrsView:'results', allGraph:newNetworkState(), areaGraphs:new Map(), areaViews:new Map(),
-  linkReturns:[], periods:{}, tableSort:new Map(), locatedTask:null, calendars:{mine:calendarState(),team:calendarState(),project:calendarState()},
+  linkReturns:[], periods:{meetings:'next7'}, tableSort:new Map(), locatedTask:null, calendars:{mine:calendarState(),team:calendarState(),project:calendarState()},
   page:'mine', myView:'board', area:null, project:null, task:null, view:'flow', detail:'details', builderView:'graph', builderSnap:true,
   archiveView:'projects', archiveArea:'', archiveOutcome:'', actor:null, own:'all', admin:'overview', editor:false, ownerFilter:null,
   myWork:{filters:{query:'',project:'',priority:''}, selected:new Set()},
@@ -3079,20 +3079,204 @@ function inboxBadgeDialog() {
   const preview=()=>form.querySelector('output').value=badgeCount(new Set(new FormData(form).getAll('category')))+' unread';
   form.addEventListener('change',preview);preview();
 }
-const weekDays=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
-function availabilityPage() {
-  return hero('Team','Team availability','Weekly hours in each member’s local time',button('page','My schedule','clock','ghost','profile'))+
-    `<section class="availability-grid">${data.team.map(member=>{
-      const zone=member.timeZone||'Asia/Tehran';
-      const clock=new Intl.DateTimeFormat(undefined,{timeZone:zone,weekday:'short',hour:'2-digit',minute:'2-digit'}).format(new Date());
-      return `<article class="availability-member"><header>${avatar(member)}<strong>${esc(member.name)}</strong><small>${esc(zone)} · ${esc(clock)}</small></header>
-        ${weekDays.map((day,i)=>{
-          const slot=member.availability?.[i];
-          return `<div class="availability-row"><strong>${day.slice(0,3)}</strong><span>${esc(slot?.status||'Unspecified')}</span><small>${esc([slot?.start,slot?.end].filter(Boolean).join(' – '))}</small></div>`;
-        }).join('')}</article>`;
-    }).join('')}</section>`;
-}
 
+// Saturday-first half-hour cells, in the member's own IANA time zone.
+const week20=['Sat','Sun','Mon','Tue','Wed','Thu','Fri'];
+const labels20={A:'Available',M:'Maybe',B:'Busy',U:'Unspecified',E:'Meeting'};
+const acceptedZones=new Map();
+function zone20(m){
+ const name=m?.timeZone||'Asia/Tehran';
+ if(!acceptedZones.has(name)){
+   try{new Intl.DateTimeFormat('en',{timeZone:name});acceptedZones.set(name,name);}
+   catch{acceptedZones.set(name,'Asia/Tehran');}
+ }
+ return acceptedZones.get(name);
+}
+const zones19=[...new Set(['Asia/Tehran','UTC',...(Intl.supportedValuesOf?.('timeZone')||[])])];
+const schedules=new WeakMap();
+function slots20(m) {
+  const schedule=m.availability;
+  if(!schedule)return 'U'.repeat(336);
+  if(schedule.slots)return schedule.slots;
+  if(!schedules.has(schedule)){
+    const slots=Array(336).fill('U');
+    const minutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3));
+    for(let i=0;i<7;i++){
+      const row=schedule[(i+6)%7];
+      if(!row?.start||!row.end)continue;
+      const start=minutes(row.start),end=minutes(row.end);
+      const code={available:'A',maybe:'M',busy:'B'}[row.status]||'U';
+      for(let j=0;j<48;j++){
+        const included=code==='B'?j*30<end&&j*30+30>start:j*30>=start&&j*30+30<=end;
+        if(included)slots[48*i+j]=code;
+      }
+    }
+    schedules.set(schedule,slots.join(''));
+  }
+  return schedules.get(schedule);
+}
+const tag20=m=>`<div class="tag20">${avatar(m)}<span><b>${esc(m.name)}</b><small>${esc(zone20(m))}</small></span></div>`;
+const clock19=z=>local20(Date.now(),z).time;
+let cache21={};
+function meetings21(start,end){
+ const from=dayAt(Math.floor(start/86400000)-2),to=dayAt(Math.ceil(end/86400000)+2);
+ if(cache21.a!==data.meetings||cache21.b!==data.meetingSeries||cache21.from>from||cache21.to<to){
+ const lo=dayAt(dayIndex(from)-10),hi=dayAt(dayIndex(to)+14);
+ cache21={a:data.meetings,b:data.meetingSeries,from:lo,to:hi,list:meetingsInWindow(data,lo,hi).filter(m=>!m.completedAt&&!m.google?.cancelled).map(m=>{
+ const t=meetingStart(m),dur=Number(m.durationMinutes)||meetingDuration(m);
+ return {m,t,end:t+(dur>0?dur:30)*minute20}
+ }).filter(x=>Number.isFinite(x.t)).sort((a,b)=>a.t-b.t)}
+ }
+ return cache21.list.filter(x=>x.t<end&&x.end>start)
+}
+function busy21(m,start,end){
+ return meetings21(start,end).filter(x=>meetingParticipant(x.m,m.id))
+}
+function personalWeek21(m){
+ const z=zone20(m),now=local20(Date.now(),z),date=ui.page==='availability'&&ui.date20?ui.date20:now.d;
+ const first=dayIndex(date)-local20(start20(date,z),z).day;
+ const rows=busy21(m,start20(dayAt(first),z),start20(dayAt(first+7),z));
+ const hits=new Map();
+ for(const x of rows){
+ for(let time=x.t;time<x.end;){
+ const a=local20(time,z),day=dayIndex(a.d)-first,n=day*48+Math.floor(a.min/30);
+ if(day>=0&&day<7)hits.set(n,[...(hits.get(n)||[]),x.m.title]);
+ time+=Math.max(1,30-a.min%30)*minute20-time%minute20
+ }}
+ return {first,hits,html:`<div class="when21"><span>${asDate(dayAt(first))} – ${asDate(dayAt(first+6))}</span><b>Now · <span data-clock19="${z}">${clock19(z)}</span></b></div>`,list:rows.length?`<div class="events21">${rows.map(x=>{const a=local20(x.t,z),b=local20(x.end,z);return `<div><i></i><span>${esc(x.m.title)}<small>${String(x.m.owner)===String(m.id)?'Organizer':'Participant'}</small></span><b>${week20[a.day]} · ${a.time}–${b.time}</b></div>`}).join('')}</div>`:''}
+}
+const formatters20=new Map(),minute20=60000;
+function local20(ms,z){
+ if(!formatters20.has(z))formatters20.set(z,new Intl.DateTimeFormat('sv-SE',{timeZone:z,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}));
+ const str=formatters20.get(z).format(ms),d=str.slice(0,10),time=str.slice(-5),min=+time.slice(0,2)*60+ +time.slice(-2);
+ return {d,time,min,day:(new Date(d+'T12:00Z').getUTCDay()+1)%7}
+}
+function start20(d,z){
+ const t=Date.parse(d+'T00:00Z');let x=t;
+ for(let i=0;i<4;i++){const a=local20(x,z);x+=((dayIndex(d)-dayIndex(a.d))*1440-a.min)*minute20}
+ return x
+}
+const at20=(m,ms=Date.now(),check=true)=>{if(check&&busy21(m,ms,ms+1).length)return 'E';const a=local20(ms,zone20(m));return slots20(m)[a.day*48+Math.floor(a.min/30)]||'U'};
+const status20=m=>labels20[at20(m)];
+const time20=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+const dot20=m=>`<span class="dot20" data-member20="${m.id}" data-s20="${at20(m)}"><i></i>${status20(m)}</span>`;
+function refresh20(){
+ for(const m of data.team){
+ const v=at20(m);
+ document.querySelectorAll('[data-member20="'+m.id+'"]').forEach(el=>{el.dataset.s20=v;el.innerHTML='<i></i>'+labels20[v];if(el.classList.contains('state19'))el.dataset.state=labels20[v]});
+ document.querySelectorAll('[data-profile20="'+m.id+'"]').forEach(el=>{el.dataset.presence=labels20[v];el.title=m.name+' · '+labels20[v]+' · View profile'});
+ }
+}
+function updateNow21(){
+ const now=Date.now();
+ for(const node of document.querySelectorAll('[data-time21]')){
+ const f=(now-Number(node.dataset.time21))/(Number(node.dataset.until21)-Number(node.dataset.time21));node.hidden=f<0||f>=1;node.style.left=(100*f)+'%'
+ }
+ for(const g of document.querySelectorAll('[data-week21]')){
+ const a=local20(now,g.dataset.zone21),n=(dayIndex(a.d)-Number(g.dataset.week21))*48+Math.floor(a.min/30);
+ g.querySelectorAll('.now20').forEach(e=>e.classList.remove('now20'));g.querySelector('[data-n21="'+n+'"]')?.classList.add('now20')
+ }
+}
+const legend20=()=>`<div class="legend20">${Object.entries(labels20).map(([v,n])=>`<button type="button" class="dot20" data-s20="${v}" aria-label="Highlight ${n}"><i></i>${n}</button>`).join('')}</div>`;
+function personal20(m,editing=false){
+ const z=zone20(m),s=editing?draft20:slots20(m),now=local20(Date.now(),z),h=s.split('A').length-1;
+ const first=0,wk=personalWeek21(m);
+ return `<section class="week20"><header><div><h3>Weekly availability</h3><small>${esc(z)} · ${h/2}h available per week</small></div>${!editing&&m.id===ui.actor?button('edit20','Edit schedule','edit','ghost'):''}</header>
+ ${editing?`<p>Pick a status, then click or drag across half-hour slots. Your schedule repeats each week.</p><div class="brush20">${Object.entries(labels20).filter(([k])=>k!=="E").map(([k,v])=>`<button type="button" class="btn ghost dot20" data-s20="${k}" data-brush20="${k}" aria-pressed="${brush20===k}"><i></i>${v}</button>`).join('')}</div>`:legend20()}
+ ${wk.html}<div class="scroll20"><div data-week21="${wk.first}" data-zone21="${z}" class="matrix20 ${editing?'editing20':''}" style="--cells:${48-first}"><div></div>${Array.from({length:(48-first)/4},(_,i)=>`<small style="grid-column:span 4">${time20(first*30+i*120).slice(0,2)}</small>`).join('')}
+ ${week20.map((d,i)=>`<b class="${i===now.day?'today20':''}">${d}</b>`+Array.from({length:48-first},(_,j)=>{
+ const n=48*i+j+first,v=s[n],meet=wk.hits.get(n),attrs=`data-n21="${n}" ${meet?'data-meeting21="yes"':''}`,label=d+' '+time20((j+first)*30)+' – '+time20((j+first+1)*30)+' · '+labels20[v]+(meet?' · Meeting · '+esc(meet.join(', ')):'');
+ return editing?`<button type="button" ${attrs} data-cell20="${n}" data-s20="${v}" title="${label}" aria-label="${label}"></button>`:`<span ${attrs} data-s20="${v}" title="${label}"></span>`
+ }).join('')).join('')}</div></div>${wk.list}</section>`
+}
+let brush20='A',draft20='',paint20=false;
+function edit20(){
+ if(dialog.open)dialog.close();
+ draft20=slots20(currentActor());brush20='A';
+ formDialog('My availability','schedule20',personal20(currentActor(),true)+`<div class="row20"><small>${zone20(currentActor())} · 30 min per cell</small></div>`,'Save schedule');timeBand20(Math.floor(local20(Date.now(),zone20(currentActor())).min/480)*16);updateNow21()
+}
+function paintCell20(b){
+ const i=+b.dataset.cell20;
+ draft20=draft20.slice(0,i)+brush20+draft20.slice(i+1);b.dataset.s20=brush20;b.title=b.title.split(' · ').map((v,i)=>i===1?labels20[brush20]:v).join(' · ');b.setAttribute('aria-label',b.title);
+ dialog.querySelector('.week20 header small').textContent=zone20(currentActor())+' · '+(draft20.split('A').length-1)/2+'h available per week'
+}
+document.addEventListener('pointerdown',e=>{const b=e.target.closest('[data-cell20]');if(!b||e.button)return;paint20=true;paintCell20(b)});
+document.addEventListener('pointermove',e=>{if(paint20&&e.buttons){const b=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-cell20]');if(b)paintCell20(b)}});
+for(const k of ['pointerup','pointercancel','blur'])window.addEventListener(k,()=>paint20=false);
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-brush20]');if(b){brush20=b.dataset.brush20;dialog.querySelectorAll('[data-brush20]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))}
+ if(!e.detail&&e.target.matches('[data-cell20]'))paintCell20(e.target)
+});
+function bands20(list){
+ const bins=[];list.forEach((v,i)=>{if(v===bins.at(-1)?.v)bins.at(-1).end=i+1;else bins.push({v,start:i,end:i+1})});return bins
+}
+function availabilityPage(){
+ cache21={};
+ const team=data.team.filter(p=>!isMeetingServiceAccount(p)),z=ui.zone20||zone20(currentActor()),now=Date.now(),here=local20(now,z),d=ui.date20||here.d;
+ const picked=team.filter(m=>!ui.picks20||ui.picks20.includes(m.id)||m.id===ui.actor),week=dayIndex(d)-local20(start20(d,z),z).day;
+ const span=(day)=>{
+ const t=start20(day,z),end=start20(dayAt(dayIndex(day)+1),z),step=15*minute20,n=Math.round((end-t)/step),points=Array.from({length:n},(_,i)=>t+i*step);
+ const rows=team.map(m=>{const events=busy21(m,t,end);return {m,events,values:points.map(p=>events.some(x=>x.t<p+step&&x.end>p)?'E':at20(m,p,false))}});
+ const selected=rows.filter(r=>picked.includes(r.m));
+ const common=points.map((_,i)=>!selected.length?'U':selected.every(r=>r.values[i]==='A')?'A':selected.every(r=>'AM'.includes(r.values[i]))?'M':'U');
+ return {t,end,rows,n,step,points,common}
+ };
+ const day=span(d);
+ const slots=Array.from({length:7},(_,i)=>i?span(dayAt(dayIndex(d)+i)):day).flatMap(a=>bands20(a.common).map(b=>({...b,from:a.t+b.start*a.step,to:a.t+b.end*a.step}))).map(b=>({...b,from:Math.max(b.from,Math.ceil(now/(15*minute20))*15*minute20)})).filter(b=>b.to>now&&b.to-b.from>=30*minute20&&(b.v==='A'||ui.maybe20&&b.v==='M'));
+ function track(values,events=[]){
+ const t=i=>i===day.n?'24:00':local20(day.points[i],z).time;
+ return `<div class="track20">${bands20(values).map(b=>`<span data-s20="${b.v}" style="width:${(b.end-b.start)/day.n*100}%" title="${t(b.start)} – ${t(b.end)} · ${labels20[b.v]}${b.v==='E'?' · '+esc(events.filter(x=>x.t<day.t+b.end*day.step&&x.end>day.t+b.start*day.step).map(x=>x.m.title).join(', ')):''}">${b.end-b.start>=13&&b.v!=='U'?labels20[b.v]:''}</span>`).join('')}<i data-time21="${day.t}" data-until21="${day.end}" hidden></i></div>`
+ }
+ return `<div class="av20"><header class="top19"><div><h1>Team availability</h1></div><div><select id="zone20" aria-label="View time zone">${[...new Set([z,...zones19])].map(k=>option(k,k.replaceAll('_',' '),z)).join('')}</select>${button('edit20','My schedule','edit','primary')}</div></header>
+ <section class="panel map20"><header class="row20"><div class="tools20">${iconButton('date20','Previous week','left',dayAt(week-7))}<strong>${asDate(dayAt(week))} – ${asDate(dayAt(week+6),true)}</strong>${iconButton('date20','Next week','chevron',dayAt(week+7))}${button('date20','Today','','ghost',here.d)}</div>${legend20()}</header>
+ <div class="days20">${week20.map((v,i)=>{const date=dayAt(week+i);return `<button type="button" aria-pressed="${date===d}" data-action="date20" data-value="${date}">${v}<b>${Number(date.slice(-2))}</b></button>`}).join('')}</div>
+ <div class="scroll20"><div class="ruler20"><span>Now · <b data-clock19="${z}">${clock19(z)}</b></span><div class="ticks20">${day.points.map((ms,i)=>{const a=local20(ms,z);return a.min%180===0?`<small style="left:${i/day.n*100}%">${a.time}</small>`:''}).join('')}</div>
+ ${day.rows.map(({m,values,events})=>`<div class="member20">${tag20(m)}<div>${dot20(m)}<small data-clock19="${zone20(m)}">${clock19(zone20(m))}</small></div></div>${track(values,events)}`).join('')}
+ <strong>${picked.length} selected · overlap</strong>${track(day.common)}</div></div>
+ <div class="session21">${[...new Set(day.rows.flatMap(r=>r.events))].sort((a,b)=>a.t-b.t).map(x=>`<button type="button" data-action="open-meeting" data-value="${esc(x.m.id)}">${symbol('people')}<b>${local20(x.t,z).time}–${local20(x.end,z).time}</b> ${esc(x.m.title)}<small>${esc(team.filter(m=>meetingParticipant(x.m,m.id)).map(m=>m.name.replace('Dr. ','').split(' ')[0]).join(' · '))}</small></button>`).join('')}</div><small>Bars use ${esc(z)}. Status and local clocks show now. Meetings and unspecified hours are excluded from shared time.</small></section>
+ <section class="panel sync20"><header class="row20"><h2>Find shared time</h2><label><input id="maybe20" type="checkbox" ${ui.maybe20?'checked':''}> Include Maybe</label></header>
+ <div class="picks20">${team.map(m=>`<button type="button" data-action="pick20" data-value="${m.id}" ${m.id===ui.actor?'disabled title="Organizer"':''} aria-pressed="${picked.includes(m)}">${avatar(m,'small')}${esc(m.name.replace('Dr. ','').split(' ')[0])}${picked.includes(m)?symbol('check'):''}</button>`).join('')}</div>
+ <p>Upcoming windows of 30 minutes or more over seven days from ${asDate(d)} · ${esc(z)}</p>
+ <div class="windows20">${slots.map(b=>{const a=local20(b.from,z),end=local20(b.to,z);return `<button type="button" class="window20" data-action="book20" data-value="${b.from}|${b.to}|${picked.map(m=>m.id).join(',')}"><small>${week20[a.day]} · ${asDate(a.d)}</small><b>${a.time} – ${end.time}${a.d!==end.d?' +1':''}</b><span class="dot20" data-s20="${b.v}"><i></i>${b.v==='A'?'Confirmed':'Maybe'}</span><small>Plan meeting ↗</small></button>`}).join('')||'<p>No matching time. Try fewer members or include Maybe.</p>'}</div></section>
+ <div class="teamGrid20">${team.map(m=>`<section class="panel memberCard20">${tag20(m)}${personal20(m)}</section>`).join('')}</div></div>`
+}
+function book20(k){
+ const [a,b,people]=k.split('|'),t=Math.max(+a,Math.ceil(Date.now()/(15*minute20))*15*minute20);
+ if(t+30*minute20>+b)return announce('This window has passed. Choose another time.');
+ const start=local20(t,'Asia/Tehran'),end=local20(Math.min(t+30*minute20,+b),'Asia/Tehran');
+ if(start.d!==end.d)return announce('Choose a window that ends on the same Tehran date.');
+ editMeetingDialog('');const f=dialog.querySelector('#meeting-form');f.elements.date.value=start.d;f.elements.time.value=start.time;f.elements.end.value=end.d===start.d?end.time:'';
+ for(const c of f.querySelectorAll('[name=participants]'))c.checked=people.split(',').includes(c.value);
+ updateMeetingOwnerParticipant(f);updateRepeatFields(f);
+ f.querySelector('.meeting-fields').insertAdjacentHTML('beforebegin','<p class="dim">Meeting times use Tehran time. Check the participants before saving.</p>')
+}
+document.addEventListener('change',e=>{
+ if(e.target.id==='zone20'){ui.zone20=e.target.value;render()}
+ if(e.target.id==='maybe20'){ui.maybe20=e.target.checked;render()}
+});
+
+function timeBand20(first=16){
+ const matrix=dialog.querySelector('.editing20');if(!matrix)return;
+ let nav=dialog.querySelector('#shift20');
+ if(!nav){nav=document.createElement('div');nav.className='tools20';nav.id='shift20';matrix.parentElement.before(nav)}
+ nav.innerHTML='';
+ const narrow=innerWidth<=720;
+ if(narrow)for(const h of [0,16,32]){
+ const b=document.createElement('button');b.type='button';b.className='btn ghost';b.textContent=time20(h*30)+'–'+time20((h+16)*30).slice(0,2);b.setAttribute('aria-pressed',String(h===first));b.onclick=()=>timeBand20(h);nav.append(b)
+ }
+ matrix.querySelectorAll('small').forEach((el,i)=>el.hidden=narrow&&(i*4<first||i*4>=first+16));
+ matrix.querySelectorAll('[data-cell20]').forEach(el=>{const h=+el.dataset.cell20%48;el.hidden=narrow&&(h<first||h>=first+16)})
+}
+matchMedia('(max-width:720px)').addEventListener('change',()=>timeBand20());
+
+function refreshAvailability(){
+  updateNow21();
+  refresh20();
+  for(const node of document.querySelectorAll('[data-clock19]'))node.textContent=clock19(node.dataset.clock19);
+}
+setInterval(()=>{
+  if(!document.hidden&&stateLoaded&&(ui.page==='availability'||dialog.querySelector('#schedule20')))refreshAvailability();
+},30000);
 let mailbox=null;
 const talkDrafts=new Map();
 const mailboxTabs={chats:'Chats',received:'Received',unread:'Unread',sent:'Sent',shared:'Files & links',saved:'Saved'};
@@ -3555,7 +3739,10 @@ function admin() {
 }
 function viewPage() {
   if (ui.page==='mine') return myWork();
-  if (ui.page==='calendar') return hero('Team workspace','Calendar','')+calendar.page(ui.calendars.team,'team');
+  if (ui.page==='calendar') {
+    const {scope,state}=activeCalendar();
+    return hero('Workspace','Calendar','',`<select aria-label="Calendar picker" data-calendar-picker>${option('mine','My calendar',scope)}${option('team','Team calendar',scope)}</select>`)+calendar.page(state,scope);
+  }
   if (ui.page==='profile') return profilePage();
   if (ui.page==='ideas') return ideasPage();
   if (ui.page==='archive') return archivePage();
@@ -3635,6 +3822,7 @@ function render() {
   const toolbar = document.getElementById('ws-studio-tools');
   if (toolbar) toolbar.innerHTML = header('div');
   app.innerHTML = sidebar() + (toolbar ? '' : header()) + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
+  if(ui.page==='availability')refreshAvailability();
   mountSidebar();
   boardNavigation();
   for(const tab of app.querySelectorAll('.views .tab[aria-selected=true]')){
@@ -4318,8 +4506,13 @@ function durationField(value='',required=true) {
   return `<label class="field duration-field">Duration (days)<input type="number" name="durationDays" min="1" max="${maxTaskDays}" step="1"
     inputmode="numeric" value="${esc(value)}" ${required?'required':''}></label>`;
 }
-function editTaskDialog(item,startingStatus = 'backlog') {
-  if (item ? !canChange(item) : !canCreateTask(ui.project)) return;
+function calendarProjects(){
+  return data.projects.filter(flow=>canCreateTask(flow.id)&&projectInWork(flow)&&(activeCalendar().scope!=='project'||ui.project===flow.id));
+}
+function editTaskDialog(item,startingStatus = 'backlog',date='') {
+  const destinations=date?calendarProjects():[];
+  if(date&&!destinations.length)return;
+  if (item ? !canChange(item) : !date&&!canCreateTask(ui.project)) return;
   const navigation=`<div class="editor-tabs" role="tablist" aria-label="Task fields">
     ${taskSections.map(([key,label,icon],i)=>`<button type="button" role="tab" id="task-tab-${key}" aria-controls="task-editor-${key}"
       aria-selected="${i===0}" tabindex="${i===0?0:-1}" data-action="task-editor-tab" data-value="${key}">${symbol(icon)}${label}</button>`).join('')}
@@ -4328,8 +4521,11 @@ function editTaskDialog(item,startingStatus = 'backlog') {
   editorDialog(item?'Edit task':'New task','task-form',item?.icon||'circle',
     `${item?`<input type="hidden" name="id" value="${item.id}">
       <input type="hidden" name="expectedUpdatedAt" value="${esc(item.updatedAt)}">`:`<input type="hidden" name="startingStatus" value="${startingStatus}">`}
-    ${taskEditorSection('details',`${!item&&taskPresets(currentProject()?.area).length?`<div class="preset-apply">${presetPicker(currentProject())}${button('apply-preset','Apply','plus','ghost')}</div>`:''}
+    ${taskEditorSection('details',`${!date&&!item&&taskPresets(currentProject()?.area).length?`<div class="preset-apply">${presetPicker(currentProject())}${button('apply-preset','Apply','plus','ghost')}</div>`:''}
       ${textField('title','Task name',item?.title)}
+      ${date?`${selectField('calendarProject','Project',destinations.map(p=>option(p.id,p.title,ui.project)).join(''))}
+        <label class="field">Start<input type="date" name="calendarStart" value="${date}" required></label>
+        <label class="field">Estimated deadline<input type="date" name="calendarDue" value="${date}" required></label>`:''}
       ${areaField('description','Description',item?.description)}
       ${personTiles('owners','Owner',item?.owners || [ui.actor],true)}
       ${personTiles('contributors','Contributors',item?.collaboratorIds || [])}
@@ -5474,7 +5670,8 @@ function resetScheduleReview(form) {
 
 function saveTask(form,fields) {
   const item=task(fields.get('id'));
-  const flow=item ? project(item.project) : currentProject();
+  const flow=item ? project(item.project) : fields.has('calendarProject')?
+    calendarProjects().find(p=>p.id===fields.get('calendarProject')):currentProject();
   if (item ? !canChange(item) : !canCreateTask(flow?.id)) return;
   const title=fields.get('title').trim();
   const owners=fields.getAll('owners');
@@ -5489,6 +5686,11 @@ function saveTask(form,fields) {
     definition_of_done:definition,
     checklist:fields.getAll('checklist').map(text=>text.trim()).filter(Boolean),
   };
+  if(!item&&fields.has('calendarProject')){
+    changes.start_date=fields.get('calendarStart');
+    changes.due_date=fields.get('calendarDue');
+    if(changes.due_date<changes.start_date)return editorError(form,'details','Deadline must follow or match the start.',form.elements.calendarDue);
+  }
   if (fields.has('visibility')) {
     const visibility=fields.get('visibility');
     const allowed=visibility==='private'?fields.getAll('allowedMembers').map(Number):[];
@@ -5657,22 +5859,22 @@ function saveArea(form,fields) {
   });
 }
 function periodFilter(scope) {
-  return `<label class="period-control"><span class="sr-only">Filter by period</span><select data-period-filter="${scope}">${periodChoices.map(([id,label])=>option(id,label,ui.periods[scope]||'')).join('')}</select></label>`;
+  return `<label class="period-control"><span class="sr-only">Filter by period</span><select data-period-filter="${scope}">${(scope==='meetings'?[['next7','Next 7 days'],...periodChoices]:periodChoices).map(([id,label])=>option(id,label,ui.periods[scope]||'')).join('')}</select></label>`;
 }
 function activeCalendar() {
-  const scope=ui.page==='calendar'?'team':ui.page==='mine'&&ui.myView==='calendar'?'mine':'project';
+  const scope=ui.page==='calendar'?(ui.calendarScope||'mine'):ui.page==='mine'&&ui.myView==='calendar'?'mine':'project';
   return {scope,state:ui.calendars[scope]};
 }
 function calendarSource(scope,start,end) {
   const own=scope==='mine',specific=scope==='project';
   const flows=data.projects.filter(flow=>specific?flow.id===ui.project:projectInWork(flow));
   const included=new Set(flows.map(flow=>flow.id));
-  const tasks=activeTasks().filter(item=>included.has(item.project)&&(!own||involved(item))&&
+  const tasks=activeTasks().filter(item=>included.has(item.project)&&(!own||item.owners.includes(ui.actor))&&
     (item.status!=='idea'||own&&item.project==='unassigned'&&Boolean(item.dueDate||item.startDate)));
   const taskIds=new Set(tasks.map(item=>item.id));
   const entries=tasks.map(item=>{
     const flow=project(item.project);
-    return {kind:'task',action:'task',id:item.id,title:item.title,context:flow?.title,date:item.dueDate||item.startDate,
+    return {kind:'task',action:'task',id:item.id,title:item.title,projectName:flow?.title,context:flow?.title,date:item.dueDate||item.startDate,
       startDate:item.startDate,durationDays:item.durationDays,deadline:isScheduleDate(item.dueDate),done:item.status==='done',needsSchedule:isOpen(item)&&!item.dueDate,
       owners:item.owners,area:flow?.area};
   });
@@ -5684,10 +5886,10 @@ function calendarSource(scope,start,end) {
   for (const meeting of meetingsInWindow(data,start,end)) {
     const refs=meetingProjectRefs([...meeting.refs,...meeting.followups]);
     const related=refs.map(ref=>ref.startsWith('workflow:')?project(ref.slice(9)):ref.startsWith('task:')?project(task(ref.slice(5))?.project):null).filter(Boolean);
-    if (own&&meeting.owner!==ui.actor&&!(meeting.participants||[]).includes(ui.actor)&&!related.some(flow=>flow.owner===ui.actor)&&!refs.some(ref=>ref.startsWith('task:')&&taskIds.has(ref.slice(5)))) continue;
+    if (own&&!meetingParticipant(meeting,ui.actor)) continue;
     if (specific&&!related.some(flow=>included.has(flow.id))) continue;
-    const meta={id:meeting.id,title:meeting.title,date:meeting.date,owners:[...new Set([meeting.owner,...(meeting.participants||[])])],area:related[0]?.area,areas:related.map(flow=>flow.area)};
-    if (!meeting.completedAt) entries.push({...meta,kind:'meeting',action:'open-meeting',context:ownerName(meeting.owner),
+    const meta={id:meeting.id,title:meeting.title,projectName:related.map(p=>p.title).join(', ')||'Meetings',date:meeting.date,owners:[...new Set([meeting.owner,...(meeting.participants||[])])],area:related[0]?.area,areas:related.map(flow=>flow.area)};
+    if (!meeting.google?.cancelled) entries.push({...meta,done:Boolean(meeting.completedAt),kind:'meeting',action:'open-meeting',context:ownerName(meeting.owner),
       time:meeting.time,end:meeting.end,repeat:Boolean(meeting.seriesId)});
     if (meeting.pinnedNote&&meeting.note?.trim()) entries.push({...meta,kind:'note',action:'open-pinned-meeting',
       context:meeting.time+' · '+ownerName(meeting.owner),pinned:true,text:meeting.note});
@@ -5714,7 +5916,7 @@ function removeCalendarNote(id) {
   runWrite(()=>workspaceApi.calendarNote(entry,'DELETE'),()=>dialog.close());
 }
 function createCalendar() {
-  return calendarUI({esc,symbol,option,button,iconButton,userName:ownerName,formDialog,render,dialog,formError,
+  return calendarUI({canAdd:()=>calendarProjects().length>0,esc,symbol,option,button,iconButton,userName:ownerName,formDialog,render,dialog,formError,
     saveNote:saveCalendarNote,removeNote:removeCalendarNote,getNote:getCalendarNote,source:calendarSource,getScope:activeCalendar,
     isDateEditor:scope=>scope!=='project',canPin:isAdmin});
 }
@@ -5738,7 +5940,8 @@ function profilePage() {
           <label class="field">Profile color <input type="color" name="color" value="${esc(member.color)}"></label>
 
           <label class="field">Time zone<select name="timeZone">${[...new Set([member.timeZone||'Asia/Tehran','UTC',...(Intl.supportedValuesOf?.('timeZone')||['Asia/Tehran','Europe/Berlin','America/New_York'])])].map(zone=>option(zone,zone,member.timeZone||'Asia/Tehran')).join('')}</select></label>
-          <fieldset class="availability-editor"><legend>Weekly availability</legend>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day,index)=>{const slot=member.availability?.[String(index)]||{};return `<div class="availability-edit-row"><strong>${day}</strong><select name="availability-${index}-status">${['unspecified','available','maybe','busy'].map(status=>option(status,status[0].toUpperCase()+status.slice(1),slot.status||'unspecified')).join('')}</select><input type="time" name="availability-${index}-start" value="${esc(slot.start||'')}"><input type="time" name="availability-${index}-end" value="${esc(slot.end||'')}" aria-label="${day} end"></div>`}).join('')}</fieldset>
+          <p>Save changes to your time zone before editing your weekly hours.</p>
+          ${button('edit20','My schedule','clock','ghost')}
           <div class="avatar-picker">
             <label class="field">Profile photo <input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
             ${member.photo?button('profile-remove-photo','Remove photo','trash','ghost'):''}
@@ -5921,10 +6124,8 @@ async function saveProfile(form,fields) {
   submit.disabled=true;
   try {
     const photo=file?.size?await profilePhoto(file):member.photo;
-    const availability={};
-    for (let day=0;day<7;day++) availability[String(day)]={status:fields.get('availability-'+day+'-status')||'unspecified',start:fields.get('availability-'+day+'-start')||'',end:fields.get('availability-'+day+'-end')||''};
     await runWrite(()=>workspaceApi.profile(null,{
-      name,pronouns,gender,color,photo,timeZone,availability,
+      name,pronouns,gender,color,photo,timeZone,
       roleTitle:fields.get('roleTitle').trim(),handle:fields.get('handle').trim(),
     }),null,form);
   } catch (error) {
@@ -6352,6 +6553,15 @@ app.addEventListener('contextmenu',event=>{
   relatedMenu(target.classList.contains('project-nav-button')?'project':'task',target.dataset.myWorkTask||target.dataset.value);
 });
 const handlers = {
+  edit20,book20,
+  date20:date=>{ui.date20=date;render();},
+  pick20:id=>{
+    if(id===ui.actor)return announce('The meeting organizer is included automatically.');
+    const ids=data.team.filter(m=>!isMeetingServiceAccount(m)&&(!ui.picks20||ui.picks20.includes(m.id))).map(m=>m.id);
+    if(ids.length===1&&ids.includes(id))return;
+    ui.picks20=ids.includes(id)?ids.filter(key=>key!==id):[...ids,id];
+    render();
+  },
   'message-peer':openChat,
   'message-box':key=>{ui.messageBox=key;render();},
   'refresh-talk':loadMailbox,
@@ -6418,6 +6628,7 @@ dateItem16,
   },
   reset15:()=>{resetSession();render()},
   ...calendar.handlers,
+  'calendar-new-task':date=>editTaskDialog(null,'backlog',date),
   'calendar-project':id=>openProject(id,null,'updates'),
   'profile-remove-photo':()=>runWrite(()=>workspaceApi.profile(null,{photo:null})),
   logout: async (_,trigger)=>{
@@ -7311,6 +7522,10 @@ document.addEventListener('change',event=>{
   if (field.matches('#linked-project-form select[name=target]')) {
     field.form.elements.milestone.innerHTML=milestoneOptions(project(field.value));
   }
+  if(field.matches('[data-calendar-picker]')){
+    const date=activeCalendar().state.date;
+    ui.calendarScope=field.value;activeCalendar().state.date=date;render();return;
+  }
   if (field.matches('[data-calendar-filter],[data-calendar-date]')) return calendar.change(field);
   if (field.dataset.periodFilter) {
     ui.periods[field.dataset.periodFilter]=field.value;render();
@@ -7635,6 +7850,7 @@ function upcomingMeetings() {
 }
 function listedMeetings(period) {
   const now=today();
+  if(period==='next7')return meetingsInWindow(data,now,dayAt(dayIndex(now)+6)).filter(m=>m.date>=now&&m.date<=dayAt(dayIndex(now)+6));
   if (!period) return upcomingMeetings();
   const view={'week':'week','month':'month','quarter':'quarter','year':'year'}[period];
   return view?meetingsInWindow(data,...calendarRange(now,view)):data.meetings;
@@ -7778,8 +7994,8 @@ function meetingsPanel(archived=false) {
   const participants=(selected?.participants||[]).filter(id=>!isMeetingServiceAccount(person(id)));
   const now=today(), period=ui.periods.meetings;
   const available=archived?data.meetings:listedMeetings(period);
-  const ordered=available.filter(item=>Boolean(item.completedAt)===archived&&(archived||inPeriod({dueDate:item.date},period)));
-  if (selected?.seriesId&&!ordered.some(item=>item.id===selected.id)) ordered.push(selected);
+  const ordered=available.filter(item=>Boolean(item.completedAt)===archived&&(archived||period==='next7'||inPeriod({dueDate:item.date},period)));
+  if (selected&&!ordered.some(item=>item.id===selected.id)) ordered.push(selected);
   ordered.sort((a,b)=>archived?b.completedAt.localeCompare(a.completedAt):
     Number(a.date<now)-Number(b.date<now)||(a.date<now?b.date.localeCompare(a.date):a.date.localeCompare(b.date))||a.time.localeCompare(b.time));
   return `<div class="workspace-split"><section class="panel meetings-list"><div class="panel-head"><h2>${archived?'Archived meetings':'Sessions'}</h2>${archived?'':periodFilter('meetings')}</div>
@@ -8759,6 +8975,7 @@ const studioForms = new Map(Object.entries({
     return saveMeetingChecklist(meeting,{agenda_action:'edit',agenda_index:index,agenda_text:entry.text,
       agenda_updated_text:fields.get('title').trim(),agenda_assigned_to:Number(fields.get('assignee'))||null},form);
   },
+  schedule20:form=>runWrite(()=>workspaceApi.profile(null,{availability:{slots:draft20}}),()=>dialog.close(),form),
   'profile-form': saveProfile,
   'direct-message-form': submitTalk,
   'start-talk-form': submitTalk,

@@ -3,7 +3,7 @@ import {asDate,dayAt,dayIndex,today} from './timing.js';
 const months=new Intl.DateTimeFormat('en',{month:'long',timeZone:'UTC'});
 const shortMonths=new Intl.DateTimeFormat('en',{month:'short',timeZone:'UTC'});
 const weekdays=['Sat','Sun','Mon','Tue','Wed','Thu','Fri'];
-const modes=[['week','Week'],['month','Month'],['quarter','3 months'],['year','Year']];
+const modes=[['week','Week'],['month','Month'],['quarter','3 months'],['year','Year'],['agenda','Agenda'],['load','Daily load'],['timeline','Timeline']];
 export const periodChoices=[['','Any time'],['week','This week'],['month','This month'],['quarter','3-month window'],['year','This year'],['unscheduled','Unscheduled']];
 const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(value||'')&&Number.isFinite(dayIndex(value))&&dayAt(dayIndex(value))===value;
 const add = (date,days) => dayAt(dayIndex(date)+days);
@@ -45,7 +45,7 @@ export function entrySpan(entry) {
 export function calendarItemTiming(entry,date) {
   const task=entry.kind==='task';
   const due=(task&&!entry.deadline)||!['task','milestone'].includes(entry.kind)?'':entry.date;
-  if (entry.done) return {label:task?'Completed':'Reached',tone:'complete'};
+  if (entry.done) return {label:task||entry.kind==='meeting'?'Completed':'Reached',tone:'complete'};
   if (valid(due)&&valid(date)) {
     const days=dayIndex(due)-dayIndex(date),count=Math.abs(days),unit=count===1?'day':'days';
     return days<0?{label:`${count} ${unit} overdue`,tone:'late'}:
@@ -89,7 +89,7 @@ function eventsByDay(entries,start,end) {
 }
 const isMidSpan=(entry,date)=>entry.kind==='task'&&entry.startDate<date&&date<entry.date&&valid(entry.startDate);
 
-export function calendarUI({esc,symbol,option,button,iconButton,userName,formDialog,saveNote,removeNote,getNote,source,getScope,render,dialog,formError,isDateEditor,canPin}) {
+export function calendarUI({canAdd=()=>false,esc,symbol,option,button,iconButton,userName,formDialog,saveNote,removeNote,getNote,source,getScope,render,dialog,formError,isDateEditor,canPin}) {
   const filters=(state,scope,areas,team)=>`<div class="calendar-filters">
     ${scope==='team'?`<label><span class="sr-only">Work area</span><select data-calendar-filter="area">${option('','All work areas',state.area)}${areas.map(item=>option(item.id,item.title,state.area)).join('')}</select></label>
       <label><span class="sr-only">Owner</span><select data-calendar-filter="owner">${option('','All owners',state.owner)}${team.map(item=>option(item.id,item.name,state.owner)).join('')}</select></label>`:''}
@@ -107,7 +107,7 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
     const dates=entry.kind==='task'?[entry.durationDays?entry.durationDays+'d':'',taskDates(entry,date)].filter(Boolean).join(' · '):'';
     return `<button type="button" class="calendar-entry ${entry.kind} ${tone}" data-action="${entry.action}" data-value="${esc(entry.id)}">
       <span class="calendar-entry-icon">${typeIcon(entry)}</span>
-      <span class="calendar-entry-copy"><strong>${esc(entry.title)}${entry.repeat?` <span class="calendar-repeat" title="Weekly meeting">${symbol('loop')}<span class="sr-only"> Weekly</span></span>`:''}</strong>${entry.context?`<small>${esc(entry.context)}</small>`:''}</span>
+      <span class="calendar-entry-copy"><strong>${esc(entry.title)}${entry.repeat?` <span class="calendar-repeat" title="Weekly meeting">${symbol('loop')}<span class="sr-only"> Weekly</span></span>`:''}</strong>${entry.owners.length?`<small>${esc(entry.owners.map(userName).join(', '))}</small>`:''}${entry.context?`<small>${esc(entry.context)}</small>`:''}</span>
       <span class="calendar-entry-timing"><span class="calendar-entry-tag">${esc(label)}</span>${dates?'<small>'+esc(dates)+'</small>':''}</span>${symbol('chevron','calendar-entry-open')}</button>`;
   }
   function focus(action,value) {
@@ -128,7 +128,7 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
         const pills=entries.slice().sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned))).slice(0,month?2:5);
         return `<button type="button" class="calendar-cell ${day<from||day>to?'outside':''}" data-action="calendar-date" data-value="${day}"
           aria-label="${asDate(day,true)}, ${entries.length} ${entries.length===1?'item':'items'}" aria-pressed="${isSelected}" ${isToday?'aria-current="date"':''}>
-          <span class="cal-day-number">${Number(day.slice(8))}</span>
+          <span class="cal-day-number">${Number(day.slice(8))} · ${entries.length}</span>
           <span class="cal-day-pills" aria-hidden="true">${pills.map(entry=>`<span class="cal-pill ${entry.kind} ${calendarItemTiming(entry,day).tone} ${isMidSpan(entry,day)?'continuing':''}">${typeIcon(entry)}<span>${esc(entry.title)}</span></span>`).join('')}
           ${entries.length>pills.length?`<span class="cal-overflow">+${entries.length-pills.length}</span>`:''}</span></button>`;
       }).join('')}</div>`;
@@ -146,12 +146,38 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
           <span class="cal-mini-grid" aria-hidden="true">${days.map(day=>{
             if (day<month||day>monthEnd) return '<span></span>';
             const entries=byDay.get(day)||[];
-            return `<span class="${entries.length?'has-work '+entries[0].kind:''} ${day===now?'current':''} ${selected&&day===state.date?'focus-day':''}">${Number(day.slice(8))}</span>`;
+            return `<span class="${entries.length?'has-work '+entries[0].kind:''} ${day===now?'current':''} ${selected&&day===state.date?'focus-day':''}">${Number(day.slice(8))} · ${entries.length}</span>`;
           }).join('')}</span></button>`;
       }).join('')}</div>`;
   }
+  function periodLayout(state,byDay,start,end,now) {
+    const days=dateList(start,end);
+    const count=d=>byDay.get(d)?.length||0;
+    const dayButton=d=>`<button class="btn ghost" type="button" data-action="calendar-date" data-value="${d}" aria-pressed="${d===state.date}" ${d===now?'aria-current="date"':''}>${asDate(d)} · ${count(d)}</button>`;
+    if(state.mode==='agenda')return `<div class="cal-stream">${days.filter(count).map(d=>dayButton(d)+byDay.get(d).map(e=>entryRow(e,d)).join('')).join('')||'<p>No scheduled items</p>'}</div>`;
+    const peak=Math.max(1,...days.map(count));
+    if(state.mode==='load')return `<div class="cal-stream">${days.map(d=>`<div>${dayButton(d)}<meter min="0" max="${peak}" value="${count(d)}" aria-label="Items on ${d}"></meter></div>`).join('')}</div>`;
+    const group=state.group||'project';
+    const rows=[...new Set(days.flatMap(d=>byDay.get(d)||[]))];
+    const groups=new Map();
+    for(const entry of rows){
+      const names=group==='owner'?entry.owners.map(userName):[group==='type'?typeMeta[entry.kind][1]:entry.projectName||entry.context];
+      for(const name of new Set(names.length?names:['Unassigned'])){
+        if(!groups.has(name))groups.set(name,[]);
+        groups.get(name).push(entry);
+      }
+    }
+    const cells=entry=>{
+      const [from,to]=entrySpan(entry);
+      return days.map(d=>`<span class="${d===now?'cal-now':''}" data-on="${from<=d&&d<=to}">${d===start&&from<start?'←':''}${d===end&&to>end?'→':''}</span>`).join('');
+    };
+    return `<div class="calendar-controls"><label>Group by <select data-calendar-filter="group">${['project','owner','type'].map(k=>option(k,k,group)).join('')}</select></label>
+      <label>Zoom <select data-calendar-filter="zoom">${[7,14,28].map(n=>option(String(n),n+' days',String(days.length))).join('')}</select></label></div>
+      <div class="cal-stream"><div class="cal-spans" style="--days:${days.length}"><strong>Daily volume</strong>${days.map(dayButton).join('')}
+      ${[...groups].sort(([a],[b])=>String(a).localeCompare(String(b))).map(([label,entries])=>`<b>${esc(label||'Unassigned')}</b>${entries.map(entry=>`<button type="button" data-action="${esc(entry.action)}" data-value="${esc(entry.id)}">${esc(entry.title)}</button>${cells(entry)}`).join('')}`).join('')}</div></div>`;
+  }
   function page(state,scope) {
-    const [start,end]=calendarRange(state.date,state.mode);
+    const [start,end]=state.mode==='timeline'?[state.date,add(state.date,Number(state.zoom||14)-1)]:calendarRange(state.date,state.mode);
     const {entries,areas,team}=source(scope,weekStart(start),add(weekStart(end),6));
     const all=visibleEntries(entries,state);
     const now=today();
@@ -166,12 +192,14 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
       (a.time||'').localeCompare(b.time||'')||a.title.localeCompare(b.title));
     const overdue=calendarOverdue(all,state.date,now);
     const todays=[...scheduled,...overdue];
-    const inDayView=entry=>state.dayView==='all'||entry.kind===state.dayView;
+    const query=(state.search||'').trim().toLowerCase();
+    const inDayView=entry=>(state.dayView==='all'||entry.kind===state.dayView)&&
+      [entry.title,entry.context,...entry.owners.map(userName)].join(' ').toLowerCase().includes(query);
     const shown=scheduled.filter(inDayView);
     const shownOverdue=overdue.filter(inDayView);
-    const undated=state.date===now?all.filter(entry=>entry.needsSchedule):[];
+    const undated=all.filter(entry=>entry.needsSchedule&&inDayView(entry));
     const monthName=months.format(dateObject(state.date));
-    const heading=state.mode==='week'?rangeLabel(start,end):state.mode==='year'?state.date.slice(0,4):
+    const heading=['week','timeline'].includes(state.mode)?rangeLabel(start,end):state.mode==='year'?state.date.slice(0,4):
       state.mode==='quarter'?`${shortMonths.format(dateObject(start))} – ${shortMonths.format(dateObject(end))} ${end.slice(0,4)}`:`${monthName} ${state.date.slice(0,4)}`;
     const dateControl=`<input type="date" aria-label="Jump to date" data-calendar-date value="${state.date}">`;
     return `<section class="calendar-shell" aria-label="${scope==='mine'?'My work':'Workspace'} calendar">
@@ -183,12 +211,13 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
         <div class="calendar-controls">${filters(state,scope,areas,team)}${dateControl}</div>
       </div>
       <div class="calendar-layout">
-        <div class="panel calendar-main">${state.mode==='week'||state.mode==='month'?fullGrid(state,byDay,now):miniatureGrid(state,byDay,now)}
+        <div class="panel calendar-main">${state.mode==='week'||state.mode==='month'?fullGrid(state,byDay,now):['agenda','load','timeline'].includes(state.mode)?periodLayout(state,byDay,start,end,now):miniatureGrid(state,byDay,now)}
           <div class="calendar-key">${kinds.map(kind=>`<span class="${kind}">${symbol(typeMeta[kind][0])}${typeMeta[kind][1]}</span>`).join('')}</div></div>
         <section class="panel calendar-agenda" aria-labelledby="selected-calendar-day">
           <header class="calendar-agenda-head"><span class="tile-icon">${symbol('timeline')}</span>
             <div><h3 id="selected-calendar-day">${asDate(state.date,true)}</h3><small>${todays.length} ${todays.length===1?'item':'items'}</small></div>
             ${isDateEditor(scope)?iconButton('calendar-note','Add day note','plus',state.date):''}</header>
+          <div class="calendar-controls"><input type="search" aria-label="Search selected day" placeholder="Title, project or person" data-calendar-filter="search" value="${esc(state.search||'')}">${canAdd()?button('calendar-new-task','New task','plus','ghost',state.date):''}</div>
           ${new Set(todays.map(entry=>entry.kind)).size>1?`<div class="calendar-day-filter" role="group" aria-label="Day agenda filter">
             ${[['all','All'],...kinds.filter(kind=>todays.some(entry=>entry.kind===kind)).map(kind=>[kind,typeMeta[kind][1]])].map(([value,label])=>`<button class="btn ghost" type="button" aria-pressed="${state.dayView===value}" data-action="calendar-agenda-filter" data-value="${value}">${label}</button>`).join('')}</div>`:''}
           <div class="calendar-agenda-list">${shown.map(entry=>entryRow(entry,state.date)).join('')}
@@ -230,7 +259,7 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
       if (!state) return;
       if (field.dataset.calendarFilter) state[field.dataset.calendarFilter]=field.type==='checkbox'?field.checked:field.value;
       else if (valid(field.value)) state.date=field.value;
-      state.dayView='all';render();
+      if(field.dataset.calendarFilter!=='search')state.dayView='all';render();
       const selector=field.dataset.calendarFilter?`[data-calendar-filter="${field.dataset.calendarFilter}"]`:'[data-calendar-date]';
       document.querySelector(selector)?.focus({preventScroll:true});
     },handlers:{
@@ -244,7 +273,8 @@ export function calendarUI({esc,symbol,option,button,iconButton,userName,formDia
       'calendar-today':()=>{const {state}=getScope();state.date=today();state.dayView='all';render();focus('calendar-today','');},
       'calendar-step':value=>{
         const {state}=getScope(); const step=Number(value);
-        if (state.mode==='week') state.date=add(state.date,step*7);
+        if(state.mode==='timeline')state.date=add(state.date,step*Number(state.zoom||14));
+        else if (state.mode==='week') state.date=add(state.date,step*7);
         else state.date=monthBoundary(state.date,step*(state.mode==='year'?12:state.mode==='quarter'?3:1));
         state.dayView='all';render();focus('calendar-step',value);
       },
