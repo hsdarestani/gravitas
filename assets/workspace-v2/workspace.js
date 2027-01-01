@@ -1,5 +1,5 @@
-Warning: truncated output (original token count: 148503)
-Total output lines: 9081
+Warning: truncated output (original token count: 149073)
+Total output lines: 9102
 
 import { inboxCopy } from './inbox-copy.js';
 import { contentBankUI } from './content-bank.js?v=studio-bank-v2';
@@ -63,6 +63,8 @@ const data = {};
 let stateLoaded = false;
 let personalWork,contentBank;
 let restoringRoute = false;
+let talkLoading = false;
+let talkError = '';
 const availableDetails = new Map();
 const pendingDetails = new Map();
 const detailsErrors = new Map();
@@ -2796,9 +2798,7 @@ const cardCues = {
 };
 function cardCue(item) {
   if (item.status==='done') return 'done';
-  if (!isActiveProject(project(item.project))) return 'closed';
-  if (!isOpen(item)) re…48503 tokens truncated…ran','Europe/Amsterdam','Europe/Berlin','UTC','America/New_York','America/Los_Angeles'].map(zone=>option(zone,zone,member.timeZone||'Asia/Tehran')).join('')}</select></label>
-          <fieldset class="availability-editor"><legend>Weekly availability</legend>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day,index)=>{const slot=member.availability?.[String(index)]||{};return `<div class="availability-edit-row"><strong>${day}</strong><select name="availability-${index}-status">${['unspecified','available','maybe','busy'].map(status=>option(status,status[0].toUpperCase()+status.slice(1),slot.status||'unspecified')).join('')}</select><input type="time" name="availability-${index}-start" value="${esc(slot.start||'')}"><input type="time" name="availability-${index}-end" value="${esc(slot.end||'')}" aria-label="${day} end"></div>`}).join('')}</fieldset>
+  if (!isActiveProject(project(item.projec…49073 tokens truncated…or"><legend>Weekly availability</legend>${['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map((day,index)=>{const slot=member.availability?.[String(index)]||{};return `<div class="availability-edit-row"><strong>${day}</strong><select name="availability-${index}-status">${['unspecified','available','maybe','busy'].map(status=>option(status,status[0].toUpperCase()+status.slice(1),slot.status||'unspecified')).join('')}</select><input type="time" name="availability-${index}-start" value="${esc(slot.start||'')}"><input type="time" name="availability-${index}-end" value="${esc(slot.end||'')}" aria-label="${day} end"></div>`}).join('')}</fieldset>
           <div class="avatar-picker">
             <label class="field">Profile photo <input type="file" name="photo" accept="image/png,image/jpeg,image/webp,image/gif,image/avif"></label>
             ${member.photo?button('profile-remove-photo','Remove photo','trash','ghost'):''}
@@ -3409,9 +3409,9 @@ app.addEventListener('contextmenu',event=>{
   relatedMenu(target.classList.contains('project-nav-button')?'project':'task',target.dataset.myWorkTask||target.dataset.value);
 });
 const handlers = {
-  'message-peer':id=>{ui.messagePeer=id;const unread=data.directMessages.filter(row=>row.senderId===id&&row.recipientId===ui.actor&&!row.read_at);for(const row of unread) row.read_at=new Date().toISOString();render();unread.forEach(row=>runWrite(()=>workspaceApi.directMessages({action:'read'},'PATCH',row.id)));},
+  'message-peer':id=>{ui.messagePeer=id;const conversation=(data.talkConversations||[]).find(row=>String(row.id)===String(id));const unread=data.directMessages.filter(row=>conversation?row.conversationId===conversation.id&&row.senderId!==ui.actor:row.senderId===id&&row.recipientId===ui.actor&&!row.read_at);render();unread.forEach(row=>runWrite(()=>workspaceApi.talk({action:'read',conversation:conversation?.id||id,message_id:row.id},'POST')));},
   'new-direct-message':()=>newDirectMessage(),
-  'direct-message-save':id=>runWrite(()=>workspaceApi.directMessages({action:'save'},'PATCH',id),()=>{const row=data.directMessages.find(item=>item.id===id);if(row)row.saved=!row.saved;render();}),
+  'direct-message-save':id=>{const row=data.directMessages.find(item=>item.id===String(id));const conversation=row?.conversationId||'';runWrite(()=>workspaceApi.talk({action:'save',conversation,message_id:id,saved:!row?.saved},'POST'),()=>{if(row)row.saved=!row.saved;render();});},
   'inbox-save':id=>toggleInboxSaved(id),
   'inbox-badge-settings':()=>inboxBadgeDialog(),
   'assign-work':id=>{

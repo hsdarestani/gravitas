@@ -212,7 +212,7 @@ export const workspaceApi = {
   taskSchedule: tasks => request(studio + 'schedule/', 'POST', {tasks}),
   taskReminder: (id,note) => request(studio + `tasks/${Number(id)}/reminder/`, 'POST', {note}),
   inbox:()=>request(studio+'reminders/'),
-  directMessages: (fields={}, method='GET', id='') => request(studio+'messages/'+(id?Number(id)+'/':''), method, method==='GET'?undefined:fields),
+  talk: (fields={}, method='GET') => request(studio+'talk/', method, method==='GET'?undefined:fields),
 
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),

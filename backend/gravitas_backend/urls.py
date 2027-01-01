@@ -114,6 +114,7 @@ from core.studio_idea_api import (idea_conflict, idea_diff, idea_history, idea_r
 from core.studio_reminders import reminders, remind_task
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
 from core.workspace_studio_activity import studio_admin_activity
+from core.workspace_studio_talk import studio_talk
 
 urlpatterns = [
     path('api/workspace-v2/studio/', studio_shell),
@@ -139,6 +140,7 @@ urlpatterns = [
     path('api/workspace-v2/content-bank/conflicts/<uuid:conflict_id>/', idea_conflict),
     path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
     path('api/workspace-v2/reminders/', reminders),
+    path('api/workspace-v2/talk/', studio_talk),
     path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),
     path('api/workspace-v2/my-work/', studio_my_work),
     path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),

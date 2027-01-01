@@ -240,7 +240,8 @@ export function workspaceData(payload) {
     reminders:payload.my_reminders||[],
     reminderSettings:payload.reminder_settings||{},
     inboxPreferences:payload.inbox_preferences||{},
-    directMessages:(payload.direct_messages||[]).map(row=>({...row,id:id(row.id),senderId:id(row.sender.id),recipientId:id(row.recipient.id)})),
+    talkConversations:(payload.talk?.conversations||[]).map(row=>({...row,id:String(row.id),peerId:row.peer_id? id(row.peer_id):null,participants:(row.participants||[]).map(person=>({...person,id:id(person.id)}))})),
+    directMessages:(payload.talk?.messages||payload.direct_messages||[]).map(row=>({...row,id:String(row.id),conversationId:String(row.conversation_id||row.conversationId||''),senderId:row.sender?.id?id(row.sender.id):null,recipientId:row.recipient?.id?id(row.recipient.id):null})),
     sentReminders:payload.sent_reminders||{},
     contentBank:payload.content_bank||{},
   };

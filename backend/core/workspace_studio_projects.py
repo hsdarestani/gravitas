@@ -647,6 +647,20 @@ def _create_project(request, workspace, data, private=False, *, workflow_snapsho
 @studio_access
 def studio_preferences(request, workspace):
     data = _body(request) or {}
+    if set(data) == {'inbox'}:
+        inbox = data.get('inbox')
+        allowed = {'saved_ids', 'badge_categories'}
+        if not isinstance(inbox, dict) or set(inbox) - allowed:
+            return error('invalid_inbox_preferences', 400)
+        saved = inbox.get('saved_ids', [])
+        badges = inbox.get('badge_categories', [])
+        if (not isinstance(saved, list) or len(saved) > 500 or any(not isinstance(v, int) or v < 1 for v in saved)
+                or not isinstance(badges, list) or len(badges) > 12 or any(not isinstance(v, str) or len(v) > 40 for v in badges)):
+            return error('invalid_inbox_preferences', 400)
+        row, _ = WorkspaceStudioPreferences.objects.get_or_create(user=request.user)
+        row.profile = {**row.profile, 'inbox': {'saved_ids': sorted(set(saved)), 'badge_categories': sorted(set(badges))}}
+        row.save(update_fields=['profile'])
+        return JsonResponse({'ok': True, 'inbox': row.profile['inbox']})
     if set(data) == {'showroom_view'}:
         view = data['showroom_view']
         if not isinstance(view, dict) or set(view) != {'scope', 'size', 'color'}:
@@ -1178,7 +1192,7 @@ def studio_profile(request, workspace, user_id=None):
     data = _body(request) or {}
     if user_id is None:
         target = actor
-        allowed = {'name','pronouns','gender','color','photo'}
+        allowed = {'name','pronouns','gender','color','photo','timeZone','availability'}
     else:
         if role not in ('owner', 'admin'):
             return error('permission_denied', 403)
@@ -1199,7 +1213,7 @@ def studio_profile(request, workspace, user_id=None):
     if set(data) - allowed:
         transaction.set_rollback(True)
         return error('invalid_profile', 400)
-    lengths = {'name':80,'pronouns':40,'gender':60,'roleTitle':120,'handle':60}
+    lengths = {'name':80,'pronouns':40,'gender':60,'roleTitle':120,'handle':60,'timeZone':80}
     for key, limit in lengths.items():
         if key in data and not _text(data[key], limit, key in ('name','handle')):
             transaction.set_rollback(True)
@@ -1214,6 +1228,20 @@ def studio_profile(request, workspace, user_id=None):
         value = data['photo']
         if not _text(value, 256000) or not re.fullmatch(r'data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+',value):
             return error('invalid_profile_photo', 400)
+    if 'timeZone' in data:
+        from zoneinfo import available_timezones
+        if not isinstance(data['timeZone'], str) or data['timeZone'] not in available_timezones():
+            transaction.set_rollback(True)
+            return error('invalid_profile_timezone', 400)
+    if 'availability' in data:
+        schedule = data['availability']
+        if (not isinstance(schedule, dict) or set(schedule) - {str(i) for i in range(7)}
+                or any(not isinstance(value, dict) or set(value) - {'status','start','end'}
+                       or value.get('status') not in ('available','maybe','busy','unspecified')
+                       or not all(isinstance(value.get(key, ''), str) and len(value.get(key, '')) <= 5 for key in ('start','end'))
+                       for value in schedule.values())):
+            transaction.set_rollback(True)
+            return error('invalid_profile_availability', 400)
         try:
             b64decode(value.split(',',1)[1], validate=True)
         except Error:

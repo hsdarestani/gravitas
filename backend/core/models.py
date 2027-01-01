@@ -933,27 +933,6 @@ class WorkspaceStudioContextAttachment(models.Model):
     size = models.PositiveIntegerField()
 
 
-class WorkspaceStudioDirectMessage(models.Model):
-    """A durable one-to-one Studio conversation message."""
-    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name='studio_direct_messages')
-    sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='studio_direct_messages_sent')
-    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='studio_direct_messages_received')
-    body = models.CharField(max_length=10000, blank=True)
-    references = models.JSONField(default=list, blank=True)
-    reply_to = models.ForeignKey('self', on_delete=models.SET_NULL, null=True, blank=True, related_name='replies')
-    saved_by = models.JSONField(default=list, blank=True)
-    edited_at = models.DateTimeField(null=True, blank=True)
-    deleted_at = models.DateTimeField(null=True, blank=True)
-    read_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        ordering = ['created_at', 'id']
-        indexes = [
-            models.Index(fields=['workspace', 'sender', 'recipient', 'created_at'], name='studio_dm_pair_time'),
-            models.Index(fields=['workspace', 'recipient', 'read_at'], name='studio_dm_unread'),
-        ]
-
 
 class WorkspaceStudioNotebookImage(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
