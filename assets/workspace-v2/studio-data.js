@@ -239,6 +239,8 @@ export function workspaceData(payload) {
     personalChecklist:payload.personal_checklist||[],
     reminders:payload.my_reminders||[],
     reminderSettings:payload.reminder_settings||{},
+    inboxPreferences:payload.inbox_preferences||{},
+    directMessages:(payload.direct_messages||[]).map(row=>({...row,id:id(row.id),senderId:id(row.sender.id),recipientId:id(row.recipient.id)})),
     sentReminders:payload.sent_reminders||{},
     contentBank:payload.content_bank||{},
   };
