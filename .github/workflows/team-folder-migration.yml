@@ -1,6 +1,7 @@
 name: Migrate Research Files to Team Folders
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -8,9 +9,6 @@ on:
       - 'ops/migrations/nextcloud-team-folders.mode'
       - 'backend/core/management/commands/migrate_project_files_to_team_folders.py'
       - 'backend/core/test_team_folder_migration.py'
-  workflow_run:
-    workflows: ['Provision Gravitas Nextcloud']
-    types: [completed]
 
 permissions:
   contents: read
@@ -63,14 +61,14 @@ jobs:
       group: gravitas-production
       queue: max
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'workflow_run' || github.event.workflow_run.event == 'workflow_dispatch') && github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_sha == github.sha)
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout the exact deployed revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
 
       - name: Resolve migration mode
         id: migration_mode
