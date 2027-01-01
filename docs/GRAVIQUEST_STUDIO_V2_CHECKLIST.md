@@ -10,13 +10,23 @@ Continue on feature/ahmad-studio-v2 against release/consolidated-staging. No pro
 - [x] [Workspace Reliability](https://github.com/hsdarestani/gravitas/actions/runs/53185252794) passed on cb92b506. The separate [public regression](https://github.com/hsdarestani/gravitas/actions/runs/53185252818) completed Chromium and Firefox. WebKit was cancelled during dependency installation.
 - [ ] Before deployment require the complete public browser matrix including WebKit and Workspace Reliability on the exact candidate. Check the new runs on explicit continuation. No rerun of the older head is needed.
 
+## Canvas, tasks and reporting checkpoint after b40bb330
+
+- [x] Previous head passed [Workspace Reliability](https://github.com/hsdarestani/gravitas/actions/runs/53187958560) and [public browser regression](https://github.com/hsdarestani/gravitas/actions/runs/53187958523). Do not rerun cb92b506. Verify both jobs again on the staging candidate.
+- [x] C53, C56–58 implementation work includes the canvas selection menu, deadlines, grouping, atomic completion and the Studio clipboard. Copy remaps dependencies inside the selection. Cut preserves IDs and requires management of both projects. Cross-project moves with canonical storage, pending folders, linked content or external dependencies are deliberately rejected. Use copy for independent new work.
+- [x] C59–60 added board links, contributor estimates and daily actual hours with per-person revision checks. Review controls are in Overview. C63 separates searchable workflows and presets and adds preset deletion.
+- [x] C69–71 added graph modes, linked milestones, dependency lines, project spans, logged effort and completed work filters. C73, C75, C77 added report details, separate ACL-filtered archive insights, KPI and report display, project reopening, grouped admin navigation and team reports.
+- [x] Local JS parsing, Python compilation and simulated DOM checks covered the three graph modes, four workload views, template tabs, team reports, effort totals and archive outcome filtering. Added Django coverage in test_studio_v9.py for time edits, links, dependency copy replay and rollback. Django and real browser results pending CI.
+- [ ] Next verify clipboard, task APIs and report filters on real records. Continue C50–52 readiness and arrow handoffs, template authoring, review independence and manual overrides. Keep Replace and existing permission gates intact.
+- [ ] C66–79 still require full monthly planning and OKR operations, archived graph and historical workload coverage, waiting-time history, daily collection controls, closeout prompts, task recovery, administration roles, reminders and visual and mobile acceptance. Check individual matrix entries below. These implementation notes do not mark live acceptance.
+
 ## Calendar and coordination implementation
 
 - [x] M071–077, C38–39 implemented in workspace.js and studio-v9.css using the supplied availability layout. Weekly slots use 336 Saturday-first half hours in the profile's local zone. Existing Sunday-indexed single intervals remain readable. Organizer is included automatically. Meeting proposals open the existing Tehran-time editor for confirmation.
 - [x] M094–100, C30–35 implemented for personal, team and project views. Selection prefills new task dates. Calendar reads existing permission-filtered records. Added Agenda, Daily load and grouped Timeline with 7/14/28 day windows.
-- [x] Sessions default to the next seven days. Local Node fixture exercised DST transitions, legacy schedules, Maybe opt-in, missing meeting duration, organizer and participant conflicts, calendar scope and seven layouts. Added real browser checks for scope, zoom and schedule editing. Browser results pending.
+- [x] Sessions default to the next seven days. Local Node fixture exercised DST transitions, legacy schedules, Maybe opt-in, missing meeting duration, organizer and participant conflicts, calendar scope and seven layouts. Added real browser checks for scope, zoom and schedule editing. Browser CI passed on b40bb330.
 - [ ] Check live mobile layout, calendar task creation and persistence, schedule reload, recurring conflicts and multi-user behavior. The acceptance matrix below remains unchecked until verified.
-- [ ] Next batch should complete admin-defined shared calendars (C36, M101, M258), meeting tabs and linked work, then workflow editor and handoffs. Preserve independent Platform Admin.
+- [ ] Complete admin-defined shared calendars (C36, M101, M258), meeting tabs and linked work, then workflow editor and handoffs. Preserve independent Platform Admin.
 - [ ] Finish Talk attachments, drawings, work links, search, replies, pagination and synchronized delivery/read behavior. Validate one-to-one and group access using mapped identities. No standalone chat store or iframe.
 - [ ] Deploy approved exact SHA to staging only. Record authenticated desktop and mobile results, screenshots, role checks and regression evidence here.
 

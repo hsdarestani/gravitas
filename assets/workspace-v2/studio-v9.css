@@ -1910,3 +1910,24 @@ dialog:has(#schedule20){width:min(1060px,96vw);max-width:96vw}
 .calendar-shell .cal-day-number{border-radius:8px;padding:2px 4px;white-space:nowrap;width:auto}
 .calendar-shell .cal-spans [data-on=true]{text-align:center;font-weight:700}
 .calendar-shell .calendar-main,.calendar-shell .calendar-agenda{min-width:0}
+
+/* Task tools, reporting and administration */
+.studio-links a, .studio-load article > * { min-width:0; overflow-wrap:anywhere }
+.studio-links form, .admin-groups, .studio-goals { display:grid; gap:10px; margin-block:12px }
+.studio-links form { grid-template-columns: minmax(0,2fr) minmax(0,1fr) auto; align-items:end }
+.studio-links .form-error { grid-column:1/-1 }
+.studio-load article { display:grid; grid-template-columns:1.3fr 1fr 1fr 1fr; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--line) }
+.studio-load article button, .studio-load .load-title { text-align:left; justify-content:start; white-space:normal; overflow-wrap:anywhere }
+.load-key::before { content:""; display:inline-block; width:.75em; height:.75em; margin-inline-end:.4em; border-radius:50%; background:var(--owner) }
+.cal-spans.load-span [data-on=true] { background:var(--owner); border-block:6px solid var(--raised) }
+.cal-spans.load-span .load-title { position:sticky; left:0; z-index:1; background:var(--raised) }
+.network-lines line.dependency { stroke:var(--accent); stroke-width:2; stroke-dasharray:6 3 }
+[data-library-text][hidden] { display:none!important }
+.admin-groups .admin-tabs { display:flex; flex-wrap:wrap; align-items:center; margin:0; max-width:100% }
+.admin-groups strong { min-width:80px; padding-inline:8px; color:var(--subtle) }
+.builder-selection-bar { flex-wrap:wrap; max-width:100%; max-height:40vh; overflow:auto }
+@media (max-width:760px) {
+  .studio-load article, .studio-links form { grid-template-columns:minmax(0,1fr); gap:6px }
+  .admin-groups .admin-tabs strong { width:100% }
+  .builder-selection-bar button { min-height:40px }
+}

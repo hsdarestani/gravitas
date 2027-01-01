@@ -122,6 +122,56 @@ def _task_for(request, task_id, **kwargs):
     return workspace, task
 
 
+def _effort_summary(task, actor):
+    """Hundredths of hours. Only the viewer gets a per-day breakdown."""
+    records = task.source_metadata.get('studio_effort', {})
+    own = records.get(str(actor.pk), {})
+    totals = {
+        key: {'estimate': record.get('estimate'), 'actual': sum(record.get('days', {}).values()) or None}
+        for key, record in records.items()
+    }
+    return {'mine': own, 'totals': totals}
+
+
+def _log_effort(request, task):
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    user = request.user
+    if not (user.pk == task.owner_id or task.studio_contributors.filter(pk=user.pk).exists()):
+        return error('permission_denied', 403)
+    if task.status == 'archived' or canonical_id(task.pk) != task.pk:
+        return error('task_not_editable', 409)
+    payload = _body(request) or {}
+    day = payload.get('day')
+    try:
+        work_date = date.fromisoformat(day)
+    except (TypeError, ValueError):
+        return error('invalid_effort', 400)
+    estimate, actual = payload.get('estimate'), payload.get('actual')
+    if (day != work_date.isoformat() or work_date > timezone.localdate(timezone=ZoneInfo('Asia/Tehran'))
+            or type(actual) is not int or not 0 <= actual <= 2400
+            or (estimate is not None and (type(estimate) is not int or not 0 <= estimate <= 10000000))):
+        return error('invalid_effort', 400)
+    records = task.source_metadata.get('studio_effort', {}).copy()
+    key = str(user.pk)
+    previous = records.get(key, {})
+    if payload.get('revision') != previous.get('revision', 0):
+        return error('effort_changed', 409)
+    days = previous.get('days', {}).copy()
+    if actual:
+        days[day] = actual
+    else:
+        days.pop(day, None)
+    records[key] = {'estimate': estimate or None, 'days': days, 'revision': previous.get('revision', 0) + 1}
+    task.source_metadata = {**task.source_metadata, 'studio_effort': records}
+    # Studio-only metadata, like studio_schedule on a metadata-only edit.
+    # The task is locked. No DAV task field changed.
+    OperatingTask.objects.filter(pk=task.pk).update(source_metadata=task.source_metadata, updated_at=timezone.now())
+    _log(request, task, 'task.effort_updated', {'day': day})
+    return JsonResponse({'ok': True, 'effort': _effort_summary(task, user)})
+
+
 def _studio_task_summary(user, row, board_task, board_can_edit, members):
     """The same allowlisted task projection for initial state and confirmed writes."""
     task = {key: board_task[key] for key in (
@@ -135,6 +185,7 @@ def _studio_task_summary(user, row, board_task, board_can_edit, members):
     task['meeting_id'] = row.meeting_id
     task['milestone_id'] = row.milestone_id
     task['bank_source'] = row.source_metadata.get('bank_source')
+    task['effort'] = _effort_summary(row, user)
     task['duration_days'] = row.studio_duration_days
     task['labels'] = row.studio_labels
     task['schedule_override'] = task_schedule(row)
@@ -857,7 +908,7 @@ def _change_dependency(request, workspace, payload):
 @require_GET
 @studio_access
 def studio_task_details(request, workspace, task_id):
-    from .task_board_api import _attachment_json, _checklist_item_json, _comment_json, _task_activity_events
+    from .task_board_api import _external_link_json, _attachment_json, _checklist_item_json, _comment_json, _task_activity_events
     from .studio_checklists import RELATIONS as checklist_relations
     from .task_workflow_api import task_workflow
 
@@ -876,6 +927,7 @@ def studio_task_details(request, workspace, task_id):
         'ok': True,
         'comments': [_comment_json(row) for row in comments[:500]],
         'checklist': [_checklist_item_json(row) for row in checklist[:500]],
+        'links': [_external_link_json(row) for row in task.external_links.all()[:100]],
         'attachments': [{**_attachment_json(row),
                          'download_url': f'/api/workspace-v2/tasks/{task.pk}/attachments/{row.pk}/'}
                         for row in attachments[:300]],
@@ -891,10 +943,14 @@ def studio_task_content(request, workspace, task_id, kind, item_id=None):
     from .task_board_api import task_attachment_download, task_attachments, task_checklist, task_checklist_item, task_comments
     from .task_workflow_api import task_workflow
 
-    _, task = _task_for(request, task_id, counts=False)
+    _, task = _task_for(request, task_id, counts=False, lock=kind in ('effort', 'links'))
     scope = _task_project_read if request.method == 'GET' else _task_project_edit
     if not task or not scope(request.user, task):
         return error('task_not_found', 404)
+    if kind == 'effort' and item_id is None and request.method == 'POST':
+        if not operating_api._editable(request, workspace):
+            return error('permission_denied', 403)
+        return _log_effort(request, task)
     if kind == 'workflow' and item_id is None:
         return task_workflow(request, task_id, studio=True)
     if kind == 'comments' and request.method == 'PATCH' and item_id is not None:
@@ -922,6 +978,9 @@ def studio_task_content(request, workspace, task_id, kind, item_id=None):
         return task_attachment_download(request, task_id, item_id)
     if not can_edit(request.user, task) or not operating_api._editable(request, workspace):
         return error('permission_denied', 403)
+    if kind == 'links' and item_id is None and request.method in ('POST', 'DELETE'):
+        from .task_board_api import task_external_links
+        return task_external_links(request, task_id)
     if kind == 'attachments' and request.method == 'POST' and item_id is None:
         return task_attachments(request, task_id)
     if kind == 'checklist' and request.method == 'POST' and item_id is None:

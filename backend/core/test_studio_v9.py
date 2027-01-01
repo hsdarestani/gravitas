@@ -17,6 +17,55 @@ class StudioVersionNine(TestCase):
     patch = base.WorkspaceStudioTests.patch_studio
     task = base.WorkspaceStudioTests.task
 
+    def test_effort_daily_replacement_and_stale_edit(self):
+        task = self.task('Record time')
+        endpoint = f'tasks/{task.pk}/effort/'
+        fields = dict(day='2025-02-01', estimate=400, actual=125, revision=0)
+        first = self.post(endpoint, fields)
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(self.post(endpoint, fields).status_code, 409)
+        fields.update(revision=1, actual=50)
+        second = self.post(endpoint, fields).json()['effort']
+        self.assertEqual(second['totals'][str(self.admin.pk)], {'estimate': 400, 'actual': 50})
+        self.assertEqual(self.post(endpoint, dict(fields, revision=2, actual=2401)).status_code, 400)
+        task.refresh_from_db()
+        self.assertEqual(task.source_metadata['studio_effort'][str(self.admin.pk)]['days'], {'2025-02-01': 50})
+
+    def test_studio_links_use_board_validation(self):
+        task = self.task('References')
+        endpoint = f'tasks/{task.pk}/links/'
+        self.assertEqual(self.post(endpoint, {'url': 'file:///local'}).status_code, 400)
+        response = self.post(endpoint, {'url': 'https://example.org/source', 'title': 'Source'})
+        self.assertIn(response.status_code, (200, 201), response.content)
+        self.assertEqual(task.external_links.get().title, 'Source')
+
+    def test_copy_selection_remaps_edges_and_replays_once(self):
+        first = self.task('Source')
+        second = self.task('Target')
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        rows = [dict(id=t.pk, revision=t.updated_at.isoformat(), position=dict(x=x, y=100))
+                for t, x in [(first, 100), (second, 500)]]
+        payload = dict(action='copy', destination=self.project.pk, nonce=str(uuid4()), tasks=rows)
+        response = self.post('transfer/', payload)
+        self.assertEqual(response.status_code, 200, response.content)
+        ids = response.json()['ids']
+        self.assertTrue(set(ids).isdisjoint({first.pk, second.pk}))
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task_id=ids[1], predecessor_id=ids[0]).exists())
+        self.assertEqual(self.post('transfer/', payload).json()['ids'], ids)
+        self.assertEqual(OperatingTask.objects.filter(project=self.project, title__in=['Source', 'Target']).count(), 4)
+
+    def test_selection_rejected_transition_rolls_back_first_task(self):
+        first = self.task('Independent')
+        second = self.task('Waiting')
+        second.status = 'waiting'
+        second.save()
+        rows = [dict(id=t.pk, revision=t.updated_at.isoformat()) for t in (first, second)]
+        response = self.post('transfer/', dict(action='finish', tasks=rows))
+        self.assertEqual(response.status_code, 409, response.content)
+        first.refresh_from_db()
+        self.assertEqual(first.status, 'ready')
+        self.assertIsNone(first.completed_at)
+
     def test_role_boundaries(self):
         self.project.owner = self.member
         self.project.save()

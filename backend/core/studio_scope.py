@@ -38,17 +38,31 @@ def eligible_notice(task):
 
 def archive(workspace, user):
     """Separate ACL-checked projection. Never mix archive IDs into active selectors."""
-    from .platform_access import access_batch, can_view
+    from .platform_access import access_batch, can_edit, can_view
+    from .platform_runtime_v3 import core_role
+
+    admin = core_role(user, workspace) in ('owner', 'admin')
     all_areas = exclude_trashed(OperatingProcess.objects.filter(workspace=workspace), workspace, 'area')
     rows = list(exclude_trashed(candidates(workspace), workspace, 'project')
                 .filter(studio_project__process__in=all_areas).select_related('studio_project__process'))
     with access_batch(user, rows):
         allowed = {p.pk:p for p in rows if can_view(user, p)}
+
+    def project_summary(p):
+        studio = p.studio_project
+        return dict(id=p.pk, title=p.title, archived=p.archived, description=p.description,
+                    revision=studio.revision, kpis=studio.kpis,
+                    can_reopen=(p.archived and studio.process.active and (admin or p.owner_id == user.pk)
+                                and can_edit(user, p)),
+                    outcome=studio.outcome or ('done' if p.archived else 'active'),
+                    area=studio.process.name, area_id=studio.process_id, tasks=[],
+                    completions=[{'body': c.get('body', ''), 'closedAt': c.get('closedAt', '')}
+                                 for c in studio.completions])
+
     result = {}
     for p in allowed.values():
-        area = p.studio_project.process
         if p.archived:
-            result[p.pk] = dict(id=p.pk, title=p.title, completions=[{'body': c.get('body','')} for c in p.studio_project.completions], archived=p.archived, description=p.description, area=area.name, area_id=area.pk, tasks=[])
+            result[p.pk] = project_summary(p)
     rows = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace, project_id__in=allowed),
                                 workspace, 'task').select_related('project__workspace', 'workspace'))
     with access_batch(user, rows):
@@ -56,9 +70,14 @@ def archive(workspace, user):
                    and can_view(user, t)}
     for t in visible.values():
         p = allowed[t.project_id]
-        area = p.studio_project.process
-        item = result.setdefault(p.pk, dict(id=p.pk, title=p.title, completions=[{'body': c.get('body','')} for c in p.studio_project.completions], archived=p.archived, description=p.description, area=area.name, area_id=area.pk, tasks=[]))
-        item['tasks'].append(dict(id=t.pk, title=t.title, parent=t.parent_id if t.parent_id in visible else None))
+        if p.pk not in result:
+            result[p.pk] = project_summary(p)
+        records = t.source_metadata.get('studio_effort', {})
+        result[p.pk]['tasks'].append(dict(
+            id=t.pk, title=t.title, parent=t.parent_id if t.parent_id in visible else None,
+            completed=bool(t.completed_at or t.status == WorkStatus.DONE),
+            actual=sum(sum(record.get('days', {}).values()) for record in records.values()),
+        ))
     return list(result.values())
 
 

@@ -37,7 +37,7 @@ export function taskSummaryData(row, actor) {
       Date.parse(row.planned_schedule.start_date))/86400000)+1 : null), importance:importanceByPriority[row.priority] ?? 5,
     dueDate:recordedDue, startDate:recordedStart, recordedDue, recordedStart, handoffDate:'',
     startedAt:row.started_at, completedAt:row.completed_at, updatedAt:row.updated_at,
-    parentId:id(row.parent_id), meetingId:id(row.meeting_id),bankSource:row.bank_source,
+    parentId:id(row.parent_id), meetingId:id(row.meeting_id),bankSource:row.bank_source, effort:row.effort||{},
     workflowState:row.workflow_state, workflowPosition:row.workflow_position,
     blockedByDependency:row.blocked_by_dependency, blockedReason:row.blocked_reason,
     predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], workflowChecklist:row.workflow_checklist||[], attachments:[], history:[],
@@ -274,7 +274,7 @@ export function taskDetailsData(payload) {
     checklist:payload.checklist.map(checklistData),
     notes:payload.comments.map(row=>({id:id(row.id), actor:id(row.author.id), body:row.body, at:row.created_at, updatedAt:row.updated_at,
       mentions:row.mentions.map(person=>id(person.id)), parentId:id(row.parent_id),pinnedAt:row.pinned_at})),
-    attachments:payload.attachments,
+    attachments:payload.attachments, links:payload.links||[],
     history:payload.events.map(row=>({
       id:id(row.id), actor:id(row.actor?.id), text:row.detail?.title || row.action, at:row.created_at,
       body:row.report?.summary || '', action:row.action,

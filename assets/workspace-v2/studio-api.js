@@ -2,6 +2,11 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  invalid_effort:'Choose a valid date through today and enter up to 24 actual hours.',
+  effort_changed:'Your time entry changed elsewhere. Reload before editing it.',
+  invalid_link_url:'Enter an HTTP or HTTPS address without embedded credentials.',
+  transfer_conflict:'The selection changed or includes related records that cannot move safely. Check dependencies and try copying instead.',
+  transfer_restricted:'Only editable workspace tasks can be transferred. Private and reviewed tasks must stay in their workflow.',
   okr_milestone_not_found: 'This milestone is no longer available. Reopen the key result to see its current milestones.',
   okr_review_changed: 'The milestone or review changed. Refresh and check the latest report before saving.',
   okr_report_pending: 'Review the pending report before changing this milestone.',
@@ -208,6 +213,9 @@ export const workspaceApi = {
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
   create: createTask,
+  bookmark:(id,fields)=>request(taskUrl(id)+'links/',fields.link_id?'DELETE':'POST',fields),
+  effort:(id,fields)=>request(taskUrl(id)+'effort/','POST',fields),
+  transfer:fields=>request(studio+'transfer/','POST',fields,{timeoutMs:60000}),
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
   taskSchedule: tasks => request(studio + 'schedule/', 'POST', {tasks}),
   taskReminder: (id,note) => request(studio + `tasks/${Number(id)}/reminder/`, 'POST', {note}),

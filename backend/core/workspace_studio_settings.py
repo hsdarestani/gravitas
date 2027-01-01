@@ -75,10 +75,17 @@ def studio_area(request, workspace, process_id=None):
             'area': {'id': process.pk, 'key': process.key, 'name': process.name,
                      'owner_id': process.owner_id, 'updated_at': process.updated_at.isoformat()},
         }, status=201 if process_id is None else 200)
-    if action != 'preset' or process is None:
+    if action not in ('preset', 'delete_preset') or process is None:
         return error('invalid_work_area_action', 400)
     if not (admin or process.owner_id == user.pk):
         return error('permission_denied', 403)
+    if action == 'delete_preset':
+        preset = next((p for p in process.studio_task_presets if p['id'] == data.get('preset_id')), None)
+        if not preset or preset['name'] != data.get('name'):
+            return error('preset_not_found', 409)
+        process.studio_task_presets.remove(preset)
+        process.save(update_fields=['studio_task_presets', 'updated_at'])
+        return JsonResponse({'ok': True})
     name, title = data.get('name'), data.get('title')
     checklists = {key: data.get(key) for key in ('checklist', 'dod')}
     if not _text(name, 60, True) or not _text(title, 80, True) or any(

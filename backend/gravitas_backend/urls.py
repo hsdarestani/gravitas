@@ -88,6 +88,7 @@ from core.shared_service_access import (
 )
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
+from core.workspace_studio_selection import studio_selection
 from core.workspace_studio_api import (
     studio_google_calendar, canonical_studio_redirect,
     studio_task_schedule,
@@ -189,6 +190,7 @@ urlpatterns = [
     path('api/workspace-v2/templates/', studio_template),
     path('api/workspace-v2/templates/<int:template_id>/revisions/<int:number>/', studio_template_version),
     path('api/workspace-v2/csrf/', studio_csrf),
+    path('api/workspace-v2/transfer/', studio_selection),
     path('api/workspace-v2/tasks/', studio_task),
     path('api/workspace-v2/schedule/', studio_task_schedule),
     path('api/workspace-v2/tasks/<int:task_id>/', studio_task),
