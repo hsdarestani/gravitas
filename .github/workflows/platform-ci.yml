@@ -2,7 +2,7 @@ name: GraviQuest Platform CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, release/consolidated-staging]
   push:
     branches: [main]
   workflow_dispatch:
