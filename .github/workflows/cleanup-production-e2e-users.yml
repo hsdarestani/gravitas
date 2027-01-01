@@ -1,12 +1,6 @@
 name: Cleanup Gravitas Production E2E Users
 
 on:
-  workflow_run:
-    workflows:
-      - 'Gravitas Production Auth E2E'
-      - 'Gravitas Operating Production E2E'
-      - 'Gravitas Workspace Production E2E'
-    types: [completed]
   workflow_dispatch:
     inputs:
       scope:
@@ -30,7 +24,7 @@ jobs:
       queue: max
     environment: workspace-production
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.head_sha == github.sha))
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -38,18 +32,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            SCOPE="${{ inputs.scope }}"
-          else
-            case "${{ github.event.workflow_run.name }}" in
-              'Gravitas Production Auth E2E') SCOPE=auth ;;
-              'Gravitas Operating Production E2E') SCOPE=operating ;;
-              'Gravitas Workspace Production E2E') SCOPE=workspace ;;
-              *) echo 'Unknown upstream workflow'; exit 1 ;;
-            esac
-          fi
+          SCOPE="${{ inputs.scope }}"
           echo "CLEANUP_SCOPE=$SCOPE" >> "$GITHUB_ENV"
-          echo "CLEANUP_RUN_ID=${{ github.event.workflow_run.id || 0 }}" >> "$GITHUB_ENV"
+          echo "CLEANUP_RUN_ID=0" >> "$GITHUB_ENV"
 
       - name: Prepare SSH
         shell: bash
