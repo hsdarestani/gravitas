@@ -2,9 +2,6 @@ name: Export Open Tasks
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Deploy Gravitas to Strato"]
-    types: [completed]
 
 permissions:
   contents: read

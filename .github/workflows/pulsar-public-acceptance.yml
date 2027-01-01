@@ -20,9 +20,6 @@ on:
         type: boolean
         required: false
         default: false
-  workflow_run:
-    workflows: ['Deploy Gravitas to Strato']
-    types: [completed]
 permissions:
   contents: read
 # Serialize candidate, retries and production QA together. Never cancel a run
@@ -54,7 +51,7 @@ jobs:
     # Live acceptance is deferred to the owner for this production release.
     # Keep the budgeted evaluator available only through an explicit opt-in.
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' && inputs.run_live_ai)
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch' && inputs.run_live_ai
     needs: published-conversations
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -113,7 +110,7 @@ jobs:
     environment: workspace-production
     needs: release-preflight
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' && inputs.run_live_ai && github.ref == 'refs/heads/main')
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch' && inputs.run_live_ai
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:

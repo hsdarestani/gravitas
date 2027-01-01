@@ -30,3 +30,16 @@ Updated 2026-12-30.
 - Protected Staging deployment run `52829031890` completed successfully after owner approval. The deployed immutable candidate is `aa655438a4dd0de4422883542abbd37586f0d22f`.
 - Unintended documentation-only Production run `52827396201` was rejected and completed cancelled. No Production deployment occurred from that run.
 - Readly Production activation run `52829421052` was dispatched and owner-approved. Final live completion and SSO verification remain pending while the protected job runs.
+
+## CI/CD Recovery Audit — 2027-01-01
+
+- Branch: `codex/ci-cd-recovery-lms-staging-20270101` (local, pending publication)
+- Commit: `d31f836d` (`Separate CI diagnostics from production workflow fan-out`)
+- PR: pending branch publication
+- Root cause: successful production deployment runs emitted multiple `workflow_run` subscribers. Historical publication, export, acceptance and browser workflows then entered shared `gravitas-production` concurrency queues. Open edX Readiness also used that production group, so read-only capacity inspection waited behind unrelated production work.
+- Evidence: Actions history showed successful Deploy Gravitas followed by Science Universe publication, Export Open Tasks and additional workflow-run subscribers. Readiness run `53119993825` remained queued behind the shared lock.
+- Corrections: Open edX Readiness is manual-only and uses `gravitas-readonly-diagnostics` with `cancel-in-progress: false`. Historical one-time publication and migration workflows are manual-only. Workflow-run subscriptions were removed from the identified historical jobs. Manual jobs now use the dispatch commit safely. Production and staging mutation locks remain intact.
+- Validation: all 100 workflow YAML files parsed with PyYAML. `python3 scripts/validate-ci-cd-architecture.py` passed with `CI/CD architecture invariants passed`.
+- Resource measurements: production host measurements are pending the corrected readiness workflow. No infrastructure changes were made in this phase.
+- Remaining tasks: publish branch, open PR, run focused CI validation, merge only after checks pass, then dispatch readiness and continue LMS staging and SSO.
+- Exact next action: publish `codex/ci-cd-recovery-lms-staging-20270101` and create the dedicated PR against `main`.

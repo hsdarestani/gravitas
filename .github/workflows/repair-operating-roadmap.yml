@@ -1,6 +1,7 @@
 name: Repair Core Roadmap After Deploy
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
@@ -24,9 +25,6 @@ on:
       - 'backend/core/test_roadmap_agile.py'
       - 'backend/core/apps.py'
       - '.github/workflows/repair-operating-roadmap.yml'
-  workflow_run:
-    workflows: ['Deploy Gravitas to Strato']
-    types: [completed]
 
 permissions:
   contents: read
@@ -71,14 +69,14 @@ jobs:
     environment: workspace-production
     # Automatic roadmap execution repair is disabled. Planning is manager-driven now.
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch')
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - name: Checkout deployed revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ github.sha }}
 
       - name: Prepare SSH
         shell: bash
