@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from . import studio_scope
 import json
 import re
@@ -129,15 +130,42 @@ def studio_my_work(request, workspace):
     action = payload.get('action')
     if action == 'columns':
         return _update_columns(user, payload)
-    if action in ('check-add', 'check-toggle', 'check-remove', 'move'):
+    if action in ('check-add', 'check-date16', 'check-toggle', 'check-remove', 'move'):
         prefs, _ = WorkspaceStudioPreferences.objects.select_for_update().get_or_create(user=user)
         if action == 'move':
             return move_card(request, workspace, prefs, payload)
         checks = prefs.personal_checks
         row = next((x for x in checks if x['id'] == payload.get('id')), None)
         text = payload.get('text')
-        if action == 'check-add' and isinstance(text, str) and 0 < len(text.strip()) <= 160 and len(checks) < 100:
-            checks.append({'id': str(uuid4()), 'text': text.strip(), 'done': False})
+        period = {}
+        if action == 'check-date16' or (action == 'check-add' and any(
+                key in payload for key in ('date16', 'scope16', 'ref16'))):
+            scope = payload.get('scope16')
+            try:
+                day = date.fromisoformat(payload.get('date16'))
+            except (TypeError, ValueError):
+                return error('invalid_personal_check', 400)
+            if scope not in ('month', 'week', 'day'):
+                return error('invalid_personal_check', 400)
+            if scope == 'month':
+                day = day.replace(day=1)
+            elif scope == 'week':
+                day -= timedelta(days=day.weekday())
+            period = {'scope16': scope, 'date16': day.isoformat()}
+        if action == 'check-date16' and row:
+            row.update(period)
+        elif action == 'check-add' and isinstance(text, str) and 0 < len(text.strip()) <= 160 and len(checks) < 100:
+            ref = payload.get('ref16', '')
+            if ref != '':
+                match = isinstance(ref, str) and re.fullmatch(r'(task|project):([1-9][0-9]{0,18})', ref)
+                if not match or int(match[2]) >= 2**63:
+                    return error('invalid_personal_check', 400)
+                rows = studio_scope.tasks(workspace) if match[1] == 'task' else studio_scope.projects(workspace)
+                linked = rows.filter(pk=int(match[2])).first()
+                if not linked or not can_view(user, linked):
+                    return error('reference_unavailable', 404)
+                period['ref16'] = ref
+            checks.append({'id': str(uuid4()), 'text': text.strip(), 'done': False, **period})
         elif action == 'check-remove' and row:
             checks.remove(row)
         elif action == 'check-toggle' and row and type(payload.get('done')) is bool:

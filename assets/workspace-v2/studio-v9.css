@@ -1678,3 +1678,64 @@ dialog:has(#workflow-md-form){width:min(610px,96vw);max-width:96vw}
 .app .main .project-hero .dock14 .strip19 {grid-template-columns:repeat(10,minmax(0,1fr))}
 .app .main .project-hero .dock14 .strip19:has(:last-child:nth-child(9)) {grid-template-columns:repeat(9,minmax(0,1fr))}
 @media(max-width:600px){.group21{grid-template-columns:1fr}.head21{padding:14px;gap:10px}.app .main .project-hero.compact13{padding:12px!important}}
+
+/* Studio navigation remains within the shared Workspace shell. */
+.app aside.sidebar .brand{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px}
+.app aside.sidebar .brand img{max-width:calc(100% - 38px)}
+.app aside.sidebar .brand span{display:none}
+.app aside.sidebar .brand .wide-switch{display:grid;place-items:center}
+@media(min-width:721px){
+html:not(.wide-mode) body #app{grid-template-columns:var(--width19,264px) minmax(0,1fr)}
+#grip19{cursor:col-resize;position:absolute;inset:0 -5px 0 auto;width:10px;touch-action:none;z-index:30}
+#grip19:after{content:"";position:absolute;top:calc(50% - 25px);left:3px;width:4px;height:50px;border-radius:4px;background:var(--subtle);opacity:.5}
+#grip19:is(:hover,:focus-visible):after,.sizing19 #grip19:after{height:100%;top:0;background:#53b6da;opacity:1}
+.sizing19 *{cursor:col-resize!important;user-select:none!important}
+
+#grip19{right:0}
+}
+.app aside.sidebar .brand .wide-switch{width:32px;height:32px;flex:none;border:0;border-radius:9px;color:var(--muted);background:transparent}
+.app aside.sidebar .brand .wide-switch:hover{background:var(--hover);color:var(--text)}
+@media(min-width:721px){
+html.wide-mode body #app{grid-template-columns:66px minmax(0,1fr)!important}
+html.wide-mode body:not(.quiet15):not(.draft15) .app aside.sidebar{display:flex!important;padding:0 8px 12px}
+html.wide-mode .sidebar :is(.brand img,.eyebrow,.area-expand,.area-nav-projects,#grip19,.nav-group .nav-button span,.identity .nav-button>span:nth-child(2)){display:none!important}
+html.wide-mode .app aside.sidebar .brand,html.wide-mode .app aside.sidebar nav{padding:0;justify-content:center}
+html.wide-mode .app aside.sidebar nav{justify-content:flex-start;scrollbar-width:none}
+html.wide-mode .app aside.sidebar .nav-group{padding:7px 0}
+html.wide-mode .app aside.sidebar .nav-button{display:flex!important;justify-content:center;padding:8px 0;min-height:40px}
+html.wide-mode .app aside.sidebar .nav-button .ico{width:19px;height:19px}
+html.wide-mode .app aside.sidebar .identity .nav-button{padding:5px 0;border:none;background:none}
+html.wide-mode .app aside.sidebar .identity .nav-button:after{display:none}
+html.wide-mode .app aside.sidebar .area-nav-main{display:block}
+html.wide-mode .app aside.sidebar .nav-button:has(.unread-count){position:relative}
+html.wide-mode .app aside.sidebar .nav-button:has(.unread-count):after{content:'';position:absolute;top:6px;right:9px;background:#50d1b3;border-radius:50%;width:7px;height:7px}
+}
+
+@media(min-width:721px){
+html.wide-mode #app .sidebar .brand{justify-content:center}
+html.wide-mode .sidebar :is(.nav-arrow,.profile-shortcut,.local-label){display:none}
+html.wide-mode .sidebar .identity .nav-button>.avatar{display:grid}
+html.wide-mode .sidebar .nav-group .nav-button{gap:0}
+}
+@media(max-width:720px){
+#grip19,.app aside.sidebar .brand .wide-switch,.top-actions .explore-button span{display:none}
+.top-actions .explore-button{padding:7px;min-width:32px}
+}
+#panel15[open]{margin:0 0 0 auto;inset:0;transform:none!important;width:min(620px,100vw);height:100dvh;max-height:100dvh;max-width:100vw;background:var(--surface);border-radius:17px 0 0 17px;border:1px solid var(--border);box-shadow:-14px 0 60px #0004}
+#panel15[open]{width:min(448px,100vw);padding:20px;resize:horizontal;overflow:auto;min-width:min(330px,100vw)}
+#panel15::backdrop{background:#00131e55;backdrop-filter:none}
+#panel15.big15[open]{width:min(100vw,1100px)!important}
+#panel15 .line15{justify-content:space-between}#panel15 p{white-space:pre-line;overflow-wrap:anywhere}.jump15[hidden]{display:none}
+
+#panel15{color:var(--text)}
+#panel15 input{width:100%;margin-bottom:10px}
+#panel15 .jump15{display:grid;gap:3px;font-size:13px;overflow-wrap:anywhere;border:none;background:none;width:100%;text-align:left;color:var(--text);border-bottom:1px solid var(--border);padding:12px;margin:3px 0;cursor:pointer}
+#panel15 .jump15[hidden]{display:none}
+#panel15 .jump15 small{color:var(--muted)}
+#panel15 .jump15:hover{background:var(--hover)}
+.plan16 .row16,.child16>button{display:flex;align-items:center;gap:10px}
+.child16>button{justify-content:space-between}
+.child16>button:hover{color:var(--text)}
+body .personal-check-dialog{width:min(600px,96vw)}.plan16 .line15{justify-content:space-between;margin:9px 0}.plan16 .tabs12{justify-content:center}
+.plan16 .row16{padding:9px 4px;line-height:1.35;font-size:14px}.row16>span{flex:1;overflow-wrap:anywhere}.row16 input{appearance:auto;width:17px;height:17px;accent-color:var(--accent)}.checked16>span{text-decoration:line-through;color:var(--muted)}
+.row16 .btn,.child16>button{font-size:13px}.child16{margin:7px 0;background:var(--well);border-radius:12px;padding:0 9px}.child16>button{border:none;background:none;width:100%;padding:11px 4px;color:var(--accent-text);font-weight:600}

@@ -252,18 +252,18 @@ function header(tag = "header") {
   const location = ui.page === 'area' ? [area(ui.area)?.title, currentProject()?.title].filter(Boolean) : [{mine:'My work', inbox:'Inbox', daily:'Daily log', showroom:'Showroom', ideas:'Content bank', meetings:'Meetings',calendar:'Calendar',profile:'My profile', admin:'Admin', areas:'All areas', workload:'Team workload', templates:'Templates',archive:'Archive',okrs:'OKRs', allgraph:'All work graph'}[ui.page]];
   const isLight = document.documentElement.dataset.theme === 'light';
   return `<${tag} class="topbar">
-    ${iconButton('wide-mode',document.documentElement.classList.contains('wide-mode')?'Show sidebar':'Hide sidebar','layout','','icon-btn wide-switch')}
     ${iconButton('mobile-nav','Toggle navigation','menu','','icon-btn mobile-nav')}
     <div class="breadcrumbs" aria-label="Current location"><button class="home-crumb" data-action="page" data-value="mine" title="Go to My work">Workspace</button><span class="home-sep">${symbol('chevron')}</span>
     ${location.map((part,i) => i===location.length-1 ? `<strong>${esc(part)}</strong>` : `<button data-action="area" data-value="${esc(ui.area)}">${esc(part)}</button>${symbol('chevron')}`).join('')}</div>
     <div class="top-actions">
-      <button type="button" class="btn top-search" data-action="search" aria-label="Search workspace">${symbol('search')} <span>Search workspace</span><kbd>Ctrl K</kbd></button>
+      <button class="btn ghost explore-button" aria-label="Explore" data-action="peek15" data-value="home">${symbol('layout')}<span>Explore</span></button>
+      <button type="button" class="btn top-search" data-action="search" aria-label="Search workspace">${symbol('search')} <span>Search & actions</span><kbd>Ctrl K</kbd></button>
       ${iconButton('theme',isLight?'Use dark theme':'Use light theme',isLight?'moon':'sun')}
     </div>
   </${tag}>`;
 }
 function navButton(action, key, title, mark, active) {
-  return `<button class="nav-button ${active ? 'active' : ''}" data-action="${action}" data-value="${key}" type="button" ${active?'aria-current="page"':''}>${symbol(mark)}<span>${esc(title)}</span>${active ? symbol('chevron','nav-arrow') : ''}</button>`;
+  return `<button class="nav-button ${active ? 'active' : ''}" data-action="${action}" data-value="${esc(key)}" type="button" ${active?'aria-current="page"':''}>${symbol(mark)}<span>${esc(title)}</span>${active ? symbol('chevron','nav-arrow') : ''}</button>`;
 }
 const projectSignalInfo={
   blocked:['lock','Blocked work assigned to you'],
@@ -338,8 +338,10 @@ function areaNavigation(group) {
 function sidebar() {
   const member = currentActor();
   const unread=inboxEvents().filter(event=>!event.read).length;
-  return `<aside class="sidebar ${ui.mobileOpen?'open':''}">
-      <div class="brand"><img src="/assets/workspace-v2/assets/graviquest.svg" alt="GraviQuest"><span>Team workspace</span></div>
+  return `<aside id="rail19" class="sidebar ${ui.mobileOpen?'open':''}">
+      <div class="brand"><img src="/assets/workspace-v2/assets/graviquest.svg" alt="GraviQuest"><span>Team workspace</span>
+      ${iconButton('wide-mode',document.documentElement.classList.contains('wide-mode')?'Expand sidebar':'Collapse sidebar','layout','','icon-btn wide-switch')}</div>
+      <div id="grip19" role="separator" aria-label="Resize sidebar" aria-orientation="vertical" aria-valuemin="216" tabindex="0"></div>
       <nav aria-label="Workspace navigation">
         <div class="nav-group">
           <div class="eyebrow">Personal</div>
@@ -359,6 +361,7 @@ function sidebar() {
           ${isAdmin() ? navButton('page','admin','Admin','admin',ui.page==='admin') : ''}
 
         </div>
+        ${favoriteNavigation()}
         <div class="nav-group">
           <div class="eyebrow">Work areas</div>
           ${areaNavigation(ideaArea)}
@@ -466,6 +469,7 @@ function actions21(id){
  showDialog('Project actions',`<section class="actions21">${summary21(f)}
  ${ui.linkReturns.at(-1)?.target===id?action21('return-linked-node','','Back to source','left','Return to the linked workflow'):''}
  <h4>Project</h4><div class="group21">
+ ${real&&!ui.myWork.peer?action21('plan-link','project:'+id,'Add to my checklist','checklist','Plan privately'):''}
  ${action21('project-workflow-info',id,'Workflow info','flow','Progress and next tasks')}
  ${active&&real&&(f.owner===ui.actor||isAdmin())?action21('flow-guide',id,'Setup checklist','checklist','Review optional setup steps'):''}
  ${action21('report21',id,'KPIs & report','journal','Review results')}
@@ -2596,6 +2600,7 @@ function taskModal(item) {
     </section>
   </div>
   <div class="task-card-actions">
+    ${!ui.myWork.peer?button('plan-link','Add to my checklist','checklist','ghost','task:'+item.id):''}
     ${button('locate-task','Show in flowchart','flow','ghost',item.id)}
     ${item.bankSource?.thread?button('bank-source-thread','Open source thread','link','ghost',item.bankSource.id):''}
     ${item.bankSource&&!item.bankSource.thread&&data.contentBank[item.bankSource.scope]?.cards.some(card=>card.id===item.bankSource.id)?
@@ -3472,6 +3477,7 @@ function render() {
   const toolbar = document.getElementById('ws-studio-tools');
   if (toolbar) toolbar.innerHTML = header('div');
   app.innerHTML = sidebar() + (toolbar ? '' : header()) + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
+  mountSidebar();
   boardNavigation();
   for(const tab of app.querySelectorAll('.views .tab[aria-selected=true]')){
     const tabs=tab.parentElement;
@@ -4464,9 +4470,99 @@ function areaDialog(group) {
     ${textField('title','Work area name',group?.title,180)}
     ${selectField('lead','Work area lead',option('','Unassigned',group?.lead||'')+data.team.map(member=>option(member.id,member.name,group?.lead)).join(''))}`,'Save work area');
 }
+const root19=document.documentElement;
+const sideMax19=()=>Math.min(460,Math.floor(innerWidth*.42));
+let side19=264;try{side19=Number(localStorage.getItem('gqWidth19'))||264}catch{}
+function size19(v,save=false){
+ const width=Math.min(sideMax19(),Math.max(216,Math.round(v)));
+ root19.style.setProperty('--width19',width+'px');
+ const b=document.querySelector('#grip19');if(b){b.setAttribute('aria-valuenow',width);b.setAttribute('aria-valuemax',sideMax19())}
+ if(save){side19=width;try{localStorage.setItem('gqWidth19',width)}catch{}window.dispatchEvent(new Event('resize'))}
+}
+
+window.addEventListener('resize',()=>size19(side19));
+function mountSidebar(){
+ const rail=app.querySelector('.sidebar'),g=app.querySelector('#grip19');
+ if(!rail||!g)return;
+ for(const b of rail.querySelectorAll('.nav-button')){
+   if(!b.hasAttribute('aria-label'))b.setAttribute('aria-label',b.querySelector('span')?.textContent||'');
+   b.title=b.getAttribute('aria-label');
+ }
+ const toggle=app.querySelector('.wide-switch');toggle.setAttribute('aria-controls','rail19');toggle.setAttribute('aria-expanded',!root19.classList.contains('wide-mode'));
+ size19(side19);
+ rail.querySelectorAll('.project-nav-button').forEach(b=>b.title=[b.getAttribute('aria-label'),b.getAttribute('aria-description')].filter(Boolean).join(' · '));
+ rail.querySelectorAll('.area-nav-main .nav-button').forEach(b=>b.title=b.getAttribute('aria-label'));
+ g.onpointerdown=e=>{if(e.button)return;e.preventDefault();g.setPointerCapture(e.pointerId);root19.classList.add('sizing19')};
+ g.onpointermove=e=>{if(g.hasPointerCapture(e.pointerId))size19(e.clientX-rail.getBoundingClientRect().left)};
+ g.onlostpointercapture=()=>{root19.classList.remove('sizing19');size19(+g.getAttribute('aria-valuenow'),true)};
+ g.ondblclick=()=>size19(264,true);
+ g.onkeydown=e=>{
+ const x=+g.getAttribute('aria-valuenow'),n={ArrowLeft:x-12,ArrowRight:x+12,Home:216,End:sideMax19()}[e.key];if(n){e.preventDefault();size19(n,true)}
+ if(e.key==='Enter'){e.preventDefault();app.querySelector('.wide-switch').click();app.querySelector('.wide-switch').focus()}
+ };
+}
+
+function navigationIds(name, next) {
+  const key='gq-studio:'+data.workspace.id+':'+ui.actor+':'+name;
+  try {
+    if(next) localStorage.setItem(key,JSON.stringify(next));
+    const ids=JSON.parse(localStorage.getItem(key)||'[]');
+    return Array.isArray(ids)?ids.filter(id=>typeof id==='string'):[];
+  } catch {return []}
+}
+function favoriteNavigation(){
+  const pins=navigationIds('pins'), recent=navigationIds('recent');
+  if(!pins.length&&!recent.length)return '';
+  const index=pins.length?index15():new Map();
+  const quick=pins.filter(k=>index.has(k)).map(k=>navButton('peek15',k,index.get(k).title,'pin',false)).join('')+
+    recent.filter(id=>project(id)&&projectInWork(project(id))&&!pins.includes('p:'+id)).slice(0,3)
+      .map(id=>navButton('workflow',id,project(id).title,'clock',false)).join('');
+  return quick?`<div class="nav-group"><div class="eyebrow">Favorites & recent</div>${quick}</div>`:'';
+}
+const pinLabel15=k=>navigationIds('pins').includes(k)?'Unpin':'Pin';
+function index15(){
+ const visibleTasks=workingTasks();
+ const tasksByProject=new Map();
+ for(const t of visibleTasks){
+   if(!tasksByProject.has(t.project))tasksByProject.set(t.project,[]);
+   tasksByProject.get(t.project).push(t);
+ }
+ const a=new Map(),add=(k,title,blurb,action,id,links=[])=>a.set(k,{k,title,blurb,action,id,links});
+ for(const f of data.projects.filter(f=>f.area!==ideaArea.id&&projectInWork(f))){
+ const ts=tasksByProject.get(f.id)||[];
+ add('p:'+f.id,f.title,[area(f.area)?.title,ownerName(f.owner),ts.filter(x=>x.status==='done').length+' / '+ts.length+' tasks done',f.description].filter(Boolean).join(' · '),'workflow',f.id,[...(f.milestones||[]).map(m=>'ms:'+f.id+':'+m.id),...ts.map(t=>'t:'+t.id)]);
+ for(const m of f.milestones||[])add('ms:'+f.id+':'+m.id,m.title,(m.completed?'Reached':'Milestone')+' · '+f.title,'okr-project-milestone',f.id+'|'+m.id,['p:'+f.id,...(m.tasks||[]).map(i=>'t:'+i)]);
+ }
+ for(const t of visibleTasks)add('t:'+t.id,t.title,[project(t.project)?.title,t.status,t.dueDate,t.description].filter(Boolean).join(' · '),'task',t.id,['p:'+t.project,...t.predecessorIds.map(i=>'t:'+i)]);
+ for(const m of data.meetings)add('m:'+m.id,m.title,[m.date,m.time,m.note].filter(Boolean).join(' · '),'open-meeting',m.id,(m.refs||[]).map(k=>String(k).replace('workflow:','p:').replace('task:','t:')));
+ for(const n of data.calendarNotes)if(getCalendarNote(n.id))add('n:'+n.id,n.text.slice(0,55),n.date+' · '+n.text,'calendar-note',n.id);
+
+ for(const x of a.values())x.links=new Set(x.links);
+ for(const x of a.values())for(const key of x.links){
+   const other=a.get(key);
+   if(other)other.links.add(x.k);
+ }
+ return a;
+}
+let trail15=[],at15=-1,side15;
+function peek15(k){
+ if(!side15){
+ side15=document.createElement('dialog');side15.id='panel15';side15.setAttribute('aria-label','Explore workspace');document.body.append(side15);
+ side15.addEventListener('input',e=>{if(e.target.type==='search')for(const b of side15.querySelectorAll('.jump15'))b.hidden=!b.textContent.toLowerCase().includes(e.target.value.toLowerCase())})
+ }
+ if(!side15.open){trail15=[];at15=-1}
+ trail15=trail15.slice(0,++at15);trail15.push(k);paint15();if(!side15.open)side15.showModal()
+}
+function paint15(){
+ const map=index15(),x=map.get(trail15[at15]);
+ const jump=y=>`<button class="jump15" data-action="peek15" data-value="${esc(y.k)}"><small>${({p:'Project',t:'Task',m:'Meeting',n:'Note',ms:'Milestone',dm:'Messages',kr:'Key result',cn:'Calendar note'})[y.k.split(':')[0]]}</small>${esc(y.title)}</button>`;
+ side15.innerHTML=`<div class="line15">${iconButton('trail15','Back','left','-1')}${iconButton('trail15','Forward','chevron','1')}${button('peek15','Browse','search','ghost','home')}${button('wide15',side15.classList.contains('big15')?'Shrink':'Expand','layout','ghost')}${iconButton('hide15','Close','close')}</div><div class="scrollSide15">
+ ${x?`<h2>${esc(x.title)}</h2><p>${esc(x.blurb||'')}</p><div class="line15">${x.action?button('go15','Open','chevron','primary',x.k):''}${button('pin15',pinLabel15(x.k),'pin','ghost',x.k)}</div><h3>Related work</h3>${[...new Set(x.links)].map(k=>map.get(k)).filter(Boolean).map(jump).join('')||'No linked items.'}`:`<h2>Explore workspace</h2><input type="search" placeholder="Find projects, tasks, meetings or notes" aria-label="Filter workspace" autofocus>${[...map.values()].map(jump).join('')}`}</div>`;
+ side15.querySelectorAll('[data-action=trail15]').forEach((b,i)=>b.disabled=i?at15===trail15.length-1:!at15)
+}
 function searchDialog() {
-  if(dialog.open||taskDialog.open)return;
-  showDialog('Search workspace',`<input id="search-field" type="search" aria-label="Find pages, projects and tasks" autofocus placeholder="Find pages, projects and tasks…"><div class="search-results" id="search-results"></div>`);
+  if(dialog.open||taskDialog.open||side15?.open)return;
+  showDialog('Search & actions',`<input id="search-field" type="search" aria-label="Find pages, projects and tasks" autofocus placeholder="Find pages, projects, tasks and actions…"><div class="search-results" id="search-results"></div>`);
   updateSearch('');
   const input=dialog.querySelector('#search-field');
   input.addEventListener('keydown',e=>{
@@ -4490,7 +4586,15 @@ function updateSearch(query) {
   const projects=data.projects.filter(f=>f.area!==ideaArea.id&&projectInWork(f)&&match(f.title)).map(f=>row('workflow',f.id,f.title,'flow',area(f.area)?.title));
   const tasks=workingTasks().filter(t=>[t.title,project(t.project)?.title,area(project(t.project)?.area)?.title].some(match)).map(t=>row('open-project-task',t.id,t.title,'checklist',project(t.project)?.title));
   const box=dialog.querySelector('#search-results');
-  box.innerHTML=group('Projects',projects)+group('Pages',pages)+group('Work areas',areas)+group('Tasks',tasks)||'<p class="empty">No results. Try a shorter search.</p>';
+  const commands=[['peek15','home','Explore workspace','layout'],['edit-meeting','','New meeting','people'],
+    ['command-view','focus','Focus mode','target'],['command-view','insights','My progress','layout'],
+    ['page','templates','Create workflow from template','flow'],['page','calendar','Open calendar','timeline'],
+    ['command-list','today','Today’s upcoming meetings','people'],['command-list','late','Overdue projects','clock'],
+    ['command-list','blocked','Blocked tasks','lock'],['command-list','assign','Assign task or change deadline','user']];
+  if(!ui.myWork.peer)commands.push(['personal-checklist','','My checklist','checklist']);
+  if(data.projects.some(f=>canCreateTask(f.id)&&f.area!==ideaArea.id))commands.unshift(['command-list','create','Create task','plus']);
+  const actions=commands.filter(([, ,title])=>match(title)).map(args=>row(...args));
+  box.innerHTML=group('Actions',actions)+group('Projects',projects)+group('Pages',pages)+group('Work areas',areas)+group('Tasks',tasks)||'<p class="empty">No results. Try a shorter search.</p>';
   box.querySelector('button')?.classList.add('picked');
   box.onclick=e=>{if(e.target.closest('button'))dialog.close()};
 }
@@ -4505,6 +4609,7 @@ function openProject(id,item=null,view='',startBuilding=false,locatedTask=null) 
   const flow=project(id);
   if (!flow) return;
   if (flow.area===ideaArea.id) return openIdea(flow.ideaId);
+  navigationIds('recent',[id,...navigationIds('recent').filter(value=>value!==id)].slice(0,6));
   resetBuilder();
   if (ui.project!==id) {ui.canvasUndo=[];ui.periods.project='';ui.calendars.project=calendarState();}
   ui.replyNote=null;ui.projectReply=null;ui.focusProjectNote=null;
@@ -5597,35 +5702,51 @@ document.addEventListener('visibilitychange',()=>{
   if (document.visibilityState==='visible'&&stateLoaded) deliverPersonalReminders();
 });
 
-function openPersonalChecklist(focus='') {
-  if (ui.myWork.peer) return;
-  const items=data.personalChecklist;
-  const done=items.filter(row=>row.done).length;
-  const open=items.filter(row=>!row.done),complete=items.filter(row=>row.done);
-  const rowMarkup=row=>`<li class="personal-check-row ${row.done?'is-complete':''}">
-    <label><input type="checkbox" data-personal-check="${row.id}" ${row.done?'checked':''}><span class="personal-check-box" aria-hidden="true">${symbol('check')}</span><span class="personal-check-text">${esc(row.text)}</span></label>
-    ${iconButton('personal-check-remove','Remove '+row.text,'close',row.id)}</li>`;
-  showDialog('My checklist',`<section class="personal-checklist">
-    <div class="personal-checklist-progress">
-      <div class="personal-check-dial" style="--pct:${items.length?Math.round(done/items.length*100):0}%"><span>${done}/${items.length}</span></div>
-      <div class="personal-check-meta"><strong>${open.length?open.length+' left to do':items.length?'All done':'Ready to plan'}</strong>
-      <span>${symbol('lock')} Private to you</span></div>
-    </div>
-    <form id="personal-check-form">
-      <label class="sr-only" for="personal-check-title">New checklist item</label>
-      <input id="personal-check-title" name="text" maxlength="160" required placeholder="Write a checklist item…">
-      <button type="submit" class="btn primary">${symbol('plus')} Add</button><p class="form-error" role="alert" hidden></p>
-    </form>
-    <div class="personal-check-groups">
-      <div class="personal-check-section-title">To do <span>${open.length}</span></div>
-      <ul>${open.map(rowMarkup).join('')||'<li class="personal-check-empty">Nothing left here.</li>'}</ul>
-      ${complete.length?`<div class="personal-check-section-title">Completed <span>${complete.length}</span></div><ul>${complete.map(rowMarkup).join('')}</ul>`:''}
-    </div></section>`,'checklist');
-  dialog.classList.add('personal-check-dialog');
-  const target=[...dialog.querySelectorAll('[data-personal-check]')].find(input=>input.dataset.personalCheck===focus);
-  (target||dialog.querySelector('#personal-check-title'))?.focus();
+const monday16=d=>dayAt(dayIndex(d)-(new Date(d+'T00:00Z').getUTCDay()+6)%7);
+function move16(d,mode,n){
+ if(mode!=='month')return dayAt(dayIndex(d)+n*(mode==='day'?1:7));
+ const x=new Date(d.slice(0,7)+'-01T00:00Z');x.setUTCMonth(x.getUTCMonth()+n);return x.toISOString().slice(0,10)
 }
-
+const date16=(d,mode)=>mode==='month'?d.slice(0,7)+'-01':mode==='week'?monday16(d):d;
+const name16=(d,mode)=>mode==='month'?new Date(d).toLocaleDateString('en',{month:'long',year:'numeric',timeZone:'UTC'}):mode==='week'?asDate(monday16(d))+' – '+asDate(dayAt(dayIndex(monday16(d))+6)):asDate(d,true);
+function planLink16(k,id){
+ if(ui.myWork.peer)return announce('Return to your own board to edit your checklist.');
+ const x=k==='task'?task(id):project(id);if(!x)return;
+ ui.plan16=ui.plan16||today();ui.period16=ui.period16||'week';
+ formDialog('Add to my checklist','link16',`<input type="hidden" name="ref" value="${k}:${esc(id)}">${textField('text','Checklist item',x.title.slice(0,160),160)}
+ ${selectField('scope','Plan for',['month','week','day'].map(k=>option(k,k[0].toUpperCase()+k.slice(1),ui.period16)).join(''))}
+ <label class="field">Date within the period<input name="date" type="date" value="${ui.plan16}" required></label><small>Month and week items have no individual due day. Checking this off only updates your private list.</small>`,'Add to checklist')
+}
+function add16(form,v){
+ const scope=v.get('scope')||ui.period16||'week',d=v.get('date')||ui.plan16||today();
+ return runWrite(()=>workspaceApi.myWork({action:'check-add',text:v.get('text'),scope16:scope,date16:date16(d,scope),ref16:v.get('ref')||''}),()=>{ui.plan16=d;ui.period16=scope;openPersonalChecklist()},form)
+}
+function openPersonalChecklist(focus=''){
+ if(ui.myWork.peer)return announce('Return to your own board to edit your checklist.');
+ const d=ui.plan16||today(),mode=ui.period16||'week',start=monday16(d),month=d.slice(0,7);
+ const items=data.personalChecklist,here=items.filter(x=>x.scope16===mode&&x.date16===date16(d,mode));
+ const children=mode==='month'?Array.from({length:6},(_,i)=>dayAt(dayIndex(monday16(month+'-01'))+7*i)).filter(x=>x.slice(0,7)<=month):mode==='week'?Array.from({length:7},(_,i)=>dayAt(dayIndex(start)+i)):[];
+ const inView=items.filter(x=>x.date16&&(mode==='month'?(x.date16.slice(0,7)===month||x.scope16==='week'&&children.includes(x.date16)):mode==='week'?x.scope16!=='month'&&monday16(x.date16)===start:x.scope16==='day'&&x.date16===d));
+ const row=x=>`<div class="row16 ${x.done?'checked16':''}"><input type="checkbox" aria-label="Complete ${esc(x.text)}" data-personal-check="${x.id}" ${x.done?'checked':''}><span>${esc(x.text)}</span>${x.ref16?button('ref16','Open','link','ghost',x.ref16):''}${iconButton('dateItem16','Reschedule','timeline',x.id)}${iconButton('personal-check-remove','Remove','close',x.id)}</div>`;
+ const section=(title,rows)=>rows.length?`<h4>${title}</h4>${rows.map(row).join('')}`:'';
+ showDialog('My checklist',`<section class="personal-checklist plan16">
+ ${tabs12('period16',[['month','Month'],['week','Week'],['day','Day']],mode)}
+ <div class="line15">${iconButton('move16','Previous','left','-1')}<strong>${name16(d,mode)}</strong>${iconButton('move16','Next','chevron','1')}${button('move16','Today','','ghost','0')}</div>
+ <small>${inView.filter(x=>x.done).length} of ${inView.length} complete · Private to you</small>
+ <form id="personal-check-form" class="line15"><input id="personal-check-title" name="text" required maxlength="160" placeholder="Add to this ${mode}"><button type="submit" class="btn primary">Add</button><p class="form-error" hidden></p></form>
+ ${section('This '+mode,here)}
+ ${children.map(x=>{const wk=mode==='month',rows=inView.filter(r=>wk?r.scope16!=='month'&&monday16(r.date16)===x:r.scope16==='day'&&r.date16===x);
+ return `<div class="child16"><button data-action="child16" data-value="${x}"><span>${wk?name16(x,'week'):new Date(x).toLocaleDateString('en',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'})}</span><small>${rows.length?rows.filter(t=>t.done).length+'/'+rows.length:'Add'} ›</small></button>${rows.map(row).join('')}</div>`}).join('')}
+ ${!inView.length&&mode==='day'?'<p>No items for this day. Week items stay in Week.</p>':''}
+ ${section('Unscheduled',items.filter(x=>!x.date16))}</section>`);
+ dialog.classList.add('personal-check-dialog');
+ const target=[...dialog.querySelectorAll('[data-personal-check]')].find(input=>input.dataset.personalCheck===focus);
+ (target||dialog.querySelector('#personal-check-title'))?.focus();
+}
+function dateItem16(id){
+ const x=data.personalChecklist.find(x=>String(x.id)===id);if(!x)return;
+ formDialog('Reschedule item','reschedule16',`<input type="hidden" name="id" value="${id}">${selectField('scope','Plan for',['month','week','day'].map(k=>option(k,k,x.scope16||'week')).join(''))}<label class="field">Date in period<input type="date" name="date" value="${x.date16||ui.plan16||today()}" required></label>`,'Save')
+}
 async function saveProfile(form,fields) {
   const submit=form.querySelector('[type="submit"]');
   if (submit.disabled) return;
@@ -6025,7 +6146,81 @@ function returnToLinkedNode() {
   }
 }
 
+function commandList(kind){
+  const choices=[];
+  const add=(action,id,title,icon)=>choices.push(button(action,title,icon,'ghost',id));
+  if(kind==='today'){
+    for(const m of upcomingMeetings())if(m.date===today()&&!m.completedAt&&!m.google?.cancelled&&meetingStart(m)>=Date.now())add('open-meeting',m.id,m.time+' · '+m.title,'people');
+  } else if(kind==='create'||kind==='late'){
+    for(const f of data.projects.filter(f=>f.area!==ideaArea.id&&projectInWork(f))){
+      if(kind==='create'&&canCreateTask(f.id))add('command-create',f.id,f.title,'plus');
+      if(kind==='late'&&f.scheduleDeadline&&f.scheduleDeadline<today()&&isActiveProject(f))add('workflow',f.id,f.title,'clock');
+    }
+  } else {
+    for(const t of workingTasks())if(kind==='blocked'?isOpen(t)&&hasBlockers(t):canChange(t))
+      add(kind==='blocked'?'task':'assign-work',t.id,t.title+' · '+project(t.project).title,'checklist');
+  }
+  showDialog(({today:'Today’s upcoming meetings',create:'Choose a project',late:'Overdue projects',blocked:'Blocked tasks',assign:'Assign task or change deadline'})[kind],
+    '<div class="search-results">'+(choices.join('')||'<p>No matching work.</p>')+'</div>');
+  dialog.querySelector('.search-results').onclick=e=>{if(e.target.closest('button'))dialog.close()};
+}
+function relatedMenu(kind,id){
+  const item=kind==='task'?task(id):project(id);
+  if(!item)return;
+  const key=(kind==='task'?'t:':'p:')+id;
+  showDialog(item.title,`<div class="builder-settings">
+    ${button('related-open','Open','chevron','',kind+':'+id)}
+    ${button('peek15','Related work','flow','',key)}
+    ${button('favorite-toggle',pinLabel15(key),'pin','',key)}
+    ${!ui.myWork.peer?button('plan-link','Add to my checklist','checklist','',kind+':'+id):''}
+    ${kind==='task'&&canChange(item)?button('assign-work','Assign task or change deadline','user','',id):''}
+  </div>`);
+}
+app.addEventListener('contextmenu',event=>{
+  if(ui.editor||event.target.closest('input,textarea,[contenteditable],a'))return;
+  const target=event.target.closest('.project-nav-button,[data-my-work-task],[data-action="task"],[data-action="open-project-task"]');
+  if(!target)return;
+  event.preventDefault();
+  relatedMenu(target.classList.contains('project-nav-button')?'project':'task',target.dataset.myWorkTask||target.dataset.value);
+});
 const handlers = {
+  'assign-work':id=>{
+    const item=task(id);
+    if(!item||!canChange(item))return;
+    formDialog('Assign task or change deadline','assign-work-form',`
+      <input type="hidden" name="id" value="${esc(id)}">
+      <input type="hidden" name="expected" value="${esc(item.updatedAt)}">
+      <p>${esc(item.title)}</p>
+      ${selectField('owner','Task owner',option('','Choose owner')+taskAssignmentPeople(item.owners).map(p=>option(p.id,p.name,item.owners[0])).join(''))}
+      <label class="field">Estimated deadline<input type="date" name="due" value="${esc(item.recordedDue||'')}"></label>`,'Save');
+  },
+  'favorite-toggle':key=>{dialog.close();handlers.pin15(key)},
+  'related-open':value=>handlers.ref16(value),
+  'plan-link':value=>planLink16(...value.split(':')),
+  'period16':v=>{ui.period16=v;openPersonalChecklist()},
+'move16':v=>{ui.plan16=+v?move16(ui.plan16||today(),ui.period16||'week',+v):today();openPersonalChecklist()},
+'child16':v=>{ui.plan16=v;ui.period16=ui.period16==='month'?'week':'day';openPersonalChecklist()},
+'ref16':v=>{dialog.close();const [k,id]=v.split(':');if(k==='task'&&task(id))showTask(id);else if(k==='project'&&project(id))openProject(id);else announce('This item is unavailable.')},
+dateItem16,
+
+  'command-list':commandList,
+  'command-create':id=>{if(canCreateTask(id)){openProject(id);editTaskDialog(null)}},
+  'command-view':id=>{ui.myView=id;ui.myWork.peer=null;handlers.page('mine')},
+  peek15:key=>{if(dialog.open)dialog.close();peek15(key)},
+  hide15:()=>side15.close(),
+  wide15:()=>{side15.classList.toggle('big15');paint15()},
+  trail15:step=>{at15=Math.max(0,Math.min(trail15.length-1,at15+Number(step)));paint15()},
+  pin15:key=>{
+    const pins=navigationIds('pins');
+    navigationIds('pins',pins.includes(key)?pins.filter(k=>k!==key):[key,...pins]);
+    render();if(side15?.open)paint15();
+  },
+  go15:key=>{
+    const entry=index15().get(key);
+    side15.close();
+    if(entry?.action==='calendar-note') handlers.page('calendar');
+    if(entry)handlers[entry.action]?.(entry.id);
+  },
   span13:value=>{ui.span13=Number(value);render()},
   breakdown:value=>{
     const [label,ids]=JSON.parse(value);
@@ -6196,7 +6391,8 @@ const handlers = {
     const wide=document.documentElement.classList.toggle('wide-mode');
     try { localStorage.setItem('gq-wide',wide?'yes':'no'); } catch {}
     const control=document.querySelector('.wide-switch');
-    control.title=wide?'Show sidebar':'Hide sidebar';
+    control.title=wide?'Expand sidebar':'Collapse sidebar';
+    control.setAttribute('aria-expanded',String(!wide));
     control.setAttribute('aria-label',control.title);
     window.dispatchEvent(new Event('resize'));
   },
@@ -6790,6 +6986,7 @@ document.addEventListener('click',event=>{
 
 });
 document.addEventListener('keydown',event=>{
+  if(side15?.open)return;
   if (ui.editor&&!dialog.open&&!taskDialog.open&&event.target.closest('.canvas-panel')&&
       !event.target.closest('input,textarea,select,[contenteditable]')) {
     const arrow=event.target.closest('.wire-hit');
@@ -8243,8 +8440,18 @@ const studioForms = new Map(Object.entries({
   'system-reminder-form':(form,fields)=>runWrite(()=>workspaceApi.reminders({action:'settings',
     reportTime:fields.get('reportTime'),meetingLeadHours:Number(fields.get('meetingLeadHours'))}),null,form),
   'arrow-name-form':(form,fields,_item,flow)=>saveArrowName(form,fields,flow),
-  'personal-check-form':(form,fields)=>runWrite(()=>workspaceApi.myWork({action:'check-add',text:fields.get('text')}),
-    ()=>openPersonalChecklist(),form),
+  'assign-work-form':(form,v)=>{
+    const item=task(v.get('id'));
+    if(!item||!canChange(item))return formError(form,'Task unavailable.');
+    const patch={};
+    if(v.get('owner')&&v.get('owner')!==item.owners[0])patch.owner_id=Number(v.get('owner'));
+    if(v.get('due')!==(item.recordedDue||''))patch.due_date=v.get('due')||null;
+    if(!Object.keys(patch).length)return dialog.close();
+    return runWrite(()=>workspaceApi.patch({...item,updatedAt:v.get('expected')},patch),()=>dialog.close(),form);
+  },
+  'personal-check-form':add16,
+  link16:add16,
+ 'reschedule16':(form,v)=>{const s=v.get('scope'),d=v.get('date');return runWrite(()=>workspaceApi.myWork({action:'check-date16',id:v.get('id'),date16:date16(d,s),scope16:s}),()=>{ui.plan16=d;ui.period16=s;openPersonalChecklist()},form)},
   'task-form': saveTask,
   'add-member-form': (form,fields)=>runWrite(()=>workspaceApi.addMember({
     email:fields.get('email').trim(),role:fields.get('role'),

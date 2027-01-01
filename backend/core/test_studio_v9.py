@@ -97,6 +97,22 @@ class StudioVersionNine(TestCase):
         self.assertEqual(result.status_code, 201, result.content)
         self.assertEqual(result.json()['note']['annotation'], pin)
 
+    def test_private_checklist_periods_and_links(self):
+        self.client.force_login(self.admin)
+        ref = f'project:{self.project.pk}'
+        entry = dict(action='check-add', text='Read brief', ref16=ref, scope16='week', date16='2027-01-01')
+        self.assertEqual(self.post('my-work/', entry).status_code, 200)
+        row = self.state()['personal_checklist'][-1]
+        self.assertEqual(row['date16'], '2026-12-28')
+        change = dict(action='check-date16', id=row['id'], scope16='month', date16='2027-01-15')
+        self.assertEqual(self.post('my-work/', change).status_code, 200)
+        updated = self.state()['personal_checklist'][-1]
+        self.assertEqual((updated['date16'], updated['ref16']), ('2027-01-01', ref))
+        self.assertEqual(self.post('my-work/', dict(entry, date16='bad')).status_code, 400)
+        self.assertEqual(self.post('my-work/', dict(entry, ref16='project:9223372036854775807')).status_code, 404)
+        self.client.force_login(self.member)
+        self.assertNotIn(row['id'], str(self.state()['personal_checklist']))
+
     def test_reuse(self):
         def bank(action, **fields):
             response = self.post('content-bank/', dict(action=action, scope='workspace', **fields))
