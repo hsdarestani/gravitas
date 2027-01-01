@@ -43,3 +43,15 @@ Updated 2026-12-30.
 - Resource measurements: production host measurements are pending the corrected readiness workflow. No infrastructure changes were made in this phase.
 - Remaining tasks: publish branch, open PR, run focused CI validation, merge only after checks pass, then dispatch readiness and continue LMS staging and SSO.
 - Exact next action: publish `codex/ci-cd-recovery-lms-staging-20270101` and create the dedicated PR against `main`.
+
+
+## LMS Capacity Assessment — 2027-01-01
+
+- Readiness run: [#16](https://github.com/hsdarestani/gravitas/actions/runs/53122907983), success
+- Branch: `codex/lms-capacity-assessment-20270101`
+- Evidence commit: `359f5416daaf2790d2e168a44ad857042ca37517`
+- Measurements: 6 vCPU, 7,855 MiB total RAM, 88 GiB free of 232 GiB root disk, 63% disk use, load 1.02/0.96/0.99, 140 days uptime. Nginx, PostgreSQL and Gravitas backend active. Docker 29.1.3 and Compose 2.40.3.
+- Decision: isolated LMS Staging is not safe on the current host. Total RAM is approximately 7.7 GiB before adding Tutor/Open edX services, and the workflow did not expose swap, per-container memory or OOM history. Existing Production services and limits remain unchanged.
+- Persistent assessment: `docs/LMS_STAGING_CAPACITY_ASSESSMENT.md`
+- Remaining blocker: obtain an approved isolated capacity increase or host, then rerun readiness with available memory, swap, container limits and OOM/restart measurements before provisioning.
+- Exact next action: review the capacity assessment and do not start LMS provisioning or SSO acceptance on this host.
