@@ -1739,3 +1739,15 @@ html.wide-mode .sidebar .nav-group .nav-button{gap:0}
 body .personal-check-dialog{width:min(600px,96vw)}.plan16 .line15{justify-content:space-between;margin:9px 0}.plan16 .tabs12{justify-content:center}
 .plan16 .row16{padding:9px 4px;line-height:1.35;font-size:14px}.row16>span{flex:1;overflow-wrap:anywhere}.row16 input{appearance:auto;width:17px;height:17px;accent-color:var(--accent)}.checked16>span{text-decoration:line-through;color:var(--muted)}
 .row16 .btn,.child16>button{font-size:13px}.child16{margin:7px 0;background:var(--well);border-radius:12px;padding:0 9px}.child16>button{border:none;background:none;width:100%;padding:11px 4px;color:var(--accent-text);font-weight:600}
+.direct-messages{grid-template-columns:minmax(220px,.8fr) minmax(0,2fr)}
+.direct-conversation{display:flex;flex-direction:column;min-height:520px}
+.direct-message-list{display:grid;gap:8px;overflow:auto;padding:14px;flex:1;background:var(--well)}
+.direct-message{position:relative;max-width:78%;padding:9px 11px;border:1px solid var(--border);border-radius:10px;background:var(--surface);justify-self:start}
+.direct-message.mine{justify-self:end;background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
+.direct-message p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}.direct-message .icon-btn{position:absolute;right:5px;top:5px}
+.direct-composer{display:grid;grid-template-columns:1fr auto;gap:8px;padding:12px;border-top:1px solid var(--border)}
+.direct-composer textarea{grid-column:1/-1}.availability-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;padding:14px}.availability-member{border:1px solid var(--border);border-radius:10px;padding:11px;background:var(--well)}
+.availability-member header{display:grid;grid-template-columns:auto 1fr;gap:3px 8px;align-items:center;margin-bottom:8px}.availability-member header .avatar{grid-row:span 2}.availability-member header small{color:var(--subtle)}
+.availability-row{display:grid;grid-template-columns:42px 95px 1fr;gap:7px;align-items:center;padding:5px 0;border-top:1px solid var(--border);font-size:.78rem}.availability-row small{color:var(--subtle)}
+.availability-editor{border:1px solid var(--border);border-radius:8px;padding:10px}.availability-editor legend{padding:0 5px;color:var(--subtle)}.availability-edit-row{display:grid;grid-template-columns:90px 120px 1fr 1fr;gap:7px;align-items:center;margin:5px 0}
+@media(max-width:720px){.direct-messages{grid-template-columns:1fr}.direct-messages .meetings-list{max-height:230px}.availability-edit-row{grid-template-columns:1fr 1fr}.availability-edit-row strong{grid-column:1/-1}}
