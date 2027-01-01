@@ -43,3 +43,15 @@ Updated 2026-12-30.
 - Resource measurements: production host measurements are pending the corrected readiness workflow. No infrastructure changes were made in this phase.
 - Remaining tasks: publish branch, open PR, run focused CI validation, merge only after checks pass, then dispatch readiness and continue LMS staging and SSO.
 - Exact next action: publish `codex/ci-cd-recovery-lms-staging-20270101` and create the dedicated PR against `main`.
+
+
+## Enhanced LMS Capacity Gate — 2027-01-01
+
+- Readiness run: [#17](https://github.com/hsdarestani/gravitas/actions/runs/53125078814), success
+- Main revision: `5b0b1cb07d96dc0c298f2374dc4c6a2584db35dd`
+- Measurements: 7,855 MiB total RAM, 3,593.7 MiB available, 480.8 MiB free, 16,384 MiB swap with 8,008 MiB used, recent PSI averages 0, zero kernel OOM events in seven days, 88 GiB free disk, load 1.28/1.14/1.08. Existing Open edX local working set approximately 412 MiB across 11 containers, with no explicit Docker memory limits. Workspace staging PostgreSQL has 12 restarts and is not OOM-killed.
+- Decision: do not start a second isolated LMS Staging stack on this host. Swap is excluded from capacity, and physical-memory headroom is insufficient to establish a safe budget for Tutor LMS, Studio, databases, search, caches and workers.
+- Persistent report: `docs/LMS_STAGING_MEMORY_BUDGET.md`
+- No DNS, TLS, SSO, Production, database, volume or container changes were made.
+- Remaining blocker: approved physical-memory capacity increase and a preflight gate that reserves host headroom before starting an isolated stack.
+- Exact next action: keep the LMS stack stopped and preserve existing services until a measured capacity increase is available.
