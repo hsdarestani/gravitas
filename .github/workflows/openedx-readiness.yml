@@ -113,6 +113,35 @@ jobs:
               echo unavailable
             fi
           fi
+          echo '=== CGROUP_V2_MEMORY_AND_SWAP_MIB ==='
+          if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+            if declare -p DOCKER >/dev/null 2>&1 && "${DOCKER[@]}" info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+              echo 'container | resident+cache MiB | swap MiB | peak MiB | max MiB | oom events'
+              "${DOCKER[@]}" ps -q | while IFS= read -r id; do
+                name="$("${DOCKER[@]}" inspect --format '{{.Name}}' "$id")"
+                pid="$("${DOCKER[@]}" inspect --format '{{.State.Pid}}' "$id")"
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+                group="$(awk -F: '$1=="0" {print $3}' "/proc/$pid/cgroup" 2>/dev/null || true)"
+                [[ "$group" == /* && "$group" != / ]] || continue
+                dir="/sys/fs/cgroup$group"
+                measure() {
+                  if [ -r "$dir/$1" ]; then
+                    awk '{if ($1 ~ /^[0-9]+$/) printf "%.1f", $1/1048576; else printf "%s", $1}' "$dir/$1"
+                  else printf unavailable; fi
+                }
+                oom="$(awk '$1=="oom_kill"{print $2}' "$dir/memory.events" 2>/dev/null || true)"
+                printf '%s | %s | %s | %s | %s | %s\n' "$name" "$(measure memory.current)" "$(measure memory.swap.current)" "$(measure memory.peak)" "$(measure memory.max)" "${oom:-unavailable}"
+              done
+            else
+              echo 'Docker cgroup inventory unavailable'
+            fi
+          else
+            echo 'cgroup v2 unavailable'
+          fi
+          echo '=== HOST_PAGING_SAMPLE (30s, passive) ==='
+          vmstat -w 5 7 || true
+          echo '=== HOST_MEMORY_AFTER_SAMPLE ==='
+          free -m
           echo '=== PORTS ==='
           ss -lnt | awk 'NR==1 || /:80 |:443 |:8000 |:5432 /'
           REMOTE
