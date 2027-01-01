@@ -296,3 +296,29 @@ class StudioVersionNine(TestCase):
         updated, = self.state()['shared_calendars']
         self.assertEqual(self.post(endpoint, dict(updated, remove=True)).status_code, 200)
         self.assertFalse(self.state().get('shared_calendars'))
+
+    def test_discussion_links_and_decisions_preserve_meeting_records(self):
+        original = dict(title='Planning', date='2026-12-03', time='09:00', end='10:00',
+                        notes='Minutes', decisions='Review by Friday', participant_ids=[])
+        fields = dict(original, owner_id=self.admin.pk)
+        created = self.post('meetings/', fields)
+        self.assertEqual(created.status_code, 201, created.content)
+        pk = created.json()['meeting']['id']
+        route = f'meetings/{pk}/'
+        edit = dict(fields, fields_original=original)
+        self.assertEqual(self.patch(route, dict(edit, decisions='Sam to review')).status_code, 200)
+        self.assertEqual(self.patch(route, dict(edit, decisions='Conflicting decision')).status_code, 409)
+        task = self.task('Do not copy this title')
+        refs = [f'task:{task.pk}', f'workflow:{self.project.pk}']
+        for ref in [*refs, refs[0]]:
+            result = self.patch(route, dict(agenda_action='add', workref=ref))
+            self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(self.patch(route, dict(agenda_action='add', workref='idea:1')).status_code, 400)
+        row = next(m for m in self.state()['meetings'] if m['real_id'] == pk)
+        self.assertEqual([entry['ref'] for entry in row['agenda']], refs)
+        self.assertNotIn(task.title, str(row['agenda']))
+        self.assertEqual(row['followups'], [])
+        self.assertEqual(row['notes'], 'Minutes')
+        self.assertEqual(row['decisions'], 'Sam to review')
+        self.client.force_login(self.member)
+        self.assertEqual(self.patch(route, dict(agenda_action='add', workref=refs[0])).status_code, 403)

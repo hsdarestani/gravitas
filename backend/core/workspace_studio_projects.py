@@ -1789,6 +1789,11 @@ def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layo
             **({'canonical_sync': 'pending'} if sync_pending else {})}
 
 
+def visible_agenda(entries, allowed):
+    # Keep indices stable for check/edit actions even when a link is restricted.
+    return [{k: v for k, v in entry.items() if k != 'ref' or allowed(v)} for entry in entries]
+
+
 def meeting_records(workspace, project_ids, task_ids, idea_ids):
     from .models import WorkspaceStudioMeetingSeries
     from .operating_models import OperatingMeeting
@@ -1824,7 +1829,8 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
                        'sync_error':external.sync_error} if external else None,
             'notes':meeting.notes, 'decisions':meeting.decisions, 'process_id':meeting.process_id,
             'status':meeting.status, 'seriesId':str(series_id) if series_id else '',
-            'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
+            'agenda': visible_agenda(details.agenda, lambda ref: references([ref])) if details else [],
+            'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
         })
     excluded_slots = {}

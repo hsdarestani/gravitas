@@ -10,3 +10,9 @@ Before publishing large files, compare git hash-object against the GitHub blob S
 
 
 The subsequent b40bb330 checkpoint passed [Workspace Reliability](https://github.com/hsdarestani/gravitas/actions/runs/53187958560) and [public browser regression](https://github.com/hsdarestani/gravitas/actions/runs/53187958523). The earlier cancellation no longer requires a rerun. Keep both gates on the deployment candidate.
+
+## PR #960 · Staging migration graph at 0ea694de
+
+[Platform CI](https://github.com/hsdarestani/gravitas/actions/runs/53201681368), [Fast Task Write](https://github.com/hsdarestani/gravitas/actions/runs/53201681384) and [Demo Readiness](https://github.com/hsdarestani/gravitas/actions/runs/53201681454) reported the same core.test_idea_staging_graph assertion. The loader correctly found 0155_studio_shared_calendars while the contract still expected 0154_idea_bank_bidirectional_sync.
+
+Keep the historical QA replacements, budget ordering and explicit non-replacement checks when adding a migration. Assert the new leaf extends the entire prior plan and check its actual operation. For 0155 this is one additive JSON field with independent empty lists. No historical migration or data operation changed. Local source inspection and Python compilation passed. Verify the graph with Django in all three workflows on the new revision.

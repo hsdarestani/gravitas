@@ -1931,3 +1931,31 @@ dialog:has(#schedule20){width:min(1060px,96vw);max-width:96vw}
   .admin-groups .admin-tabs strong { width:100% }
   .builder-selection-bar button { min-height:40px }
 }
+
+/* Meetings and the seven-day session picker */
+.meet-strip13,.meet13 .meetings-list{min-width:0;max-width:100%}
+.meet-strip13 header,.meet-strip13 header>div{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.meet-strip13 header{justify-content:space-between}
+.meet-strip13 small,.session13 small{display:block;font:500 12px/1.5 var(--font);color:var(--muted)}
+.meet13 .tabs12{flex-wrap:nowrap;overflow-x:auto;gap:4px}
+.meet13 .tabs12 button{white-space:nowrap;flex-shrink:0}
+.session13,.meet-strip13>div button{background:transparent;color:inherit;width:100%;text-align:left;cursor:pointer;font:500 14px/1.45 var(--font);overflow-wrap:anywhere}
+.meet-strip13 button:enabled:hover,.session13:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
+.meet-strip13.panel{padding:15px;margin-bottom:14px}
+.meet-strip13 header{margin-bottom:13px;font:600 14px var(--font)}
+.meet-strip13>div{display:flex;gap:7px;overflow:auto}
+.meet-strip13>div button{flex:1 0 90px;padding:11px 13px;border:1px solid var(--border);border-radius:11px}
+.meet-strip13>div button b{display:block;margin:4px 0;font-size:16px}.meet-strip13>div button span{display:flex;align-items:center;gap:4px;font-size:11px}
+.meet-strip13>div button i{height:6px;width:6px;border-radius:50%}
+.meet-strip13 button:disabled{opacity:.48;cursor:default}
+.meet-strip13 button[aria-pressed=true],.session13.sel{background:color-mix(in srgb,var(--accent) 12%,var(--surface));border-color:var(--accent)}
+.meet13.workspace-split{display:grid;grid-template-columns:minmax(265px,32%) 1fr;gap:15px;align-items:start}
+.meet13 .meetings-list{padding:9px;max-height:68vh;overflow:auto}
+.session13{display:grid;align-items:center;grid-template-columns:55px 1fr auto;gap:12px;padding:15px 10px;margin-bottom:7px;border:1px solid var(--border);border-left:3px solid var(--ink)!important;border-radius:12px}
+.session13 .meter13{margin:8px 0 4px;height:4px}
+.meet13 .project-document{min-width:0;padding:19px}
+.meet13 .project-document-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:0 0 12px}
+.meet13 .project-document-head h2{font-size:21px;letter-spacing:-.025em}
+.meet13 .meeting-record-actions{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
+.meet13:not([data-part=agenda]) .meeting-checklist,.meet13:not([data-part=report]) #meeting-report,.meet13:not([data-part=links13]) .work13{display:none}
+@media(max-width:900px){.meet13.workspace-split{grid-template-columns:1fr}.meet13 .meetings-list{max-height:300px}}

@@ -2,6 +2,14 @@
 
 Continue on feature/ahmad-studio-v2 against release/consolidated-staging. No production changes. Keep the shared shell, independent Platform Admin, Workflow Replace and all existing integrations. Use the existing staging protection and QA process. Stop after starting each CI, deployment or remote acceptance run and report its SHA and URL.
 
+## Meeting coordination and migration contract after 0ea694de
+
+- [x] Prior calendar checkpoint passed [Workspace Reliability](https://github.com/hsdarestani/gravitas/actions/runs/53201681307) and [public browser regression](https://github.com/hsdarestani/gravitas/actions/runs/53201681269). The three failures at this SHA were the same migration leaf assertion. See CI_FAILURES.md for logs and the updated 0154 → 0155 contract.
+- [x] C40, M083–084, M086 and M088 implementation follows the embedded meetStrip13, session13, meetingPick and meetingsPanel. Date and participant filtering, Agenda, Notes & decisions and Linked work now share the session. Task and project actions add a scoped reference to the existing agenda API, separate from follow-up projects. Shared agenda text avoids disclosing restricted titles. Decisions use the canonical meeting field with conflict detection.
+- [x] Local Node fixture exercised seven dates, duration totals, participant and day filtering, agenda count, decisions, discussion and follow-up sections. Python projection fixture kept hidden references out of the viewer response without changing stored entries. JS syntax, Python compilation and diff checks passed.
+- [ ] Verify CI including core.test_idea_staging_graph and the new test_discussion_links_and_decisions_preserve_meeting_records. On authenticated Staging verify mobile tabs, owner and participant views, inaccessible links, pinned notes, recurring session isolation, closure and reopening. No live acceptance recorded.
+- [ ] Continue Talk attachments, drawings, work linking, search, replies, pagination and read behavior, then remaining workflow, planning, reporting and administration entries below. Keep acceptance evidence separate from implementation.
+
 ## Shared calendars after 3d830e08
 
 - [x] Compared the supplied User Manual (141 procedure entries) and Change Report (60 entries) with the matrix. All indexed texts match after removing step numbering and formatting. This checks coverage of the source documents only.

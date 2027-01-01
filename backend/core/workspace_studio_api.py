@@ -356,7 +356,8 @@ def _studio_payload(request, workspace, *, calendar_only=False):
     from .workspace_studio_projects import meeting_records, project_template_catalog, studio_template_data
     from .workspace_studio_evidence import calendar_notes
     from .layer_models import ActivityEvent
-    meetings, series = meeting_records(workspace, project_ids, visible_ids, {idea.pk for idea in ideas_by_project.values()})
+    meetings, series = meeting_records(workspace, project_ids, {task['id'] for task in tasks},
+                                       {idea.pk for idea in ideas_by_project.values()})
     if calendar_only:
         return {"areas": studio_scope.areas(workspace).values("id"), "projects": projects,
                 "tasks": tasks, "meetings": meetings, "calendar_notes": calendar_notes(workspace, user)}
@@ -1231,6 +1232,13 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
     from .workspace_studio_context import resolve_context
     from .workspace_studio_mentions import notify_studio_members, studio_mentioned_users
 
+    from .workspace_studio_projects import meeting_visible_reference, visible_agenda
+
+    def response():
+        return JsonResponse({'ok': True, 'agenda': visible_agenda(
+            entries, lambda ref: meeting_visible_reference(workspace, actor, ref),
+        )})
+
     if not admin and actor.pk != meeting.owner_id and actor.pk not in details.participant_ids:
         return error('permission_denied', 403)
     action = payload['agenda_action']
@@ -1238,6 +1246,18 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
         return error('meeting_closed', 409)
     text = payload.get('agenda_text')
     entries = details.agenda
+    ref = payload.get('workref')
+    if 'workref' in payload:
+        if (action != 'add' or not isinstance(ref, str)
+                or not re.fullmatch(r'(task|workflow):[1-9][0-9]{0,17}', ref)
+                or not meeting_visible_reference(workspace, actor, ref)):
+            return error('invalid_meeting_reference', 400)
+        if any(row.get('ref') == ref for row in entries):
+            return response()
+        # Never copy a restricted title into shared text, notifications or exports.
+        label = 'Task' if ref.startswith('task:') else 'Project'
+        used = {row['text'].casefold() for row in entries}
+        text = next(f'{label} · {i}' for i in range(1, len(entries)+2) if f'{label} · {i}'.casefold() not in used)
     if not isinstance(text, str) or not text.strip() or len(text) > 160:
         return error('invalid_meeting_agenda', 400)
     if action == 'add':
@@ -1246,6 +1266,8 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
         if any(row['text'].casefold() == text.strip().casefold() for row in entries):
             return error('meeting_agenda_duplicate', 409)
         entry = _new_meeting_agenda_item(text.strip(), actor)
+        if ref:
+            entry['ref'] = ref
         entries.append(entry)
     else:
         index = payload.get('agenda_index')
@@ -1259,7 +1281,7 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
             if type(done) is not bool:
                 return error('invalid_meeting_agenda', 400)
             if done == entry['done']:
-                return JsonResponse({'ok': True, 'agenda': entries})
+                return response()
             entry.update(done=done, completed_by_id=actor.pk if done else None,
                          completed_by_name=_person(actor)['name'] if done else None,
                          completed_at=timezone.now().isoformat() if done else None)
@@ -1290,7 +1312,7 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
                     return error('invalid_checklist_assignee', 400)
                 assignee = membership.user
             if updated == text and assigned_id == entry.get('assigned_to_id'):
-                return JsonResponse({'ok': True, 'agenda': entries})
+                return response()
             entry.update(text=updated, assigned_to_id=assigned_id, assigned_name=_person(assignee)['name'] if assignee else None)
             _edit_agenda_entry(entry, actor)
     details.save(update_fields=['agenda'])
@@ -1305,7 +1327,7 @@ def _meeting_agenda_action(workspace, meeting, details, payload, actor, admin):
             scope = resolve_context(workspace, 'meeting', str(meeting.pk))
             notify_studio_members(workspace, actor, recipients, event_key=f'meeting-agenda:{event.pk}',
                                   event_type='studio.checklist', context=scope, body=entry['text'], title='Meeting agenda update')
-    return JsonResponse({'ok': True, 'agenda': entries})
+    return response()
 
 
 def _meeting_schedule(values):
@@ -1346,14 +1368,16 @@ def _save_studio_meeting(request, workspace, meeting_id):
     if not operating_api._editable(request, workspace):
         return error('permission_denied', 403)
     payload = _body(request)
-    if not payload or set(payload) - {'status','title','notes','date','time','end','owner_id','agenda','agenda_original','refs','followups',
+    if not payload or set(payload) - {'status','title','notes','decisions','date','time','end','owner_id','agenda','agenda_original','refs','followups',
                                           'repeat','repeat_end','agenda_action','agenda_index','agenda_text','agenda_done','pinned',
                                           'agenda_direction','agenda_updated_text','agenda_assigned_to',
-                                          'participant_ids','append_task_reference','refs_original','followups_original','fields_original'}:
+                                          'participant_ids','workref','append_task_reference','refs_original','followups_original','fields_original'}:
         return error('invalid_meeting', 400)
     create = request.method == 'POST' and meeting_id is None
     if 'pinned' in payload and core_role(request.user, workspace) not in ('owner', 'admin'):
         return error('permission_denied', 403)
+    if 'workref' in payload and (create or payload.get('agenda_action') != 'add'):
+        return error('invalid_meeting_reference', 400)
     if 'append_task_reference' in payload or ('pinned' in payload and (create or len(payload) != 1)):
         return error('invalid_meeting_reference', 400)
     meeting = None
@@ -1404,9 +1428,11 @@ def _save_studio_meeting(request, workspace, meeting_id):
     title, notes = title.strip(), notes.strip()
     original = payload.get('fields_original')
     if 'fields_original' in payload:
-        if create or not isinstance(original, dict) or set(original) != {
-            'title', 'notes', 'date', 'time', 'end', 'participant_ids',
-        } or not all(isinstance(original[key], str) for key in ('title', 'notes', 'date', 'time', 'end')):
+        strings = {'title', 'notes', 'date', 'time', 'end'}
+        if 'decisions' in payload:
+            strings.add('decisions')
+        if (create or not isinstance(original, dict) or set(original) != strings | {'participant_ids'}
+                or not all(isinstance(original[key], str) for key in strings)):
             return error('invalid_meeting', 400)
         original_schedule = _meeting_schedule(original)
         original_participants = original['participant_ids']
@@ -1431,6 +1457,18 @@ def _save_studio_meeting(request, workspace, meeting_id):
     ).values_list('user_id', flat=True))):
         return error('invalid_meeting_participants', 400)
     changes = {'title': title, 'notes': notes, 'scheduled_for': scheduled.isoformat(), 'duration_minutes': duration}
+    if 'decisions' in payload:
+        decisions = payload['decisions']
+        if not isinstance(decisions, str) or len(decisions) > 10000:
+            return error('invalid_meeting', 400)
+        decisions = decisions.strip()
+        if original:
+            prior = original['decisions'].strip()
+            if decisions == prior:
+                decisions = meeting.decisions
+            elif meeting.decisions not in (prior, decisions):
+                return error('meeting_fields_changed', 409)
+        changes['decisions'] = decisions
     if create:
         changes.update({'owner_id':owner_id, 'kind':OperatingMeeting.Kind.WEEKLY})
     current_agenda = details.agenda if details else []

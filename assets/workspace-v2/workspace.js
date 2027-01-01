@@ -783,6 +783,7 @@ function selectionButtons(items){
   const canTransfer=items.length&&items.every(t=>canChange(t)&&t.visibility!=='private'&&!t.workflowState&&!t.parentId);
   return [
     items.length===1&&canChange(items[0])?button('selection-edit','Edit task','edit','ghost',items[0].id):'',
+    items.length===1?button('task-to-meeting','Add to meeting','people','ghost',items[0].id):'',
     items.length===1?button('selection-notes','Notes','message','ghost',items[0].id):'',
     items.length&&items.every(canChange)&&currentProject().deadlineMode!=='none'?button('selection-date','Change estimated deadlines','clock','ghost'):'',
     items.length&&items.every(t=>canChange(t)&&['ready','active'].includes(t.canonicalStatus)&&!hasBlockers(t))?button('selection-finish','Mark done','check','ghost'):'',
@@ -2708,7 +2709,7 @@ function taskLocateIcon(item) {
 }
 function taskMeetingIcon(item) {
   const flow=meetingProject(item.project);
-  return flow?iconButton('task-to-meeting','Add '+flow.title+' to meeting','people',item.id,'icon-btn task-meeting-button'):'';
+  return flow?iconButton('task-to-meeting','Add '+item.title+' to meeting','people',item.id,'icon-btn task-meeting-button'):'';
 }
 function taskScheduleIcon(item) {
   return canChange(item) ? iconButton('schedule-task','Schedule '+item.title,'clock',item.id,'icon-btn task-schedule-button') : '';
@@ -6644,6 +6645,7 @@ function meetingChecklist(meeting) {
         return `<li class="check-collaboration-row"><label for="agenda-${i}">
           <input type="checkbox" id="agenda-${i}" data-meeting-check="${esc(meeting.id)}" data-index="${i}" ${entry.done?'checked':''} ${canManage?'':'disabled'}>
           <span>${markMentions(entry.text)}</span></label>
+          ${entry.ref?objectLink(entry.ref):''}
           ${checklistAttribution({done:entry.done,author,createdAt:entry.created_at,assignedName:entry.assigned_name,
             completedBy:entry.completed_by_name,completedAt:entry.completed_at,editedBy:entry.edited_by_name,editedAt:entry.edited_at})}
           ${canManage?`<details class="check-collaboration-edit"><summary aria-label="Edit checklist item" title="Edit checklist item">${symbol('more')}</summary>
@@ -6844,6 +6846,7 @@ function relatedMenu(kind,id){
     ${button('peek15','Related work','flow','',key)}
     ${button('favorite-toggle',pinLabel15(key),'pin','',key)}
     ${!ui.myWork.peer?button('plan-link','Add to my checklist','checklist','',kind+':'+id):''}
+    ${kind==='task'||meetingProject(id)?button(kind==='task'?'task-to-meeting':'project-to-meeting','Add to meeting','people','',id):''}
     ${kind==='task'?button('selection-notes','Add note','message','',id):''}
     ${kind==='task'&&canChange(item)?button('selection-edit','Edit task','edit','',id):''}
     ${kind==='task'&&canChange(item)&&item.project!=='unassigned'&&['ready','active'].includes(item.canonicalStatus)&&!hasBlockers(item)?button('selection-finish','Mark done','check','',id):''}
@@ -7020,9 +7023,23 @@ dateItem16,
   'edit-idea':editIdeaDialog,
   'refer-idea':referIdea,
   'bring-idea':bringIdeaDialog,
-  'open-meeting':openMeeting,
+  'open-meeting':id=>openMeeting(id),
+  'meet-tab':part=>{
+    const panel=app.querySelector('.meet13');
+    if (!panel||!['agenda','report','links13'].includes(part)) return;
+    panel.dataset.part=ui.meetView=part;
+    for (const b of panel.querySelectorAll('[data-action="meet-tab"]')) {
+      const active=b.dataset.value===part;
+      b.classList.toggle('primary',active);
+      b.classList.toggle('ghost',!active);
+      b.setAttribute('aria-pressed',String(active));
+    }
+  },
+  'meet-day':day=>{ui.meetDay=ui.meetDay===day?'':day;ui.meeting='';ui.meetView='agenda';render();},
+  'meet-mine':()=>{ui.onlyMine=!ui.onlyMine;ui.meetDay='';ui.meeting='';ui.meetView='agenda';render();},
   'open-pinned-meeting':id=>{
     openMeeting(id);
+    handlers['meet-tab']('report');
     const note=app.querySelector('#meeting-report');
     note?.scrollIntoView({block:'start'});note?.focus({preventScroll:true});
   },
@@ -7056,7 +7073,8 @@ dateItem16,
   'okr-link':okrLinkDialog,
   'okr-unlink':removeOkrLink,
   'okr-project-milestone':openOkrMilestone,
-  'task-to-meeting':taskMeetingDialog,
+  'task-to-meeting':id=>meetingPick('task:'+id),
+  'project-to-meeting':id=>meetingPick('workflow:'+id),
   'my-work-meeting-agenda':id=>{openMeeting(id);focusMeetingAgenda();},
   'reminder-edit':editReminder,
   'reminder-pause':id=>{
@@ -7895,6 +7913,7 @@ document.addEventListener('change',event=>{
   }
   if (field.matches('[data-calendar-filter],[data-calendar-date]')) return calendar.change(field);
   if (field.dataset.periodFilter) {
+    if(field.dataset.periodFilter==='meetings')Object.assign(ui,{meetDay:'',meeting:'',meetView:'agenda'});
     ui.periods[field.dataset.periodFilter]=field.value;render();
     document.querySelector('[data-period-filter="'+field.dataset.periodFilter+'"]')?.focus({preventScroll:true});return;
   }
@@ -8336,6 +8355,9 @@ function openMeeting(id) {
   if (!meeting) return;
   if (dialog.open) dialog.close();
   if (meeting.completedAt) ui.archiveView='meetings';
+  if(ui.meetDay!==meeting.date)ui.meetDay='';
+  if(!meetingParticipant(meeting,ui.actor))ui.onlyMine=false;
+  ui.meetView='agenda';
   Object.assign(ui,{page:meeting.completedAt?'archive':'meetings',meeting:id,task:null,editor:false,mobileOpen:false});
   render();
 }
@@ -8356,24 +8378,43 @@ function isMeetingServiceAccount(member) {
     return account==='info@graviquest.com'||/^workspace-staging-qa-[^@]+@example\.test$/.test(account);
   });
 }
+function meetStrip13(rows){
+ const now=today(),week=ui.periods.meetings==='next7',days=week?Array.from({length:7},(_,i)=>dayAt(dayIndex(now)+i)):Array.from(new Set(rows.map(m=>m.date))).sort();
+ if(week&&rows.some(m=>m.date>days.at(-1)))days.push(dayAt(dayIndex(now)+7));
+ const mins=rows.reduce((n,m)=>n+(meetingDuration(m)>0?meetingDuration(m):0),0);
+ return `<section class="panel meet-strip13"><header><b>${rows.length} sessions · ${Math.floor(mins/60)}h ${mins%60}m</b><div>${button('meet-mine',ui.onlyMine?'My meetings':'All meetings','people',ui.onlyMine?'primary':'ghost')}${periodFilter('meetings')}</div></header>
+ <div>${days.map(day=>{
+ const sessions=rows.filter(m=>m.date===day);
+ return `<button type="button" data-action="meet-day" data-value="${day}" ${!sessions.length?'disabled':''} aria-pressed="${ui.meetDay===day}"><small>${day===now?'Today':new Date(day).toLocaleDateString('en',{weekday:'short',timeZone:'UTC'})}</small><b>${asDate(day)}</b><span>${sessions.slice(0,5).map(m=>`<i style="background:${esc(person(m.owner)?.color||'var(--accent)')}"></i>`).join('')}${sessions.length||'–'}</span></button>`
+ }).join('')}</div></section>`
+}
+function session13(m,selected){
+ const done=m.agenda.filter(a=>a.done).length;
+ return `<button type="button" class="session13 ${m.id===selected?.id?'sel':''}" data-action="open-meeting" data-value="${esc(m.id)}" style="--ink:${esc(person(m.owner)?.color||'var(--accent)')}">
+ <span><b>${esc(m.time)}</b><small>${asDate(m.date)}</small></span><span><strong>${esc(m.title)}</strong><small>${esc(ownerName(m.owner))} ${m.seriesId?' · Weekly':''}</small>${m.agenda.length?`<div class="meter13"><i style="width:${average(done,m.agenda.length)}%"></i></div><small>${done}/${m.agenda.length} agenda items</small>`:''}</span>${symbol('chevron')}</button>`
+}
 function meetingsPanel(archived=false) {
   const current=meetingRecord(ui.meeting);
-  const selected=current&&Boolean(current.completedAt)===archived?current:null;
-  const series=selected&&meetingSeriesRecord(selected.seriesId);
-  const linked=meetingProjectRefs(selected?.refs);
-  const followups=meetingProjectRefs(selected?.followups);
-  const participants=(selected?.participants||[]).filter(id=>!isMeetingServiceAccount(person(id)));
-  const now=today(), period=ui.periods.meetings;
+  const now=today(),period=ui.periods.meetings;
   const available=archived?data.meetings:listedMeetings(period);
-  const ordered=available.filter(item=>Boolean(item.completedAt)===archived&&(archived||period==='next7'||inPeriod({dueDate:item.date},period)));
-  if (selected&&!ordered.some(item=>item.id===selected.id)) ordered.push(selected);
+  const ordered=available.filter(m=>Boolean(m.completedAt)===archived&&
+    (archived||(!ui.onlyMine||meetingParticipant(m,ui.actor))&&(period==='next7'||inPeriod({dueDate:m.date},period))));
+  let selected=current&&Boolean(current.completedAt)===archived?current:null;
+  if (selected&&!ordered.some(m=>m.id===selected.id)) ordered.push(selected);
   ordered.sort((a,b)=>archived?b.completedAt.localeCompare(a.completedAt):
     Number(a.date<now)-Number(b.date<now)||(a.date<now?b.date.localeCompare(a.date):a.date.localeCompare(b.date))||a.time.localeCompare(b.time));
-  return `<div class="workspace-split"><section class="panel meetings-list"><div class="panel-head"><h2>${archived?'Archived meetings':'Sessions'}</h2>${archived?'':periodFilter('meetings')}</div>
-    ${ordered.map(item=>`<button class="meeting-preview ${item.id===selected?.id?'current':''}" data-action="open-meeting" data-value="${esc(item.id)}" type="button">
-      <span class="meeting-date-tile"><strong>${esc(item.date.slice(8))}</strong><small>${esc(asDate(item.date).split(' ')[0])}</small></span>
-      <span class="reference-copy"><strong>${esc(item.title)}</strong><small>${esc(item.time)} · ${esc(ownerName(item.owner))}${(item.participants||[]).includes(ui.actor)?' · You’re participating':''}${item.seriesId?` <span class="meeting-repeat-tag">${symbol('loop')} Weekly</span>`: ''}</small></span>
-      ${symbol('chevron')}</button>`).join('')||`<p class="detail-empty">${archived?'No archived meetings yet.':'No meetings scheduled yet.'}</p>`}</section>
+  const displayed=ordered.filter(m=>archived||!ui.meetDay||m.date===ui.meetDay);
+  if (!selected||!displayed.some(m=>m.id===selected.id)) selected=displayed[0];
+  if (selected) ui.meeting=selected.id;
+  const series=selected&&meetingSeriesRecord(selected.seriesId);
+  const linked=[...new Set([...meetingProjectRefs(selected?.refs),...(selected?.agenda||[]).map(e=>e.ref).filter(Boolean)])];
+  const followups=meetingProjectRefs(selected?.followups);
+  const participants=(selected?.participants||[]).filter(id=>!isMeetingServiceAccount(person(id)));
+  const part=ui.meetView||'agenda';
+  return (archived?'':meetStrip13(ordered))+`<div class="workspace-split meet13" data-part="${part}">
+    <section class="panel meetings-list"><div class="panel-head"><h2>${archived?'Archived meetings':ui.meetDay?asDate(ui.meetDay):'Sessions'}</h2>
+      ${!archived&&ui.meetDay?button('meet-day','All dates','calendar','ghost',ui.meetDay):''}</div>
+      ${displayed.map(m=>session13(m,selected)).join('')||'<p class="detail-empty">No sessions in this period.</p>'}</section>
     <section class="panel project-document">${selected?`<header class="project-document-head"><span class="document-mark">${symbol('people')}</span><div>
       <div class="eyebrow">${selected.google?.all_day?esc(asDate(selected.date))+' · All day':esc(meetingWhen(selected))}</div><h2>${esc(selected.title)}</h2>
       <div class="document-meta">${avatar(person(selected.owner),'small')}${esc(ownerName(selected.owner))}
@@ -8391,8 +8432,13 @@ function meetingsPanel(archived=false) {
       </div></header>
       ${selected.area&&area(selected.area)?`<div class="document-meta">${esc(area(selected.area).title)}</div>`:''}
       <section class="document-section"><h3>Participants</h3>${participants.length?`<div class="reference-grid">${participants.map(id=>`<div class="document-meta">${esc(ownerName(id))}</div>`).join('')}</div>`:'<p class="dim">No additional participants.</p>'}</section>
+      ${tabs12('meet-tab',[['agenda','Agenda · '+selected.agenda.filter(a=>a.done).length+'/'+selected.agenda.length],
+        ['report','Notes & decisions'],['links13','Linked work · '+(linked.length+followups.length)]],part)}
       <section class="document-section meeting-checklist" tabindex="-1">${meetingChecklist(selected)}</section>
-      ${linked.length?`<section class="document-section"><h3>${symbol('link')} Discussion material</h3><div class="reference-grid">${linked.map(objectLink).join('')}</div></section>`:''}
+      <section class="document-section work13">
+        <h3>Discussion material</h3><div class="reference-grid">${linked.map(objectLink).join('')||'<p class="dim">No discussion links yet.</p>'}</div>
+        <h3>Follow-up projects</h3><div class="reference-grid">${followups.map(objectLink).join('')||'<p class="dim">No follow-ups yet.</p>'}</div>
+      </section>
       <section class="document-section" id="meeting-report" tabindex="-1">
         <div class="detail-line meeting-report-head"><h3>${symbol('journal')} Meeting report</h3>${reportControls('meeting')}</div>
         ${selected.note?`<div class="meeting-note-shell ${selected.pinnedNote?'is-pinned':''}">
@@ -8434,15 +8480,15 @@ function meetingProjectRefs(refs=[]) {
     return flow?'workflow:'+flow.id:'';
   }).filter(Boolean))];
 }
-function taskMeetingDialog(id) {
-  const flow=meetingProject(task(id)?.project);
-  if (!flow) return;
-  const meetings=upcomingMeetings().filter(meetingOwnerCanEdit).sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
-  if (!meetings.length) return showDialog('Add project to meeting','<p class="dim">No open meetings you manage are available.</p>');
-  formDialog('Add project to meeting','task-meeting-form',`<input type="hidden" name="project" value="${esc(flow.id)}">
-    ${objectLink('workflow:'+flow.id)}
-    ${selectField('meeting','Meeting',meetings.map(entry=>option(entry.id,entry.title+' · '+meetingWhen(entry))).join(''))}
-    ${selectField('section','Add to',option('refs','Discussion')+option('followups','Follow-ups'))}`,'Add project');
+function meetingPick(ref) {
+  const [kind,id]=ref.split(':');
+  const item=kind==='task'?task(id):meetingProject(id);
+  if (!item) return;
+  const rows=upcomingMeetings().filter(m=>meetingOwnerCanEdit(m)&&m.date>=today())
+    .sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
+  if (!rows.length) return showDialog('Add to meeting','<p>No upcoming meetings you can edit.</p>');
+  formDialog('Add to meeting','task-meeting-form',`<p>${esc(item.title)}</p><input type="hidden" name="ref" value="${esc(ref)}">
+    ${selectField('meeting','Add to agenda',rows.map(m=>option(m.id,m.title+' · '+meetingWhen(m))).join(''))}`,'Add to meeting');
 }
 function meetingReferences() {
   return data.projects.filter(flow=>meetingProject(flow.id)).map(flow=>({value:'workflow:'+flow.id,
@@ -8479,6 +8525,7 @@ function editMeetingDialog(id) {
     ${checkEditor('agenda','Agenda checklist',(item?.agenda||[]).map(entry=>({label:entry.text,previous:entry.text})))}
 
     ${areaField('note','Meeting report',item?.note)}
+    ${areaField('decisions','Decisions and responsible people',item?.decisions||'')}
     <details class="reference-shelf" ${item?.refs.length?'open':''}><summary>${symbol('link')} Discussion material</summary>
       <input type="search" class="reference-search" data-reference-search placeholder="Find a project" aria-label="Search discussion material">
       ${referenceChoices('refs',refs,meetingProjectRefs(item?.refs))}</details>
@@ -8511,7 +8558,7 @@ function updateMeetingOwnerParticipant(form) {
 function meetingEditorFields(fields,item) {
   const hiddenParticipants=(item?.participants||[]).filter(id=>isMeetingServiceAccount(person(id)));
   return {
-    title:fields.get('title').trim(),notes:fields.get('note').trim(),
+    title:fields.get('title').trim(),notes:fields.get('note').trim(),decisions:fields.get('decisions').trim(),
     date:fields.get('date'),time:fields.get('time'),end:fields.get('end'),
     participant_ids:[...fields.getAll('participants'),...hiddenParticipants]
       .filter(id=>id!==fields.get('owner')).map(Number),
@@ -8729,6 +8776,8 @@ function restoreStudioRoute() {
   if (meeting) {
     ui.page=meeting.completedAt?'archive':'meetings';
     ui.meeting=meeting.id;
+    ui.meetDay='';
+    ui.meetView='agenda';
     if (meeting.completedAt) ui.archiveView='meetings';
   }
   if (page==='okrs') {
@@ -9384,13 +9433,9 @@ const studioForms = new Map(Object.entries({
     iteration:Number(fields.get('iteration')), feedback:fields.get('feedback'),
   }),()=>dialog.close(),form),
   'task-meeting-form': (form,fields)=>{
-    const flow=meetingProject(fields.get('project')),meeting=meetingRecord(fields.get('meeting')),key=fields.get('section');
-    if (!flow||!meeting||!meetingOwnerCanEdit(meeting)||!['refs','followups'].includes(key)) {
-      return formError(form,'Choose a project and a meeting you can edit.');
-    }
-    runWrite(()=>workspaceApi.meeting(meeting.id,{
-      append_project_reference:{section:key,project_id:Number(flow.id)},
-    }),()=>dialog.close(),form);
+    const meeting=meetingRecord(fields.get('meeting'));
+    if (!meetingOwnerCanEdit(meeting)) return formError(form,'Choose a meeting you can edit.');
+    return runWrite(()=>workspaceApi.meeting(meeting.id,{agenda_action:'add',workref:fields.get('ref')}),()=>dialog.close(),form);
   },
   'builder-task-properties': (form,fields,_item,flow)=>saveBuilderTaskProperties(form,fields,flow),
   'builder-prerequisite-form': (form,fields,_item,flow)=>{
