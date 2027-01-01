@@ -1751,3 +1751,11 @@ body .personal-check-dialog{width:min(600px,96vw)}.plan16 .line15{justify-conten
 .availability-row{display:grid;grid-template-columns:42px 95px 1fr;gap:7px;align-items:center;padding:5px 0;border-top:1px solid var(--border);font-size:.78rem}.availability-row small{color:var(--subtle)}
 .availability-editor{border:1px solid var(--border);border-radius:8px;padding:10px}.availability-editor legend{padding:0 5px;color:var(--subtle)}.availability-edit-row{display:grid;grid-template-columns:90px 120px 1fr 1fr;gap:7px;align-items:center;margin:5px 0}
 @media(max-width:720px){.direct-messages{grid-template-columns:1fr}.direct-messages .meetings-list{max-height:230px}.availability-edit-row{grid-template-columns:1fr 1fr}.availability-edit-row strong{grid-column:1/-1}}
+
+.letters13 .letter13{display:grid;grid-template-columns:minmax(8rem,1fr) minmax(0,2fr);gap:14px;width:100%;padding:18px 12px;color:inherit;background:transparent;text-align:start;border:0;border-bottom:1px solid var(--border);cursor:pointer}
+.letters13 .letter13:hover,.letters13 .letter13:focus-visible{background:var(--well)}
+.letters13 .letter13>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.direct-conversation .direct-message-list{max-height:58vh;align-content:start}
+.direct-composer textarea{width:100%;min-height:72px;resize:vertical}
+.availability-editor,.availability-edit-row>*{min-width:0}
+@media(max-width:720px){.letters13 .letter13{grid-template-columns:minmax(0,1fr);gap:5px}.availability-grid{grid-template-columns:minmax(0,1fr)}}

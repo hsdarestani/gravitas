@@ -1,12 +1,18 @@
 /* Real Chromium, real Django and SQLite persistence. Only disposable local
  * fixtures may be edited. Production navigation is inspected separately. */
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { verifyImport } from './studio-import.mjs';
 import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
 const fixture = JSON.parse(fs.readFileSync(process.env.E2E_FIXTURE, 'utf8'));
 const base = process.env.E2E_BASE || 'http://127.0.0.1:4173';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'This write suite is local-only');
+// Surface entry-module parse failures with a file location before opening Chromium.
+execFileSync(process.execPath, ['--input-type=module', '--check'], {
+  input: fs.readFileSync(new URL('../../assets/workspace-v2/workspace.js', import.meta.url)),
+  stdio: ['pipe', 'inherit', 'inherit'],
+});
 const browser = await chromium.launch({ headless: true });
 const results = [];
 try {

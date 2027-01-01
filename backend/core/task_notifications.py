@@ -606,6 +606,8 @@ def studio_notice(row):
         if 'actionable' in row:
             notice['actionable'] = row['actionable']
     elif row['task_id']:
+        if row.get('studio_completed'):
+            notice['title'] = 'Task completed'
         notice.update(body=row.get('studio_summary', ''), project_id=row.get('studio_project_id'))
     return notice
 
@@ -657,6 +659,11 @@ def task_in_app_notifications(request):
             return JsonResponse({'ok': False, 'error': 'ids_or_all_required'}, status=400)
         visible = [row.pk for row in target.iterator() if scope_access(row) is not None]
         target.filter(pk__in=visible).update(read_at=timezone.now())
+    # Retain saved items beyond the rolling feed, subject to the same
+    # recipient, task visibility and Studio scope checks on every read.
+    from .models import WorkspaceStudioPreferences
+    profile = WorkspaceStudioPreferences.objects.filter(user=request.user).values_list('profile', flat=True).first() or {}
+    saved_ids = set(profile.get('inbox', {}).get('saved_ids', []))
     notifications = []
     review_requests = {}
     unread_count = 0
@@ -665,7 +672,7 @@ def task_in_app_notifications(request):
         if scope is None:
             continue
         unread_count += int(row.read_at is None)
-        if len(notifications) >= 50 and row.read_at is not None:
+        if len(notifications) >= 50 and row.read_at is not None and row.pk not in saved_ids:
             continue
         item = _in_app_json(row)
         if row.task_id and not scope:
@@ -677,6 +684,8 @@ def task_in_app_notifications(request):
                 if isinstance(detail, dict) and 'owner' in (detail.get('changes') or {}):
                     item['title'] = 'Task reassigned'
             elif row.event_type == 'task.moved' and isinstance(detail, dict):
+                if detail.get('to_status') == 'done':
+                    item['studio_completed'] = True
                 summary = f"{_display(detail.get('from_status'))} → {_display(detail.get('to_status'))}"
             elif row.event_type == 'task.comment_added' and isinstance(detail, dict):
                 summary = str(detail.get('comment_preview') or '')

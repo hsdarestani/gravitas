@@ -287,6 +287,7 @@ export const workspaceApi = {
   calendarNote: (note,method,fields={}) => request(studio+'calendar/notes/'+(note?Number(note.id)+'/':''),method,{
     ...fields,expected_updated_at:note?.updatedAt,
   }),
+  inboxPreferences: inbox => request(studio + 'preferences/', 'PATCH', {inbox}),
   preferences: showroom => request(studio + 'preferences/', 'PATCH', {showroom}),
   showroomView: showroom_view => request(studio + 'preferences/', 'PATCH', {showroom_view}),
   reviewInterval: days => request(studio+'review-interval/','PATCH',{days}),

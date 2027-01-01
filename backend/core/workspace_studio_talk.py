@@ -5,11 +5,11 @@ for conversations, messages and read state. A small preference entry is used
 only for the existing Studio "saved message" affordance.
 """
 
-import json
 import logging
 from urllib.parse import quote
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.http import JsonResponse
 from django.views.decorators.http import require_http_methods
 
@@ -34,6 +34,8 @@ def _talk_request(identity, method, path, *, expected=(200,), data=None, params=
         data=data,
         params=params,
     )
+    if not response.content:
+        return []
     return cloud._ocs_data(response, 'Invalid response from Nextcloud Talk')
 
 
@@ -80,6 +82,7 @@ def _conversation(room, workspace, actor_id):
         'group': bool(group),
         'peer_id': peers[0]['id'] if len(peers) == 1 else None,
         'participants': [person for _id, person in people],
+        'last_read': int(room.get('lastReadMessage') or 0),
         'unread': int(room.get('unreadMessages') or room.get('unread') or 0),
         'last_message': room.get('lastMessage') or None,
     }
@@ -90,8 +93,12 @@ def _message(row, conversation, workspace, actor_id, saved):
     sender_id = _username_to_id(sender_username) or (actor_id if sender_username in (None, '') else None)
     sender = next((person for person in conversation['participants'] if person['id'] == sender_id), None)
     if sender is None:
-        sender = {'id': sender_id or actor_id, 'name': row.get('actorDisplayName') or 'Talk member', 'handle': '', 'role': 'member'}
+        sender = {'id': sender_id, 'name': row.get('actorDisplayName') or 'Talk member', 'handle': '', 'role': 'member'}
     body = row.get('message') if row.get('message') is not None else row.get('text', '')
+    parameters = row.get('messageParameters')
+    has_file = isinstance(parameters, dict) and any(
+        isinstance(value, dict) and value.get('type') == 'file' for value in parameters.values()
+    )
     message_id = str(row.get('id') or row.get('messageId') or '')
     return {
         'id': message_id,
@@ -99,6 +106,7 @@ def _message(row, conversation, workspace, actor_id, saved):
         'sender': sender,
         'recipient': next((person for person in conversation['participants'] if person['id'] != sender['id']), None),
         'body': str(body or ''),
+        'file': row.get('messageType') == 'file' or has_file,
         'references': [],
         'reply_to': None,
         'saved': message_id in saved,
@@ -145,27 +153,43 @@ def studio_talk(request, workspace):
                              if (item := _conversation(room, workspace, actor_id))]
             messages = []
             for conversation in conversations[:100]:
-                rows = _talk_request(identity, 'GET', f"v1/chat/{quote(conversation['token'], safe='')}", params={'limit': 100})
+                rows = _talk_request(identity, 'GET', f"v1/chat/{quote(conversation['token'], safe='')}", expected=(200, 304), params={'limit': 100, 'lookIntoFuture': 0, 'setReadMarker': 0})
                 if isinstance(rows, dict):
                     rows = rows.get('messages') or rows.get('data') or []
                 if isinstance(rows, list):
                     messages.extend(_message(row, conversation, workspace, actor_id, saved) for row in rows if isinstance(row, dict))
             return JsonResponse({'ok': True, 'backend': 'nextcloud-talk', 'conversations': conversations,
-                                 'messages': messages[-500:], 'unread': sum(item['unread'] for item in conversations)})
+                                 'messages': messages, 'unread': sum(item['unread'] for item in conversations)})
         payload = _body(request) or {}
         action = payload.get('action')
         token = payload.get('conversation') or payload.get('token')
-        if action == 'save':
-            message_id = payload.get('message_id')
-            if not isinstance(message_id, (str, int)) or not str(message_id):
-                return error('invalid_message', 400)
-            saved = _save_id(request.user, message_id, bool(payload.get('saved', True)))
-            return JsonResponse({'ok': True, 'saved': saved, 'message_id': str(message_id)})
+        if action == 'start':
+            peer = payload.get('peer')
+            if type(peer) is not int or peer <= 0 or peer == actor_id or peer > 2**63 - 1:
+                return error('invalid_recipient', 400)
+            member = WorkspaceMembership.objects.filter(
+                workspace=workspace, user_id=peer, user__is_active=True,
+            ).select_related('user').first()
+            if not member:
+                return error('member_not_found', 404)
+            target = nextcloud_bridge.ensure_user(member.user)
+            room = _talk_request(identity, 'POST', 'v4/room', expected=(200, 201),
+                                 data={'roomType': 1, 'invite': target.username})
+            conversation = _conversation(room, workspace, actor_id) if isinstance(room, dict) else None
+            if not conversation:
+                return error('nextcloud_talk_unavailable', 503)
+            return JsonResponse({'ok': True, 'conversation': conversation})
         if not isinstance(token, str) or not token or len(token) > 160:
             return error('conversation_required', 400)
         conversation = _conversation_for_token(identity, workspace, token, actor_id)
         if not conversation:
             return error('conversation_not_found', 404)
+        if action == 'save':
+            message_id = payload.get('message_id')
+            if not isinstance(message_id, (str, int)) or not str(message_id).isdigit():
+                return error('invalid_message', 400)
+            saved = _save_id(request.user, message_id, bool(payload.get('saved', True)))
+            return JsonResponse({'ok': True, 'saved': saved, 'message_id': str(message_id)})
         if action == 'send':
             body = payload.get('body')
             if not isinstance(body, str) or not body.strip() or len(body) > 10000:
@@ -175,11 +199,11 @@ def studio_talk(request, workspace):
             return JsonResponse({'ok': True, 'message': message}, status=201)
         if action == 'read':
             message_id = payload.get('message_id')
-            if not isinstance(message_id, (str, int)) or not str(message_id):
+            if not isinstance(message_id, (str, int)) or not str(message_id).isdigit():
                 return error('invalid_message', 400)
             _talk_request(identity, 'POST', f"v1/chat/{quote(token, safe='')}/read", expected=(200, 201), data={'lastReadMessage': str(message_id)})
             return JsonResponse({'ok': True})
         return error('invalid_talk_action', 400)
-    except (cloud.CloudError, nextcloud_bridge.NextcloudBridgeError, OSError):
+    except (ImproperlyConfigured, cloud.CloudError, nextcloud_bridge.NextcloudBridgeError, OSError):
         logger.exception('Nextcloud Talk request failed for workspace %s', workspace.pk)
         return error('nextcloud_talk_unavailable', 503)

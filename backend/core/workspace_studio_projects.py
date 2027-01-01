@@ -1192,7 +1192,7 @@ def studio_profile(request, workspace, user_id=None):
     data = _body(request) or {}
     if user_id is None:
         target = actor
-        allowed = {'name','pronouns','gender','color','photo','timeZone','availability'}
+        allowed = {'name','pronouns','gender','color','photo','timeZone','availability','handle','roleTitle'}
     else:
         if role not in ('owner', 'admin'):
             return error('permission_denied', 403)
@@ -1228,6 +1228,10 @@ def studio_profile(request, workspace, user_id=None):
         value = data['photo']
         if not _text(value, 256000) or not re.fullmatch(r'data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+',value):
             return error('invalid_profile_photo', 400)
+        try:
+            b64decode(value.split(',',1)[1], validate=True)
+        except Error:
+            return error('invalid_profile_photo', 400)
     if 'timeZone' in data:
         from zoneinfo import available_timezones
         if not isinstance(data['timeZone'], str) or data['timeZone'] not in available_timezones():
@@ -1238,14 +1242,10 @@ def studio_profile(request, workspace, user_id=None):
         if (not isinstance(schedule, dict) or set(schedule) - {str(i) for i in range(7)}
                 or any(not isinstance(value, dict) or set(value) - {'status','start','end'}
                        or value.get('status') not in ('available','maybe','busy','unspecified')
-                       or not all(isinstance(value.get(key, ''), str) and len(value.get(key, '')) <= 5 for key in ('start','end'))
+                       or not all(isinstance(value.get(key, ''), str) and (not value.get(key) or re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value[key])) for key in ('start','end'))
                        for value in schedule.values())):
             transaction.set_rollback(True)
             return error('invalid_profile_availability', 400)
-        try:
-            b64decode(value.split(',',1)[1], validate=True)
-        except Error:
-            return error('invalid_profile_photo', 400)
     get_user_model().objects.select_for_update().get(pk=target.pk)
     preferences, _ = WorkspaceStudioPreferences.objects.get_or_create(user=target)
     preferences.profile = {**preferences.profile, **{key:value for key,value in data.items() if key!='role'}}

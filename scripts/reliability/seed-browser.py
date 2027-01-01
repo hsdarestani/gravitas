@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 assert os.environ.get('DJANGO_SETTINGS_MODULE') == 'gravitas_backend.test_settings'
 import django
@@ -19,8 +20,13 @@ user, _ = get_user_model().objects.get_or_create(username='workspace-reliability
     'email': 'workspace-reliability@example.test', 'is_staff': True, 'is_superuser': True,
 })
 spaces = ensure_platform_workspaces(user)
-project, _ = ResearchProject.objects.get_or_create(workspace=spaces['research'], owner=user,
-    title='Workspace reliability browser fixture')
+# This SQLite-only fixture has no external Space. Keep the actual model
+# save and on_commit hooks, but do not provision a remote Nextcloud account.
+with patch('core.space_signals._queue_project_sync') as enqueue:
+    project, created = ResearchProject.objects.get_or_create(workspace=spaces['research'], owner=user,
+        title='Workspace reliability browser fixture')
+    if created:
+        enqueue.assert_called_once_with(project.pk)
 ResearchProjectProfile.objects.get_or_create(project=project)
 ProjectMembership.objects.get_or_create(project=project, user=user, defaults={'role': 'owner'})
 task, _ = OperatingTask.objects.get_or_create(workspace=spaces['core'], project=project, owner=user,
