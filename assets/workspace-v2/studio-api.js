@@ -2,6 +2,13 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  calendar_changed: "This calendar changed. Reopen it after refreshing.",
+  invalid_calendar: "Check the calendar name, notes and selected sources.",
+  invalid_effort:'Choose a valid date through today and enter up to 24 actual hours.',
+  effort_changed:'Your time entry changed elsewhere. Reload before editing it.',
+  invalid_link_url:'Enter an HTTP or HTTPS address without embedded credentials.',
+  transfer_conflict:'The selection changed or includes related records that cannot move safely. Check dependencies and try copying instead.',
+  transfer_restricted:'Only editable workspace tasks can be transferred. Private and reviewed tasks must stay in their workflow.',
   okr_milestone_not_found: 'This milestone is no longer available. Reopen the key result to see its current milestones.',
   okr_review_changed: 'The milestone or review changed. Refresh and check the latest report before saving.',
   okr_report_pending: 'Review the pending report before changing this milestone.',
@@ -28,6 +35,11 @@ const messages = {
   invalid_reminder: 'Add a title and a valid reminder date and time.',
   reminder_not_found: 'This reminder is no longer available.',
   invalid_personal_check: 'Enter a checklist item with 1–160 characters.',
+  invalid_direct_message: 'Choose a workspace teammate and enter a message or linked work.',
+  message_not_found: 'This message is no longer available.',
+  invalid_inbox_preferences: 'Choose valid Inbox categories and saved notifications.',
+  invalid_profile_timezone: 'Choose a supported time zone.',
+  invalid_profile_availability: 'Check the weekly availability values.',
   invalid_meeting_project: 'Choose a project you can access.',
   invalid_activity_filter: 'Check the activity filters and date range.',
   workflow_activation_required: 'Activate the approved workflow before starting or completing tasks.',
@@ -203,10 +215,14 @@ export const workspaceApi = {
   logout: () => request('/api/auth/logout/', 'POST', {}),
   detail: id => request(taskUrl(id) + 'details/'),
   create: createTask,
+  bookmark:(id,fields)=>request(taskUrl(id)+'links/',fields.link_id?'DELETE':'POST',fields),
+  effort:(id,fields)=>request(taskUrl(id)+'effort/','POST',fields),
+  transfer:fields=>request(studio+'transfer/','POST',fields,{timeoutMs:60000}),
   patch: (item, payload) => request(taskUrl(item.id), 'PATCH', {...payload, expected_updated_at:item.updatedAt}),
   taskSchedule: tasks => request(studio + 'schedule/', 'POST', {tasks}),
   taskReminder: (id,note) => request(studio + `tasks/${Number(id)}/reminder/`, 'POST', {note}),
   inbox:()=>request(studio+'reminders/'),
+  talk: (fields={}, method='GET') => request(studio+'talk/', method, method==='GET'?undefined:fields),
 
   project: (flow,action,fields={}) => request(studio + 'projects/' + (flow ? Number(flow.id)+'/' : ''), flow?'PATCH':'POST',
     {action,revision:flow?.revision,...fields}),
@@ -278,9 +294,11 @@ export const workspaceApi = {
     for (const [key,value] of Object.entries(scope)) body.set(key,value);
     return request(studio+'notebook/images/','POST',body);
   },
+  sharedCalendar: fields => request(studio+'calendar/shared/','POST',fields),
   calendarNote: (note,method,fields={}) => request(studio+'calendar/notes/'+(note?Number(note.id)+'/':''),method,{
     ...fields,expected_updated_at:note?.updatedAt,
   }),
+  inboxPreferences: inbox => request(studio + 'preferences/', 'PATCH', {inbox}),
   preferences: showroom => request(studio + 'preferences/', 'PATCH', {showroom}),
   showroomView: showroom_view => request(studio + 'preferences/', 'PATCH', {showroom_view}),
   reviewInterval: days => request(studio+'review-interval/','PATCH',{days}),

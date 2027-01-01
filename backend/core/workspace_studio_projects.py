@@ -647,6 +647,20 @@ def _create_project(request, workspace, data, private=False, *, workflow_snapsho
 @studio_access
 def studio_preferences(request, workspace):
     data = _body(request) or {}
+    if set(data) == {'inbox'}:
+        inbox = data.get('inbox')
+        allowed = {'saved_ids', 'badge_categories'}
+        if not isinstance(inbox, dict) or set(inbox) - allowed:
+            return error('invalid_inbox_preferences', 400)
+        saved = inbox.get('saved_ids', [])
+        badges = inbox.get('badge_categories', [])
+        if (not isinstance(saved, list) or len(saved) > 500 or any(not isinstance(v, int) or v < 1 for v in saved)
+                or not isinstance(badges, list) or len(badges) > 12 or any(not isinstance(v, str) or len(v) > 40 for v in badges)):
+            return error('invalid_inbox_preferences', 400)
+        row, _ = WorkspaceStudioPreferences.objects.get_or_create(user=request.user)
+        row.profile = {**row.profile, 'inbox': {'saved_ids': sorted(set(saved)), 'badge_categories': sorted(set(badges))}}
+        row.save(update_fields=['profile'])
+        return JsonResponse({'ok': True, 'inbox': row.profile['inbox']})
     if set(data) == {'showroom_view'}:
         view = data['showroom_view']
         if not isinstance(view, dict) or set(view) != {'scope', 'size', 'color'}:
@@ -1178,7 +1192,7 @@ def studio_profile(request, workspace, user_id=None):
     data = _body(request) or {}
     if user_id is None:
         target = actor
-        allowed = {'name','pronouns','gender','color','photo'}
+        allowed = {'name','pronouns','gender','color','photo','timeZone','availability','handle','roleTitle'}
     else:
         if role not in ('owner', 'admin'):
             return error('permission_denied', 403)
@@ -1199,7 +1213,7 @@ def studio_profile(request, workspace, user_id=None):
     if set(data) - allowed:
         transaction.set_rollback(True)
         return error('invalid_profile', 400)
-    lengths = {'name':80,'pronouns':40,'gender':60,'roleTitle':120,'handle':60}
+    lengths = {'name':80,'pronouns':40,'gender':60,'roleTitle':120,'handle':60,'timeZone':80}
     for key, limit in lengths.items():
         if key in data and not _text(data[key], limit, key in ('name','handle')):
             transaction.set_rollback(True)
@@ -1218,6 +1232,25 @@ def studio_profile(request, workspace, user_id=None):
             b64decode(value.split(',',1)[1], validate=True)
         except Error:
             return error('invalid_profile_photo', 400)
+    if 'timeZone' in data:
+        from zoneinfo import available_timezones
+        if not isinstance(data['timeZone'], str) or data['timeZone'] not in available_timezones():
+            transaction.set_rollback(True)
+            return error('invalid_profile_timezone', 400)
+    if 'availability' in data:
+        schedule = data['availability']
+        if isinstance(schedule, dict) and 'slots' in schedule:
+            # Saturday through Friday, 48 half-hour cells per local day.
+            if (set(schedule) != {'slots'} or not isinstance(schedule['slots'], str)
+                    or not re.fullmatch(r'[AMBU]{336}', schedule['slots'])):
+                return error('invalid_profile_availability', 400)
+        elif (not isinstance(schedule, dict) or set(schedule) - {str(i) for i in range(7)}
+                or any(not isinstance(value, dict) or set(value) - {'status','start','end'}
+                       or value.get('status') not in ('available','maybe','busy','unspecified')
+                       or not all(isinstance(value.get(key, ''), str) and (not value.get(key) or re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]', value[key])) for key in ('start','end'))
+                       for value in schedule.values())):
+            transaction.set_rollback(True)
+            return error('invalid_profile_availability', 400)
     get_user_model().objects.select_for_update().get(pk=target.pk)
     preferences, _ = WorkspaceStudioPreferences.objects.get_or_create(user=target)
     preferences.profile = {**preferences.profile, **{key:value for key,value in data.items() if key!='role'}}
@@ -1756,6 +1789,11 @@ def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layo
             **({'canonical_sync': 'pending'} if sync_pending else {})}
 
 
+def visible_agenda(entries, allowed):
+    # Keep indices stable for check/edit actions even when a link is restricted.
+    return [{k: v for k, v in entry.items() if k != 'ref' or allowed(v)} for entry in entries]
+
+
 def meeting_records(workspace, project_ids, task_ids, idea_ids):
     from .models import WorkspaceStudioMeetingSeries
     from .operating_models import OperatingMeeting
@@ -1791,7 +1829,8 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
                        'sync_error':external.sync_error} if external else None,
             'notes':meeting.notes, 'decisions':meeting.decisions, 'process_id':meeting.process_id,
             'status':meeting.status, 'seriesId':str(series_id) if series_id else '',
-            'agenda':details.agenda if details else [], 'refs':references(details.references) if details else [],
+            'agenda': visible_agenda(details.agenda, lambda ref: references([ref])) if details else [],
+            'refs':references(details.references) if details else [],
             'followups':references(details.followups) if details else [], 'pinnedNote':bool(details and details.pinned),
         })
     excluded_slots = {}

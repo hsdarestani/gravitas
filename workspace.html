@@ -146,7 +146,7 @@
         'workspace-studio.css', 'workspace-refined.css', 'workspace-calendar.css',
         'workspace-strategy.css?v=studio901-1', 'workspace-admin.css',
         'workspace-task-ui.css', 'workflow-builder.css', 'context-notes.css',
-        'my-work.css', 'studio-v9.css?v=studio937',
+        'my-work.css', 'studio-v9.css?v=studio-nav-v2-task1',
       ];
       for (const file of files) {
         const link = document.createElement('link');
@@ -185,7 +185,7 @@
       const style = document.createElement('style');
       style.textContent = `
         #ws { grid-template-rows: var(--ws-topbar-h) minmax(0,1fr); overflow:hidden }
-        #ws .ws-status, #ws .ws-grip, #ws .ws__index, #ws .ws__dock, #app .sidebar .brand { display:none }
+        #ws .ws-status, #ws .ws-grip, #ws .ws__index, #ws .ws__dock { display:none }
         #ws .ws-topbar { display:flex; background:var(--ground) }
         #ws-studio-tools { flex:1; min-width:0 }
         #ws-studio-tools .topbar { position:static; height:var(--ws-topbar-h); border:0 }
@@ -199,7 +199,7 @@
           #app .sidebar { height:calc(100dvh - var(--ws-topbar-h) - var(--ws-rail-h) - var(--ws-safe-b)) }
         }`;
       document.head.append(style);
-      import('/assets/workspace-v2/workspace.js?v=studio951');
+      import('/assets/workspace-v2/workspace.js?v=studio-nav-v2-task1');
     }
 
     if (location.pathname === '/workspace/studio') {

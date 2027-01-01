@@ -43,11 +43,11 @@ export function workflowSuggestion(items) {
   return [...groups.values()].filter(group => group.length > 1).sort((a, b) => b.length - a.length)[0]?.slice(0, 40) || [];
 }
 
-export function filterMyWork(items, {query, project, priority}) {
+export function filterMyWork(items, {query, project, priority},lookup=()=>null) {
   const text = query.trim().toLocaleLowerCase();
   return items.filter(item => (!project || item.project === project)
     && (!priority || item.priority === priority)
-    && (!text || [item.title,item.description||'',...item.labels].some(value => value.toLocaleLowerCase().includes(text))));
+    && (!text || [lookup(item.project)?.title||'',lookup(item.project)?.workAreaName||'',item.project==='unassigned'?'Standalone':'',item.title,item.description||'',...item.labels].some(value => value.toLocaleLowerCase().includes(text))));
 }
 
 export function myWorkBoard({items, columns, selected, suggestions, canPromote, columnFor}, view) {
@@ -60,11 +60,12 @@ export function myWorkBoard({items, columns, selected, suggestions, canPromote, 
   const card = item => {
     const move = editable(item);
     const tools = [
+      view.focus?.(item),
       move && button('my-work-edit','Quick edit','edit','ghost',item.id),
       linkable(item) && button('my-work-attach','Link to project','link','ghost',item.id),
       deletable(item) && button('studio-trash-record','Move to Trash','trash','ghost',JSON.stringify({kind:'task',id:Number(item.id)})),
     ].filter(Boolean);
-    return `<article class="my-work-card" data-my-work-task="${esc(item.id)}" ${move?'draggable="true"':''}>
+    return `<article class="my-work-card priority-${esc(item.priority)}" data-my-work-task="${esc(item.id)}" ${move?'draggable="true"':''}>
       <header>
         <button type="button" class="my-work-title" data-action="task" data-value="${esc(item.id)}">${esc(item.title)}</button>
         ${canPromote && linkable(item) ? `<input type="checkbox" data-my-work-select="${esc(item.id)}"
@@ -74,7 +75,7 @@ export function myWorkBoard({items, columns, selected, suggestions, canPromote, 
       <div class="my-work-signals">${status(item)}${deadline(item)}</div>
       ${item.labels.length?`<ul class="my-work-labels" aria-label="Labels">${item.labels.map(label=>`<li>${esc(label)}</li>`).join('')}</ul>`:''}
       <footer>${owners(item)}${priorityNames[item.priority]&&priorityNames[item.priority]!=='Normal'?`<small class="priority ${esc(item.priority)}">${esc(priorityNames[item.priority])}</small>`:''}</footer>
-      ${item.checklistCount?`<small class="my-work-project">${symbol('checklist')} ${item.checklistCount} checklist ${item.checklistCount===1?'item':'items'}</small>`:''}
+      ${item.checklistCount?`<div class="taskmeter13"><div class="meter13"><i style="width:${100*(item.workflowChecklist||[]).filter(x=>x.is_completed).length/item.checklistCount}%"></i></div><small>${(item.workflowChecklist||[]).filter(x=>x.is_completed).length}/${item.checklistCount}</small></div>`:''}
       ${move || tools.length?`<div class="my-work-card-actions">
         ${move?`<label class="sr-only" for="my-work-move-${esc(item.id)}">Move ${esc(item.title)}</label>
           <select id="my-work-move-${esc(item.id)}" data-my-work-move="${esc(item.id)}">
@@ -152,8 +153,11 @@ export function myWorkUI(view) {
     taskMoveError, deadline, duration, owners, status} = view;
   const state = ui.myWork;
   const peer=()=>isAdmin()?state.peer:null;
-  const tasks = () => peer()?workingTasks().filter(item=>item.owners.includes(peer().id)||item.collaboratorIds.includes(peer().id))
-    :workingTasks().filter(involved);
+  const tasks = () => workingTasks().filter(item=>item.owners.includes(peer()?.id||ui.actor));
+  const lookup = id => {
+    const flow=project(id);
+    return {title:flow?.title,workAreaName:data.areas.find(area=>area.id===flow?.area)?.title};
+  };
   const workAreas = () => data.areas.filter(group => canManageArea(group.id));
   const canPromote = () => !peer()&&workAreas().length>0;
   const candidates = () => myWorkCandidates(tasks(), ui.actor);
@@ -161,7 +165,7 @@ export function myWorkUI(view) {
     && canChange(item) && !item.parentId && item.workflowPosition == null;
   const editable = item => !peer() && canChange(item) && item.workflowState!=='approved';
   const selection = () => new Set(candidates().filter(item => state.selected.has(item.id)).map(item => item.id));
-  const suggestions = () => workflowSuggestion(filterMyWork(candidates(),state.filters));
+  const suggestions = () => workflowSuggestion(filterMyWork(candidates(),state.filters,lookup));
   const columns = () => myWorkColumns(peer()?.columns||data.myWorkColumns);
   const columnFor=item=>{
     if (blocked(item)) return 'blocked';
@@ -175,10 +179,11 @@ export function myWorkUI(view) {
     <label class="field">Deadline <input type="date" name="dueDate" value="${esc(item.recordedDue ?? item.dueDate)}"></label>
     <label class="field">Labels <input name="labels" maxlength="330" value="${esc(item.labels)}" placeholder="Separate labels with commas"></label>`;
   const board = () => myWorkBoard({
-    items:filterMyWork(tasks(),state.filters), columns:columns(), selected:selection(), columnFor,
+    items:filterMyWork(tasks(),state.filters,lookup), columns:columns(), selected:selection(), columnFor,
     suggestions:canPromote()?suggestions():[], canPromote:canPromote(),
   }, {
     esc, symbol, button, deadline, duration, owners, status, editable, linkable,
+    focus:item=>!peer()&&['backlog','doing'].includes(item.status)&&!blocked(item)&&iconButton('focusTask15','Focus on task','target',item.id),
     projectName:item=>item.project==='unassigned'?'Standalone':project(item.project)?.title,
     deletable:item=>!peer()&&item.workflowPosition==null && (isAdmin()||item.owners.includes(ui.actor)),
   });
@@ -188,13 +193,10 @@ export function myWorkUI(view) {
     return `<section class="my-work-personal" data-my-work-page>
       ${peer()?`<div class="my-work-peer-card">${avatar(peer(),'large')}<div><strong>${esc(peer().name)}</strong>
         <small>Read-only board</small></div>${button('my-work-return','Back to my board','left','ghost')}</div>`:
-        `<div class="my-work-personal-tools">
-          ${button('personal-checklist','My checklist'+(data.personalChecklist.length?' · '+data.personalChecklist.filter(item=>item.done).length+'/'+data.personalChecklist.length:''),'checklist','ghost')}
-          <button class="btn ghost" type="button" data-context-notes data-note-type="personal" data-note-id="${esc(ui.actor)}" data-note-title="My private notes">${symbol('message')} My notes</button>
-        </div>`}
+        ''}
       <div class="my-work-toolbar">
         <label><span class="sr-only">Search My Work</span>
-          <input type="search" data-my-work-filter="query" placeholder="Search title or label" value="${esc(state.filters.query)}">
+          <input type="search" data-my-work-filter="query" placeholder="Task, project, area or label" value="${esc(state.filters.query)}">
         </label>
         <label><span class="sr-only">Filter by project</span>
           <select data-my-work-filter="project">${option('','All projects',state.filters.project)}

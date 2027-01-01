@@ -88,6 +88,7 @@ from core.shared_service_access import (
 )
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
+from core.workspace_studio_selection import studio_selection
 from core.workspace_studio_api import (
     studio_google_calendar, canonical_studio_redirect,
     studio_task_schedule,
@@ -107,13 +108,14 @@ from core.workspace_studio_data_management import studio_data_management
 from core.workspace_meeting_import import studio_meeting_import
 from core.workspace_studio_report_data import studio_project_report_data
 from core.workspace_studio_okrs import studio_okrs
-from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
+from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval, studio_shared_calendar
 from core.workspace_studio_my_work import studio_my_work, peer_board
 from core.studio_bank import content_bank, bank_image
 from core.studio_idea_api import (idea_conflict, idea_diff, idea_history, idea_restore, idea_sync_control, idea_sync_status)
 from core.studio_reminders import reminders, remind_task
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
 from core.workspace_studio_activity import studio_admin_activity
+from core.workspace_studio_talk import studio_talk
 
 urlpatterns = [
     path('api/workspace-v2/studio/', studio_shell),
@@ -139,6 +141,7 @@ urlpatterns = [
     path('api/workspace-v2/content-bank/conflicts/<uuid:conflict_id>/', idea_conflict),
     path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
     path('api/workspace-v2/reminders/', reminders),
+    path('api/workspace-v2/talk/', studio_talk),
     path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),
     path('api/workspace-v2/my-work/', studio_my_work),
     path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
@@ -177,6 +180,7 @@ urlpatterns = [
     path('api/workspace-v2/results/<int:result_id>/', studio_result),
     path('api/workspace-v2/preferences/', studio_preferences),
     path('api/workspace-v2/review-interval/', studio_review_interval),
+    path("api/workspace-v2/calendar/shared/", studio_shared_calendar),
     path('api/workspace-v2/profile/', studio_profile),
     path('api/workspace-v2/areas/', studio_area),
     path('api/workspace-v2/areas/<int:process_id>/', studio_area),
@@ -187,6 +191,7 @@ urlpatterns = [
     path('api/workspace-v2/templates/', studio_template),
     path('api/workspace-v2/templates/<int:template_id>/revisions/<int:number>/', studio_template_version),
     path('api/workspace-v2/csrf/', studio_csrf),
+    path('api/workspace-v2/transfer/', studio_selection),
     path('api/workspace-v2/tasks/', studio_task),
     path('api/workspace-v2/schedule/', studio_task_schedule),
     path('api/workspace-v2/tasks/<int:task_id>/', studio_task),

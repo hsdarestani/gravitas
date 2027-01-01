@@ -1,12 +1,18 @@
 /* Real Chromium, real Django and SQLite persistence. Only disposable local
  * fixtures may be edited. Production navigation is inspected separately. */
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { verifyImport } from './studio-import.mjs';
 import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
 const fixture = JSON.parse(fs.readFileSync(process.env.E2E_FIXTURE, 'utf8'));
 const base = process.env.E2E_BASE || 'http://127.0.0.1:4173';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'This write suite is local-only');
+// Surface entry-module parse failures with a file location before opening Chromium.
+execFileSync(process.execPath, ['--input-type=module', '--check'], {
+  input: fs.readFileSync(new URL('../../assets/workspace-v2/workspace.js', import.meta.url)),
+  stdio: ['pipe', 'inherit', 'inherit'],
+});
 const browser = await chromium.launch({ headless: true });
 const results = [];
 try {
@@ -161,6 +167,43 @@ try {
           }
           assert.equal(page.url(), base + '/workspace/' + canonical + suffix + hash);
         }
+        // Exercise the real Studio entry points in both viewport sizes.
+        await page.goto(base + '/workspace/studio#page=calendar');
+        const picker=page.locator('#main [data-calendar-picker]');
+        assert.equal(await picker.inputValue(),'mine');
+        await picker.selectOption('team');
+        assert.equal(await picker.inputValue(),'team');
+        const calendarName='Release '+viewport.width;
+        await picker.selectOption('@new');
+        const shared=page.locator('#shared-calendar-form');
+        await shared.locator('[name=name]').fill(calendarName);
+        await shared.locator('[name=note]').fill('Team handoff');
+        await shared.locator('summary').first().click();
+        await shared.locator('input[name=refs]').first().check();
+        assert.ok(await shared.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await shared.locator('[type=submit]').click();
+        await shared.waitFor({state:'hidden'});
+        await page.locator('#main [data-action=shared-read]').first().waitFor();
+        await page.reload();
+        await picker.selectOption({label:calendarName});
+        await picker.selectOption('@edit');
+        assert.equal(await shared.locator('[name=note]').first().inputValue(),'Team handoff');
+        assert.equal(await shared.locator('input[name=refs]:checked').count(),1);
+        await shared.locator('[data-action=close-dialog]').click();
+        await picker.selectOption('team');
+        await page.locator('#main [data-action="calendar-mode"][data-value="timeline"]').click();
+        const zoom=page.locator('#main [data-calendar-filter="zoom"]');
+        await zoom.selectOption('7');
+        assert.equal(await page.locator('#main .cal-spans [data-action="calendar-date"]').count(),7);
+        await page.goto(base + '/workspace/studio#page=availability');
+        await page.locator('#main .top19 [data-action="edit20"]').click();
+        const schedule=page.locator('#schedule20');
+        assert.equal(await schedule.locator('[data-cell20]').count(),336);
+        await schedule.locator('[data-brush20="M"]').click();
+        const slot=schedule.locator('[data-cell20]:visible').first();
+        await slot.click();
+        assert.equal(await slot.getAttribute('data-s20'),'M');
+        await page.keyboard.press('Escape');
         await verifyImport(page, base, 'CI '+viewport.width, async () => {});
       } else {
         await page.locator('#ws-view h1').first().waitFor();

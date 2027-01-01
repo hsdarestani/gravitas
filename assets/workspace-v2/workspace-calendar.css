@@ -177,3 +177,12 @@
 .report-image img{display:block;max-width:100%;max-height:300px;object-fit:contain;border-radius:7px}
 .report-image figcaption{display:flex;align-items:center;gap:5px;color:#426274;font-size:.76rem;margin-top:5px}
 .report-empty{color:#426274;font-size:.87rem}
+
+[data-calendar-picker] { min-width:0; max-width:min(100%, 70vw) }
+.shared-source { border-bottom:1px solid var(--border); max-height:210px; overflow:auto }
+.shared-source summary { cursor:pointer; padding:12px 0; font-weight:600 }
+.shared-source label { display:flex; align-items:center; gap:10px; padding:7px; overflow-wrap:anywhere }
+.shared-source input[type=checkbox] { width:17px; height:17px; flex:none }
+.shared-note { display:flex; flex-wrap:wrap; gap:9px; margin-block:8px }
+.shared-note input { flex:1 1 140px; min-width:0 }
+.shared-note input[type=date] { flex:0 1 152px }

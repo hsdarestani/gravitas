@@ -75,8 +75,10 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     return `<button type="button" class="bank-card" data-action="bank-open-card" data-value="${esc(card.id)}" aria-label="${esc(card.title)}" aria-haspopup="dialog">
       ${cover(card)}<span class="bank-card-body">${marker(card)}
       <strong>${esc(card.title)}</strong>${caption(card)?`<small>${esc(caption(card).slice(0,115))}</small>`:''}
-      ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}
-      ${card.sync?`<span class="bank-sync-state bank-sync-${esc(card.sync.status)}" title="${esc(card.sync.lastError||'')}">${symbol(card.sync.status==='conflict'?'alert':'refresh')} ${esc(syncLabel(card.sync,syncLabels[card.sync.status]||'Pending'))}</span>`:''}</span>
+      <span class="bank-card-footer">
+        ${card.sync?`<span class="bank-sync-state bank-sync-${esc(card.sync.status)}" title="${esc(card.sync.lastError||'')}">${symbol(card.sync.status==='conflict'?'alert':'refresh')} ${esc(syncLabel(card.sync,syncLabels[card.sync.status]||'Pending'))}</span>`:''}
+        ${author?`<span class="bank-card-person" title="${esc(author.name)}">${avatar(author,'small')}</span>`:''}
+      </span></span>
     </button>`;
   }
 
@@ -86,7 +88,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
       ${thread.legacy?'':button('bank-new-card','Add material','plus','ghost bank-add',thread.id)}`;
   }
 
-  function lane(thread,index) {
+  function lane(thread,index,hasWorkflow) {
     const children=board().threads.filter(child=>child.parent===thread.id);
     const total=board().cards.filter(card=>card.thread===thread.id||children.some(child=>child.id===card.thread)).length;
     return `<section class="bank-lane" data-bank-thread="${esc(thread.id)}" ${appearance(thread,index)} aria-label="${esc(thread.title)}">
@@ -94,11 +96,13 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         <span class="bank-lane-icon">${symbol(iconOf(thread,index))}</span>
         <h3>${esc(thread.title)}</h3><span class="bank-count">${total}</span>
       </header>
+      ${!thread.legacy&&hasWorkflow?button('bank-thread-workflow','Add thread to workflow','flow','ghost',thread.id):''}
       ${threadCards(thread)}
       ${children.map(child=>{
         const count=board().cards.filter(card=>card.thread===child.id).length;
-        return `<details class="bank-subthread" ${appearance(child)} open>
+        return `<details class="bank-subthread" data-bank-thread="${esc(child.id)}" ${appearance(child)} open>
           <summary><span class="bank-subthread-icon">${symbol(iconOf(child))}</span><strong>${esc(child.title)}</strong><span class="bank-count">${count}</span></summary>
+          ${hasWorkflow?button('bank-thread-workflow','Add to workflow','flow','ghost',child.id):''}
           ${threadCards(child)}</details>`;
       }).join('')}
       ${thread.legacy?'':button('bank-new-thread','New subthread','messages','ghost bank-subthread-add',thread.id)}
@@ -107,6 +111,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
 
   function page(nextScope='workspace') {
     scope=nextScope;
+    const hasWorkflow=workflows().length>0;
     const rows=board().threads.filter(thread=>!thread.parent);
     return `<section class="content-bank" aria-label="Content bank">
       <header class="bank-head"><span class="bank-head-emblem">${symbol('layout')}</span><div>
@@ -114,7 +119,7 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         ${button('bank-deleted','Deleted items','trash','ghost')}
         ${button('bank-sync-now','Sync now','refresh','ghost')} ${button('bank-new-thread','New thread','plus','primary')}</header>
       <div class="content-bank-board" role="region" aria-label="Content threads" tabindex="0">
-        ${rows.map(lane).join('')}
+        ${rows.map((row,index)=>lane(row,index,hasWorkflow)).join('')}
       </div>
     </section>`;
   }
@@ -215,7 +220,8 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
       ${collision?'<p role="status">This note is linked to another card. Sync and edits are paused to protect both histories. Ask an administrator to verify the file links.</p>':''}
       <div class="form-actions">
         ${card.kind==='markdown'||card.kind==='image'?button('bank-download','Download file','download','ghost',id):''}
-        ${projectChoices().length?button('bank-send-project','Add to project as draft','plus','primary',id):''}
+        ${workflows().length?button('bank-card-workflow','Add to workflow','flow','primary',id):''}
+        ${projectChoices().length?button('bank-send-project','Save as project idea','plus','ghost',id):''}
         ${editable?button('bank-edit-card','Edit material','edit','ghost',id)+iconButton('bank-remove-card','Remove material','trash',id):''}
         ${card.sync?`<div class="bank-sync-actions"><span class="bank-sync-state bank-sync-${esc(card.sync.status)}">${esc(syncLabel(card.sync,syncLabels[card.sync.status]||'Pending'))}</span>
           ${editable?button('bank-push-card','Push','upload','ghost',id)+button('bank-pull-card','Pull','download','ghost',id):''}
@@ -242,6 +248,29 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
         if (focus) [...dialog.querySelectorAll('[data-action]')].find(el=>el.dataset.action===focus)?.focus({preventScroll:true});
       },
     });
+  }
+
+  const workflows=()=>projectChoices().filter(flow=>flow.state==='active');
+  function addToWorkflow(id,thread) {
+    const item=thread?threadById(id):cardById(id), projects=workflows();
+    if (!item||!projects.length) return announce('You need an active workflow you can edit.','danger');
+    stopWatching?.();
+    formDialog('Add to workflow','content-bank-workflow-form',`<p>${esc(item.title)}</p>
+      <input type="hidden" name="id" value="${esc(id)}">
+      <input type="hidden" name="source" value="${thread?'thread':'card'}">
+      <label class="field">Workflow<select name="project" required>${projects.map(f=>option(f.id,f.title)).join('')}</select></label>
+      <label class="field">Task owner<select name="owner" required>${data.team.map(p=>option(p.id,p.name)).join('')}</select></label>
+      <label class="field">Start after<select name="after"></select></label>
+      <small>${thread?'Creates one task summarizing this thread and its subthreads.':'Creates a task linked to the source material.'} Adding the same source twice opens the existing task.</small>`,'Add task');
+    const {project,owner,after}=dialog.querySelector('#content-bank-workflow-form').elements;
+    function update() {
+      const flow=projects.find(row=>row.id===project.value);
+      if (flow) owner.value=flow.owner;
+      const candidates=data.tasks.filter(t=>t.project===project.value&&!t.archived&&t.status!=='idea'&&t.visibility!=='private');
+      after.innerHTML=option('','Start immediately')+candidates.map(t=>option(t.id,t.title)).join('');
+    }
+    project.addEventListener('change',update);
+    update();
   }
 
   function sendToProject(id) {
@@ -317,6 +346,8 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'bank-open-card':openCard,
     'bank-source-card':value=>{const [previous,id]=JSON.parse(value);scope=previous;openCard(id);},
     'bank-send-project':sendToProject,
+    'bank-thread-workflow':id=>addToWorkflow(id,true),
+    'bank-card-workflow':id=>addToWorkflow(id,false),
     'bank-pick-material':chooseMaterial,
     'bank-edit-card':id=>{const card=cardById(id);if(card) editCard(card.thread,card);},
     'bank-download':download,
@@ -384,6 +415,10 @@ export function contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,i
     'content-bank-thread-form':(form,fields)=>runWrite(()=>workspaceApi.contentBank({action:'add-thread',
       title:fields.get('title').trim(),parent:fields.get('parent'),scope:fields.get('scope'),
       icon:fields.get('icon'),tone:fields.get('tone')}),()=>dialog.close(),form),
+    'content-bank-workflow-form':(form,fields)=>runWrite(()=>workspaceApi.contentBank({
+      action:fields.get('source')+'-to-workflow',scope,id:fields.get('id'),project:fields.get('project'),
+      owner:fields.get('owner'),after:fields.get('after')
+    }),result=>openIdeaTask({...result,workflow:true}),form),
     'content-bank-project-form':(form,fields)=>runWrite(()=>workspaceApi.contentBank({action:'add-to-project',
       scope:fields.get('scope'),id:fields.get('id'),project:fields.get('project')}),result=>openIdeaTask(result),form),
     'content-bank-card-form':saveCard,

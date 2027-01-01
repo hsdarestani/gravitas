@@ -37,7 +37,7 @@ export function taskSummaryData(row, actor) {
       Date.parse(row.planned_schedule.start_date))/86400000)+1 : null), importance:importanceByPriority[row.priority] ?? 5,
     dueDate:recordedDue, startDate:recordedStart, recordedDue, recordedStart, handoffDate:'',
     startedAt:row.started_at, completedAt:row.completed_at, updatedAt:row.updated_at,
-    parentId:id(row.parent_id), meetingId:id(row.meeting_id),bankSource:row.bank_source,
+    parentId:id(row.parent_id), meetingId:id(row.meeting_id),bankSource:row.bank_source, effort:row.effort||{},
     workflowState:row.workflow_state, workflowPosition:row.workflow_position,
     blockedByDependency:row.blocked_by_dependency, blockedReason:row.blocked_reason,
     predecessorIds:row.predecessor_ids.map(id), notes:[], checklist:[], workflowChecklist:row.workflow_checklist||[], attachments:[], history:[],
@@ -184,7 +184,7 @@ export function workspaceData(payload) {
     const start = new Date(row.scheduled_for);
     const end = new Date(start.getTime() + row.duration_minutes * 60000);
     const completed = row.google?.cancelled||['done', 'archived'].includes(row.status);
-    return {id:id(row.id), startAt:row.scheduled_for, date:dayFormat.format(start), time:timeFormat.format(start),
+    return {id:id(row.id), startAt:row.scheduled_for,durationMinutes:row.duration_minutes, date:dayFormat.format(start), time:timeFormat.format(start),
       google:row.google, seriesId:row.seriesId, pinnedNote:row.pinnedNote, realId:id(row.real_id),
       end:dayFormat.format(start) === dayFormat.format(end) ? timeFormat.format(end) : '',
       owner:id(row.owner.id), participants:(row.participant_ids||[]).map(id), title:row.title,
@@ -231,7 +231,7 @@ export function workspaceData(payload) {
     log:payload.activity||[], ideas:(payload.ideas||[]).map(row=>({
       ...row,id:id(row.id),author:id(row.author),area:row.process_id?areaId(row.process_id):'',
       draftProject:row.state==='brought'?null:id(row.project_id),project:row.state==='brought'?id(row.project_id):null,
-    })), dailyLogs, confirmedReports, meetingSeries:payload.meeting_series||[], calendarNotes:payload.calendar_notes||[],
+    })), dailyLogs, confirmedReports, meetingSeries:payload.meeting_series||[], sharedCalendars:payload.shared_calendars||[], calendarNotes:payload.calendar_notes||[],
     templates:[...(payload.project_templates||[]),...templates,...(payload.saved_templates||[])], showroomColors:payload.showroom_colors||{},
     canCreateTask:payload.can_create_task, showroomView:payload.showroom_view||{}, adminReviewDays:payload.admin_review_days,
     myWorkColumns:payload.my_work_columns||[],
@@ -239,6 +239,9 @@ export function workspaceData(payload) {
     personalChecklist:payload.personal_checklist||[],
     reminders:payload.my_reminders||[],
     reminderSettings:payload.reminder_settings||{},
+    inboxPreferences:payload.inbox_preferences||{},
+    talkConversations:(payload.talk?.conversations||[]).map(row=>({...row,id:String(row.id),peerId:row.peer_id? id(row.peer_id):null,participants:(row.participants||[]).map(person=>({...person,id:id(person.id)}))})),
+    directMessages:(payload.talk?.messages||payload.direct_messages||[]).map(row=>({...row,id:String(row.id),conversationId:String(row.conversation_id||row.conversationId||''),senderId:row.sender?.id?id(row.sender.id):null,recipientId:row.recipient?.id?id(row.recipient.id):null})),
     sentReminders:payload.sent_reminders||{},
     contentBank:payload.content_bank||{},
   };
@@ -271,7 +274,7 @@ export function taskDetailsData(payload) {
     checklist:payload.checklist.map(checklistData),
     notes:payload.comments.map(row=>({id:id(row.id), actor:id(row.author.id), body:row.body, at:row.created_at, updatedAt:row.updated_at,
       mentions:row.mentions.map(person=>id(person.id)), parentId:id(row.parent_id),pinnedAt:row.pinned_at})),
-    attachments:payload.attachments,
+    attachments:payload.attachments, links:payload.links||[],
     history:payload.events.map(row=>({
       id:id(row.id), actor:id(row.actor?.id), text:row.detail?.title || row.action, at:row.created_at,
       body:row.report?.summary || '', action:row.action,

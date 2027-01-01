@@ -4,7 +4,7 @@ from uuid import uuid4
 from django.test import TestCase, override_settings
 from . import test_workspace_studio as base
 from .models import WorkspaceStudioMeetingDetails
-from .operating_models import (StrategicObjective, KeyResult, KeyResultMilestone, OperatingMeeting,
+from .operating_models import (OperatingTaskPredecessor, StrategicObjective, KeyResult, KeyResultMilestone, OperatingMeeting,
                                OperatingTask, OperatingProcess, TaskInAppNotification)
 from .studio_reminders import TEHRAN, deliver
 
@@ -16,6 +16,55 @@ class StudioVersionNine(TestCase):
     post = base.WorkspaceStudioTests.post
     patch = base.WorkspaceStudioTests.patch_studio
     task = base.WorkspaceStudioTests.task
+
+    def test_effort_daily_replacement_and_stale_edit(self):
+        task = self.task('Record time')
+        endpoint = f'tasks/{task.pk}/effort/'
+        fields = dict(day='2025-02-01', estimate=400, actual=125, revision=0)
+        first = self.post(endpoint, fields)
+        self.assertEqual(first.status_code, 200, first.content)
+        self.assertEqual(self.post(endpoint, fields).status_code, 409)
+        fields.update(revision=1, actual=50)
+        second = self.post(endpoint, fields).json()['effort']
+        self.assertEqual(second['totals'][str(self.admin.pk)], {'estimate': 400, 'actual': 50})
+        self.assertEqual(self.post(endpoint, dict(fields, revision=2, actual=2401)).status_code, 400)
+        task.refresh_from_db()
+        self.assertEqual(task.source_metadata['studio_effort'][str(self.admin.pk)]['days'], {'2025-02-01': 50})
+
+    def test_studio_links_use_board_validation(self):
+        task = self.task('References')
+        endpoint = f'tasks/{task.pk}/links/'
+        self.assertEqual(self.post(endpoint, {'url': 'file:///local'}).status_code, 400)
+        response = self.post(endpoint, {'url': 'https://example.org/source', 'title': 'Source'})
+        self.assertIn(response.status_code, (200, 201), response.content)
+        self.assertEqual(task.external_links.get().title, 'Source')
+
+    def test_copy_selection_remaps_edges_and_replays_once(self):
+        first = self.task('Source')
+        second = self.task('Target')
+        OperatingTaskPredecessor.objects.create(task=second, predecessor=first)
+        rows = [dict(id=t.pk, revision=t.updated_at.isoformat(), position=dict(x=x, y=100))
+                for t, x in [(first, 100), (second, 500)]]
+        payload = dict(action='copy', destination=self.project.pk, nonce=str(uuid4()), tasks=rows)
+        response = self.post('transfer/', payload)
+        self.assertEqual(response.status_code, 200, response.content)
+        ids = response.json()['ids']
+        self.assertTrue(set(ids).isdisjoint({first.pk, second.pk}))
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task_id=ids[1], predecessor_id=ids[0]).exists())
+        self.assertEqual(self.post('transfer/', payload).json()['ids'], ids)
+        self.assertEqual(OperatingTask.objects.filter(project=self.project, title__in=['Source', 'Target']).count(), 4)
+
+    def test_selection_rejected_transition_rolls_back_first_task(self):
+        first = self.task('Independent')
+        second = self.task('Waiting')
+        second.status = 'waiting'
+        second.save()
+        rows = [dict(id=t.pk, revision=t.updated_at.isoformat()) for t in (first, second)]
+        response = self.post('transfer/', dict(action='finish', tasks=rows))
+        self.assertEqual(response.status_code, 409, response.content)
+        first.refresh_from_db()
+        self.assertEqual(first.status, 'ready')
+        self.assertIsNone(first.completed_at)
 
     def test_role_boundaries(self):
         self.project.owner = self.member
@@ -97,6 +146,22 @@ class StudioVersionNine(TestCase):
         self.assertEqual(result.status_code, 201, result.content)
         self.assertEqual(result.json()['note']['annotation'], pin)
 
+    def test_private_checklist_periods_and_links(self):
+        self.client.force_login(self.admin)
+        ref = f'project:{self.project.pk}'
+        entry = dict(action='check-add', text='Read brief', ref16=ref, scope16='week', date16='2027-01-01')
+        self.assertEqual(self.post('my-work/', entry).status_code, 200)
+        row = self.state()['personal_checklist'][-1]
+        self.assertEqual(row['date16'], '2026-12-28')
+        change = dict(action='check-date16', id=row['id'], scope16='month', date16='2027-01-15')
+        self.assertEqual(self.post('my-work/', change).status_code, 200)
+        updated = self.state()['personal_checklist'][-1]
+        self.assertEqual((updated['date16'], updated['ref16']), ('2027-01-01', ref))
+        self.assertEqual(self.post('my-work/', dict(entry, date16='bad')).status_code, 400)
+        self.assertEqual(self.post('my-work/', dict(entry, ref16='project:9223372036854775807')).status_code, 404)
+        self.client.force_login(self.member)
+        self.assertNotIn(row['id'], str(self.state()['personal_checklist']))
+
     def test_reuse(self):
         def bank(action, **fields):
             response = self.post('content-bank/', dict(action=action, scope='workspace', **fields))
@@ -112,6 +177,19 @@ class StudioVersionNine(TestCase):
         self.assertEqual(bank('add-to-project', **target), pk)
         self.assertEqual(OperatingTask.objects.get(pk=pk).status, 'draft')
         self.assertEqual(self.state()['content_bank']['workspace']['cards'][0]['id'], card)
+
+        workflow = dict(project=str(self.project.pk), owner=str(self.admin.pk))
+        summary = bank('thread-to-workflow', id=thread, **workflow)
+        self.assertNotEqual(summary, pk)
+        self.assertEqual(bank('thread-to-workflow', id=thread, **workflow), summary)
+        self.assertIn('Material', OperatingTask.objects.get(pk=summary).description)
+        self.assertEqual(bank('card-to-workflow', id=card, after=str(summary), **workflow), pk)
+        self.assertEqual(OperatingTask.objects.get(pk=pk).status, 'ready')
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task_id=pk, predecessor_id=summary).exists())
+        self.assertEqual(bank('card-to-workflow', id=card, **workflow), pk)
+        self.client.force_login(self.member)
+        denied = self.post('content-bank/', dict(action='thread-to-workflow', scope='workspace', id=sub, **workflow))
+        self.assertEqual(denied.status_code, 403)
 
     def test_workflow_import(self):
         base.WorkspaceStudioTests.test_import_before_team_folder_provisioning(self)
@@ -196,3 +274,51 @@ class StudioVersionNine(TestCase):
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(base.STUDIO+f'content-bank/images/{pk}/').content, content)
         self.assertEqual(self.post('content-bank/',dict(scope='workspace',action='remove-card',id=pk)).status_code,403)
+
+    def test_shared_calendar_scope_and_concurrent_edit(self):
+        endpoint = 'calendar/shared/'
+        task = self.task('Team deadline')
+        fields = dict(name='Release', refs=[f'a:area-{self.area.pk}', f'p:{self.project.pk}', f't:{task.pk}'],
+                      notes=[dict(date='2026-02-01', title='Handoff')])
+        private = self.post('calendar/notes/', dict(date='2026-02-01', text='Private', visibility='personal'))
+        self.assertEqual(private.status_code, 201)
+        hidden = dict(fields, refs=[f"n:{private.json()['id']}"])
+        self.assertEqual(self.post(endpoint, hidden).status_code, 400)
+        self.assertEqual(self.post(endpoint, fields).status_code, 200)
+        saved, = self.state()['shared_calendars']
+        self.assertEqual(saved['refs'], fields['refs'])
+        self.client.force_login(self.member)
+        self.assertEqual(self.post(endpoint, saved).status_code, 403)
+        self.assertEqual(self.state()['shared_calendars'][0]['notes'], fields['notes'])
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post(endpoint, dict(saved, name='Ship')).status_code, 200)
+        self.assertEqual(self.post(endpoint, dict(saved, remove=True)).status_code, 409)
+        updated, = self.state()['shared_calendars']
+        self.assertEqual(self.post(endpoint, dict(updated, remove=True)).status_code, 200)
+        self.assertFalse(self.state().get('shared_calendars'))
+
+    def test_discussion_links_and_decisions_preserve_meeting_records(self):
+        original = dict(title='Planning', date='2026-12-03', time='09:00', end='10:00',
+                        notes='Minutes', decisions='Review by Friday', participant_ids=[])
+        fields = dict(original, owner_id=self.admin.pk)
+        created = self.post('meetings/', fields)
+        self.assertEqual(created.status_code, 201, created.content)
+        pk = created.json()['meeting']['id']
+        route = f'meetings/{pk}/'
+        edit = dict(fields, fields_original=original)
+        self.assertEqual(self.patch(route, dict(edit, decisions='Sam to review')).status_code, 200)
+        self.assertEqual(self.patch(route, dict(edit, decisions='Conflicting decision')).status_code, 409)
+        task = self.task('Do not copy this title')
+        refs = [f'task:{task.pk}', f'workflow:{self.project.pk}']
+        for ref in [*refs, refs[0]]:
+            result = self.patch(route, dict(agenda_action='add', workref=ref))
+            self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(self.patch(route, dict(agenda_action='add', workref='idea:1')).status_code, 400)
+        row = next(m for m in self.state()['meetings'] if m['real_id'] == pk)
+        self.assertEqual([entry['ref'] for entry in row['agenda']], refs)
+        self.assertNotIn(task.title, str(row['agenda']))
+        self.assertEqual(row['followups'], [])
+        self.assertEqual(row['notes'], 'Minutes')
+        self.assertEqual(row['decisions'], 'Sam to review')
+        self.client.force_login(self.member)
+        self.assertEqual(self.patch(route, dict(agenda_action='add', workref=refs[0])).status_code, 403)
