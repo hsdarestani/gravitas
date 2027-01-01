@@ -8,11 +8,11 @@ from django.core.validators import URLValidator
 from django.http import HttpResponse, JsonResponse
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import StudioBankThread, StudioIdeaConflict, StudioIdeaSyncState, StudioMaterial, Workspace
+from .models import WorkspaceStudioCanvas, WorkspaceStudioIdea, StudioBankThread, StudioIdeaConflict, StudioIdeaSyncState, StudioMaterial, Workspace
 from .operating_models import OperatingTask
 from .platform_access import can_view
 from .platform_runtime_v3 import core_role
-from .workspace_studio_api import _body, _projects_for_workspace, error, studio_access, studio_task
+from .workspace_studio_api import _body, _change_dependency, _projects_for_workspace, error, studio_access, studio_task
 from .workspace_studio_context import studio_id
 from .workspace_studio_trash_models import exclude_trashed
 from .studio_idea_sync import IdeaSyncConflict, ensure_sync_state, request_card_sync, record_studio_change
@@ -67,26 +67,74 @@ def bank_image(request, workspace, pk):
     return HttpResponse(bytes(card.image), content_type=card.mime, headers={'X-Content-Type-Options': 'nosniff'})
 
 
-def reuse(request, workspace, card, project_id, admin):
+def workflow_position(project, after):
+    canvas = WorkspaceStudioCanvas.objects.filter(project=project).values_list('canvas', flat=True).first() or {}
+    points = canvas.get('positions', {})
+    anchor = points.get(str(after), {'x': 0, 'y': 175})
+    x, y = (anchor['x'] + 210 if after else 160), anchor['y']
+    while any(abs(p['x'] - x) < 155 and abs(p['y'] - y) < 150 for p in points.values()):
+        y += 170
+    return {'x': x, 'y': y}
+
+
+def reuse(request, workspace, card, project_id, admin, workflow=None):
     project = _projects_for_workspace(workspace).filter(pk=studio_id(project_id), archived=False).first()
     if not project or not can_view(request.user, project) or not (admin or project.owner_id == request.user.pk):
         return error('permission_denied', 403)
+    thread = isinstance(card, StudioBankThread)
+    source = {'scope': 'workspace', 'id': str(card.pk)}
+    if thread:
+        source['thread'] = True
     tasks = OperatingTask.objects.filter(workspace=workspace, project=project,
                                          source_metadata__bank_source__id=str(card.pk)).exclude(status='archived')
-    for task in exclude_trashed(tasks, workspace, 'task'):
-        if can_view(request.user, task):
-            return JsonResponse({'ok': True, 'id': task.pk, 'project': project.pk})
-    create = copy(request)
-    create._body = json.dumps({
-        'client_create_id': str(uuid4()), 'project_id': project.pk, 'title': card.title,
-        'definition_of_done': card.title, 'owner_id': project.owner_id, 'duration_days': None, 'status': 'draft',
-        'description': '\n\n'.join(filter(None, (card.body, card.url)))[:1600],
-    }).encode()
-    response = studio_task(create)
+    existing = next((t for t in exclude_trashed(tasks, workspace, 'task')
+                     if t.source_metadata.get('bank_source') == source and can_view(request.user, t)), None)
+    if existing and (not workflow or existing.status != 'draft'):
+        return JsonResponse({'ok': True, 'id': existing.pk, 'project': project.pk})
+    fields = {'owner_id': project.owner_id, 'duration_days': None, 'status': 'draft'}
+    after = None
+    if workflow:
+        if WorkspaceStudioIdea.objects.filter(workspace=workspace, project=project, promoted_at=None).exists():
+            return error('invalid_project', 400)
+        owner = studio_id(workflow.get('owner'))
+        after = studio_id(workflow.get('after'))
+        if not owner or (workflow.get('after') and not after):
+            return error('invalid_payload', 400)
+        if after:
+            candidates = OperatingTask.objects.filter(workspace=workspace, project=project, pk=after).exclude(
+                status__in=('draft', 'archived'))
+            previous = exclude_trashed(candidates, workspace, 'task').first()
+            if not previous or not can_view(request.user, previous):
+                return error('task_not_found', 404)
+        fields.update(owner_id=owner, duration_days=1, status='ready')
+    write = copy(request)
+    if existing:
+        write.method = 'PATCH'
+        fields['expected_updated_at'] = existing.updated_at.isoformat()
+    else:
+        if thread:
+            children = StudioBankThread.objects.filter(workspace=workspace, parent=card)
+            materials = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False,
+                thread_id__in=[card.pk, *children.values_list('pk', flat=True)]).order_by('-pk').defer('image')
+            description = '\n\n'.join('\n'.join(filter(None, (m.title, m.body, m.url))) for m in materials[:100])
+        else:
+            description = '\n\n'.join(filter(None, (card.body, card.url)))
+        fields.update(client_create_id=str(uuid4()), project_id=project.pk, title=card.title,
+                      definition_of_done=card.title, description=description[:1600])
+        if workflow:
+            fields.update(canvas_position=workflow_position(project, after), canvas_predecessor_id=after)
+    write._body = json.dumps(fields).encode()
+    response = studio_task(write, task_id=existing.pk if existing else None)
     if response.status_code >= 400:
         return response
+    if existing:
+        if after:
+            failure = _change_dependency(request, workspace, dict(action='add', task_id=existing.pk, predecessor_id=after))
+            if failure:
+                return failure
+        return JsonResponse({'ok': True, 'id': existing.pk, 'project': project.pk})
     task = OperatingTask.objects.get(pk=json.loads(response.content)['id'], workspace=workspace)
-    task.source_metadata['bank_source'] = {'scope': 'workspace', 'id': str(card.pk)}
+    task.source_metadata['bank_source'] = source
     task.save(update_fields=['source_metadata'])
     return JsonResponse({'ok': True, 'id': task.pk, 'project': project.pk}, status=201)
 
@@ -114,16 +162,22 @@ def content_bank(request, workspace):
         row = threads.create(workspace=workspace, parent=parent, title=title, author=request.user,
                              icon=data['icon'], tone=data['tone'])
         return JsonResponse({'ok': True, 'id': str(row.pk)}, status=201)
-    if action == 'add-to-project' and str(data.get('id')).startswith('idea-'):
+    if action == 'thread-to-workflow':
+        thread = threads.filter(pk=studio_id(data.get('id'))).first()
+        if not thread:
+            return error('content_thread_unavailable', 404)
+        return reuse(request, workspace, thread, data.get('project'),
+                     core_role(request.user, workspace) in ('owner', 'admin'), data)
+    if action in ('add-to-project', 'card-to-workflow') and str(data.get('id')).startswith('idea-'):
         from types import SimpleNamespace
-        from .models import WorkspaceStudioIdea
         rows = WorkspaceStudioIdea.objects.filter(workspace=workspace, project__in=_projects_for_workspace(workspace),
                                                   pk=studio_id(data['id'][5:]))
         idea = exclude_trashed(rows, workspace, 'idea').first()
         if not idea or not can_view(request.user, idea.project):
             return error('content_card_unavailable', 404)
         return reuse(request, workspace, SimpleNamespace(pk=data['id'], title=idea.title, body=idea.body, url=''),
-                     data.get('project'), core_role(request.user, workspace) in ('owner', 'admin'))
+                     data.get('project'), core_role(request.user, workspace) in ('owner', 'admin'),
+                     data if action == 'card-to-workflow' else None)
     active_cards = StudioMaterial.objects.filter(thread__workspace=workspace, retired=False)
     all_cards = StudioMaterial.objects.filter(thread__workspace=workspace)
     card = all_cards.select_for_update().filter(pk=studio_id(data.get('id'))).first()
@@ -132,6 +186,8 @@ def content_bank(request, workspace):
     if not card and (data.get('id') or action != 'save-card'):
         return error('content_card_unavailable', 404)
     admin = core_role(request.user, workspace) in ('owner', 'admin')
+    if action == 'card-to-workflow':
+        return reuse(request, workspace, card, data.get('project'), admin, data)
     if action == 'add-to-project':
         return reuse(request, workspace, card, data.get('project'), admin)
     if card and card.author_id != request.user.pk and not admin:

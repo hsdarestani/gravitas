@@ -1,5 +1,5 @@
 import { inboxCopy } from './inbox-copy.js';
-import { contentBankUI } from './content-bank.js?v=studio901-4';
+import { contentBankUI } from './content-bank.js?v=studio-bank-v2';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';
@@ -2541,7 +2541,8 @@ function taskModal(item) {
   </div>
   <div class="task-card-actions">
     ${button('locate-task','Show in flowchart','flow','ghost',item.id)}
-    ${item.bankSource&&data.contentBank[item.bankSource.scope]?.cards.some(card=>card.id===item.bankSource.id)?
+    ${item.bankSource?.thread?button('bank-source-thread','Open source thread','link','ghost',item.bankSource.id):''}
+    ${item.bankSource&&!item.bankSource.thread&&data.contentBank[item.bankSource.scope]?.cards.some(card=>card.id===item.bankSource.id)?
       button('bank-source-card','Open source material','link','ghost',JSON.stringify([item.bankSource.scope,item.bankSource.id])):''}
     ${canRemindTask(flow,item)?button('remind-assigned-task','Remind assignee','clock','ghost',item.id):''}
     ${meetingProject(item.project)?button('task-to-meeting','Add project to meeting','people','ghost',item.id):''}
@@ -5914,6 +5915,15 @@ const handlers = {
     runWrite(()=>workspaceApi.preferences(colors));
   },
   'open-idea':openIdea,
+  'bank-source-thread':id=>{
+    openIdea();
+    const thread=app.querySelector(`[data-bank-thread="${CSS.escape(id)}"]`);
+    if (thread) {
+      thread.tabIndex=-1;
+      thread.focus();
+      thread.scrollIntoView({block:'nearest',inline:'center'});
+    }
+  },
   'edit-idea':editIdeaDialog,
   'refer-idea':referIdea,
   'bring-idea':bringIdeaDialog,
@@ -7603,7 +7613,7 @@ function setStudioState(payload) {
     showDialog,formDialog,formError,workspaceApi,runWrite,announce,
     refreshBank:writes.refresh,writingBank:writes.busy,renderBank:render,keepUrl:url=>imageUrls.add(url),
     projectChoices:()=>data.projects.filter(flow=>flow.id!=='unassigned'&&flow.area!==ideaArea.id&&canManageProject(flow)&&(isAdmin()||flow.owner===ui.actor)),
-    openIdeaTask:result=>openProject(String(result.project),task(String(result.id)),'board')});
+    openIdeaTask:result=>openProject(String(result.project),task(String(result.id)),result.workflow?'flow':'board')});
   personalWork ||= myWorkUI({
     app,dialog,data,ui,workspaceApi,render,avatar,blocked:item=>isOpen(item)&&(item.canonicalStatus==='blocked'||item.blockedByDependency||hasBlockers(item)),esc,symbol,button,iconButton,option,textField,selectField,
     formDialog,formError,today,task,project,openProject,workingTasks,involved,canChange,canManageArea,canManageProject,isAdmin,

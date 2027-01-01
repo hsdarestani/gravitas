@@ -4,7 +4,7 @@ from uuid import uuid4
 from django.test import TestCase, override_settings
 from . import test_workspace_studio as base
 from .models import WorkspaceStudioMeetingDetails
-from .operating_models import (StrategicObjective, KeyResult, KeyResultMilestone, OperatingMeeting,
+from .operating_models import (OperatingTaskPredecessor, StrategicObjective, KeyResult, KeyResultMilestone, OperatingMeeting,
                                OperatingTask, OperatingProcess, TaskInAppNotification)
 from .studio_reminders import TEHRAN, deliver
 
@@ -112,6 +112,19 @@ class StudioVersionNine(TestCase):
         self.assertEqual(bank('add-to-project', **target), pk)
         self.assertEqual(OperatingTask.objects.get(pk=pk).status, 'draft')
         self.assertEqual(self.state()['content_bank']['workspace']['cards'][0]['id'], card)
+
+        workflow = dict(project=str(self.project.pk), owner=str(self.admin.pk))
+        summary = bank('thread-to-workflow', id=thread, **workflow)
+        self.assertNotEqual(summary, pk)
+        self.assertEqual(bank('thread-to-workflow', id=thread, **workflow), summary)
+        self.assertIn('Material', OperatingTask.objects.get(pk=summary).description)
+        self.assertEqual(bank('card-to-workflow', id=card, after=str(summary), **workflow), pk)
+        self.assertEqual(OperatingTask.objects.get(pk=pk).status, 'ready')
+        self.assertTrue(OperatingTaskPredecessor.objects.filter(task_id=pk, predecessor_id=summary).exists())
+        self.assertEqual(bank('card-to-workflow', id=card, **workflow), pk)
+        self.client.force_login(self.member)
+        denied = self.post('content-bank/', dict(action='thread-to-workflow', scope='workspace', id=sub, **workflow))
+        self.assertEqual(denied.status_code, 403)
 
     def test_workflow_import(self):
         base.WorkspaceStudioTests.test_import_before_team_folder_provisioning(self)
