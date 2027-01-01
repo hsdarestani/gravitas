@@ -14,6 +14,9 @@ concurrency:
 
 jobs:
   recover:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     # Only the unique hotfix deployment, after its native matched backup
     # and restore rehearsal passed, can run this one-time guarded recovery.

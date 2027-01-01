@@ -11,7 +11,7 @@ WorkingDirectory=/opt/gravitas-workspace-staging/releases/RELEASE_SHA/source/bac
 EnvironmentFile=/etc/gravitas-workspace-staging/application.env
 Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.workspace_staging_settings
 Environment=PYTHONPATH=/opt/gravitas-workspace-staging/releases/RELEASE_SHA/source/backend
-ExecStart=RUNTIME_VENV/bin/python -m django run_topic_essay_event_worker
+ExecStart=/opt/gravitas-workspace-staging/releases/RELEASE_SHA/venv/bin/python -m django run_topic_essay_event_worker
 Restart=always
 RestartSec=2
 TimeoutStopSec=30

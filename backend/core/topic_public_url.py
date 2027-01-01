@@ -70,12 +70,8 @@ def _site_file(name):
     # documents include its banner and isolation policy; never read Production.
     from .social_metadata import public_root
     root = public_root()
-    if getattr(settings, 'GRAVIQUEST_STAGING', False):
-        candidate = settings.PULSAR_STAGING_PUBLIC_ROOT / name
-        if not candidate.is_file():
-            raise Http404
-    else:
-        candidate = root / name
+    staged = root / '.staging-public' / name
+    candidate = staged if settings.PUBLIC_BASE_URL != 'https://graviquest.com' and staged.is_file() else root / name
     return candidate.read_text(encoding='utf-8')
 
 

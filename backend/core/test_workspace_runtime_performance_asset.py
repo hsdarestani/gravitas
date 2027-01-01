@@ -120,3 +120,8 @@ class WorkspaceRuntimePerformanceAssetTests(SimpleTestCase):
         self.assertEqual(len(set(tokens)), 1)
         self.assertIn("location.hostname !== 'staging.graviquest.com'", self.read('ws-five-layer.js'))
         self.assertIn("location.hostname!=='staging.graviquest.com'", self.read('ws-release-center.js'))
+
+        nginx = (ROOT / 'ops/bootstrap-production.sh').read_text(encoding='utf-8')
+        for path in ('copy-studio','copy-studio/','visual-editor','visual-editor/'):
+            self.assertEqual(nginx.count('location = /workspace/core/'+path+' { return 302 /workspace/core/admin; }'),2)
+        self.assertIn("location.hostname!=='staging.graviquest.com'", self.read('copy-published.js'))

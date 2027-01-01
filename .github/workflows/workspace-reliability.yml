@@ -6,6 +6,11 @@ on:
     branches: [main]
     paths: ['assets/ws/**', 'backend/core/**', 'scripts/reliability/**', 'scripts/test-workspace-request-runtime.mjs', '.github/workflows/workspace-reliability.yml']
   workflow_dispatch:
+    inputs:
+      production_diagnostics:
+        description: Run the protected read-only Production SSH diagnostics
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -94,9 +99,14 @@ jobs:
       - name: Verify concurrent task editors and PostgreSQL transaction boundaries
         run: python -m django test core.test_task_write_concurrency core.test_core_task_board core.test_research_task_api --verbosity 1
   production-diagnostics:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.base_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository))
+      github.event_name == 'workflow_dispatch' && inputs.production_diagnostics &&
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' &&
+      github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

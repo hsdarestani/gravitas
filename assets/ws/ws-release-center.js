@@ -179,41 +179,8 @@ async function details(id, holder, capabilities, userId, refresh) {
   }
 }
 
-function developmentForm(container, refresh) {
-  const box = node('details');
-  box.append(node('summary', 'Register development change'));
-  const title = node('input', null, {maxlength: '220', required: ''});
-  const description = node('textarea', null, {maxlength: '4000', rows: '4'});
-  const source = selection([
-    ['development','Development task'], ['github','GitHub pull request'], ['cms','CMS'],
-    ['essay','Essay'], ['lab','Lab'], ['configuration','Configuration'], ['feature_flag','Feature flag'],
-  ]);
-  const sourceRef = node('input', null, {maxlength:'500'});
-  const affected = node('input', null, {maxlength:'1000'});
-  const pr = node('input', null, {type: 'number', min: '1'});
-  const task = node('input', null, {type: 'number', min: '1'});
-  const sha = node('input', null, {maxlength: '40'});
-  const previous = node('input', null, {maxlength: '40'});
-  const message = status('');
-  const submit = button('Save draft', () => perform(submit, message, async () => {
-    const {change} = await call(API + 'changes/', {method: 'POST', body: {
-      kind: 'development', title: title.value, description: description.value,
-      source: source.value, source_reference: sourceRef.value, affected: affected.value,
-      pr: pr.value ? Number(pr.value) : null, task: task.value ? Number(task.value) : null,
-      sha: sha.value, previous_sha: previous.value,
-    }});
-    box.open = false;
-    await refresh(change.id);
-  }), true);
-  box.append(field('Title', title), field('Requested change', description), field('Change source', source),
-    field('Canonical source reference', sourceRef), field('Affected pages or entities', affected),
-    field('GitHub pull request number', pr), field('Existing development task ID', task),
-    field('Exact proposed SHA', sha), field('Previous SHA', previous), submit, message);
-  container.append(box);
-}
-
 export async function renderReleaseCenter(host) {
-  const main = shell(host, 'Release Center', 'Register, compare and review staging changes.', EDITOR);
+  const main = shell(host, 'Release Center', 'Review production copy and its publication history.', EDITOR);
   const changes = node('div', null, {class: 'gq-release-list', 'aria-label': 'Changes'});
   const inspector = node('article', null, {class: 'gq-release-panel'});
   const split = node('div', null, {class: 'gq-release-split'});
@@ -232,8 +199,6 @@ export async function renderReleaseCenter(host) {
       changes.replaceChildren(table);
       if (!data.changes.length) changes.append(status('No visible changes yet.'));
       if (initial) {
-        main.append(node('p', 'Production release authority requires independent activation.', {class: 'gq-release-notice'}));
-        if (data.capabilities.author) developmentForm(main, refresh);
         main.append(split);
         initial = false;
       }
@@ -243,14 +208,6 @@ export async function renderReleaseCenter(host) {
     }
     const selected = new URLSearchParams(location.search).get('change');
     await refresh(/^\d+$/.test(selected || '') ? selected : undefined);
-    const operational = status('Checking environment health…');
-    main.insertBefore(operational, changes.parentElement);
-    try {
-      const evidence = await call(API + 'status/');
-      operational.textContent = `Staging ${evidence.staging_health} · revision ${evidence.staging?.revision || 'unverified'} · Production ${evidence.production_health} · revision unverified`;
-    } catch {
-      operational.textContent = 'Environment status is temporarily unavailable.';
-    }
   } catch (error) {
     main.append(status(error?.data?.error || error.message));
   }

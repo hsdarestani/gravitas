@@ -3,10 +3,6 @@ name: Install Gravitas Open edX
 # Tutor v22 / Open edX Verawood production installer. Kept idempotent so a
 # validated Gravitas deploy can safely resume a previously interrupted setup.
 on:
-  push:
-    paths:
-      - '.github/workflows/install-openedx.yml'
-      - 'ops/openedx/**'
   workflow_dispatch:
 
 permissions:
@@ -19,9 +15,12 @@ concurrency:
 
 jobs:
   install:
-    environment: workspace-production
+    concurrency:
+      group: gravitas-production
+      queue: max
     if: >-
-      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]'))
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.ref == 'refs/heads/main' && github.actor == 'hsdarestani')
+    environment: workspace-production
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

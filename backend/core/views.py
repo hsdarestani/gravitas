@@ -492,8 +492,7 @@ def auth_logout(request):
 
 def auth_me(request):
     if not request.user.is_authenticated:
-        from .staging_signin import links
-        return JsonResponse({'authenticated': False, 'core_login': True} if links() else {'authenticated': False})
+        return JsonResponse({'authenticated': False})
     return JsonResponse({'authenticated': True, 'user': _user_json(request.user)})
 
 

@@ -1,4 +1,4 @@
-import { renderReleaseCenter, renderVisualEditor } from './ws-release-center.js?v=20261016-task1&support=1&copy=20261224f';
+import {renderReleaseCenter, renderVisualEditor} from './ws-release-center.js?v=20261016-task1&copy=20261224f';
 import { renderWorkReports } from './ws-work-reports.js?v=20261016-task1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import {
@@ -10,7 +10,7 @@ import {
   renderMemberLibrary,
   renderMemberOverview,
   renderMyLearning,
-} from './ws-member-lms.js?v=20261016-task1&olx=2';
+} from './ws-member-lms.js?v=20261016-task1';
 import { renderMemberProgress } from './ws-member-progress.js?v=20261016-task1';
 import { renderMemberSupport } from './ws-support.js?v=20261016-task1';
 import {
@@ -21,14 +21,13 @@ import {
   renderAdminTickets,
   renderAdminDeck,
   renderAdminLms,
-  renderAdminOpenEdxImport,
   renderAdminModeration,
   renderAdminOverview,
   renderAdminResearch,
   renderAdminResearchProject,
   renderAdminUser,
   renderAdminUsers,
-} from './ws-admin.js?v=20261016-task1&patch=20261217olx2';
+} from './ws-admin.js?v=20261016-task1&patch=20261102labusage1';
 import { renderAdminContent, renderAdminContentEditor } from './ws-topic-admin.js?v=20261016-task1&patch=20261125essaysource1';
 import { renderAdminPrelaunchFeedback } from './ws-prelaunch-feedback.js?v=20261016-task1&survey=20261201topic1';
 import { renderCoreLinks } from './ws-core-links.js?v=20261016-task1';
@@ -60,31 +59,35 @@ const LEARNING_INDEX = [
 ];
 
 const ADMIN_INDEX = [
-  ['Overview', '/workspace/core/admin', 'overview', 'The whole platform at a glance'],
-  ['Pulsar', '/workspace/core/admin/pulsar', 'activity', 'Pulsar Control Center'],
-  ['Users', '/workspace/core/admin/users', 'team', 'Accounts, roles and permissions'],
-  ['Topics', '/workspace/core/admin/content', 'topic', 'Write and publish site topics'],
-  ['Moderation', '/workspace/core/admin/moderation', 'moderation', 'Review public comments'],
-  ['Pre-launch Survey', '/workspace/core/admin/feedback', 'activity', 'Survey analytics and CSV export'],
-  ['Newsletter', '/workspace/core/admin/newsletter', 'mail', 'Subscribers and campaigns'],
-  ['Support Tickets', '/workspace/core/admin/tickets', 'support', 'Reply to member requests'],
-  ['Lab Studio', '/workspace/core/admin/labs', 'lab', 'Configure Lab code, components and Pulsar guidance'],
-  ['LMS', '/workspace/core/admin/lms', 'course', 'Courses, lessons and enrollments'],
-  ['Research', '/workspace/core/admin/research', 'space-research', 'Every research project'],
-  ['Links', '/workspace/core/admin/links', 'link', 'Connect items across workspaces'],
-  ['Activity', '/workspace/core/admin/activity', 'activity', 'Who changed what, and when'],
+  ...(globalThis.location?.hostname === 'staging.graviquest.com' ? [
+    ['Copy Studio','/workspace/core/copy-studio','topic','Edit website copy'],
+    ['Release Center','/workspace/core/releases','activity','Copy publication history'],
+  ] : []),
+  ['Overview', '/workspace/admin', 'overview', 'The whole platform at a glance'],
+  ['Pulsar', '/workspace/admin/pulsar', 'activity', 'Pulsar Control Center'],
+  ['Users', '/workspace/admin/users', 'team', 'Accounts, roles and permissions'],
+  ['Topics', '/workspace/admin/content', 'topic', 'Write and publish site topics'],
+  ['Moderation', '/workspace/admin/moderation', 'moderation', 'Review public comments'],
+  ['Pre-launch Survey', '/workspace/admin/feedback', 'activity', 'Survey analytics and CSV export'],
+  ['Newsletter', '/workspace/admin/newsletter', 'mail', 'Subscribers and campaigns'],
+  ['Support Tickets', '/workspace/admin/tickets', 'support', 'Reply to member requests'],
+  ['Lab Studio', '/workspace/admin/labs', 'lab', 'Configure Lab code, components and Pulsar guidance'],
+  ['LMS', '/workspace/admin/lms', 'course', 'Courses, lessons and enrollments'],
+  ['Research', '/workspace/admin/research', 'space-research', 'Every research project'],
+  ['Links', '/workspace/admin/links', 'link', 'Connect items across workspaces'],
+  ['Activity', '/workspace/admin/activity', 'activity', 'Who changed what, and when'],
   // Fixed series, outside the count: it joined the list after the others
   // had their colours, and they keep them.
-  ['Nextcloud Mirror', '/workspace/core/admin/nextcloud', 'storage', 'Files, Notes and Deck in sync', '3'],
-  ['Deck', '/workspace/core/admin/deck', 'board', 'Core tasks as Nextcloud boards'],
-  ...(globalThis.location?.hostname === 'staging.graviquest.com' ? [
-    ['Release Center', '/workspace/core/releases', 'activity', 'Review and track staging changes'],
-    ['Copy Studio', '/workspace/core/copy-studio', 'topic', 'Prepare a page revision'],
-  ] : []),
-  ['Core', '/workspace/core', 'space-core', 'Return to the Core workspace'],
+  ['Nextcloud Mirror', '/workspace/admin/nextcloud', 'storage', 'Files, Notes and Deck in sync', '3'],
+  ['Deck', '/workspace/admin/deck', 'board', 'Core tasks as Nextcloud boards'],
 ];
 
 function pathKind(path = location.pathname) {
+  path = path.replace(/^\/workspace\/core\/admin(?=\/|$)/, '/workspace/admin');
+  if (/^\/workspace\/core\/(copy-studio|visual-editor|releases)\/?$/.test(path) &&
+      location.hostname !== 'staging.graviquest.com') return {kind:'redirect',to:'/workspace/admin'};
+  if (/^\/workspace\/core\/(copy-studio|visual-editor|releases)\/?$/.test(path))
+    return {kind:'copy',ledger:path.includes('releases')};
   if (path === '/workspace' || path === '/workspace/' || path === '/workspace/my-work' || path === '/workspace/my-work/') {
     return { kind: 'redirect', to: '/workspace/dashboard' };
   }
@@ -121,37 +124,31 @@ function pathKind(path = location.pathname) {
     return { kind: 'research-project', id: match[1], tab };
   }
 
-  if (/^\/workspace\/core\/(visual-editor|copy-studio)\/?$/.test(path) &&
-      location.hostname !== 'staging.graviquest.com') return {kind:'redirect',to:'/workspace/core/admin'};
-  if (/^\/workspace\/core\/(releases|visual-editor|copy-studio)\/?$/.test(path)) {
-    return { kind: 'release-tools', page: !path.includes('releases') ? 'visual' : 'center' };
-  }
-  if (path === '/workspace/core/admin' || path === '/workspace/core/admin/') return { kind: 'admin', page: 'overview' };
-  if (/^\/workspace\/core\/admin\/pulsar\/?$/.test(path)) return { kind: 'admin', page: 'pulsar' };
-  if (path === '/workspace/core/admin/users' || path === '/workspace/core/admin/users/') return { kind: 'admin', page: 'users' };
-  match = path.match(/^\/workspace\/core\/admin\/users\/(\d+)\/?$/);
+  if (path === '/workspace/admin' || path === '/workspace/admin/') return { kind: 'admin', page: 'overview' };
+  if (/^\/workspace\/admin\/pulsar\/?$/.test(path)) return { kind: 'admin', page: 'pulsar' };
+  if (path === '/workspace/admin/users' || path === '/workspace/admin/users/') return { kind: 'admin', page: 'users' };
+  match = path.match(/^\/workspace\/admin\/users\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'user', id: match[1] };
-  if (path === '/workspace/core/admin/content' || path === '/workspace/core/admin/content/') return { kind: 'admin', page: 'content' };
-  if (path === '/workspace/core/admin/content/new' || path === '/workspace/core/admin/content/new/') return { kind: 'admin', page: 'content-editor', id: 'new' };
-  match = path.match(/^\/workspace\/core\/admin\/content\/(\d+)\/?$/);
+  if (path === '/workspace/admin/content' || path === '/workspace/admin/content/') return { kind: 'admin', page: 'content' };
+  if (path === '/workspace/admin/content/new' || path === '/workspace/admin/content/new/') return { kind: 'admin', page: 'content-editor', id: 'new' };
+  match = path.match(/^\/workspace\/admin\/content\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'content-editor', id: match[1] };
-  if (path === '/workspace/core/admin/moderation' || path === '/workspace/core/admin/moderation/') return { kind: 'admin', page: 'moderation' };
-  if (path === '/workspace/core/admin/feedback' || path === '/workspace/core/admin/feedback/') return { kind: 'admin', page: 'feedback' };
-  if (path === '/workspace/core/admin/newsletter' || path === '/workspace/core/admin/newsletter/') return { kind: 'admin', page: 'newsletter' };
-  if (path === '/workspace/core/admin/tickets' || path === '/workspace/core/admin/tickets/') return { kind: 'admin', page: 'tickets' };
-  if (path === '/workspace/core/admin/labs' || path === '/workspace/core/admin/labs/') return { kind: 'admin', page: 'labs' };
-  if (path === '/workspace/core/admin/lms' || path === '/workspace/core/admin/lms/') return { kind: 'admin', page: 'lms' };
-  if (/^\/workspace\/core\/admin\/lms\/import\/?$/.test(path)) return { kind: 'admin', page: 'lms-import' };
-  if (path === '/workspace/core/admin/lms/courses/new' || path === '/workspace/core/admin/lms/courses/new/') return { kind: 'admin', page: 'course-editor', id: 'new' };
-  match = path.match(/^\/workspace\/core\/admin\/lms\/courses\/(\d+)\/?$/);
+  if (path === '/workspace/admin/moderation' || path === '/workspace/admin/moderation/') return { kind: 'admin', page: 'moderation' };
+  if (path === '/workspace/admin/feedback' || path === '/workspace/admin/feedback/') return { kind: 'admin', page: 'feedback' };
+  if (path === '/workspace/admin/newsletter' || path === '/workspace/admin/newsletter/') return { kind: 'admin', page: 'newsletter' };
+  if (path === '/workspace/admin/tickets' || path === '/workspace/admin/tickets/') return { kind: 'admin', page: 'tickets' };
+  if (path === '/workspace/admin/labs' || path === '/workspace/admin/labs/') return { kind: 'admin', page: 'labs' };
+  if (path === '/workspace/admin/lms' || path === '/workspace/admin/lms/') return { kind: 'admin', page: 'lms' };
+  if (path === '/workspace/admin/lms/courses/new' || path === '/workspace/admin/lms/courses/new/') return { kind: 'admin', page: 'course-editor', id: 'new' };
+  match = path.match(/^\/workspace\/admin\/lms\/courses\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'course-editor', id: match[1] };
-  if (path === '/workspace/core/admin/research' || path === '/workspace/core/admin/research/') return { kind: 'admin', page: 'research' };
-  match = path.match(/^\/workspace\/core\/admin\/research\/(\d+)\/?$/);
+  if (path === '/workspace/admin/research' || path === '/workspace/admin/research/') return { kind: 'admin', page: 'research' };
+  match = path.match(/^\/workspace\/admin\/research\/(\d+)\/?$/);
   if (match) return { kind: 'admin', page: 'research-project', id: match[1] };
-  if (path === '/workspace/core/admin/links' || path === '/workspace/core/admin/links/') return { kind: 'admin', page: 'links' };
-  if (path === '/workspace/core/admin/activity' || path === '/workspace/core/admin/activity/') return { kind: 'admin', page: 'activity' };
-  if (path === '/workspace/core/admin/deck' || path === '/workspace/core/admin/deck/') return { kind: 'admin', page: 'deck' };
-  if (path === '/workspace/core/admin/nextcloud' || path === '/workspace/core/admin/nextcloud/') return { kind: 'admin', page: 'nextcloud' };
+  if (path === '/workspace/admin/links' || path === '/workspace/admin/links/') return { kind: 'admin', page: 'links' };
+  if (path === '/workspace/admin/activity' || path === '/workspace/admin/activity/') return { kind: 'admin', page: 'activity' };
+  if (path === '/workspace/admin/deck' || path === '/workspace/admin/deck/') return { kind: 'admin', page: 'deck' };
+  if (path === '/workspace/admin/nextcloud' || path === '/workspace/admin/nextcloud/') return { kind: 'admin', page: 'nextcloud' };
   return null;
 }
 
@@ -392,15 +389,6 @@ function setCourseOutline(course, done = new Set()) {
   }
 }
 
-/* The Platform Admin entry at the top of the Core index, for owners and
-   admins. ws-app puts it there when it draws that index. */
-export function coreAdminEntry(navigate) {
-  if (navigate) go = navigate;
-  const wrap = document.createElement('div');
-  wrap.className = 'fl-core-admin-entry';
-  wrap.append(indexButton('Admin', '/workspace/core/admin', 'team', '1', null, 'Owner and admin tools'));
-  return wrap;
-}
 
 /* The Mirror page has always carried its own plain trail, the one the
    Nextcloud module drew before this module drew the admin pages. */
@@ -409,7 +397,7 @@ function mirrorCrumbs() {
   if (!crumbs) return;
   const parent = document.createElement('span');
   parent.className = 'ws-crumbs__plain';
-  parent.textContent = 'Core Admin';
+  parent.textContent = 'Platform Admin';
   const sep = document.createElement('span');
   sep.className = 'ws-crumbs__sep';
   sep.textContent = '/';
@@ -481,6 +469,12 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
 
   const host = hostNode || $('#ws-view');
   if (!host) return false;
+  if(route.kind==='copy'){
+    if(!P.canOpenCore()){go('/workspace/dashboard',{replace:true});return true;}
+    if(route.ledger)await renderReleaseCenter(host);
+    else await renderVisualEditor(host);
+    return true;
+  }
   const ctx = { go };
 
   if (route.kind === 'dashboard') {
@@ -529,7 +523,7 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
   }
 
   if (route.kind === 'work-reports') {
-    setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Daily Work Reports' }]);
+    setCrumbs([{ label: 'Core', path: '/workspace/studio' }, { label: 'Daily Work Reports' }]);
     await renderWorkReports(host, ctx); return true;
   }
   if (route.kind === 'research-project') {
@@ -538,36 +532,20 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     return true;
   }
 
-  if (route.kind === 'release-tools') {
-    if (!P.canOpenCore()) {
-      go('/workspace/dashboard', { replace: true });
-      return true;
-    }
-    const items = P.isCoreAdmin()
-      ? ADMIN_INDEX.filter(([title]) => title !== 'Pulsar' || P.platform.boot?.access?.pulsar_control)
-      : ADMIN_INDEX.filter(([, path]) => ['/workspace/core/releases', '/workspace/core/copy-studio', '/workspace/core'].includes(path));
-    renderIndex('Platform Admin', items);
-    setCrumbs([{label:'Core', path:'/workspace/core'}, {label:'Platform Admin', path:'/workspace/core/admin'},
-      {label:route.page === 'visual' ? 'Copy Studio' : 'Release Center'}]);
-    if (route.page === 'visual') await renderVisualEditor(host);
-    else await renderReleaseCenter(host);
-    return true;
-  }
-
   if (route.kind === 'admin') {
     if (!P.isCoreAdmin()) {
-      go('/workspace/core', { replace: true });
+      go('/workspace/studio', { replace: true });
       return true;
     }
     const pulsarEnabled = P.platform.boot?.access?.pulsar_control;
     if (route.page === 'pulsar' && !pulsarEnabled) {
-      go('/workspace/core/admin', { replace: true });
+      go('/workspace/admin', { replace: true });
       return true;
     }
     renderIndex('Platform Admin', ADMIN_INDEX.filter(([title]) => pulsarEnabled || title !== 'Pulsar'),
       'Core owner/admin only');
     if (route.page === 'nextcloud') mirrorCrumbs();
-    else setCrumbs([{ label: 'Core', path: '/workspace/core' }, { label: 'Platform Admin', path: '/workspace/core/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
+    else setCrumbs([{ label: 'Platform Admin', path: '/workspace/admin' }, ...(route.page === 'overview' ? [] : [{ label: adminTitle(route.page) }])]);
     if (route.page === 'pulsar') {
       await import('./ws-pulsar-control.js?v=20261016-task1&patch=20261210capture');
       if (pathKind()?.page === 'pulsar') host.replaceChildren(document.createElement('pulsar-control'));
@@ -583,7 +561,6 @@ export async function renderFiveLayer(hostNode, { go: navigate, renderNotesMirro
     if (route.page === 'tickets') await renderAdminTickets(host, ctx);
     if (route.page === 'labs') await renderAdminLabs(host, ctx);
     if (route.page === 'lms') await renderAdminLms(host, ctx);
-    if (route.page === 'lms-import') await renderAdminOpenEdxImport(host, ctx);
     if (route.page === 'course-editor') await renderAdminCourseEditor(host, route.id, ctx);
     if (route.page === 'research') await renderAdminResearch(host, ctx);
     if (route.page === 'research-project') await renderAdminResearchProject(host, route.id, ctx);
@@ -605,6 +582,6 @@ function adminTitle(page) {
   return {
     pulsar: 'Pulsar', users: 'Users & Access', user: 'Account', content: 'Topics', 'content-editor': 'Topic', moderation: 'Moderation',
     newsletter: 'Newsletter', feedback: 'Pre-launch Survey', tickets: 'Support Tickets', labs: 'Interactive Lab',
-    lms: 'LMS Admin', 'lms-import': 'Import Course', 'course-editor': 'Course', research: 'Research Admin', 'research-project': 'Project', links: 'Cross-layer Links', activity: 'Activity', deck: 'Nextcloud Deck', nextcloud: 'Nextcloud Mirror',
+    lms: 'LMS Admin', 'course-editor': 'Course', research: 'Research Admin', 'research-project': 'Project', links: 'Cross-layer Links', activity: 'Activity', deck: 'Nextcloud Deck', nextcloud: 'Nextcloud Mirror',
   }[page] || 'Admin';
 }

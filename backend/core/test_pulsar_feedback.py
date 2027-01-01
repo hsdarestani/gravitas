@@ -19,10 +19,10 @@ from .pulsar_runtime.types import HarnessResult
 
 
 FEEDBACK = '/api/pulsar/feedback/'
-CONTROL = '/api/workspace-v2/pulsar/'
+CONTROL = '/api/platform/admin/pulsar/'
 
 
-@override_settings(WORKSPACE_STUDIO_ENABLED=True, GRAVIQUEST_STAGING=True, GQ_PULSAR_OBSERVATIONS=True)
+@override_settings(GQ_PULSAR_V11_PUBLIC=True, GQ_PULSAR_OBSERVATIONS=True)
 class PulsarFeedbackTests(TestCase):
     def setUp(self):
         users = get_user_model().objects
@@ -37,7 +37,7 @@ class PulsarFeedbackTests(TestCase):
                            content_type='application/json')
 
     def test_previous_release_can_record_observations_after_schema_upgrade(self):
-        state = MigrationLoader(connection).project_state(('core', '0134_canonical_studio_exports'))
+        state = MigrationLoader(connection).project_state(('core', '0114_pulsar_observation'))
         previous_observation = state.apps.get_model('core', 'PulsarObservation')
         now = timezone.now()
         previous_observation.objects.create(request_id=uuid4().hex, surface='core', status='completed',

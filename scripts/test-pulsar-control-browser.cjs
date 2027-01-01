@@ -3,8 +3,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 
-const origin = process.env.PULSAR_CONTROL_ORIGIN || 'https://staging.graviquest.com';
-const url = `${origin}/workspace-v2#page=admin&view=pulsar`;
+const origin = process.env.PULSAR_CONTROL_ORIGIN || 'https://graviquest.com';
+const url = `${origin}/workspace/core/admin/pulsar`;
 const screenshots = process.env.PULSAR_CONTROL_SCREENSHOTS;
 const fixture = process.env.PULSAR_CONTROL_FIXTURE_SESSION;
 if (fixture && !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
@@ -13,7 +13,7 @@ if (fixture && !/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
 
 const sections = {
   Overview: 'Request activity', 'Live requests': 'Request monitor', Feedback: 'Feedback over time', Knowledge: 'Published source inventory',
-  Memory: 'Conversation threads', 'Providers & costs': 'Staging inference gateway',
+  Memory: 'Conversation threads', 'Providers & costs': 'Production inference gateway',
   Evaluation: 'Offline retrieval benchmark', Diagnostics: 'Errors and fallback events',
 };
 

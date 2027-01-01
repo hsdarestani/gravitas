@@ -11,11 +11,9 @@ from .settings import *  # noqa: F403
 
 
 GRAVIQUEST_STAGING = True
-RELEASE_CENTER_ENABLED = os.environ.get('GQ_STAGING_RELEASE_CENTER_ENABLED') == '1'
 STAGING_HOST = 'staging.graviquest.com'
 STAGING_ORIGIN = f'https://{STAGING_HOST}'
 STAGING_STATE = Path('/var/lib/gravitas-workspace-staging')
-PULSAR_STAGING_PUBLIC_ROOT = Path(__file__).resolve().parents[2] / '.staging-public'
 
 
 def _required(name):
@@ -163,32 +161,11 @@ GRAVITAS_PRIVATE_PULSAR_MERGE_ENABLED = False
 GRAVITAS_PROJECT_DATABASE_ALIASES = {}
 GRAVITAS_PROJECT_DATABASE_DATASETS = {}
 
-# External inference remains opt-in and is available only to the scoped public
-# and Lab Controller lanes. Standard provider credentials above stay empty.
-GQ_STAGING_PULSAR_ENABLED = os.environ.get('GQ_STAGING_PULSAR_ENABLED') == '1'
-GQ_STAGING_PULSAR_GEMINI_KEY = os.environ.get('GQ_STAGING_PULSAR_GEMINI_KEY', '').strip()
-GQ_STAGING_PULSAR_GEMINI_MODEL = os.environ.get('GQ_STAGING_PULSAR_GEMINI_MODEL', '').strip()
-GQ_STAGING_PULSAR_DAILY_CALLS = max(1, min(160, int(os.environ.get('GQ_STAGING_PULSAR_DAILY_CALLS', '40'))))
-PULSAR_GEMINI_MODEL_FALLBACK = ''
-
-# Unified Cloudflare inference lane; deliberately separate from production
-# credentials and from private Workspace surfaces.
-GQ_STAGING_PULSAR_CF_WORKER_URL = 'https://graviquest-pulsar-staging.hsdf7rb.workers.dev/v1/run'
-GQ_STAGING_PULSAR_CF_SIGNING_KEY = STAGING_STATE / 'pulsar-worker-signing.pem'
-GQ_STAGING_PULSAR_CF_MODEL_FAST = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_FAST', '@cf/meta/llama-3.3-70b-instruct-fp8-fast').strip()
-GQ_STAGING_PULSAR_CF_MODEL_GENERAL = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_GENERAL', '@cf/google/gemma-4-26b-a4b-it').strip()
-GQ_STAGING_PULSAR_CF_MODEL_DEEP = os.environ.get('GQ_STAGING_PULSAR_CF_MODEL_DEEP', '@cf/google/gemma-4-26b-a4b-it').strip()
-GQ_STAGING_PULSAR_CF_ALLOW_THIRD_PARTY = os.environ.get('GQ_STAGING_PULSAR_CF_ALLOW_THIRD_PARTY') == '1'
-PULSAR_MODEL_FALLBACK = ''
-
-GQ_PULSAR_OBSERVATIONS = True
-# Store content only when the staging operator explicitly enables it.
-GQ_PULSAR_CAPTURE_CONTENT = os.environ.get('GQ_PULSAR_CAPTURE_CONTENT') == '1'
-GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
-
-STUDIO_REMINDERS_ON_WORKER = True
-
 STAGING_RP_SECRET = os.getenv('GQ_STAGING_RP_SECRET', '')
 STAGING_RP_LINKS = os.getenv('GQ_STAGING_RP_LINKS', '[]')
 MIDDLEWARE.insert(MIDDLEWARE.index('django.contrib.auth.middleware.AuthenticationMiddleware') + 1,
                   'core.staging_signin.check_session')
+
+# Preserve the migration history on the independent QA database. Production
+# continues to load core.migrations without these Staging aliases.
+MIGRATION_MODULES = {'core': 'core.staging_migrations'}

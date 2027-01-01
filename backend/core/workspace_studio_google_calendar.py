@@ -22,7 +22,7 @@ from .models import (
 )
 from .operating_models import GoogleCalendarConnection, OperatingMeeting, WorkStatus
 from .platform_runtime_v3 import core_role
-from .workspace_studio_calendar_watch import maintain_watch, wake_calendar, watch_active
+from .workspace_studio_calendar_watch import calendar_allowed, maintain_watch, wake_calendar, watch_active
 
 logger = logging.getLogger(__name__)
 TEHRAN = ZoneInfo('Asia/Tehran')
@@ -39,7 +39,7 @@ class SyncTokenExpired(Exception):
 
 
 def enabled():
-    return getattr(settings, 'GRAVIQUEST_STAGING', False) and all(google.calendar_oauth_credentials())
+    return calendar_allowed() and all(google.calendar_oauth_credentials())
 
 
 def _event_url(calendar, event_id=''):
@@ -122,7 +122,8 @@ def queue_new_meeting(details):
     meeting = details.meeting
     calendar = WorkspaceStudioGoogleCalendar.objects.filter(workspace_id=meeting.workspace_id).first()
     if calendar:
-        stable_id = hashlib.sha256(f'gq-staging:{calendar.calendar_id}:{meeting.pk}'.encode()).hexdigest()
+        namespace = 'gq-staging' if getattr(settings, 'GRAVIQUEST_STAGING', False) else 'gq-production'
+        stable_id = hashlib.sha256(f'{namespace}:{calendar.calendar_id}:{meeting.pk}'.encode()).hexdigest()
         WorkspaceStudioGoogleEvent.objects.get_or_create(
             meeting=meeting, defaults={'calendar': calendar, 'event_id': stable_id},
         )
@@ -472,7 +473,14 @@ def sync_due_calendars():
     now = timezone.now()
     due = (WorkspaceStudioGoogleCalendar.objects.filter(Q(next_sync_at__isnull=True) | Q(next_sync_at__lte=now))
            .filter(Q(lease_until__isnull=True) | Q(lease_until__lte=now)))
+    if not getattr(settings, 'GRAVIQUEST_STAGING', False):
+        due = due.filter(calendar_id=settings.GOOGLE_MEETINGS_CALENDAR_ID,
+                         workspace__platform_profile__purpose='core', workspace__platform_profile__is_default=True,
+                         connection__user__is_active=True)
     for calendar in due.select_related('connection__user'):
+        if not getattr(settings, 'GRAVIQUEST_STAGING', False) and core_role(
+                calendar.connection.user, calendar.workspace) not in {'owner', 'admin'}:
+            continue
         started = timezone.now()
         lease = started + LEASE_INTERVAL
         claimed = due.filter(pk=calendar.pk)

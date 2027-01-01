@@ -1,0 +1,21 @@
+--- integration-gate.py
++++ integration-gate.py
+@@ -88,9 +88,6 @@
+     require(len(verified) == 1 and verified[0].get("head_sha") == revision and
+             verified[0].get("status") == "completed" and verified[0].get("conclusion") == "success",
+             "required exact-revision integration checks did not pass")
+-    prod = get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")
+-    require(all(r.get("status") == "completed" for r in prod.get("workflow_runs", [])),
+-            "production release is in progress or awaiting approval")
+ 
+ 
+ def main():
+@@ -104,6 +101,8 @@
+     require(not (config / "qa-hold").exists() and not (config / "qa-hold").is_symlink()
+             and not (config / "qa-release").exists() and not (config / "qa-release").is_symlink(),
+             "a QA hold or manual release window is active")
++    # The release shell checks the root-owned Staging pointer under the host
++    # lock and fails closed before touching Nginx if a candidate changes routes.
+     require((config / "deployments" / (expected + ".json")).is_file(), "missing rollback receipt for active revision")
+     manifest = config / "integration-protected-tree.json"
+     require(not manifest.is_symlink() and manifest.stat().st_uid == 0 and

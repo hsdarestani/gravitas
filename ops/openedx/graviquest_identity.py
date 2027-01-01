@@ -11,10 +11,6 @@ from social_core.backends.open_id_connect import OpenIdConnectAuth
 
 SITES = {
     "learn.graviquest.com": ("https://graviquest.com/api/oidc", "graviquest-openedx"),
-    "learn-staging.graviquest.com": (
-        "https://staging.graviquest.com/api/oidc",
-        "graviquest-openedx-staging",
-    ),
 }
 SESSION = "graviquest_oidc_session"
 
@@ -44,7 +40,14 @@ def configure(namespace, *, lms_host, issuer, client_id, secret):
     steps.insert(end, __name__ + ".bind_session")
     steps.insert(start, __name__ + ".protect_link")
     middleware = list(namespace["MIDDLEWARE"])
-    pos = middleware.index("django.contrib.auth.middleware.AuthenticationMiddleware")
+    auth = {
+        "django.contrib.auth.middleware.AuthenticationMiddleware",
+        "openedx.core.djangoapps.cache_toolbox.middleware.CacheBackedAuthenticationMiddleware",
+    }
+    positions = [i for i, item in enumerate(middleware) if item in auth]
+    if len(positions) != 1:
+        raise ImproperlyConfigured("Expected one supported LMS authentication middleware")
+    pos = positions[0]
     middleware.insert(pos + 1, __name__ + ".SessionCheck")
     namespace.update(
         AUTHENTICATION_BACKENDS=[*others, backend],
@@ -64,6 +67,7 @@ def provision():
     from django.contrib.sites.models import Site
     from django.db import transaction
     from django.urls import reverse
+    from django.http import HttpRequest
 
     host = settings.LMS_ROOT_URL.removeprefix("https://")
     if SITES.get(host) != (
@@ -78,7 +82,22 @@ def provision():
         if reverse("social:" + route, kwargs={"backend": "oidc"}) != expected:
             raise ImproperlyConfigured("Unexpected social auth endpoint")
     with transaction.atomic():
-        site = Site.objects.select_for_update().get(domain=host)
+        # Verawood resolves third-party providers by request host. Leave the
+        # shared default and every other tenant unchanged.
+        matches = list(Site.objects.select_for_update().filter(domain__iexact=host))
+        if not matches:
+            if OAuth2ProviderConfig.objects.filter(backend_name="oidc").exists():
+                raise ImproperlyConfigured("Existing OpenID provider requires review")
+            site = Site.objects.create(domain=host, name=host)
+        elif len(matches) == 1 and matches[0].domain == host:
+            site = matches[0]
+        else:
+            raise ImproperlyConfigured("Ambiguous LMS site")
+        request = HttpRequest()
+        request.META["HTTP_HOST"] = host
+        Site.objects.clear_cache()
+        if Site.objects.get_current(request).pk != site.pk:
+            raise ImproperlyConfigured("Request did not resolve to the LMS site")
         values = dict(
             enabled=True,
             site=site,

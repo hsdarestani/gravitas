@@ -21,6 +21,9 @@ class WorkspaceStudioSchedulingTests(TestCase):
         spaces = ensure_platform_workspaces(self.owner)
         self.workspace = spaces['core']
         self.project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.owner, title='Schedule')
+        from .test_workspace_studio import bind_project
+        from .operating_models import OperatingProcess
+        bind_project(self.project, OperatingProcess.objects.create(workspace=self.workspace, key='qa', name='QA'))
         self.client.force_login(self.owner)
 
     def make_task(self, title):

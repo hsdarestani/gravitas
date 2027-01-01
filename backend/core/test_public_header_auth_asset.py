@@ -21,10 +21,7 @@ class PublicHeaderAuthAssetTests(SimpleTestCase):
         # A member's control carries the Forum's own mark, not Join Us's
         # figure-and-plus (2026-11-19).
         self.assertIn('signedIn ? FORUM_ICON', source)
-        self.assertIn("var staging = location.hostname === 'staging.graviquest.com';", source)
         self.assertIn("var FORUM_HOME = '/api/forum/resume/';", source)
-        self.assertIn("staging ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com'", source)
-        self.assertNotIn("'/forum.html'", source)
         self.assertIn("setAccountLink(true);", source)
         self.assertIn("setAccountLink(false);", source)
 

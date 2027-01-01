@@ -13,6 +13,7 @@ from .pulsar import PulsarError
 from .pulsar_public_guide import destinations, present_answer, recent_history, public_thread_context
 
 
+@override_settings(GQ_PULSAR_V11_PUBLIC=True)
 class PublicGuideTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -51,7 +52,7 @@ class PublicGuideTests(TestCase):
             with override_settings(PULSAR_STAGING_PUBLIC_ROOT=Path(directory)):
                 response = self.ask('Where should I start?', page='/site').json()
                 self.assertEqual(response['provider'], 'public_progression')
-                self.assertEqual(response['links'][0]['href'], '/topic-answer-that-looked-right#video')
+                self.assertEqual(response['links'][0]['href'], '/topic-is-ai-reliable-in-research#video')
                 ContentItem.objects.filter(slug='answer-that-looked-right').update(status='draft')
                 response = self.ask('Where should I start?', page='/site').json()
                 self.assertFalse(response['links'])

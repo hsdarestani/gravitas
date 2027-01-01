@@ -65,6 +65,9 @@ jobs:
           python3 ops/canonical_checkpoint.py backup
 
   inspect-production:
+    concurrency:
+      group: gravitas-production
+      queue: max
     environment: workspace-production
     needs: validate
     if: >-

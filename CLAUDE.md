@@ -13,11 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The GraviQuest site (`graviquest.com`): a static public frontend, a signed-in
 workspace built as ES modules, and a Django backend under `backend/`. Deployed
-by SSH/rsync to a Strato VPS via `.github/workflows/deploy.yml`. Follow the
-[Development and Release Guide](docs/development-and-release-workflow.md) for
-shared staging, tracking, QA, production approval and rollback. Check the
-[staging architecture](docs/staging-architecture.md) and [feature parity matrix](docs/staging-feature-parity.md)
-before starting subsystem integration QA. See [Release Center](docs/release-center.md) and [Visual Editor](docs/visual-editor.md) for their permission, preview and publication boundaries. Follow the exact SHA gate and the QA owner’s staging hold before switching revisions.
+by SSH/rsync to a Strato VPS via `.github/workflows/deploy.yml` on every push to
+`main`, which also bootstraps nginx, PostgreSQL, certbot and the systemd units.
 
 **There is no build step and no package manager.** No `package.json`, no
 bundler, no CSS preprocessor. HTML files load `assets/*.css` and `assets/*.js`
@@ -249,5 +246,3 @@ Two leftovers of that arrangement are harmless and deliberately left alone:
   checks.
 - Long-form design and operations notes live in `docs/` (operating workspace,
   reader library, Lab Studio contract, Discourse community, launch checklist).
-
-Before code, test, migration or workflow changes, read [docs/CI_FAILURES.md](docs/CI_FAILURES.md) for the living CI failure playbook and update it with the verified cause, correction and prevention when a relevant red workflow is found. See [AGENTS.md](AGENTS.md) for cross-agent guidance.

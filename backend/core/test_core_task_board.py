@@ -454,6 +454,14 @@ class CoreTaskBoardTests(TestCase):
         self.assertEqual(unlinked.json()['task']['id'], task_id)
         self.assertIsNone(unlinked.json()['task']['initiative_id'])
 
+    def bind_notification_task(self, task_id, teammate):
+        from .models import ResearchProject, WorkspaceStudioProject, ProjectMembership
+        area = OperatingProcess.objects.get(workspace=self.workspace, key='research')
+        project = ResearchProject.objects.create(workspace=self.workspace, owner=self.user, title='Team')
+        WorkspaceStudioProject.objects.create(project=project, process=area)
+        ProjectMembership.objects.create(project=project, user=teammate, role="editor")
+        OperatingTask.objects.filter(pk=task_id).update(project=project)
+
     def test_task_change_by_teammate_enqueues_owner_email_notification(self):
         task_id = self.create_task()
         teammate = User.objects.create_user(
@@ -466,6 +474,7 @@ class CoreTaskBoardTests(TestCase):
             user=teammate,
             role=WorkspaceMembership.Role.MEMBER,
         )
+        self.bind_notification_task(task_id, teammate)
         self.client.force_login(teammate)
         response = self.patch_json(f'/api/operating/task-board/{task_id}/', {
             'title': 'Changed by teammate',
@@ -501,6 +510,7 @@ class CoreTaskBoardTests(TestCase):
                 'telegram_chat_id': 987654321,
             },
         )
+        self.bind_notification_task(task_id, teammate)
         self.client.force_login(teammate)
         response = self.post_json(f'/api/operating/tasks/{task_id}/comments/', {
             'body': 'Please review this result.',

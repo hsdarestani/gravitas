@@ -38,7 +38,6 @@ const CURL = arg('curl', process.platform === 'win32'
   ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'curl.exe')
   : 'curl');
 /* The prefixes nginx hands to Django; everything else is a file on disk. */
-const isStudio = url => /^\/workspace-v2\/?(?:\?|$)/.test(url);
 const PROXY_PREFIXES = ['/api/', '/admin/', '/django-static/', '/content/'];
 
 const TYPES = {
@@ -77,6 +76,7 @@ async function resolveFile(pathname) {
   if (redirects[pathname]) return { redirect: redirects[pathname] };
   // A real legacy public page redirects; an extensionless page serves the same HTML.
   if (/^\/[A-Za-z0-9_-]+\.html$/.test(pathname)) return { redirect: pathname.slice(0, -5) };
+  if (pathname === '/topic-is-ai-reliable-in-research') return { file: path.join(ROOT, 'topic-answer-that-looked-right.html') };
   if (pathname === '/community') return { file: path.join(ROOT, 'community.html') };
   if (pathname === '/login' || pathname === '/signup') return { file: path.join(ROOT, 'account.html') };
   if (pathname === '/workspace' || pathname.startsWith('/workspace/')) {
@@ -283,7 +283,7 @@ async function proxy(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://' + (req.headers.host || 'localhost'));
-  const isProxied = isStudio(req.url) || PROXY_PREFIXES.some((p) => url.pathname === p.slice(0, -1) || url.pathname.startsWith(p));
+  const isProxied = PROXY_PREFIXES.some((p) => url.pathname === p.slice(0, -1) || url.pathname.startsWith(p));
 
   try {
     if (isProxied) {

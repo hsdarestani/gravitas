@@ -15,7 +15,7 @@ from .models import WorkspaceStudioPreferences, WorkspaceStudioCanvas
 from .operating_models import OperatingTask, TaskInAppNotification
 from .platform_access import can_view
 from .platform_runtime_v3 import core_role
-from .task_notifications import task_in_app_notifications
+from .task_notifications import studio_notice, task_in_app_notifications
 from .workspace_studio_api import studio_access, _body, error, _person
 from .workspace_studio_context import resolve_context
 from .workspace_studio_projects import meeting_records
@@ -40,15 +40,14 @@ def send(workspace, recipient, actor, key, event, title, body, kind, target, url
 
 def inbox(request):
     rows = json.loads(task_in_app_notifications(request).content)['notifications']
-    return [{**{k: row[k] for k in ('id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at')},
-             **({'body': row['body'], **row['payload']} if row['payload'].get('studio') else {})}
-            for row in rows if row['payload'].get('studio') or row['task_id'] and row.get('task_id') in visible_tasks(request)]
+    return [studio_notice(row)
+            for row in rows if not row['task_id'] or row['task_id'] in visible_tasks(request)]
 
 
 def visible_tasks(request):
     from .workspace_studio_api import _board_read_tasks, _readonly_task_workspace
     if not hasattr(request, '_studio_visible'):
-        request._studio_visible = {t.pk for t in _board_read_tasks(request.user, _readonly_task_workspace(request))}
+        request._studio_visible = {t.pk for t in _board_read_tasks(request.user, _readonly_task_workspace(request), studio=True)}
     return request._studio_visible
 
 
@@ -56,8 +55,9 @@ def visible_tasks(request):
 @studio_access
 def reminders(request, workspace):
     if request.method == 'GET':
+        from . import studio_scope
         prefs = WorkspaceStudioPreferences.objects.filter(user=request.user).first()
-        return JsonResponse({'ok': True, 'my_reminders': prefs.reminders if prefs else [], 'notifications': inbox(request)})
+        return JsonResponse({'ok': True, 'my_reminders': list(studio_scope.reminders(workspace, request.user, prefs.reminders)) if prefs else [], 'notifications': inbox(request)})
     prefs, _ = WorkspaceStudioPreferences.objects.select_for_update().get_or_create(user=request.user)
     data = _body(request) or {}
     action = data.get('action')
@@ -107,7 +107,8 @@ def reminders(request, workspace):
 @studio_access
 def remind_task(request, workspace, task_id):
     note = (_body(request) or {}).get('note', '')
-    task = exclude_trashed(OperatingTask.objects.select_for_update().filter(
+    from . import studio_scope
+    task = exclude_trashed(studio_scope.tasks(workspace).select_for_update().filter(
         workspace=workspace, pk=task_id, project__archived=False
     ).exclude(status__in=['done', 'draft', 'archived']), workspace, 'task').first()
     if (not task or not task.owner_id or task.owner_id == request.user.pk or not can_view(request.user, task)
@@ -184,7 +185,7 @@ def deliver(workspace, now=None):
         day = now.date().isoformat()
         if admin and now.strftime('%H:%M') >= settings.get('reportTime', '18:00'):
             count += send(workspace, user, admin, 'daily-report:'+day, 'daily-report', 'Daily work report',
-                          'Write your report for '+day, 'personal', user.pk, '/workspace-v2#page=daily&date='+day)
+                          'Write your report for '+day, 'personal', user.pk, '/workspace/core/studio#page=daily&date='+day)
         for meeting in sessions:
             start = meeting['scheduled_for']
             if (not admin or user.pk not in [meeting['owner']['id'], *meeting.get('participant_ids', [])]

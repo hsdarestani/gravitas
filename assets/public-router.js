@@ -6,14 +6,14 @@
   const topic = 'topic-answer-that-looked-right';
   const copy = 'ws/copy-published';
   const routes = new Map(Object.entries({
-    index: ['hero','landing','topic-01-live','topic-01-essay','topic-rail','forum-live',copy],
+    index: ['hero','home-fields','landing','topic-01-live','topic-01-essay','topic-rail','forum-live',copy],
     learn: ['hero','learn-hero','landing','public-integrations',copy],
-    lab: ['hero','lab-hero','lab-learning-workspace','lab-studio','landing','experiment',copy],
+    lab: ['hero','lab-hero','lab-learning-workspace','lab-studio','landing',copy],
     topics: ['hero','topics-hero','cms-live',copy],
-    [topic]: ['topic-talk','topic-annotations','topic-viewpoints','topic-01-live','topic-01-essay'],
+    [topic]: ['topic-talk','topic-annotations','topic-viewpoints','topic-mobile','topic-01-live','topic-01-essay'],
     topic: ['topic-live','forum-live'],
     community: ['hero','community-hero','community-page','forum-live',copy],
-    about: ['about-page',copy],
+    about: [copy],
     'prelaunch-feedback': ['prelaunch-feedback'],
     newsletter: [], privacy: [], impressum: []
   }));
@@ -117,13 +117,12 @@
 
   async function prepare(name) {
     const jobs = routes.get(name).filter(id => !factories.has(id))
-      .map(id => import('/assets/' + id + '.js?v=spa1'));
+      .map(id => import('/assets/' + id + '.js?v=spa4'));
     if (name === 'lab' || name === topic) {
       if (!window.GravitasIcons) jobs.push(import('./gravitas-icons.js?v=20261121-src1'));
     }
     if (name === 'lab') {
       if (!window.GraviScienceCoach) jobs.push(import('./science-pulsar-guide.js?v=guided-experiment'));
-      if (!window.GraviLabController) jobs.push(import('./lab-controller.js?v=scoped-commands-v1'));
       if (!window.GraviLabUsage) jobs.push(import('./lab-usage.js?v=20261102-admin1'));
       jobs.push(import('./ws/ws-select.js?v=20261016-task1').then(m => m.installSelects()));
       if (!window.GravitasConsent) {

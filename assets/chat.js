@@ -527,6 +527,14 @@
 
   function currentSection() {
     var main = document.querySelector('main');
+    // A Topic shell initially shows its default section until its data arrives.
+    // Use the requested section for questions submitted during that interval.
+    if (main?.hasAttribute('data-topic-01-shell') && !window.GQTopicToc?.current()) {
+      var requested = location.hash.slice(1).replace(/^(essay|video)-\d+(?:-.*)?$/, '$1');
+      var target = document.getElementById(requested);
+      var section = target?.closest('.tq-sec');
+      if (section && main.contains(section)) return section.id;
+    }
     var active = main && main.querySelector('.tq-sec:not([hidden])');
     if (active) return active.id;
     if (location.hash) return location.hash.slice(1);
@@ -544,14 +552,13 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          simulation: window.GraviLabSession?.snapshot(),
           message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
           topic_slug: location.pathname === '/topic' ? new URLSearchParams(location.search).get('slug') : '',
           page_context: publicPageContext(), topic_catalog: catalog
         })
-      }, location.hostname === 'staging.graviquest.com' ? 55000 : 25000);
+      }, 25000);
     }).then(function (r) {
       return r.json().catch(function () {
         console.warn('Pulsar request failed', {status: r.status, code: 'invalid_response'});
@@ -564,9 +571,7 @@
             'cloudflare_ai_authentication_failed', 'cloudflare_ai_timeout',
             'cloudflare_ai_failed', 'cloudflare_ai_network_error',
             'cloudflare_ai_invalid_response', 'cloudflare_ai_empty_response',
-            'pulsar_provider_not_configured', 'pulsar_unavailable',
-            'staging_cloudflare_timeout', 'staging_cloudflare_network_error',
-            'staging_cloudflare_rate_limited', 'staging_ai_budget_exhausted'];
+            'pulsar_provider_not_configured', 'pulsar_unavailable'];
           console.warn('Pulsar request failed', {
             status: r.status,
             code: d && codes.indexOf(d.error) !== -1 ? d.error : 'http_error',
@@ -609,7 +614,6 @@
     var t = current();
     // One question at a time per conversation; another tab is free to ask.
     if (!q || t.pending) return;
-    if (window.GraviLabSession) setOpen(true);
 
     var history = t.msgs.slice(-8).map(function (m) {
       return { role: m.who === 'me' ? 'user' : 'assistant', content: m.text.slice(0, 600), page: m.page || '', links: (m.links || []).slice(0, 2) };
@@ -642,7 +646,6 @@
   function isOpen() { return root.classList.contains('is-open'); }
 
   function setOpen(open) {
-    if (open) window.GraviLabSession?.interrupt();
     if (open) {
       if (!isOpen()) {
         root.classList.add('is-open');
@@ -661,7 +664,7 @@
     launcher.setAttribute('aria-expanded', 'false');
     // The launcher fades back in over ~200ms; focusing it before it is
     // visible puts the focus ring on something the reader cannot see.
-    if (hadFocus && !window.GraviLabSession) setTimeout(function () { launcher.focus(); }, 210);
+    if (hadFocus) setTimeout(function () { launcher.focus(); }, 210);
   }
 
   launcher.addEventListener('click', function () { setOpen(true); });

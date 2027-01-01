@@ -62,7 +62,7 @@ def _local_studio_url(raw):
         split = urlsplit(raw)
     except ValueError:
         return ''
-    if split.scheme or split.netloc or split.path not in ('/workspace-v2', '/workspace-v2/'):
+    if split.scheme or split.netloc or split.path not in ('/workspace/core/studio', '/workspace/core/studio/', '/workspace-v2', '/workspace-v2/'):
         return ''
     return split.geturl()
 
@@ -92,14 +92,31 @@ def studio_notification_access(user):
     workspaces = {}
     contexts = {}
     notes = {}
+    allowed_tasks = {}
 
     def scope_data(row):
         scope = row.payload.get('studio_scope') if isinstance(row.payload, dict) else None
         if row.task_id:
             from .platform_access import can_view
-            if not can_view(user, row.task):
+            from .studio_scope import eligible_notice
+            if row.task_id not in allowed_tasks:
+                allowed_tasks[row.task_id] = (eligible_notice(row.task) and can_view(user, row.task)
+                                              and (not row.task.project_id or can_view(user, row.task.project)))
+            if not allowed_tasks[row.task_id]:
                 return None
         if scope is None:
+            payload = row.payload if isinstance(row.payload, dict) else {}
+            if payload.get('project_id') and not row.task_id:
+                from .studio_scope import projects
+                from .platform_access import can_view
+                from .workspace_studio_context import studio_id
+                from .platform_models import WorkspaceProfile
+                from .platform_runtime_v3 import _canonical_workspace
+                project_id = studio_id(payload['project_id'])
+                core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+                project = projects(core).filter(pk=project_id).first() if core and project_id else None
+                if not project or not can_view(user, project):
+                    return None
             return {}
         if not isinstance(scope, dict):
             return None
@@ -133,7 +150,10 @@ def studio_notification_access(user):
             target = context.data(page=note.page, view=note.view, note_id=note.pk)['url']
             preview = _preview(note.body)
         data = context.data()
-        return {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        result = {'body': preview, 'url': target or data['url'], 'project_id': data['project_id']}
+        if row.event_type == 'meeting-agenda':
+            result['meeting_title'] = context.title
+        return result
 
     return scope_data
 

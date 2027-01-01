@@ -485,7 +485,13 @@ class DemoReadinessTests(TestCase):
                 self.assertIn(route, navigation)
 
         self.assertIn('/assets/ws/ws.css', shell)
-        self.assertIn("import { start } from '/assets/ws/ws-app.js?v=20261016-task1", shell)
+        self.assertIn("const workspaceModule = '/assets/ws/ws-app.js?v=20261016-task1", shell)
+        self.assertIn("const { start } = await import(workspaceModule)", shell)
+        self.assertIn("const { startStudioShell } = await import(workspaceModule)", shell)
+        self.assertIn("if (location.pathname === '/workspace/studio')", shell)
+        self.assertIn("await mountStudio()", shell)
+        self.assertNotIn("document.body.innerHTML =", shell)
+        self.assertIn("import('/assets/workspace-v2/workspace.js?", shell)
 
         runtime_assets = [
             'ws-app.js',

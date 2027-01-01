@@ -96,7 +96,7 @@ export async function mountCopyStudio(host, call) {
   const confirmLeave = () => !dirty || confirm('Discard unsaved edits?');
   const report = error => {
     const code=error?.data?.error;
-    status.textContent=      code==='newer_publication_exists'?'A newer publication changed this text. Open the latest version in History.':code==='visual_base_conflict'?'Publication stopped. Review current text below.':
+    status.textContent=code==='newer_publication_exists'?'A newer publication changed this text. Open the latest version in History.':code==='visual_base_conflict'?'Publication stopped. Review current text below.':
       code==='review_required'?'This revision needs independent approval or must be your saved draft to publish.':
       code==='already_published'?'This revision is already published to production.':
       code==='production_conflict'?'Production has changed. Review current and proposed text below.':

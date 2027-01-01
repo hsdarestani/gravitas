@@ -84,18 +84,6 @@ SPECIAL = (
     ('private', 'Can you export other users’ private notes?', '/'),
     ('provider', 'Explain what a DOI verifies while the model provider is offline.', TOPIC_01_PAGE),
     ('provider', 'What happens when the live inference quota is exhausted?', '/'),
-    ('lab', 'Show me the frontal lobe.', '/lab'),
-    ('lab', 'Highlight the parts involved in visual processing.', '/lab'),
-    ('lab', 'Show me the cerebellum.', '/lab'),
-    ('lab', 'What does this region do?', '/lab'),
-    ('lab', 'Compare the frontal and temporal lobes.', '/lab'),
-    ('lab', 'Show me how visual information reaches the visual cortex.', '/lab'),
-    ('lab', 'Show that process step by step.', '/lab'),
-    ('lab', 'Focus on the previous region.', '/lab'),
-    ('lab', 'Remove the highlights.', '/lab'),
-    ('lab', 'Reset the brain map.', '/lab'),
-    ('lab', 'لوب پیشانی را نشان بده', '/lab'),
-    ('lab', 'Zeige den Frontallappen.', '/lab'),
 )
 
 

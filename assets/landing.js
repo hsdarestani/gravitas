@@ -47,7 +47,8 @@
     e.preventDefault();
     card.querySelector('input[type="email"]').focus();
   });
-  window.addEventListener('hashchange', arrive);
+  const listen = pageLife?.listen || ((target, event, handler) => target.addEventListener(event, handler));
+  listen(window, 'hashchange', arrive);
   arrive();
 
   // The five parts of the course sit side by side on a wide screen, all open
@@ -64,7 +65,7 @@
   parts.forEach(function (part) {
     part.firstElementChild.addEventListener('click', function (e) { if (!stacked.matches) e.preventDefault(); });
   });
-  stacked.addEventListener('change', fold);
+  listen(stacked, 'change', fold);
   fold();
 })();
 

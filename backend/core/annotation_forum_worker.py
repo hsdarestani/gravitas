@@ -22,6 +22,7 @@ from .annotation_forum import ACTION_EVENTS, SECTIONS, VOTE_EVENTS, content_targ
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
 from .email_verification import is_email_verified
 from .forum import external_id
+from .forum_models import ForumDiscussion
 from .models import Comment, CommentLike, ContentItem
 from .topic_public_url import is_dedicated_topic, topic_public_path
 
@@ -74,7 +75,7 @@ class Forum:
             destination = urlsplit(response.headers.get('Location', ''))
             if destination.netloc and (destination.scheme, destination.netloc) != ('https', urlsplit(self.base).netloc):
                 raise SyncError('forum_redirect')
-            match = re.fullmatch(r'/t/(?:[^/]+/)?(\d+)(?:/\d+)?(?:\.json)?', destination.path)
+            match = re.fullmatch(r'/t/(?:(?![0-9]+/)[^/]+/)?(\d+)(?:/\d+)?(?:\.json)?', destination.path)
             if not match:
                 raise SyncError('forum_redirect')
             return {'id': int(match[1])}
@@ -142,11 +143,30 @@ class Forum:
 
 
 def _category_rows(forum, *, parent=None):
+    root = forum.request('GET', '/categories.json?include_subcategories=true')
+    categories = root.get('category_list', {}).get('categories', [])
     if parent is None:
-        root = forum.request('GET', '/categories.json?include_subcategories=true')
-        return root.get('category_list', {}).get('categories', [])
-    root = forum.request('GET', f'/c/{parent}/show.json')
-    return root.get('category', {}).get('subcategory_list', [])
+        return [row for row in categories if not row.get('parent_category_id')]
+    row = next((row for row in categories if row.get('id') == parent), {})
+    return [{**child, 'parent_category_id': child.get('parent_category_id', parent)}
+            for child in row.get('subcategory_list', [])]
+
+
+def _linked_public_category(topic, rows):
+    # Legacy forum links are production data. An isolated staging database
+    # may contain a snapshot with ids from the production forum.
+    if settings.GRAVITAS_FORUM_URL != 'https://forum.graviquest.com':
+        return None
+    existing = ForumDiscussion.objects.filter(content=topic, content_key=topic.slug, is_public=True).first()
+    if not existing:
+        return None
+    identity = existing.discourse_category_id
+    if (ForumDiscussion.objects.filter(discourse_category_id=identity, content__isnull=False)
+            .exclude(content=topic).exists()):
+        return None
+    if AnnotationForumCategory.objects.filter(discourse_id=identity).exclude(topic_id=topic.pk).exists():
+        return None
+    return next((row for row in rows if row.get('id') == identity and row.get('read_restricted') is False), None)
 
 
 def _category(forum, topic, section, parent=None):
@@ -157,6 +177,8 @@ def _category(forum, topic, section, parent=None):
     label = SECTIONS[section] if section else topic.title
     rows = _category_rows(forum, parent=parent)
     record = next((row for row in rows if row.get('slug') == slug and row.get('parent_category_id') == parent), None)
+    if record is None and parent is None:
+        record = _linked_public_category(topic, rows)
     if record is None:
         fields = {'name': label[:80], 'slug': slug, 'color': '003049', 'text_color': 'F1EFEC'}
         if parent:
@@ -231,6 +253,8 @@ def _raw(topic, comment, section):
 
 
 def _topic(forum, topic_id, *, public=False, actor=None):
+    if topic_id == 1:
+        raise SyncError('reserved_forum_topic', permanent=True)
     return forum.request('GET', f'/t/{topic_id}.json', public=public, actor=actor, missing=True)
 
 
@@ -262,7 +286,7 @@ def _validate_remote_post(forum, remote, *, comment, username, category, root, n
     post_id = _positive_id(remote.get('id'))
     topic_id = _positive_id(remote.get('topic_id'))
     post_number = _positive_id(remote.get('post_number'))
-    if root and post_number != 1:
+    if topic_id == 1 or (root and post_number != 1):
         raise SyncError('forum_creation_requires_reconciliation', delay=30)
     if not root and native_topic is not None and topic_id != native_topic:
         raise SyncError('forum_creation_requires_reconciliation', delay=30)
@@ -284,6 +308,9 @@ def _validate_remote_post(forum, remote, *, comment, username, category, root, n
 
 def _withdraw(forum, mapping):
     if mapping.withdrawn:
+        return
+    if mapping.discourse_topic_id == 1:
+        AnnotationForumPost.objects.filter(pk=mapping.pk).update(withdrawn=True)
         return
     # Keep the mapping and the remote reply history for moderation reversals.
     remote = _post(forum, mapping.discourse_post_id)
@@ -363,6 +390,8 @@ def _ensure_post(forum, topic, section, comment, raw, event):
         parent = AnnotationForumPost.objects.filter(comment_id=comment.parent_id, withdrawn=False).first()
         if not parent:
             raise SyncError('waiting_for_parent', delay=1)
+        if parent.discourse_topic_id == 1:
+            raise SyncError('reserved_forum_topic', permanent=True)
         if event.publication_started_at and (existing := _locate_reply(forum, parent.discourse_topic_id, comment)):
             return existing
         category = _category(forum, topic, section, _category(forum, topic, ''))
@@ -437,6 +466,8 @@ def synchronize_post(forum, event):
             digest=_digest(raw), remote_revision=remote.get('version') or 0,
         )
         return
+    if mapping.discourse_topic_id == 1:
+        raise SyncError('reserved_forum_topic', permanent=True)
     if mapping.withdrawn:
         path = (f'/t/{mapping.discourse_topic_id}/recover.json' if mapping.root
                 else f'/posts/{mapping.discourse_post_id}/recover.json')
@@ -457,6 +488,8 @@ def synchronize_reaction(forum, payload):
         if reaction:
             raise SyncError('waiting_for_post', delay=1)
         return
+    if mapping.discourse_topic_id == 1:
+        raise SyncError('reserved_forum_topic', permanent=True)
     actor = forum.actor(payload['user'])
     post = _post(forum, mapping.discourse_post_id, actor=actor)
     if not _visible(post):
@@ -648,6 +681,8 @@ def _apply_webhook(forum, payload):
                 schedule('webhook', f'visibility:{native_topic}', {'event': 'topic_edited', 'topic': native_topic})
         return
     topic_id = payload['topic']
+    if topic_id == 1:
+        return
     mapped_root = AnnotationForumPost.objects.filter(discourse_topic_id=topic_id, root=True).first()
     mapping = mapped_root if 'post' not in payload else AnnotationForumPost.objects.filter(
         discourse_topic_id=topic_id, discourse_post_id=payload['post'],

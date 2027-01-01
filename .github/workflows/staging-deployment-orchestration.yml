@@ -1,0 +1,243 @@
+name: Protected Staging ingress orchestration
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Staging operation. prepare-890 backs up and migrates QA. activate-890 installs Notes. rebind-908 verifies the existing listener and updates only its retry worker after deploy
+        type: choice
+        options: [install, approval-probe, prepare-890, activate-890, rebind-908]
+        default: install
+      live_staging_sha:
+        description: Existing healthy Staging release to keep live
+        required: false
+        type: string
+      live_staging_run:
+        description: Successful consolidated Staging deployment run for live_staging_sha (prepare-890 only)
+        required: false
+        type: string
+      integration_pr:
+        description: Reviewed self-service workflow pull request number
+        required: false
+        type: string
+      integration_sha:
+        description: Exact reviewed head SHA of the integration pull request
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+run-name: Protected Staging ingress orchestration / ${{ inputs.operation }}
+jobs:
+  approval-probe:
+    if: inputs.operation == 'approval-probe' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    concurrency:
+      group: gravitas-production
+      queue: max
+    environment:
+      name: workspace-production
+      deployment: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Record that the owner approval gate opened
+        run: echo 'Approval probe only. No credentials, host access, or deployment.'
+  verify:
+    if: (inputs.operation == 'install' || inputs.operation == 'prepare-890' || inputs.operation == 'activate-890' || inputs.operation == 'rebind-908') && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      manifest: ${{ steps.review.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/staging/orchestration
+            ops/nextcloud/gravitascanonical
+      - name: Validate the Staging pointer and rollback logic
+        run: |
+          set -euo pipefail
+          test -s ops/nextcloud/gravitascanonical/appinfo/info.xml
+          bash -n ops/staging/orchestration/install.sh
+          python3 -m unittest discover -s ops/staging/orchestration -v
+      - name: Validate the protected environment and exact reviewed integration SHA
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.operation }}
+          LIVE: ${{ inputs.live_staging_sha }}
+          LIVE_RUN: ${{ inputs.live_staging_run }}
+          PR: ${{ inputs.integration_pr }}
+          CANDIDATE: ${{ inputs.integration_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$LIVE" =~ ^[a-f0-9]{40}$ && "$CANDIDATE" =~ ^[a-f0-9]{40}$ && "$PR" =~ ^[1-9][0-9]{0,7}$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          for name in workspace-production workspace-staging-bootstrap; do
+            gh api "$repo/environments/$name" | jq -e '
+              .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and
+              any(.protection_rules[]; .type == "required_reviewers" and
+                any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+            ' >/dev/null
+            gh api "$repo/environments/$name/deployment-branch-policies" | jq -e '
+              .total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"
+            ' >/dev/null
+          done
+          base=release/consolidated-staging
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+              test "$LIVE" = "$CANDIDATE"
+            else
+              bash ops/staging/orchestration/verify-live.sh
+            fi
+            if [[ "$MODE" = rebind-908 ]]; then
+              test "$PR" = 908
+              test "$CANDIDATE" = ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784
+              ci=52509593936
+            else
+              test "$PR" = 890
+              test "$CANDIDATE" = 881b369f555bf1e07d7d08067c1afd82f3d266c5
+              ci=52246155276
+            fi
+            base=main
+            gh api "$repo/actions/runs/$ci" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" '
+              .path == ".github/workflows/platform-ci.yml" and .head_sha == $sha and .conclusion == "success" and
+              .status == "completed" and .repository.full_name == $repo and .head_repository.full_name == $repo
+            ' >/dev/null
+          fi
+          gh api "$repo/pulls/$PR" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
+            .state == "open" and .base.ref == $base and
+            .head.sha == $sha and .head.repo.full_name == $repo
+          ' >/dev/null
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+            bash -n ops/staging/orchestration/prepare-window.sh
+            bash -n ops/staging/orchestration/activate-ideas.sh
+            blob=$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")
+            [[ "$blob" =~ ^[0-9a-f]{40}$ ]]
+            printf 'manifest=%s\n' "$blob" >> "$GITHUB_OUTPUT"
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+              echo "Verify the live Staging PR $PR receipt and backup. $MODE checks the Staging-only Notes route, binds the retry timer to the approved release and samples for three minutes." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            printf 'Reviewed live Staging %s from integration run %s.\n' "$LIVE" "$LIVE_RUN" >> "$GITHUB_STEP_SUMMARY"
+            echo 'PR 890 only. Diagnose the live guard first, back up Staging PostgreSQL, apply only the reviewed additive plan, and install managed one-use windows. No application switch.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api "$repo/compare/$LIVE...$CANDIDATE" | jq -e --arg live "$LIVE" '
+            .status == "ahead" and .merge_base_commit.sha == $live and
+            [.files[] | [.status, .filename]] == [["modified", ".github/workflows/staging-self-service.yml"]]
+          ' >/dev/null
+          gh api "$repo/actions/workflows/platform-ci.yml/runs?event=pull_request&head_sha=$CANDIDATE&status=success" | jq -e --arg sha "$CANDIDATE" '
+            any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")
+          ' >/dev/null
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          tree=$(gh api "$repo/git/commits/$CANDIDATE" --jq .tree.sha)
+          gh api "$repo/git/trees/$tree" > "$work/root"
+          for path in .github ops backend/requirements.txt backend/gravitas_backend/workspace_staging_settings.py scripts/test-prelaunch-public-browser.cjs; do
+            if [[ "$path" == .github || "$path" == ops ]]; then
+              sha=$(jq -er --arg path "$path" '.tree[] | select(.path == $path and .type == "tree") | .sha' "$work/root")
+            else
+              sha=$(gh api "$repo/contents/$path?ref=$CANDIDATE" --jq .sha)
+            fi
+            [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+            printf '%s %s\n' "$path" "$sha" >> "$work/paths"
+          done
+          workflow=$(gh api "$repo/contents/.github/workflows/staging-self-service.yml?ref=$CANDIDATE" --jq .sha)
+          manifest=$(jq -Rnc --arg workflow "$workflow" '
+            {workflow: $workflow, paths: [inputs | split(" ") | {key: .[0], value: .[1]}] | from_entries}
+          ' < "$work/paths" | base64 -w0)
+          printf 'manifest=%s\n' "$manifest" >> "$GITHUB_OUTPUT"
+          printf 'Current Staging %s will be retained. This installs only the Staging ingress and operator update reviewed against integration PR #%s at %s.\n' "$LIVE" "$PR" "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
+  install:
+    needs: verify
+    if: needs.verify.result == 'success'
+    concurrency:
+      group: gravitas-production
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    environment: workspace-staging-bootstrap
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/staging/orchestration
+      - name: Apply the verified Staging operation through the protected operator
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ inputs.operation }}
+          LIVE: ${{ inputs.live_staging_sha }}
+          LIVE_RUN: ${{ inputs.live_staging_run }}
+          PR: ${{ inputs.integration_pr }}
+          CANDIDATE: ${{ inputs.integration_sha }}
+          MANIFEST: ${{ needs.verify.outputs.manifest }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          LOGIN: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$LIVE" =~ ^[a-f0-9]{40}$ && "$CANDIDATE" =~ ^[a-f0-9]{40}$ && "$MANIFEST" =~ ^[A-Za-z0-9+/=]+$ && "$PR" =~ ^[1-9][0-9]{0,7}$ ]]
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+          base=release/consolidated-staging
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+              test "$LIVE" = "$CANDIDATE"
+            else
+              bash ops/staging/orchestration/verify-live.sh
+            fi
+            if [[ "$MODE" = rebind-908 ]]; then
+              test "$PR" = 908
+              test "$CANDIDATE" = ad6ff2c8a4f6a09cfc0ab65d683d1b6bdb3d2784
+              ci=52509593936
+            else
+              test "$PR" = 890
+              test "$CANDIDATE" = 881b369f555bf1e07d7d08067c1afd82f3d266c5
+              ci=52246155276
+            fi
+            base=main
+            gh api "$repo/actions/runs/$ci" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" '
+              .path == ".github/workflows/platform-ci.yml" and .head_sha == $sha and .conclusion == "success" and
+              .status == "completed" and .repository.full_name == $repo and .head_repository.full_name == $repo
+            ' >/dev/null
+          fi
+          gh api "$repo/pulls/$PR" | jq -e --arg sha "$CANDIDATE" --arg repo "$GITHUB_REPOSITORY" --arg base "$base" '
+            .state == "open" and .base.ref == $base and
+            .head.sha == $sha and .head.repo.full_name == $repo
+          ' >/dev/null
+          port=${PORT:-22}
+          login=${LOGIN:-deploy}
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$KEY" ]]
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$KEY" > "$ssh_dir/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$ssh_dir/known_hosts"
+          test "$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='sudo -n /bin/bash'
+          if [[ "$login" == root ]]; then remote='/bin/bash'; fi
+          bootstrap='set -euo pipefail; umask 077; bundle=$(mktemp -d); trap "rm -rf -- \"$bundle\"" EXIT; tar -xf - -C "$bundle" --no-same-owner --no-same-permissions; /bin/bash "$bundle/install.sh" "$1" "$2"'
+          live_arg=
+          files=(ingress.py install.sh release.patch integration-release.patch integration-gate.patch)
+          if [[ "$MODE" = prepare-890 || "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+            [[ "$MANIFEST" =~ ^[0-9a-f]{40}$ ]]
+            test "$MANIFEST" = "$(git rev-parse "$GITHUB_SHA:.github/workflows/platform-staging.yml")"
+            files=(prepare-window.sh window.py window.patch idea_migrations.py)
+            if [[ "$MODE" = activate-890 || "$MODE" = rebind-908 ]]; then
+              files=(activate-ideas.sh idea_metrics.py)
+              bootstrap=${bootstrap/install.sh/activate-ideas.sh}
+            else
+              [[ "$LIVE_RUN" =~ ^[1-9][0-9]{0,18}$ ]]
+              live_arg=" $LIVE_RUN"
+              bootstrap=${bootstrap/install.sh/prepare-window.sh}
+              bootstrap+=' "$3"'
+            fi
+          fi
+          quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$bootstrap")
+          tar -c -C ops/staging/orchestration "${files[@]}" |
+            ssh -F /dev/null -T -p "$port" -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$ssh_dir/known_hosts" "$login@$HOST" "$remote -c $quoted -- $LIVE $MANIFEST$live_arg"

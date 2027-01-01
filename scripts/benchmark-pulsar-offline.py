@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import django
 from django.conf import settings
-from django.test import Client
+from django.test import Client, override_settings
 
 django.setup()
 
@@ -17,7 +17,7 @@ if not settings.SETTINGS_MODULE.endswith('test_settings'):
 
 rows = []
 lab_cases = []
-with patch('core.pulsar_api.configured', return_value=False):
+with override_settings(GQ_PULSAR_V11_PUBLIC=True), patch('core.pulsar_api.configured', return_value=False):
     for case in public_questions():
         if case['category'] == 'lab':
             lab_cases.append(case['id'])

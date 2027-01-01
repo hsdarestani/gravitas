@@ -42,8 +42,8 @@ class PulsarWeek1ReleaseTests(TestCase):
             password='Strong-pass-123!',
         )
 
-    @patch('core.pulsar_api.run_text')
-    @patch('core.pulsar_api.configured', return_value=True)
+    @patch('core.pulsar_legacy_public_api.run_text')
+    @patch('core.pulsar_legacy_public_api.configured', return_value=True)
     def test_public_website_routes_through_shared_harness_contract(
         self,
         configured,

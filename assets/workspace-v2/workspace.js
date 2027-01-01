@@ -1,4 +1,5 @@
-import { contentBankUI } from './content-bank.js';
+import { inboxCopy } from './inbox-copy.js';
+import { contentBankUI } from './content-bank.js?v=studio901-4';
 import { projectStory } from './project-story.js';
 import { defaultReminderSettings, meetingParticipant, meetingStart, systemReminderPlan } from './system-reminders.js';
 import { reminderWindow } from './personal-reminders.js';
@@ -11,6 +12,7 @@ import {dataManagement} from './data-management.js';
 import {reviewIntervals} from './admin-insights.js';
 import {kpiDisplay} from './kpi-display.js';
 import {focusedLayout,relationshipLayout} from './network-layout.js';
+import {priorities,reviewRows,visibleReviews,reviewSummary,reviewMode} from './okr-review.js?v=studio901-4';
 import {objectives,northStar,objectiveById,resultById,metricValue,resultProgress,setObjectives} from './roadmap-okrs.js';
 import {daysLabel,taskDayLoad} from './workload-days.js';
 import {uniqueDailyBlocks} from './daily-dedupe.js';
@@ -32,7 +34,7 @@ import { tidyWorkflow } from './workflow-layout.js';
 import { canvasHistory, gridCoordinate, moveSelection, sameCanvas } from './workflow-builder.js';
 import { workflowMarkdown, parseWorkflowMarkdown, downloadWorkflow, maxBytes, emptyWorkflowMessage, workflowPrompt } from './workflow-markdown.js';
 import { icons, statuses } from './data.js';
-import { workspaceApi } from './studio-api.js';
+import { workspaceApi } from './studio-api.js?v=studio937';
 import { mountContextNotes, mentionDirectory } from './context-notes.js';
 import { installMentions } from './mentions.js';
 import { reviewStatusLabel } from './workflow-review.js';
@@ -246,10 +248,10 @@ function announce(message,tone='') {
   toastTimer = setTimeout(() => node.classList.remove('show'), 3900);
 }
 try { document.documentElement.classList.toggle('wide-mode',localStorage.getItem('gq-wide')==='yes'); } catch {}
-function header() {
+function header(tag = "header") {
   const location = ui.page === 'area' ? [area(ui.area)?.title, currentProject()?.title].filter(Boolean) : [{mine:'My work', inbox:'Inbox', daily:'Daily log', showroom:'Showroom', ideas:'Content bank', meetings:'Meetings',calendar:'Calendar',profile:'My profile', admin:'Admin', areas:'All areas', workload:'Team workload', templates:'Templates',archive:'Archive',okrs:'OKRs', allgraph:'All work graph'}[ui.page]];
   const isLight = document.documentElement.dataset.theme === 'light';
-  return `<header class="topbar">
+  return `<${tag} class="topbar">
     ${iconButton('wide-mode',document.documentElement.classList.contains('wide-mode')?'Show sidebar':'Hide sidebar','layout','','icon-btn wide-switch')}
     ${iconButton('mobile-nav','Toggle navigation','menu','','icon-btn mobile-nav')}
     <div class="breadcrumbs" aria-label="Current location"><button class="home-crumb" data-action="page" data-value="mine" title="Go to My work">Workspace</button><span class="home-sep">${symbol('chevron')}</span>
@@ -258,7 +260,7 @@ function header() {
       <button type="button" class="btn top-search" data-action="search" aria-label="Search workspace">${symbol('search')} <span>Search workspace</span><kbd>Ctrl K</kbd></button>
       ${iconButton('theme',isLight?'Use dark theme':'Use light theme',isLight?'moon':'sun')}
     </div>
-  </header>`;
+  </${tag}>`;
 }
 function navButton(action, key, title, mark, active) {
   return `<button class="nav-button ${active ? 'active' : ''}" data-action="${action}" data-value="${key}" type="button" ${active?'aria-current="page"':''}>${symbol(mark)}<span>${esc(title)}</span>${active ? symbol('chevron','nav-arrow') : ''}</button>`;
@@ -280,6 +282,22 @@ function projectNavigation(flow,active) {
       ${signals.map(signal=>`<span class="project-signal ${signal}">${symbol(projectSignalInfo[signal][0])}</span>`).join('')}
     </span></button>`;
 }
+let archiveSource;
+function archiveHierarchy() {
+  if (archiveSource?.data !== data) {
+    const source = archiveSource = {data};
+    workspaceApi.archive().then(response => { source.rows=response.archive; })
+      .catch(() => { source.failed=true; })
+      .finally(() => { if (archiveSource===source && ui.page==='archive') render(); });
+  }
+  if (archiveSource.failed) return '<p role="alert">Could not load archived work. Reopen Archive to retry.</p>';
+  if (!archiveSource.rows) return '<p role="status">Loading archived work…</p>';
+  const tasksOnly=ui.archiveView==='tasks';
+  return archiveSource.rows.filter(p=>tasksOnly?p.tasks.length:p.archived).map(p=>{
+    const tasks=p.tasks.map(t=>`<li>${esc(t.title)} <small>#${esc(t.id)}${t.parent?' · subtask of #'+esc(t.parent):''}</small></li>`).join('');
+    return `<details class="panel" ${tasksOnly?'open':''}><summary>${esc(p.area)} / <strong>${esc(p.title)}</strong> · ${p.tasks.length} tasks</summary><p>${esc(p.description)}</p><ul>${tasks}</ul></details>`;
+  }).join('');
+}
 function archivePage() {
   const archived=data.projects.filter(isArchivedProject).sort((a,b)=>(b.completions.at(-1)?.closedAt||'').localeCompare(a.completions.at(-1)?.closedAt||''));
   const areas=[ideaArea,...data.areas].filter(group=>archived.some(flow=>flow.area===group.id));
@@ -291,6 +309,8 @@ function archivePage() {
   const heading=hero('Team workspace','Archive','')+tabs;
   if (ui.archiveView==='trash') return heading+'<section class="panel admin-index" data-studio-data-management="trash"></section>';
   if (ui.archiveView==='meetings') return heading+meetingsPanel(true);
+  const hierarchy=archiveHierarchy();
+  if (hierarchy) return heading+hierarchy;
   if (ui.archiveView==='tasks') return heading+taskTable(data.tasks.filter(item=>item.archived),true);
   return heading+
     `<div class="archive-filters">
@@ -337,6 +357,7 @@ function sidebar() {
           ${navButton('page','templates','Templates','layout',ui.page==='templates')}
           ${navButton('page','archive','Archive','inbox',ui.page==='archive'||(ui.page==='area'&&isArchivedProject(currentProject())))}
           ${isAdmin() ? navButton('page','admin','Admin','admin',ui.page==='admin') : ''}
+
         </div>
         <div class="nav-group">
           <div class="eyebrow">Work areas</div>
@@ -1179,9 +1200,11 @@ function applyPreset(form) {
   announce('Preset checklist and done criteria added.');
 }
 
-function markdownWorkflowDialog(source='') {
+function markdownWorkflowDialog(source='', replaceTarget='') {
   const flows=data.areas.filter(group=>/^area-\d+$/.test(group.id)&&canManageArea(group.id));
   const defaultArea=currentProject()?.area;
+  const targets=data.projects.filter(flow=>flow.id!=='unassigned'&&canManageProject(flow));
+  const defaultTarget=replaceTarget||currentProject()?.id||targets[0]?.id||'';
   formDialog('Workflow files','workflow-md-form',`<div class="workflow-transfer-actions">
     <label class="workflow-upload btn ghost">${symbol('file')} Open file<input name="file" type="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
     ${source?button('workflow-md-download','Export .md','download','ghost')+button('workflow-json-download','Export .json','download','ghost'):''}
@@ -1194,23 +1217,81 @@ function markdownWorkflowDialog(source='') {
   <label class="field">Workflow Markdown or JSON
     <textarea name="source" rows="10" spellcheck="false" placeholder="Paste your workflow here">${esc(source)}</textarea>
   </label>
-  <div class="workflow-import-footer">${selectField('area','Import into',flows.map(group=>option(group.id,group.title,defaultArea)).join(''))}
-    <output class="dim" data-workflow-validation></output></div>
+  <div class="workflow-import-footer">
+    ${selectField('mode','Import mode',option('create','Create new workflow')+option('replace','Replace existing workflow',replaceTarget?'replace':'create'))}
+    <label class="field" data-workflow-target hidden>Replace workflow
+      <select name="target">${targets.map(flow=>option(flow.id,flow.title,String(defaultTarget))).join('')}</select>
+    </label>
+    <label class="field" data-workflow-area>Import into
+      <select name="area">${flows.map(group=>option(group.id,group.title,defaultArea)).join('')}</select>
+    </label>
+    <output class="dim" data-workflow-validation></output>
+  </div>
+  <section class="workflow-replacement-preview" data-workflow-replacement-preview hidden aria-live="polite"></section>
+  <label class="workflow-replacement-confirm" data-workflow-replacement-confirm hidden><input type="checkbox" name="confirm"> I reviewed the changes and understand that unmatched tasks will be archived.</label>
   ${source?'<small class="dim">Export includes tasks, dates, checklists, dependencies and sections. Named dependencies are included. Project links and activity stay in the original project.</small>':''}`,
   'Create workflow');
   const form=dialog.querySelector('#workflow-md-form');
   const report=form.querySelector('[data-workflow-validation]');
   const submit=form.querySelector('[type="submit"]');
+  const modeInput=form.elements.mode;
+  const targetField=form.querySelector('[data-workflow-target]');
+  const areaFieldNode=form.querySelector('[data-workflow-area]');
+  const previewNode=form.querySelector('[data-workflow-replacement-preview]');
+  const confirmNode=form.querySelector('[data-workflow-replacement-confirm]');
   const download=form.querySelector('[data-action="workflow-md-download"]');
   const sourceInput=form.elements.source;
+  let previewSerial=0;
+  const renderPreview=(preview)=>{
+    const row=(label,value)=>`<li><strong>${esc(label)}</strong><span>${esc(String(value))}</span></li>`;
+    const list=(items,empty)=>items?.length?items.map(item=>{ const label=item.title||item.name||item.label||item.workflow_id||(item.from!==undefined||item.to!==undefined?`${item.from||''} → ${item.to||''}`:''); return `<li data-workflow-preview-item="${esc(label)}">${esc(label||'Unnamed workflow item')}</li>`; }).join(''):`<li class="dim">${esc(empty)}</li>`;
+    previewNode.innerHTML=`<h3>Replacement preview</h3><ul class="workflow-preview-summary">
+      ${row('Tasks to add',preview.added?.length||0)}${row('Tasks to update',preview.updated?.length||0)}${row('Tasks to archive',preview.removed?.length||0)}
+      ${row('Dependency changes',preview.dependencies?.length||0)}${row('Sections',`${preview.sections?.from||0} → ${preview.sections?.to||0}`)}
+      ${row('Parallel groups',`${preview.parallel?.from||0} → ${preview.parallel?.to||0}`)}${row('Checklist changes',preview.checklists||0)}${row('Review loops',`${preview.reviewLoops?.from||0} → ${preview.reviewLoops?.to||0}`)}
+    </ul><div class="workflow-preview-columns"><div><h4>Added</h4><ul>${list(preview.added,'No tasks will be added.')}</ul></div><div><h4>Updated</h4><ul>${list(preview.updated,'No tasks will be updated.')}</ul></div><div><h4>Removed or archived</h4><ul>${list(preview.removed,'No tasks will be archived.')}</ul></div></div>
+    ${preview.externalRelationships?.length?`<p class="workflow-preview-warning">External relationships remain attached to archived tasks. Review ${preview.externalRelationships.length} conflict(s) before confirming.</p>`:''}`;
+    previewNode.hidden=false;
+  };
   const validate=()=>{
+    const serial=++previewSerial;
+    delete form.dataset.replacementFingerprint;
+    delete form.dataset.replacementRevision;
+    form.elements.confirm.disabled=true;
+    const mode=modeInput.value;
+    targetField.hidden=mode!=='replace';
+    areaFieldNode.hidden=mode==='replace';
+    confirmNode.hidden=mode!=='replace';
+    submit.textContent=mode==='replace'?'Replace workflow':'Create workflow';
+    previewNode.hidden=true;
+    form.elements.confirm.checked=false;
     try {
       const doc=parseWorkflowMarkdown(sourceInput.value);
       const count=doc.workflow.tasks.length;
       report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
       const legacy=doc.schema==='graviquest.workflow/v1';
-      submit.textContent=legacy?'Import V1 template':'Create workflow';
-      submit.disabled=!legacy&&!flows.length;
+      if (mode==='replace') {
+        if (legacy) throw new Error('Replace existing workflow supports graviquest.workflow/v2 only.');
+        const target=project(form.elements.target.value);
+        if (!canManageProject(target)) throw new Error('Choose a workflow you can edit.');
+        submit.disabled=true;
+        report.textContent='Calculating replacement preview…';
+        workspaceApi.template({action:'preview_workflow_replacement',document:doc,project_id:Number(target.id)}).then(result=>{
+          if (serial!==previewSerial||!form.isConnected) return;
+          form.dataset.replacementFingerprint=result.fingerprint;
+          form.dataset.replacementRevision=result.canvas_revision;
+          renderPreview(result.preview);
+          form.elements.confirm.disabled=false;
+          report.textContent=`${doc.name} · ${count} ${count===1?'task':'tasks'}`;
+          submit.disabled=!form.elements.confirm.checked;
+        }).catch(error=>{
+          if (serial!==previewSerial||!form.isConnected) return;
+          report.textContent=error.message;
+          submit.disabled=true;
+        });
+      } else {
+        submit.disabled=!legacy&&!flows.length;
+      }
       if (download) download.disabled=false;
     } catch (error) {
       report.textContent=sourceInput.value.trim()?error.message:'Import creates a new project.';
@@ -1219,6 +1300,11 @@ function markdownWorkflowDialog(source='') {
     }
   };
   sourceInput.addEventListener('input',validate);
+  modeInput.addEventListener('change',validate);
+  form.elements.target.addEventListener('change',validate);
+  form.elements.confirm.addEventListener('change',()=>{
+    if (modeInput.value==='replace'&&form.dataset.replacementFingerprint) submit.disabled=!form.elements.confirm.checked;
+  });
   validate();
   form.elements.file.addEventListener('change',async()=>{
     const file=form.elements.file.files[0];
@@ -1235,7 +1321,7 @@ async function openWorkflowMarkdown(id) {
   if (flow.id==='unassigned'||!projectTasks(id).some(item=>item.status!=='idea'&&item.visibility!=='private')) return markdownWorkflowDialog();
   try {
     const {document}=await workspaceApi.template({action:'export_markdown',project_id:Number(id)});
-    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document));
+    if (currentProject()?.id===id) markdownWorkflowDialog(workflowMarkdown(document),id);
   } catch(error){announce(error.message,'danger');}
 }
 function importWorkflowMarkdown(form,fields) {
@@ -1244,6 +1330,15 @@ function importWorkflowMarkdown(form,fields) {
   catch(error){return formError(form,error.message);}
   if(document.schema==='graviquest.workflow/v1')
     return runWrite(()=>workspaceApi.template({action:'import_markdown',document}),({id})=>previewTemplate(id),form);
+  if(fields.get('mode')==='replace') {
+    const target=project(fields.get('target'));
+    const fingerprint=form.dataset.replacementFingerprint;
+    const revision=Number(form.dataset.replacementRevision);
+    if (!target||!fingerprint||!Number.isInteger(revision)||fields.get('confirm')!=='on') return formError(form,'Review the replacement preview and confirm the changes.');
+    if (!window.confirm('Replace this workflow in place? Matching tasks keep their history, assignments and status. Unmatched tasks will be archived.')) return;
+    return runWrite(()=>workspaceApi.template({action:'replace_workflow',document,project_id:Number(target.id),confirm:true,canvas_revision:revision,fingerprint}),
+      result=>{dialog.close();openProject(String(result.project_id),null,'flow',true);},form);
+  }
   const group=fields.get('area');
   if (!/^area-\d+$/.test(group)||!canManageArea(group)) return formError(form,'Choose a work area.');
   return runWrite(()=>workspaceApi.template({action:'import_workflow',document,process_id:Number(group.slice(5))}),
@@ -1422,8 +1517,126 @@ function krSummary(kr) {
 }
 
 
+const reviewFilters={period:'',month:'',priority:'',status:'',progress:'',owner:'',order:'',query:''};
+function monthlyMode({pending,objective,result}) {
+  const owns=[data.okrs.owners[result.id],data.okrs.owners[objective.id]].includes(ui.actor);
+  return reviewMode({pending,admin:isAdmin(),actor:ui.actor,owns});
+}
+function reviewPage(lanes) {
+  const rows=reviewRows(lanes).map(item=>({...item,
+    owner:data.okrs.owners[item.result.id]||data.okrs.owners[item.objective.id]||''}));
+  const unique=values=>[...new Set(values.filter(Boolean))];
+  const periods=unique(lanes.map(item=>item.quarter));
+  const months=unique(rows.map(item=>String(item.row.month))).sort();
+  const periodRows=visibleReviews(rows,{period:reviewFilters.period});
+  const monthRows=visibleReviews(periodRows,{month:reviewFilters.month});
+  const filtered=visibleReviews(rows,reviewFilters);
+  const control=(name,label,values,format=value=>value)=>`<label class="field">${label}
+    <select id="okr-filter-${name}" data-okr-filter="${name}">${option('',name==='order'?'Board order':'All',reviewFilters[name])}
+      ${values.map(value=>option(value,format(value),reviewFilters[name])).join('')}</select></label>`;
+  const summary=(name,list)=>{
+    const {count,done,blocked,unreported,pending,average}=reviewSummary(list);
+    return `<article class="panel okr-review-summary"><strong>${esc(name)}</strong>
+      <span>${count?average+'%':'No plan'}</span>
+      ${count?`<progress max="100" value="${average}" aria-label="${esc(name)} progress"></progress>
+        <small>${done} of ${count} complete · ${blocked} blocked · ${unreported} unreported · ${pending} awaiting review</small>`:''}</article>`;
+  };
+  return `<div class="okr-page okr-review" dir="ltr">
+    <header class="okr-board-header">
+      <div class="okr-board-heading"><span class="okr-board-mark">${symbol('calendar')}</span><div>
+        <h1 tabindex="-1">Monthly review</h1><p>Each planned milestone has equal weight. Unreported milestones count as zero.</p>
+      </div></div>${button('okr-review-view','Objectives board','left','ghost','results')}
+    </header>
+    <div class="okr-review-controls">
+      ${control('period','Reporting period',periods)}
+      ${control('month','Month',months,value=>'Month '+value)}
+      ${control('owner','Owner',unique(rows.map(item=>item.owner)),ownerName)}
+      ${control('priority','Priority',[...priorities,'None'])}
+      ${control('status','Status',['Needs review','Changes requested','Blocked','In progress','Not started','Unreported','Complete'])}
+      ${control('progress','Progress',['Missing','Below 50%','50% or more'])}
+      ${control('order','Sort by',['Month','Priority','Lowest progress'])}
+      <label class="field">Search<input type="search" data-okr-filter="query" id="okr-filter-query"
+        placeholder="Objective, KR or milestone" value="${esc(reviewFilters.query)}"></label>
+    </div>
+    <div class="okr-overview">${summary(reviewFilters.period||'All periods',periodRows)}
+      ${reviewFilters.month?summary('Month '+reviewFilters.month,monthRows):
+        months.map(m=>summary('Month '+m,periodRows.filter(item=>String(item.row.month)===m))).join('')}</div>
+    <div class="okr-card-header"><strong aria-live="polite">${filtered.length} of ${monthRows.length} milestones</strong>
+      ${button('okr-review-clear','Clear filters','close','ghost')}</div>
+    <div class="panel okr-review-list">${filtered.map(({objective,result,row,owner,progress,status,priority,pending,returned,official})=>`
+      <article>
+        <div><small>${esc([objective.quarter,objective.code,objective.title].filter(Boolean).join(' · '))}</small>
+          <div>${esc([result.code,result.label].filter(Boolean).join(' · '))}</div>
+          <strong>${esc(row.title)}</strong>
+          <small>Month ${row.month} · ${esc(priority||'No priority')} · ${owner?esc(ownerName(owner)):'Unassigned'}${row.due_date?' · Due '+asDate(row.due_date,true):''}</small>
+          ${official?.note?`<p dir="auto">${esc(official.note)}</p>`:''}</div>
+        <div><strong>${status}${progress===null?'':' · '+progress+'%'}</strong>
+          ${progress===null?'':`<progress value="${progress}" max="100" aria-label="Milestone progress"></progress>`}
+          ${pending?`<small>Report awaiting review · ${pending.progress}%</small>`:returned?'<small>Changes requested</small>':''}</div>
+        ${button('okr-review-open',({decide:'Review',submit:'Report',history:'History'})[monthlyMode({objective,result,pending})],'right','ghost',row.id)}
+      </article>`).join('')||'<p class="empty">No milestones match these filters.</p>'}</div>
+  </div>`;
+}
+
+function openMonthlyReview(id) {
+  const item=reviewRows(boardObjectives()).find(entry=>String(entry.row.id)===id);
+  if (!item) return;
+  const {objective,result,row,history,official,pending,returned,progress,status,inherited}=item;
+  const source=returned||official;
+  const heading=`<div class="okr-review-context"><small>${esc([objective.quarter,objective.title,result.label].filter(Boolean).join(' · '))}</small>
+    <h3>Month ${row.month} · ${esc(row.title)}</h3><p>Current progress · ${status}${progress===null?'':' · '+progress+'%'}</p></div>`;
+  const log=`<section class="okr-history"><h3>Review history</h3>${history.map(entry=>`<article>
+    <strong>${entry.kind==='report'?'Report':entry.kind==='review'?'Approved':entry.kind==='changes_requested'?'Changes requested':'Milestone edit'} · ${entry.progress==null?'Unreported':entry.progress+'%'}${entry.blocked?' · Blocked':''}${entry.priority?' · '+esc(entry.priority):''}</strong>
+    <small>${entry.actor?esc(ownerName(String(entry.actor))):'Former member'} · ${shortTime(entry.at)} · ${esc(entry.quarter)} Month ${entry.month}</small>
+    ${entry.note?`<p dir="auto">${esc(entry.note)}</p>`:''}</article>`).join('')||'<p>No reports or reviews yet.</p>'}</section>`;
+  const mode=monthlyMode(item);
+  if (mode==='history') return showDialog('Milestone history',heading+
+    (pending?'<p class="help">Awaiting a decision from another administrator.</p>':'')+log,'target');
+  const deciding=mode==='decide';
+  const controls=deciding?
+    `<p class="help">Review the submitted ${pending.progress}%. Only approval updates the board.</p>
+     <label class="field">Decision<select name="decision" required>
+       <option value="">Choose a decision</option>
+       <option value="approve">Approve report</option>
+       <option value="request_changes">Request corrections</option>
+     </select></label>`:
+    `<input type="hidden" name="decision" value="submit">
+     <p class="help">Your report is saved under your name. A different administrator must approve it before the board changes.</p>
+     ${returned?`<p dir="auto">Changes requested · ${esc(returned.note)}</p>`:''}`+
+    okrInput('progress','Progress (%)',returned?.progress??progress??'','number','min="0" max="100" step="1" required')+
+    selectField('priority','Monthly priority',option('','Use KR priority'+(inherited?' · '+inherited:''),source?.priority||'')+
+      priorities.map(value=>option(value,value,source?.priority)).join(''))+
+    `<label><input type="checkbox" name="blocked" ${source?.blocked?'checked':''}> Blocked</label>`;
+  formDialog(deciding?'Review milestone':'Report progress','okr-review-form',heading+
+    `<input type="hidden" name="milestone" value="${row.id}"><input type="hidden" name="version" value="${history[0]?.id||0}">
+    <input type="hidden" name="month" value="${row.month}"><input type="hidden" name="quarter" value="${esc(objective.quarter)}">
+    <input type="hidden" name="objective" value="${esc(objective.id)}"><input type="hidden" name="result" value="${esc(result.id)}">
+    ${controls}<label class="field">${deciding?'Review note (required for corrections)':'Report and next steps'}
+      <textarea name="note" dir="auto" maxlength="1600" ${deciding?'':'required'}></textarea></label>`+log,
+    deciding?'Record decision':'Submit report');
+}
+
+function saveMonthlyReview(form,fields) {
+  const decision=fields.get('decision'), note=fields.get('note').trim();
+  if (!decision) return formError(form,'Choose a decision.');
+  if (!note&&decision!=='approve') return formError(form,'Add a brief explanation before submitting.');
+  const report={};
+  if (decision==='submit') {
+    report.progress_percent=Number(fields.get('progress'));
+    report.priority=fields.get('priority');
+    report.blocked=fields.has('blocked');
+    if (report.blocked&&report.progress_percent===100) return formError(form,'Clear Blocked before marking this milestone complete.');
+  }
+  return runWrite(()=>workspaceApi.okrs({
+    action:'milestone_review',id:Number(fields.get('milestone')),parent_id:okrItemId(fields.get('result')),
+    objective_id:okrItemId(fields.get('objective')),month:Number(fields.get('month')),quarter:fields.get('quarter'),
+    expected_review:Number(fields.get('version')),decision,note,...report,
+  }),()=>dialog.close(),form,{scope:'okr-milestone:'+fields.get('milestone')});
+}
+
 function okrPage() {
   const lanes=boardObjectives();
+  if (ui.okrsView==='monthly') return reviewPage(lanes);
   const actions=isAdmin()?button('okr-edit','New objective','plus','primary','objective')+
     button('okr-import','Import OKRs','upload','ghost'):'';
   return `<div class="okr-page okr-board-page" dir="ltr">
@@ -1432,7 +1645,7 @@ function okrPage() {
         <h1 tabindex="-1">OKRs</h1>
         <p>${lanes.length} ${lanes.length===1?'objective':'objectives'} <span aria-hidden="true">·</span> ${lanes.reduce((total,lane)=>total+lane.results.length,0)} key results</p>
       </div></div>
-      ${actions?`<div class="okr-board-actions">${actions}</div>`:''}
+      <div class="okr-board-actions">${button('okr-review-view','Monthly review','calendar','ghost','monthly')}${actions}</div>
     </header>
     ${lanes.length?`<div class="okr-board" role="region" aria-label="Objectives board" tabindex="0">
       ${lanes.map((lane,index)=>okrLane(lane,index)).join('')}
@@ -1462,7 +1675,7 @@ function okrBoardCard(result) {
   const priorities=[...new Set((result.priority||'').match(/\bP[0-2]\b/gi)||[])].map(code=>code.toUpperCase());
   const total=result.monthly.length;
   const complete=result.monthly.filter(row=>okrMilestoneProgress(row)===100).length;
-  const milestones=result.monthly.slice(0,3);
+  const milestones=result.monthly;
   const average=milestones.length?milestones.reduce((sum,row)=>sum+okrMilestoneProgress(row),0)/milestones.length:null;
   const percent=average===null?null:Math.round(average);
   return `<button type="button" class="okr-board-card" data-action="select-kr" data-value="${esc(result.id)}"
@@ -1473,7 +1686,7 @@ function okrBoardCard(result) {
     <strong>${esc(result.label)}</strong>
     <span class="okr-milestone-average">${percent===null?'<small>No milestone progress</small>':
       `<span><small>Milestone progress</small><strong>${percent}%</strong></span>
-      <progress value="${average}" max="100" aria-label="Average progress of ${milestones.length} ${milestones.length===1?'milestone':'milestones'}"${total>3?' title="Average of the first three milestones"':''}></progress>`}</span>
+      <progress value="${average}" max="100" aria-label="Average progress of ${milestones.length} ${milestones.length===1?'milestone':'milestones'}"></progress>`}</span>
     <span class="okr-board-card-footer"><span title="${complete} of ${total} milestones complete">${symbol('checklist')}
       ${total?complete+'/'+total+' milestones':'No milestones'}</span>
       ${owner?`<span title="${esc(owner.name)}">${avatar(owner,'small')}</span>`:''}</span>
@@ -1634,8 +1847,9 @@ function openOkrMonthCard(id) {
   const row=result?.monthly.find(item=>String(item.id)===id);
   if (!row) return;
   const value=okrMilestoneProgress(row);
-  const admin=isAdmin();
-  const status=value===100?'Complete':value===0?'Not started':'In progress';
+  const admin=isAdmin()&&row.reviews?.[0]?.kind!=='report';
+  const current=row.reviews?.find(entry=>['review','edit'].includes(entry.kind));
+  const status=value===100?'Complete':current?.blocked?'Blocked':row.progress_percent==null?'Unreported':value===0?'Not started':'In progress';
   const indicator=`<div class="okr-progress-title">${admin?'<label for="okr-progress-slider">Milestone progress</label>':'<strong>Milestone progress</strong>'}
     <output id="okr-milestone-percent" ${admin?'for="okr-progress-slider"':''}>${value}%</output></div>
     ${admin?`<input class="okr-progress-slider" id="okr-progress-slider" type="range" name="percent" min="0" max="100" step="1"
@@ -1648,6 +1862,7 @@ function openOkrMonthCard(id) {
       <span class="okr-month-card-state">${status}</span></div>
     <h3>${esc(row.title)}</h3>
     ${row.description?`<p class="okr-text">${esc(row.description)}</p>`:''}
+    ${button('okr-review-open',row.reviews?.[0]?.kind==='report'?'Report awaiting review':'Monthly review and history','calendar','ghost',id)}
     ${admin?`<form id="okr-progress-form" class="okr-progress-panel">
       <input type="hidden" name="milestone" value="${esc(id)}">
       <input type="hidden" name="result" value="${esc(result.id)}">
@@ -2671,16 +2886,21 @@ function inbox() {
     <section class="panel inbox-feed" aria-label="Notifications">
       ${entries.map(event=>{
         const automatic=systemReminderTypes[event.reason];
-        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',event.url?event.text:'Sent an update'];
+        const [icon,label]=automatic?[automatic.icon,automatic.label]:inboxReasons[event.reason]||['inbox',''];
         const item=task(event.task),idea=ideaRecord(event.idea);
+        const context=project(event.project||item?.project);
+        const copy=inboxCopy(event,person(event.actor),[
+          idea?area(idea.area)?.title:item?context?.title:area(context?.area)?.title,
+          idea?.title||item?.title||context?.title],label);
         return `<article class="inbox-event ${event.read?'read':'unread'}">
           ${automatic?`<a class="inbox-open inbox-system" href="${esc(systemReminderLink(event))}" data-action="inbox-open" data-value="${event.id}">`:
             `<button type="button" class="inbox-open" data-action="inbox-open" data-value="${event.id}">`}
             <span class="inbox-mark">${symbol(icon)}</span><span class="inbox-event-copy">
               ${automatic?`<strong>${esc(event.text)}</strong><span class="inbox-reference">${esc(label)}${event.reason==='meeting-agenda'?' · '+esc(ownerName(event.actor)):''}</span>`:
               event.reason==='personal-reminder'?`<strong>${esc(event.text)}</strong><span class="inbox-reference">Reminder · ${reminderTypes[event.reminderType]||'Personal'}</span>`:
-              `<strong>${esc(ownerName(event.actor))} <span>${esc(label.toLowerCase())}</span></strong>
-              <span class="inbox-reference">${esc(idea?area(idea.area)?.title:!event.task?area(project(event.project)?.area)?.title:project(event.project)?.title)} / ${esc(idea?.title||item?.title||project(event.project)?.title||'Workspace')}</span>`}
+              `<strong>${esc(copy.title)}</strong>
+              ${copy.reference?`<span class="inbox-reference">${esc(copy.reference)}</span>`:''}
+              ${copy.action?`<span class="inbox-cta">${esc(copy.action)} ${symbol('chevron')}</span>`:''}`}
               ${event.body?`<span class="inbox-snippet">${markMentions(event.body)}</span>`:''}
               ${automatic?`<span class="inbox-cta">${esc(automatic.action)} ${symbol('chevron')}</span>`:''}</span>
             <time datetime="${event.at}">${shortTime(event.at)}</time>
@@ -3083,6 +3303,7 @@ function boardNavigation(){
 }
 function render() {
   if (!stateLoaded) return;
+  if (ui.page!=='archive') archiveSource=undefined;
   guardBuilderDrafts();
   refreshDerivedSchedule();
   hideBlockerTip();
@@ -3101,7 +3322,9 @@ function render() {
   if (observer) observer.disconnect();
   resizeWorkflowGraph=undefined;
   unmountGravityGrid?.();
-  app.innerHTML = sidebar() + header() + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
+  const toolbar = document.getElementById('ws-studio-tools');
+  if (toolbar) toolbar.innerHTML = header('div');
+  app.innerHTML = sidebar() + (toolbar ? '' : header()) + `<main class="main" id="main" tabindex="-1">${viewPage()}</main>`;
   boardNavigation();
   for(const tab of app.querySelectorAll('.views .tab[aria-selected=true]')){
     const tabs=tab.parentElement;
@@ -3138,7 +3361,7 @@ function render() {
   if (ui.page==='area' && currentProject() && ui.view==='board' && isActiveProject(currentProject()) ||
     areaDashboard()&&ui.areaViews.get(ui.area)==='board') bindBoard();
   renderTaskDialog();
-  if (navigate) window.scrollTo(0,0);
+  if (navigate) (document.getElementById('ws-view') || window).scrollTo(0,0);
   studioContextNotes.syncHost();
   updateStudioRoute();
   markUnsupported(app);
@@ -3717,7 +3940,7 @@ dialog.addEventListener('close',()=>{
   if (dialog.open) return;
   dataManager.cancel();
   clearReportPreview();
-  const closingOkrResult=ui.page==='okrs'&&dialog.querySelector('.okr-result-drawer,.okr-month-card');
+  const closingOkrResult=ui.page==='okrs'&&dialog.querySelector('.okr-result-drawer,.okr-month-card,#okr-review-form,.okr-review-context');
   dialog.replaceChildren();
   if (closingOkrResult&&ui.kr) {
     const resultId=ui.kr;
@@ -5714,6 +5937,12 @@ const handlers = {
   'select-kr':id=>openOkrResult(id),
   'okr-objective-details':openOkrObjectiveDetails,
   'okr-drawer-view':view=>openOkrResult(ui.kr,view),
+  'okr-review-view':view=>{
+    Object.assign(ui,{okrsView:view,okr:'',kr:''});
+    render();app.querySelector('main h1')?.focus({preventScroll:true});
+  },
+  'okr-review-clear':()=>{for(const key of Object.keys(reviewFilters)) reviewFilters[key]='';render();},
+  'okr-review-open':openMonthlyReview,
   'okr-month-card':openOkrMonthCard,
   'okr-back-to-milestones':()=>openOkrResult(ui.kr),
   'okr-check-in':okrCheckInDialog,
@@ -6502,6 +6731,10 @@ document.addEventListener('input',event=>{
 });
 document.addEventListener('change',event=>{
   const field=event.target;
+  if (field.dataset.okrFilter&&Object.hasOwn(reviewFilters,field.dataset.okrFilter)) {
+    reviewFilters[field.dataset.okrFilter]=field.value;
+    render();document.getElementById(field.id)?.focus({preventScroll:true});return;
+  }
   if (['network-type','network-area','network-owner','network-archived','network-inspect'].includes(field.id)) {
     networkState()[field.id.slice(8)]=field.type==='checkbox'?field.checked:field.value;
     networkState().focus='';refreshNetwork();return;
@@ -7367,7 +7600,8 @@ function restoreStudioRoute() {
 
 function setStudioState(payload) {
   contentBank ||= contentBankUI({app,dialog,data,esc,symbol,avatar,person,button,iconButton,textField,option,
-    showDialog,formDialog,formError,workspaceApi,runWrite,announce,keepUrl:url=>imageUrls.add(url),
+    showDialog,formDialog,formError,workspaceApi,runWrite,announce,
+    refreshBank:writes.refresh,writingBank:writes.busy,renderBank:render,keepUrl:url=>imageUrls.add(url),
     projectChoices:()=>data.projects.filter(flow=>flow.id!=='unassigned'&&flow.area!==ideaArea.id&&canManageProject(flow)&&(isAdmin()||flow.owner===ui.actor)),
     openIdeaTask:result=>openProject(String(result.project),task(String(result.id)),'board')});
   personalWork ||= myWorkUI({
@@ -7832,6 +8066,7 @@ const studioForms = new Map(Object.entries({
   'reset-staging-account-form': (form,fields)=>runWrite(()=>workspaceApi.resetTeamPassword(fields.get('id'),fields.get('password')),()=>dialog.close(),form),
   'area-form':saveArea,
   'task-preset-form':savePreset,
+  'okr-review-form':saveMonthlyReview,
   'okr-progress-form':saveOkrMilestoneProgress,
   'okr-manage-form':saveOkrManaged,
   'okr-import-form':saveOkrImport,
@@ -8104,11 +8339,13 @@ Object.assign(handlers,{
       else if (entry.reminderType==='project'&&project(entry.reminderTarget)) openProject(entry.reminderTarget);
       else if (entry.reminderType==='meeting'&&meetingRecord(entry.reminderTarget)) openMeeting(entry.reminderTarget);
       else {ui.page='profile';ui.task=null;render();app.querySelector('.profile-reminders')?.scrollIntoView({block:'nearest'});}
-    } else if (entry.url?.startsWith('/workspace-v2#')) {
-      history.pushState(null,'',entry.url);
+    } else if (entry.url?.startsWith('/workspace-v2#') || entry.url?.startsWith('/workspace/studio#') || entry.url?.startsWith('/workspace/core/studio#')) {
+      history.pushState(null,'',location.pathname+location.search+entry.url.slice(entry.url.indexOf('#')));
       restoreStudioRoute();
-    } else {
-      showTask(entry.task);
+    } else if (entry.task && task(entry.task)) {
+      showTask(entry.task,inboxCopy(entry,null,[]).detail);
+    } else if (entry.project && project(entry.project)) {
+      openProject(entry.project);
     }
     if (!entry.read) readInbox([id]);
   },

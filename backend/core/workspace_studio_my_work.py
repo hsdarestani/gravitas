@@ -1,3 +1,4 @@
+from . import studio_scope
 import json
 import re
 from uuid import uuid4
@@ -187,7 +188,7 @@ def peer_board(request, workspace, member_id):
     prefs = WorkspaceStudioPreferences.objects.filter(user=member.user).first()
     placements = {}
     if prefs and prefs.placements:
-        tasks = OperatingTask.objects.filter(workspace=workspace, pk__in=prefs.placements).exclude(status='archived')
+        tasks = studio_scope.tasks(workspace).filter(pk__in=prefs.placements).exclude(status='archived')
         for task in exclude_trashed(tasks, workspace, 'task'):
             if can_view(request.user, task) and can_view(member.user, task):
                 placements[str(task.pk)] = prefs.placements[str(task.pk)]
@@ -200,7 +201,7 @@ def move_card(request, workspace, prefs, data):
     allowed = {c['status'] for c in prefs.my_work_columns} or COLUMN_STATUSES
     if type(pk) is not int or not isinstance(target, str) or target not in allowed | {'blocked'}:
         return error('invalid_my_work_columns', 400)
-    row = exclude_trashed(OperatingTask.objects.select_for_update().filter(
+    row = exclude_trashed(studio_scope.tasks(workspace).select_for_update().filter(
         workspace=workspace, pk=pk), workspace, 'task').exclude(status='archived').first()
     if (not row or not can_view(request.user, row) or not can_edit(request.user, row)
             or row.workflow_state == 'approved' or row.project_id and row.project.archived

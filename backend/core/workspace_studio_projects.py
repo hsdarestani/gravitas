@@ -1,8 +1,10 @@
 """Project lifecycle for Studio over canonical ResearchProject records."""
 
 import json
+import hashlib
 import re
 from datetime import date
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -12,7 +14,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
-from . import nextcloud_bridge
+from . import nextcloud_bridge, studio_scope
 from .operating_models import OperatingMilestone
 from .canonical_projects import active, suppress
 from .canonical_studio_exports import queue_studio_export, studio_audit
@@ -385,7 +387,7 @@ def studio_project(request, workspace, project_id=None):
         return _create_project(request, workspace, data)
     if request.method != 'PATCH' or project_id is None:
         return error('invalid_project_action', 400)
-    project = _projects_for_workspace(workspace).select_for_update(
+    project = studio_scope.projects(workspace, archived=action == 'reopen').select_for_update(
         of=('self',), no_key=action in ('kpis', 'report', 'post_update', 'resolve_decision', 'move_area'),
     ).filter(pk=project_id).first()
     if action == 'access':
@@ -412,7 +414,7 @@ def studio_project(request, workspace, project_id=None):
             return error('project_owner_change_requires_native_transfer', 400)
         if 'process_id' in data:
             process_id = data['process_id']
-            if process_id is not None and (type(process_id) is not int or not OperatingProcess.objects.filter(
+            if (type(process_id) is not int or not studio_scope.areas(workspace).filter(
                 workspace=workspace, active=True, pk=process_id,
             ).exists()):
                 return error('invalid_work_area', 400)
@@ -569,7 +571,7 @@ def studio_milestone(request, workspace, project_id, milestone_id=None):
         owner = WorkspaceMembership.objects.filter(workspace=workspace, user_id=owner_id, user__is_active=True).select_related('user').first()
         if not owner or not can_view(owner.user, project):
             return error('invalid_milestone_owner', 400)
-        tasks = list(OperatingTask.objects.filter(workspace=workspace, project=project, pk__in=task_ids)
+        tasks = list(studio_scope.tasks(workspace).filter( project=project, pk__in=task_ids)
                      .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project'))
         with access_batch(user, tasks):
             if {task.pk for task in tasks if can_view(user, task)} != set(task_ids):
@@ -608,7 +610,7 @@ def _create_project(request, workspace, data, private=False, *, workflow_snapsho
         return error('invalid_project_fields', 400)
     member = WorkspaceMembership.objects.filter(workspace=workspace, user_id=owner_id, user__is_active=True).select_related('user').first()
     process = OperatingProcess.objects.filter(workspace=workspace, pk=process_id, active=True).first()
-    if not member or (process_id and not process):
+    if not member or (not process and not private) or (process and is_trashed(workspace, 'area', process.pk)):
         return error('invalid_project_fields', 400)
     target = _canonical_workspace(WorkspaceProfile.Purpose.RESEARCH, workspace.organization)
     if not target:
@@ -754,7 +756,7 @@ def studio_notebook(request, workspace):
     task_ids = reference_ids([*blocks, *previous], 'task', 'task') | {
         task_id for _, task_id in candidates if task_id.isascii() and task_id.isdecimal() and len(task_id) <= 18
     }
-    tasks = exclude_trashed(OperatingTask.objects.filter(workspace=workspace, pk__in=task_ids), workspace, 'task')
+    tasks = exclude_trashed(studio_scope.tasks(workspace).filter( pk__in=task_ids), workspace, 'task')
     tasks = tasks.select_related('project', 'workspace')
     if project_id:
         tasks = tasks.filter(project_id=project_id)
@@ -859,7 +861,7 @@ def _update_project_note_mentions(workspace, note, user):
     notify_studio_members(workspace, user, [member for member in users if member.pk not in previous],
                           event_key=f'project-note:{note.pk}:{note.updated_at.isoformat()}', event_type='project-note',
                           context={'type': 'project', 'id': note.project_id}, title='Mention in a project note',
-                          target=f'/workspace-v2#page=area&project={note.project_id}&view=project-notes')
+                          target=f'/workspace/core/studio#page=area&project={note.project_id}&view=project-notes')
 
 
 def _edit_project_note(request, workspace, project, note_id, payload):
@@ -1109,7 +1111,7 @@ def studio_review(request, workspace, project_id):
     project = _projects_for_workspace(workspace).filter(pk=project_id, archived=False).first()
     if not project or not can_view(user, project):
         return error('project_not_found', 404)
-    rows = list(OperatingTask.objects.filter(workspace=workspace, project=project)
+    rows = list(studio_scope.tasks(workspace).filter( project=project)
                 .order_by('pk').select_for_update())
     Workspace.objects.select_for_update().get(pk=workspace.pk)
     layout = WorkspaceStudioCanvas.objects.select_for_update().filter(project=project).first()
@@ -1261,6 +1263,63 @@ def studio_template(request, workspace):
 
     action = data.get('action')
     from .workflow_portable import v2_document, v2_snapshot
+    if action in ('preview_workflow_replacement', 'replace_workflow'):
+        from . import operating_api
+        document = data.get('document')
+        try:
+            snapshot = v2_snapshot(document)
+        except (ValidationError, TypeError, ValueError, KeyError, AttributeError, RecursionError):
+            return error('invalid_workflow_document', 400)
+        project_id = data.get('project_id')
+        if type(project_id) is not int:
+            return error('invalid_project', 400)
+        # Keep nullable profile and canvas joins out of the PostgreSQL locking query.
+        project = (_projects_for_workspace(workspace).select_related(None)
+                   .select_for_update(of=('self',)).filter(pk=project_id, archived=False).first())
+        if not operating_api._editable(request, workspace) or not _project_scope(user, workspace, project):
+            return error('project_not_found', 404)
+        layout, _ = WorkspaceStudioCanvas.objects.select_for_update().get_or_create(
+            project=project, defaults={'canvas': {'start_date': timezone.localdate().isoformat()}},
+        )
+        plan = _replacement_plan(project, snapshot, layout, workspace, user, document)
+        if plan.get('error'):
+            return error(plan['error'], 409)
+        if action == 'preview_workflow_replacement':
+            return JsonResponse({
+                'ok': True, 'project_id': project.pk, 'canvas_revision': layout.revision,
+                'fingerprint': plan['fingerprint'], 'preview': plan['preview'],
+            })
+        if data.get('confirm') is not True:
+            return error('workflow_replacement_confirmation_required', 400)
+        if type(data.get('canvas_revision')) is not int or data['canvas_revision'] != layout.revision:
+            return error('workflow_replacement_changed', 409)
+        if not isinstance(data.get('fingerprint'), str) or data['fingerprint'] != plan['fingerprint']:
+            return error('workflow_replacement_changed', 409)
+        if any(row.workflow_position is not None for row in plan['removed']):
+            return error('workflow_replacement_unarchivable', 409)
+        try:
+            if document['name'].strip() != project.title and _projects_for_workspace(workspace).filter(
+                title__iexact=document['name'].strip(),
+            ).exclude(pk=project.pk).exists():
+                return error('project_name_exists', 409)
+            title = document['name'].strip()
+            description = document.get('description', '').strip()
+            if (project.title, project.description) != (title, description):
+                project.title, project.description = title, description
+                # A changed root still uses the canonical journal. Avoid a
+                # native write when replacing only the workflow graph.
+                project.save(update_fields=['title', 'description', 'updated_at'])
+            from .studio_storage import team_folder_pending
+            # Adoption clears its marker only once canonical storage is
+            # enabled. The established durable task/audit queues cover both states.
+            sync_pending = team_folder_pending(project.pk) or active(project)
+            with suppress() if sync_pending else nullcontext():
+                result = _apply_workflow_replacement(workspace, project, user, snapshot, plan, layout,
+                                                     sync_pending=sync_pending)
+        except (ValidationError, ValueError, KeyError, TypeError, RecursionError):
+            transaction.set_rollback(True)
+            return error('workflow_replacement_failed', 409)
+        return JsonResponse({'ok': True, 'project_id': project.pk, **result})
     if action == 'import_workflow':
         from . import operating_api
         process_id = data.get('process_id')
@@ -1327,7 +1386,7 @@ def studio_template(request, workspace):
         return error('project_not_found', 404)
     if action is None and project.owner_id != user.pk and core_role(user, workspace) not in ('owner', 'admin'):
         return error('permission_denied', 403)
-    candidates = list(exclude_trashed(OperatingTask.objects.filter(workspace=workspace,project=project), workspace, 'task').exclude(
+    candidates = list(exclude_trashed(studio_scope.tasks(workspace).filter(project=project), workspace, 'task').exclude(
         status=WorkStatus.ARCHIVED).select_related('project','workspace').prefetch_related(
             'checklist_items',
         ).order_by('board_order','pk'))
@@ -1450,7 +1509,10 @@ def _apply_snapshot(workspace, project, author, snapshot, duration):
         task = OperatingTask.objects.create(
             workspace=workspace, project=project, owner_id=project.owner_id, title=item['title'],
             description=item.get('description',''), priority=priority, due_date=item.get('due'),
-            source_metadata={'studio_schedule': {'start_date': item['start']}} if item.get('start') else {},
+            source_metadata={
+                'studio_workflow_id': item.get('id'),
+                **({'studio_schedule': {'start_date': item['start']}} if item.get('start') else {}),
+            },
             definition_of_done='\n'.join(item.get('dod') or item.get('checklist') or [item['title']]),
             status=WorkStatus.DRAFT if item.get('idea') else WorkStatus.READY, studio_duration_days=item.get('durationDays') or duration,
         )
@@ -1479,6 +1541,221 @@ def _apply_snapshot(workspace, project, author, snapshot, duration):
     return True
 
 
+def _workflow_import_key(task):
+    metadata = task.source_metadata if isinstance(task.source_metadata, dict) else {}
+    value = metadata.get('studio_workflow_id')
+    return value if isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', value) else f'step-{task.pk}'
+
+
+def _replacement_rows(project, workspace):
+    tasks = exclude_trashed(studio_scope.tasks(workspace).filter(project=project), workspace, 'task')
+    return list(tasks.select_for_update(of=('self',)).exclude(status=WorkStatus.ARCHIVED).select_related('project').prefetch_related('checklist_items').order_by('board_order', 'pk'))
+
+
+def _replacement_fingerprint(project, rows, layout, document):
+    from .operating_models import OperatingTaskPredecessor
+    additional = sorted(OperatingTaskPredecessor.objects.filter(
+        task__project=project, predecessor__project=project,
+    ).values_list('task_id', 'predecessor_id'))
+    primary = sorted(OperatingTask.objects.filter(project=project, dependency__project=project)
+                     .values_list('pk', 'dependency_id'))
+    payload = {
+        'project': project.pk,
+        'document': document,
+        'project_updated_at': project.updated_at.isoformat(),
+        'canvas_revision': layout.revision,
+        'tasks': [
+            [row.pk, row.updated_at.isoformat(), _workflow_import_key(row), row.title, row.status,
+             [[check.pk, check.updated_at.isoformat(), check.title, check.is_completed, check.assigned_to_id]
+              for check in row.checklist_items.all()]]
+            for row in rows
+        ],
+        'additional_edges': additional,
+        'primary_edges': primary,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def _replacement_plan(project, snapshot, layout, workspace, user, document):
+    rows = _replacement_rows(project, workspace)
+    # A portable export omits restricted work. Never treat it as removed or expose it in the diff.
+    with access_batch(user, rows):
+        if any(not can_view(user, row) or not can_edit(user, row)
+               or getattr(policy_for(row), 'visibility', None) in ('private', 'specific') for row in rows):
+            return {'error': 'workflow_review_scope_required'}
+    existing = {}
+    duplicate_existing = []
+    for row in rows:
+        key = _workflow_import_key(row)
+        if key in existing:
+            duplicate_existing.append(key)
+        existing[key] = row
+    imported = {item['id']: item for item in snapshot['tasks']}
+    matched = {key: existing[key] for key in imported if key in existing}
+    added = [item for key, item in imported.items() if key not in matched]
+    removed = [row for key, row in existing.items() if key not in imported]
+    if duplicate_existing:
+        return {'error': 'workflow_replacement_duplicate_ids', 'duplicate_ids': sorted(set(duplicate_existing))}
+    by_key = {key: matched[key] for key in matched}
+    updates = []
+    for item in snapshot['tasks']:
+        row = by_key.get(item['id'])
+        if not row:
+            continue
+        priority = 'p0' if item.get('importance', 5) >= 9 else 'p1' if item.get('importance', 5) >= 7 else 'p2' if item.get('importance', 5) >= 4 else 'p3'
+        fields = {}
+        if row.title != item['title']:
+            fields['title'] = {'from': row.title, 'to': item['title']}
+        if row.description != item.get('description', ''):
+            fields['description'] = {'from': row.description, 'to': item.get('description', '')}
+        if row.priority != priority:
+            fields['priority'] = {'from': row.priority, 'to': priority}
+        due = item.get('due')
+        if row.due_date != due:
+            fields['due'] = {'from': row.due_date.isoformat() if row.due_date else None, 'to': due.isoformat() if due else None}
+        incoming_checks = item.get('checklist', [])
+        current_checks = [check.title for check in row.checklist_items.all()]
+        if current_checks != incoming_checks:
+            fields['checklist'] = {'from': current_checks, 'to': incoming_checks}
+        incoming_dod = '\n'.join(item.get('dod') or [item['title']])
+        if row.definition_of_done != incoming_dod:
+            fields['definitionOfDone'] = {'from': row.definition_of_done, 'to': incoming_dod}
+        if fields:
+            updates.append({'id': row.pk, 'workflow_id': item['id'], 'changes': fields})
+    current_edges = set()
+    from .operating_models import OperatingTaskPredecessor
+    for target, predecessor in OperatingTaskPredecessor.objects.filter(
+        task__project=project, predecessor__project=project,
+    ).values_list('task_id', 'predecessor_id'):
+        current_edges.add((target, predecessor))
+    current_edges.update(
+        (target, predecessor) for target, predecessor in OperatingTask.objects.filter(
+            project=project, dependency__project=project,
+        ).values_list('pk', 'dependency_id')
+    )
+    edge_changes = []
+    desired_edges = set()
+    for source_key, target_key in snapshot['edges']:
+        source_row = by_key.get(source_key)
+        target_row = by_key.get(target_key)
+        if source_row and target_row:
+            desired_edges.add((target_row.pk, source_row.pk))
+    for target_id, predecessor_id in sorted(desired_edges - current_edges):
+        edge_changes.append({'action': 'add', 'from': predecessor_id, 'to': target_id})
+    for target_id, predecessor_id in sorted(current_edges - desired_edges):
+        edge_changes.append({'action': 'remove', 'from': predecessor_id, 'to': target_id})
+    external = []
+    for row in removed:
+        primary_external = row.dependency_id and OperatingTask.objects.filter(pk=row.dependency_id).exclude(project=project).exists()
+        incoming_external = OperatingTaskPredecessor.objects.filter(task=row).exclude(predecessor__project=project).exists()
+        outgoing_external = OperatingTaskPredecessor.objects.filter(predecessor=row).exclude(task__project=project).exists()
+        if primary_external or incoming_external or outgoing_external:
+            external.append({'id': row.pk, 'title': row.title, 'relationships': {
+                'primary': bool(primary_external), 'incoming': bool(incoming_external), 'outgoing': bool(outgoing_external),
+            }})
+    preview = {
+        'added': [{'workflow_id': item['id'], 'title': item['title']} for item in added],
+        'updated': updates,
+        'removed': [{'id': row.pk, 'title': row.title, 'archive': row.workflow_position is None} for row in removed],
+        'dependencies': edge_changes,
+        'sections': {'from': len((layout.canvas or {}).get('frames', [])), 'to': len(snapshot.get('frames', []))},
+        'parallel': {'from': len((layout.canvas or {}).get('groups', [])), 'to': len(snapshot.get('groups', []))},
+        'checklists': sum(1 for entry in updates if 'checklist' in entry['changes']),
+        'externalRelationships': external,
+        'reviewLoops': {'from': len((layout.canvas or {}).get('loops', [])), 'to': len(snapshot.get('loops', []))},
+    }
+    return {
+        'rows': rows, 'existing': existing, 'matched': matched, 'added': added, 'removed': removed,
+        'preview': preview, 'fingerprint': _replacement_fingerprint(project, rows, layout, document),
+    }
+
+
+def _apply_workflow_replacement(workspace, project, author, snapshot, plan, layout, *, sync_pending=False):
+    from .operating_models import OperatingTaskPredecessor, OperatingTaskChecklistItem
+    by_key = dict(plan['matched'])
+    new_tasks = []
+    for item in snapshot['tasks']:
+        priority = 'p0' if item.get('importance', 5) >= 9 else 'p1' if item.get('importance', 5) >= 7 else 'p2' if item.get('importance', 5) >= 4 else 'p3'
+        task = by_key.get(item['id'])
+        if task is None:
+            task = OperatingTask.objects.create(
+                workspace=workspace, project=project, owner_id=project.owner_id, title=item['title'],
+                description=item.get('description', ''), priority=priority, due_date=item.get('due'),
+                source_metadata={'studio_workflow_id': item['id'],
+                                 **({'studio_schedule': {'start_date': item['start']}} if item.get('start') else {})},
+                definition_of_done='\n'.join(item.get('dod') or [item['title']]),
+                status=WorkStatus.DRAFT if item.get('idea') else WorkStatus.READY,
+                studio_duration_days=item.get('durationDays'),
+            )
+            by_key[item['id']] = task
+            new_tasks.append(task)
+        else:
+            metadata = dict(task.source_metadata or {})
+            metadata['studio_workflow_id'] = item['id']
+            if item.get('start'):
+                metadata['studio_schedule'] = {'start_date': item['start']}
+            else:
+                metadata.pop('studio_schedule', None)
+            task.title = item['title']
+            task.description = item.get('description', '')
+            task.priority = priority
+            task.due_date = item.get('due')
+            task.definition_of_done = '\n'.join(item.get('dod') or [item['title']])
+            task.studio_duration_days = item.get('durationDays')
+            task.source_metadata = metadata
+            task.save(update_fields=['title', 'description', 'priority', 'due_date', 'definition_of_done', 'studio_duration_days', 'source_metadata'])
+        checks = list(task.checklist_items.all().order_by('position', 'pk'))
+        incoming = item.get('checklist', [])
+        for index, title in enumerate(incoming):
+            if index < len(checks):
+                if checks[index].title != title:
+                    checks[index].title = title
+                    checks[index].save(update_fields=['title'])
+            else:
+                OperatingTaskChecklistItem.objects.create(task=task, title=title, position=index + 1, created_by=author)
+        if len(checks) > len(incoming):
+            OperatingTaskChecklistItem.objects.filter(pk__in=[check.pk for check in checks[len(incoming):]]).delete()
+    for row in plan['removed']:
+        if row.workflow_position is not None:
+            raise ValueError('workflow_replacement_unarchivable')
+        row.status = WorkStatus.ARCHIVED
+        row.save(update_fields=['status'])
+    all_project_tasks = [*by_key.values()]
+    project_ids = {task.pk for task in all_project_tasks}
+    OperatingTaskPredecessor.objects.filter(task_id__in=project_ids, predecessor_id__in=project_ids).delete()
+    OperatingTask.objects.filter(pk__in=project_ids, dependency__project=project).update(dependency=None)
+    for source_key, target_key in snapshot['edges']:
+        OperatingTaskPredecessor.objects.create(task=by_key[target_key], predecessor=by_key[source_key])
+    current = dict(layout.canvas or {})
+    mapped = {key: str(task.pk) for key, task in by_key.items()}
+    current['positions'] = {mapped[item['id']]: {'x': item['x'], 'y': item['y']} for item in snapshot['tasks'] if 'x' in item}
+    current['frames'] = snapshot.get('frames', [])
+    current['groups'] = [{**group, 'members': [mapped[key] for key in group['members']]} for group in snapshot.get('groups', [])]
+    current['arrows'] = [{**arrow, 'from': mapped.get(arrow['from'], arrow['from']), 'to': mapped.get(arrow['to'], arrow['to'])} for arrow in snapshot.get('layoutArrows', [])]
+    current['loops'] = [{**loop, 'from': mapped[loop['from']], 'to': mapped[loop['to']]} for loop in snapshot.get('loops', [])]
+    current['arrow_labels'] = {
+        **{f'dependency:{mapped[a]}/{mapped[b]}': name for a, b, name in snapshot.get('labels', [])},
+        **snapshot.get('loop_labels', {}),
+    }
+    layout.canvas = current
+    layout.revision += 1
+    layout.save(update_fields=['canvas', 'revision'])
+    event = _audit(project, author, 'studio_workflow_replaced', project,
+                   added=[task.pk for task in new_tasks], updated=[entry['id'] for entry in plan['preview']['updated']],
+                   archived=[row.pk for row in plan['removed']], fingerprint=plan['fingerprint'])
+    if sync_pending:
+        from .canonical_task_outbox import queue_task_sync
+        # The task records, dependency graph, canvas, activity and durable
+        # synchronization witnesses commit together. Never perform a project-
+        # wide series of native file writes in the HTTP request.
+        for task in (*by_key.values(), *plan['removed']):
+            queue_task_sync(task)
+        queue_studio_export(event)
+    return {'revision': layout.revision, 'added': [task.pk for task in new_tasks],
+            'archived': [row.pk for row in plan['removed']],
+            **({'canonical_sync': 'pending'} if sync_pending else {})}
+
+
 def meeting_records(workspace, project_ids, task_ids, idea_ids):
     from .models import WorkspaceStudioMeetingSeries
     from .operating_models import OperatingMeeting
@@ -1494,8 +1771,12 @@ def meeting_records(workspace, project_ids, task_ids, idea_ids):
     meetings = (exclude_trashed(OperatingMeeting.objects.filter(workspace=workspace), workspace, 'meeting')
                 .exclude(studio_google_event__sync_error='google_event_not_shared')
                 .select_related('studio_details', 'studio_google_event'))
+    from .studio_scope import areas
+    active = set(areas(workspace).values_list('pk', flat=True))
     result = []
     for meeting in meetings:
+        if meeting.process_id and meeting.process_id not in active:
+            continue
         details = getattr(meeting, 'studio_details', None)
         external = getattr(meeting, 'studio_google_event', None)
         series_id = details.series_id if details and details.series_id in series_ids else None
@@ -1613,7 +1894,7 @@ def meeting_visible_reference(workspace, user, ref):
         return False
     kind, identity = match.groups()
     if kind == 'task':
-        item = exclude_trashed(OperatingTask.objects.filter(workspace=workspace,pk=identity), workspace, 'task').first()
+        item = exclude_trashed(studio_scope.tasks(workspace).filter(pk=identity), workspace, 'task').first()
         return bool(item and can_view(user,item) and (not item.project_id or can_view(user,item.project)))
     if kind == 'idea':
         idea = exclude_trashed(WorkspaceStudioIdea.objects.filter(workspace=workspace,pk=identity),

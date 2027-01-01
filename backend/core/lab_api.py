@@ -21,7 +21,6 @@ from .layer_access import record_activity
 from .layer_models import ActivityEvent
 from .models import ContentItem, InteractiveLab, LabRevision
 from .platform_runtime_v3 import core_role, ensure_platform_workspaces
-from .pulsar_runtime.observation import current, observe_view
 from .pulsar import PulsarError, configured, run_text
 from .lab_language import answer_locale, needs_persian_edit, normalize_persian_prose, protect_evidence, restore_evidence
 
@@ -140,11 +139,6 @@ def _clean_config(value):
         'pulsar_enabled': value.get('pulsar_enabled', True) is True,
         'auto_coach': value.get('auto_coach', True) is True,
     }
-    if 'command_manifest' in value:
-        version = value['command_manifest']
-        if type(version) is not int or not 1 <= version <= 100:
-            raise ValueError('invalid_command_manifest')
-        result['command_manifest'] = version
     if 'learning_workspace' in value:
         result['learning_workspace'] = learning_settings(value['learning_workspace'])
     return result
@@ -225,7 +219,7 @@ def _serve_file(files, target):
     content_type = mimetypes.guess_type(target)[0] or 'text/plain'
     source = row.get('content') or ''
     if target == 'index.html':
-        bridge = '<script src="/assets/lab-bridge.js?v=scoped-commands-v1"></script>'
+        bridge = '<script src="/assets/lab-bridge.js?v=progressive-levels-20261110"></script>'
         if re.search(r'<head(?:\s[^>]*)?>', source, re.IGNORECASE):
             source = re.sub(r'(<head(?:\s[^>]*)?>)', lambda match: match.group(1) + bridge,
                             source, count=1, flags=re.IGNORECASE)
@@ -287,18 +281,9 @@ def admin_labs(request):
     if not _admin(request):
         return _denied(request)
     if request.method == 'GET':
-        from .brain_map_install import isolated_staging
-        return JsonResponse({'ok': True, 'labs': [_json(x, True) for x in InteractiveLab.objects.all()[:250]],
-                             'can_publish_brain_map': isolated_staging() and request.user.is_superuser})
+        return JsonResponse({'ok': True, 'labs': [_json(x, True) for x in InteractiveLab.objects.all()[:250]]})
     try:
         data = _body(request)
-    except ValueError as exc:
-        return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
-    return create_lab_draft(request.user, data)
-
-
-def create_lab_draft(actor, data):
-    try:
         slug = str(data.get('slug') or '').strip().lower()[:180]
         title = str(data.get('title') or '').strip()[:240]
         if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', slug) or not title:
@@ -318,12 +303,11 @@ def create_lab_draft(actor, data):
             description=str(data.get('description') or '')[:8000],
             duration_text=str(data.get('duration_text') or '')[:80],
             status=InteractiveLab.Status.DRAFT, files=files, config=config,
-            topic_slug=topic, created_by=actor,
+            topic_slug=topic, created_by=request.user,
         )
         LabRevision.objects.create(lab=item, version=item.version, files=files,
-                                   config=config, topic_slug=topic, actor=actor)
-        record_activity(layer=ActivityEvent.Layer.SHELL, action='lab.created', actor=actor,
-                        object_type='lab', object_id=str(item.pk), detail={'version': item.version})
+                                   config=config, topic_slug=topic, actor=request.user)
+        _audit(request, item, 'lab.created', {'version': item.version})
     return JsonResponse({'ok': True, 'lab': _json(item, True)}, status=201)
 
 
@@ -386,15 +370,11 @@ def admin_lab_publish(request, lab_id):
         data = _body(request, limit=2000)
     except ValueError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
-    return publish_lab_draft(request.user, lab_id, data.get('version'))
-
-
-def publish_lab_draft(actor, lab_id, version):
     with transaction.atomic():
         item = InteractiveLab.objects.select_for_update().filter(pk=lab_id).first()
         if not item:
             return JsonResponse({'ok': False, 'error': 'not_found'}, status=404)
-        if version != item.version:
+        if data.get('version') != item.version:
             return JsonResponse({'ok': False, 'error': 'version_conflict'}, status=409)
         if not any(row.get('name') == 'index.html' and row.get('content', '').strip()
                    for row in item.files if isinstance(row, dict)):
@@ -407,8 +387,7 @@ def publish_lab_draft(actor, lab_id, version):
         item.status = InteractiveLab.Status.PUBLISHED
         item.studio_enabled = True
         item.save()
-        record_activity(layer=ActivityEvent.Layer.SHELL, action='lab.published', actor=actor,
-                        object_type='lab', object_id=str(item.pk), detail={'version': item.version})
+        _audit(request, item, 'lab.published', {'version': item.version})
     return JsonResponse({'ok': True, 'lab': _json(item, True)})
 
 
@@ -465,7 +444,6 @@ def admin_lab_revisions(request, lab_id):
 
 @csrf_exempt
 @require_POST
-@observe_view('lab_coach')
 def public_lab_coach(request, slug):
     """Server-grounded, short instructional feedback. Never executes Lab JS or trusts claimed results."""
     from types import SimpleNamespace
@@ -590,12 +568,6 @@ def public_lab_coach(request, slug):
         'The visitor requested more detail. Expand previous_answer_to_expand when present; do not call this a new conversation. Explain the reasoning in up to 200 words, without repetition. '
         if detailed else 'Answer in two short sentences, at most 55 words. Lead with the answer. '
     )
-    trace = current.get()
-    if trace:
-        trace.private('question', question)
-        trace.step('input', lab=slug, locale=reply_locale)
-        trace.step('selection', citation_ids=[row['id'] for row in allowed_citations],
-                   atlas_comparison=bool(focused_atlas))
     try:
         result = run_text(
             system=reply_length + (ATLAS_TUTOR + ('به فارسی روان بنویس و تفاوت تعداد با احتمال و جهت‌های متفاوت بین اجراها را توضیح بده. ' if reply_locale.startswith('fa') else '') if focused_atlas else (
@@ -707,10 +679,7 @@ def public_lab_coach(request, slug):
         return JsonResponse({'ok': True, 'reply': reply, 'citations': cited, 'access': access,
                              'provider': result.provider, 'run_id': result.run_id,
                              'observation': {'world': science_state.get('world'), 'day': science_state.get('day')} if slug == 'science-universe' else None})
-    except PulsarError as exc:
-        if trace:
-            trace.row['fallback'] = True
-            trace.failure(exc)
+    except PulsarError:
         if question: usage_event('pulsar_failed', {'error': 'unavailable'})
         if reservation:
             finish_coaching(reservation, False)

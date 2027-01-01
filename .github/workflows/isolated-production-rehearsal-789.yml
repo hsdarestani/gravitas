@@ -1,0 +1,346 @@
+name: Isolated exact-revision Staging acceptance for PR 789
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/isolated-production-rehearsal-789.yml'
+      - '.github/workflows/rehearsal/isolated-789.py'
+      - 'backend/core/social_metadata.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  deployments: read
+
+concurrency:
+  group: gravitas-isolated-staging-789
+  cancel-in-progress: false
+
+jobs:
+  select:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    outputs:
+      revision: ${{ steps.select.outputs.revision }}
+      tree: ${{ steps.select.outputs.tree }}
+      ci: ${{ steps.select.outputs.ci }}
+      qa: ${{ steps.select.outputs.qa }}
+      mode: ${{ steps.select.outputs.mode }}
+      source_run: ${{ steps.select.outputs.source_run }}
+    steps:
+      - name: Select only owner's authorized immutable PR head or its actual main merge
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          pinned=3130c522f14928667f666c2df6b0ec839b38bca7
+          gh api "$api/issues/comments/8089265499" | jq -e --arg body 'I authorize preparing a separate protected exact-SHA Staging rehearsal and acceptance path, preserving shared Staging, existing credentials and all deployment protections.' '
+            .user.login=="hsdarestani" and .body==$body
+          ' >/dev/null
+          gh api "$api/issues/comments/8089664441" | jq -e '
+            .user.login=="hsdarestani" and
+            (.body|contains("I am the repository owner and final release authority. I want to retain sole approval authority without involving kiaa-raad.")) and
+            (.body|contains("Use the owner-approved release policy allowing me to approve deployments I initiated. Preserve all other security protections, mandatory tests and deployment checks."))
+          ' >/dev/null
+          gh api "$api/pulls/789" > pr.json
+          jq -e --arg sha "$pinned" '
+            .head.sha==$sha and .head.repo.full_name=="hsdarestani/gravitas" and .base.ref=="main" and .user.login=="hsdarestani"
+          ' pr.json >/dev/null
+          if jq -e '.merged==true' pr.json >/dev/null; then
+            revision=$(jq -er .merge_commit_sha pr.json)
+            test "$revision" = "$GITHUB_SHA"
+            # The pre-merge candidate must have been accepted by the owner at
+            # the same protected environment, using the original exact receipt.
+            prior=""
+            gh api "$api/actions/workflows/isolated-production-rehearsal-789.yml/runs?branch=main&status=success&per_page=30" |
+              jq -r '.workflow_runs[] | select(.actor.login=="hsdarestani" and .head_branch=="main" and .path==".github/workflows/isolated-production-rehearsal-789.yml") | .id' > prior-runs.txt
+            while read -r run; do
+              [[ "$run" =~ ^[0-9]+$ ]]
+              dir=$(mktemp -d)
+              if gh run download "$run" --repo "$GITHUB_REPOSITORY" --name isolated-staging-acceptance-789 --dir "$dir" &&
+                 jq -e --arg sha "$pinned" --arg run "$run" '
+                   .status=="accepted" and .operation=="accept" and .revision==$sha and .run_id==$run and
+                   .environment=="staging-final-approval" and .approval_policy=="sole-owner" and
+                   .source_run=="51927005234" and .ci_run=="51924645435"
+                 ' "$dir/isolated-staging-acceptance.json" >/dev/null; then
+                prior="$run"
+                rm -rf "$dir"
+                break
+              fi
+              rm -rf "$dir"
+            done < prior-runs.txt
+            [[ "$prior" =~ ^[0-9]+$ ]]
+            mode=fresh
+            source_run=$GITHUB_RUN_ID
+            qa=789/isolated-qa-002-merged
+            # The actual merge SHA must have its own push Platform CI success.
+            ci=""
+            for attempt in $(seq 1 60); do
+              gh api "$api/actions/runs?head_sha=$revision&event=push&per_page=100" > runs.json
+              ci=$(jq -r --arg sha "$revision" '[.workflow_runs[] | select(.path==".github/workflows/platform-ci.yml" and .head_sha==$sha and .status=="completed" and .conclusion=="success")][0].id // empty' runs.json)
+              if test -n "$ci"; then break; fi
+              sleep 15
+            done
+          else
+            jq -e '.state=="open" and .merged==false' pr.json >/dev/null
+            revision=$pinned
+            ci=51924645435
+            qa=789/isolated-qa-001
+            mode=reuse
+            source_run=51927005234
+          fi
+          [[ "$revision" =~ ^[a-f0-9]{40}$ && "$ci" =~ ^[0-9]+$ ]]
+          gh api "$api/actions/runs/$ci" | jq -e --arg sha "$revision" '
+            .repository.full_name=="hsdarestani/gravitas" and .head_repository.full_name=="hsdarestani/gravitas" and
+            .head_sha==$sha and .path==".github/workflows/platform-ci.yml" and .status=="completed" and .conclusion=="success"
+          ' >/dev/null
+          tree=$(gh api "$api/git/commits/$revision" --jq .tree.sha)
+          [[ "$tree" =~ ^[a-f0-9]{40}$ ]]
+          printf 'revision=%s\ntree=%s\nci=%s\nqa=%s\nmode=%s\nsource_run=%s\n' "$revision" "$tree" "$ci" "$qa" "$mode" "$source_run" >> "$GITHUB_OUTPUT"
+          printf 'Exact revision: `%s`. Tree: `%s`. Platform CI: %s. QA: %s.\n' "$revision" "$tree" "$ci" "$qa" >> "$GITHUB_STEP_SUMMARY"
+
+  protection:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the existing owner-only acceptance and Production approval rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          for name in staging-final-approval workspace-production; do
+            ep="$api/environments/$name"
+            gh api "$ep" | jq -e --arg name "$name" '
+              .name==$name and .can_admins_bypass==false and
+              .deployment_branch_policy.protected_branches==false and .deployment_branch_policy.custom_branch_policies==true and
+              any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review==false and
+                (.reviewers|length)==1 and .reviewers[0].type=="User" and .reviewers[0].reviewer.login=="hsdarestani")
+            ' >/dev/null
+            gh api "$ep/deployment-branch-policies" | jq -e '
+              .total_count==1 and .branch_policies[0].name=="main" and .branch_policies[0].type=="branch"
+            ' >/dev/null
+          done
+          gh api "$api/rulesets/30427923" | jq -e '
+            .name=="GraviQuest Production Owner Control" and .enforcement=="active" and
+            (.conditions.ref_name.include|sort)==(["refs/heads/main","refs/heads/ops/staging-release-control"]|sort) and
+            .conditions.ref_name.exclude==[] and
+            ([.rules[].type]|sort)==(["deletion","non_fast_forward","update"]|sort)
+          ' >/dev/null
+          echo "Verified owner-only human approval, main-only environments, no administrative bypass and unchanged owner-control ruleset." >> "$GITHUB_STEP_SUMMARY"
+
+  reuse:
+    needs: select
+    if: needs.select.outputs.mode == 'reuse'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      receipt_sha: ${{ steps.verify.outputs.receipt_sha }}
+    steps:
+      - name: Verify the original immutable successful rehearsal job and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/actions/runs/51927005234" | jq -e '
+            .repository.full_name=="hsdarestani/gravitas" and .actor.login=="hsdarestani" and
+            .path==".github/workflows/isolated-production-rehearsal-789.yml" and .head_branch=="main" and
+            .head_sha=="929ea93b154ef6f3f447f3ec947b1179b0855f21" and .status=="completed"
+          ' >/dev/null
+          gh api "$api/actions/runs/51927005234/jobs?per_page=100" | jq -e '
+            any(.jobs[]; .id==160547171139 and .name=="select" and .conclusion=="success") and
+            any(.jobs[]; .id==160547248727 and .name=="rehearsal" and .conclusion=="success")
+          ' >/dev/null
+          gh api "$api/actions/artifacts/17903721978" | jq -e '
+            .name=="isolated-rehearsal-789" and .expired==false and
+            .digest=="sha256:5981963ae0cb62cb2c77495866e99ac75d7340f40a938abd49f3def818062116" and .workflow_run.id==51927005234
+          ' >/dev/null
+          # Fetch by exact ID and verify archive digest rather than trust a
+          # mutable name or repeat candidate validation.
+          gh api "$api/actions/artifacts/17903721978/zip" > original.zip
+          test "$(sha256sum original.zip | cut -d' ' -f1)" = 5981963ae0cb62cb2c77495866e99ac75d7340f40a938abd49f3def818062116
+          test "$(unzip -Z1 original.zip)" = rehearsal.json
+          mkdir evidence
+          unzip -p original.zip rehearsal.json > evidence/rehearsal.json
+      - name: Verify receipt is unchanged and bound to the exact candidate
+        id: verify
+        env:
+          REVISION: ${{ needs.select.outputs.revision }}
+          TREE: ${{ needs.select.outputs.tree }}
+        run: |
+          set -euo pipefail
+          jq -e --arg s "$REVISION" --arg t "$TREE" '
+            .status=="passed" and .revision==$s and .tree==$t and .isolation=="ephemeral-internal-docker-network" and
+            .data=="synthetic-only" and .legacy_redirects=="passed" and .migration=="0149_essay_cover_snapshot" and
+            (.checks|has("topic") and has("essay_1") and has("essay_2") and has("topic_replacement") and has("topic_restored") and
+             has("essay_1_replacement") and has("essay_1_history_restored") and has("essay_2_after_restore") and
+             has("essay_1_fallback") and has("generic_fallback"))
+          ' evidence/rehearsal.json >/dev/null
+          printf 'receipt_sha=%s\n' "$(sha256sum evidence/rehearsal.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "Reused original successful job 160547248727 and immutable artifact 17903721978. No application replay." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-rehearsal-789
+          path: evidence/rehearsal.json
+          if-no-files-found: error
+          retention-days: 30
+
+  rehearsal:
+    needs: select
+    if: needs.select.outputs.mode == 'fresh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      receipt_sha: ${{ steps.rehearse.outputs.receipt_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: control
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.select.outputs.revision }}
+          path: candidate
+          persist-credentials: false
+      - name: Rehearse exact candidate with real nginx TLS and a disposable PostgreSQL 18 database
+        id: rehearse
+        env:
+          CANDIDATE_SHA: ${{ needs.select.outputs.revision }}
+          CANDIDATE_TREE: ${{ needs.select.outputs.tree }}
+        run: |
+          set -Eeuo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE"
+          test -z "$(git -C candidate status --porcelain --untracked-files=all)"
+          net="gq-qa-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          db="$net-db"
+          image="$net-app"
+          context=$(mktemp -d)
+          mkdir -p evidence
+          chmod 0777 evidence
+          cleanup() {
+            docker rm -f -v "$db" >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null 2>&1 || true
+            docker image rm "$image" >/dev/null 2>&1 || true
+            rm -rf "$context"
+          }
+          trap cleanup EXIT
+          cp candidate/backend/requirements.txt "$context/requirements.txt"
+          # Dependency installation is the only internet-capable build phase.
+          # Runtime receives no GitHub token, repository/environment secrets, host
+          # socket, production volumes, or host ports.
+          cat > "$context/Dockerfile" <<'DOCKERFILE'
+          FROM python:3.12-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends nginx openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+          COPY requirements.txt /tmp/requirements.txt
+          RUN python -m pip install --no-cache-dir -r /tmp/requirements.txt Pillow==11.3.0
+          DOCKERFILE
+          docker build --quiet -t "$image" "$context"
+          docker pull postgres:18
+          docker network create --internal "$net"
+          test "$(docker network inspect "$net" --format '{{.Internal}}')" = true
+          docker run -d --name "$db" --network "$net" --network-alias qa-db \
+            -e POSTGRES_DB=isolated_qa -e POSTGRES_USER=qa_only -e POSTGRES_PASSWORD=qa_only \
+            --health-cmd 'pg_isready -U qa_only -d isolated_qa' --health-interval 2s --health-timeout 4s --health-retries 30 postgres:18
+          for i in $(seq 1 60); do
+            if test "$(docker inspect --format '{{.State.Health.Status}}' "$db")" = healthy; then break; fi
+            sleep 2
+          done
+          test "$(docker inspect --format '{{.State.Health.Status}}' "$db")" = healthy
+          docker run --rm --network "$net" --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+            --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -v "$PWD/candidate:/candidate:ro" \
+            -v "$PWD/control/.github/workflows/rehearsal/isolated-789.py:/rehearsal.py:ro" \
+            -v "$PWD/evidence:/evidence:rw" \
+            -e CANDIDATE_SHA -e CANDIDATE_TREE -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTHONPATH=/candidate/backend -e DJANGO_SETTINGS_MODULE=gravitas_backend.settings \
+            -e DJANGO_SECRET_KEY=isolated-disposable-fixture-only -e DJANGO_DEBUG=0 \
+            -e DJANGO_ALLOWED_HOSTS=graviquest.com,127.0.0.1 -e DJANGO_EMAIL_BACKEND=django.core.mail.backends.locmem.EmailBackend \
+            -e DJANGO_DB_HOST=qa-db -e DJANGO_DB_PORT=5432 -e DJANGO_DB_NAME=isolated_qa \
+            -e DJANGO_DB_USER=qa_only -e DJANGO_DB_PASSWORD=qa_only -e PUBLIC_BASE_URL=https://graviquest.com \
+            -e TOPIC_01_RESEARCH_PROJECT_ID=813 -e TOPIC_MEDIA_ROOT=/tmp/gq-rehearsal/media \
+            -e LMS_MEDIA_ROOT=/tmp/gq-rehearsal/lms -e NEXTCLOUD_INTERNAL_URL=http://127.0.0.1:8081 \
+            "$image" python /rehearsal.py
+          jq -e --arg s "$CANDIDATE_SHA" --arg t "$CANDIDATE_TREE" '
+            .status=="passed" and .revision==$s and .tree==$t and .isolation=="ephemeral-internal-docker-network" and
+            .data=="synthetic-only" and .legacy_redirects=="passed" and
+            (.checks|has("topic") and has("essay_1") and has("essay_2") and has("topic_replacement") and has("topic_restored") and
+             has("essay_1_replacement") and has("essay_1_history_restored") and has("essay_2_after_restore") and
+             has("essay_1_fallback") and has("generic_fallback"))
+          ' evidence/rehearsal.json >/dev/null
+          receipt_sha=$(sha256sum evidence/rehearsal.json | cut -d' ' -f1)
+          printf 'receipt_sha=%s\n' "$receipt_sha" >> "$GITHUB_OUTPUT"
+          printf 'Isolated exact-revision QA passed: `%s`. Receipt SHA256: `%s`. No shared Staging or Production mutation.\n' "$CANDIDATE_SHA" "$receipt_sha" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-rehearsal-789
+          path: evidence/rehearsal.json
+          if-no-files-found: error
+          retention-days: 30
+
+  accept:
+    needs: [select, protection, reuse, rehearsal]
+    if: >-
+      always() && needs.select.result == 'success' && needs.protection.result == 'success' &&
+      ((needs.select.outputs.mode == 'reuse' && needs.reuse.result == 'success' && needs.rehearsal.result == 'skipped') ||
+       (needs.select.outputs.mode == 'fresh' && needs.rehearsal.result == 'success' && needs.reuse.result == 'skipped')) &&
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' &&
+      github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: staging-final-approval
+    steps:
+      - name: Download the immutable disposable-QA receipt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: isolated-rehearsal-789
+          path: evidence
+      - name: Record sole-owner human acceptance of this exact isolated revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ needs.select.outputs.revision }}
+          TREE: ${{ needs.select.outputs.tree }}
+          CI: ${{ needs.select.outputs.ci }}
+          QA: ${{ needs.select.outputs.qa }}
+          RECEIPT_SHA: ${{ needs.reuse.outputs.receipt_sha || needs.rehearsal.outputs.receipt_sha }}
+          SOURCE_RUN: ${{ needs.select.outputs.source_run }}
+        run: |
+          set -euo pipefail
+          # No candidate checkout or execution in the environment-gated job.
+          # The distinct artifact never claims shared-Staging deployment.
+          api="repos/$GITHUB_REPOSITORY"
+          gh api "$api/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha==$sha' >/dev/null
+          gh api "$api/pulls/789" | jq -e --arg sha "$REVISION" '
+            (.state=="open" and .head.sha==$sha) or (.merged==true and .merge_commit_sha==$sha)
+          ' >/dev/null
+          gh api "$api/environments/staging-final-approval" | jq -e '
+            .can_admins_bypass==false and .deployment_branch_policy.custom_branch_policies==true and
+            .deployment_branch_policy.protected_branches==false and
+            any(.protection_rules[]; .type=="required_reviewers" and .prevent_self_review==false and
+              (.reviewers|length)==1 and .reviewers[0].type=="User" and .reviewers[0].reviewer.login=="hsdarestani")
+          ' >/dev/null
+          gh api "$api/environments/staging-final-approval/deployment-branch-policies" | jq -e '
+            .total_count==1 and .branch_policies[0].name=="main" and .branch_policies[0].type=="branch"
+          ' >/dev/null
+          test "$(sha256sum evidence/rehearsal.json | cut -d' ' -f1)" = "$RECEIPT_SHA"
+          jq -e --arg r "$REVISION" --arg t "$TREE" '.status=="passed" and .revision==$r and .tree==$t' evidence/rehearsal.json >/dev/null
+          jq -n --arg r "$REVISION" --arg t "$TREE" --arg run "$GITHUB_RUN_ID" --arg qa "$QA" --arg ci "$CI" --arg hash "$RECEIPT_SHA" --arg source "$SOURCE_RUN" '
+            {environment:"staging-final-approval",operation:"accept",status:"accepted",revision:$r,tree:$t,run_id:$run,qa:$qa,ci_run:$ci,
+             rehearsal_sha256:$hash,source_run:$source,approval_policy:"sole-owner",approved_by:"hsdarestani",isolation:"ephemeral-internal-docker-network",shared_staging:false,fixture_data:"synthetic-only"}
+          ' > isolated-staging-acceptance.json
+          printf 'Owner accepted isolated exact revision: `%s`.\n' "$REVISION" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-staging-acceptance-789
+          path: isolated-staging-acceptance.json
+          if-no-files-found: error
+          retention-days: 90

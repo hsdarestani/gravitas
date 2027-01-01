@@ -41,3 +41,13 @@ class PulsarObservation(models.Model):
             models.Index(fields=['surface', '-started_at'], name='pulsar_obs_surface_recent'),
             models.Index(fields=['status', '-started_at'], name='pulsar_obs_status_recent'),
         ]
+
+
+class PulsarProductionBudget(models.Model):
+    """One shared budget for production public and evaluation calls."""
+
+    name = models.CharField(max_length=16, primary_key=True)
+    day = models.DateField(null=True)
+    minute = models.DateTimeField(null=True)
+    daily_calls = models.PositiveIntegerField(default=0)
+    minute_calls = models.PositiveIntegerField(default=0)

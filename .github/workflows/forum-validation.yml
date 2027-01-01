@@ -53,7 +53,7 @@ jobs:
     timeout-minutes: 50
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Install isolated loopback-only Discourse after capacity checks

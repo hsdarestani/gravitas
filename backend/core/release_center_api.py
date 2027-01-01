@@ -17,9 +17,8 @@ from .operating_models import OperatingTask
 from .platform_access import can_view
 from .platform_runtime_v3 import _canonical_workspace, core_access, core_role
 from .platform_models import WorkspaceProfile
-from .release_evidence import health, staging_metadata, verified_ci
 from .release_models import ReleaseChange, ReleaseEvent, ReleaseRevision, VisualRehearsalPage
-from .visual_registry import registered, staging_topics, LINKS, PAGES, fields_for, preview, spec_for, validate_edits, values_for
+from .visual_registry import registered, LINKS, PAGES, fields_for, preview, spec_for, validate_edits, values_for
 
 
 State = ReleaseChange.State
@@ -660,27 +659,6 @@ def publication_history(request, page):
 
 
 @never_cache
-@require_http_methods(['GET'])
-def promotion_source(request):
-    from django.core import signing
-    if local_target() != 'staging' or not getattr(settings, 'RELEASE_CENTER_ENABLED', False):
-        return reply('unavailable', 404)
-    try:
-        pk, number = signing.loads(request.headers.get('X-Copy-Transfer', ''), salt='copy-transfer-v1', max_age=300)
-    except (signing.BadSignature, ValueError, TypeError):
-        return reply('invalid_transfer', 403)
-    change = ReleaseChange.objects.filter(pk=pk, revision=number, kind=Kind.VISUAL,
-                                          state=State.RELEASED, page__in=PAGES).first()
-    if not change or not change.events.filter(action='published_staging', revision=number).exists():
-        return reply('not_published', 409)
-    revision = change.revisions.get(number=number).payload
-    live = copy_values(change.page, live=True)
-    if any(live.get(k) != v or spec_for(change.page, k)[1] != 'text' for k,v in revision['after'].items()):
-        return reply('superseded_publication', 409)
-    return reply(page=change.page, change=pk, revision=number, before=revision['before'], after=revision['after'])
-
-
-@never_cache
 @require_http_methods(['POST'])
 def import_staging_publication(request):
     return reply('copy_studio_staging_only', 404)
@@ -884,31 +862,18 @@ def proposed_payload(data, kind, page, base=None):
         if observed:
             result['production_before'] = observed
     else:
-        origin = data.get('source', 'development')
-        if origin not in REGISTERED_SOURCES:
-            raise ValueError('invalid_change_source')
-        reference = text_value(data, 'source_reference', 500)
-        pr = data.get('pr')
-        sha = text_value(data, 'sha', 40)
-        previous = text_value(data, 'previous_sha', 40)
-        if pr is not None and (type(pr) is not int or not 0 < pr <= 2147483647):
-            raise ValueError('invalid_pr')
-        if any(value and re.fullmatch(r'[a-f0-9]{40}', value) is None for value in (sha, previous)):
-            raise ValueError('invalid_sha')
-        result.update(pr=pr, sha=sha, previous_sha=previous, source=origin, source_reference=reference)
+        raise ValueError('unsupported_release_kind')
     return result
 
 
 @never_cache
 @require_http_methods(['GET', 'POST'])
 def release_changes(request):
-    allowed, denied = grants(request)
+    allowed, denied = grants(request, editorial=True)
     if denied:
         return denied
     if request.method == 'GET':
-        changes = ReleaseChange.objects.select_related('author', 'task', 'reviewer').order_by('-updated_at', '-id')
-        if not copy_studio_enabled():
-            changes = changes.exclude(kind=Kind.VISUAL)
+        changes = ReleaseChange.objects.filter(kind=Kind.VISUAL).select_related('author', 'task', 'reviewer').order_by('-updated_at', '-id')
         if not (allowed['review'] or allowed['rehearse']):
             from django.db.models import Q
             scope = Q(author=request.user)
@@ -929,10 +894,8 @@ def release_changes(request):
     try:
         data = data_from(request)
         kind, page = data.get('kind'), data.get('page', '')
-        if kind not in Kind.values or (kind == Kind.VISUAL and not registered(page)):
+        if kind != Kind.VISUAL or not registered(page):
             raise ValueError('unsupported_release_kind')
-        if kind == Kind.VISUAL and not copy_studio_enabled():
-            return reply('copy_studio_staging_only', 404)
         task_id = data.get('task')
         if task_id is not None and (type(task_id) is not int or not 0 < task_id <= 2147483647):
             raise ValueError('invalid_task')
@@ -992,15 +955,13 @@ def rehearse(change, actor):
 @never_cache
 @require_http_methods(['GET', 'PATCH', 'POST'])
 def release_change(request, change_id):
-    allowed, denied = grants(request)
+    allowed, denied = grants(request, editorial=True)
     if denied:
         return denied
     with transaction.atomic():
-        change = ReleaseChange.objects.select_for_update().filter(pk=change_id).first()
+        change = ReleaseChange.objects.select_for_update().filter(pk=change_id, kind=Kind.VISUAL).first()
         if change is None or not visible(request.user, change, allowed):
             return reply('release_change_not_found', 404)
-        if change.kind == Kind.VISUAL and not copy_studio_enabled():
-            return reply('copy_studio_staging_only', 404)
         if request.method == 'GET':
             return reply(change=serialize(change, history=True))
         try:
@@ -1053,14 +1014,6 @@ def release_change(request, change_id):
                     return result
             elif action == 'restore_publication':
                 return restore_publication(change, request.user, data)
-            elif action == 'prepare_promotion':
-                from django.core import signing
-                if local_target() != 'staging' or not (own or publisher(request.user, 'staging')):
-                    return reply('promotion_forbidden', 403)
-                if (change.kind != Kind.VISUAL or change.state != State.RELEASED or change.page not in PAGES
-                        or not change.events.filter(action='published_staging', revision=change.revision).exists()):
-                    return reply('published_revision_required', 409)
-                return reply(transfer=signing.dumps([change.pk, change.revision], salt='copy-transfer-v1'))
             elif action == 'restore':
                 if not allowed['author']:
                     return reply('release_author_required', 403)
@@ -1095,10 +1048,6 @@ def release_change(request, change_id):
                 if action == 'approve':
                     change.approved_revision = change.revision
                 evidence = {'note': note}
-                if action == 'ready' and change.kind == Kind.DEVELOPMENT:
-                    revision = change.revisions.get(number=change.revision).payload
-                    if revision['sha'] or revision.get('source') in ('development', 'github'):
-                        evidence.update(verified_ci(data.get('ci_run'), revision['sha']))
                 change.state = target
                 audited(change, request.user, action, evidence)
             change.sequence += 1
@@ -1124,13 +1073,6 @@ def visual_catalog(request):
             content_id = field if field.startswith('shared_') else f'{key}.{field}'
             fields.append(dict(id=field, content_id=content_id, label=label, type=kind, limit=limit, value=values[field]))
         pages.append(dict(id=key, label=page[0], fields=fields))
-    if getattr(settings, 'GRAVIQUEST_STAGING', False):
-        for topic in staging_topics():
-            key = f'topic-{topic.pk}'
-            value = copy_values(key, live=True).get('heading', topic.title)
-            pages.append(dict(id=key, slug=topic.slug, label='Topic · '+topic.title, fields=[
-                dict(id='heading', content_id=key+'.heading', label='Topic heading',
-                     type='text', limit=220, value=value)]))
     return reply(pages=pages, links=LINKS, capabilities=allowed, user_id=request.user.pk,
                  environment=local_target(),
                  production_admin=publisher(request.user, 'production') or remote_production(request.user),
@@ -1183,13 +1125,3 @@ def copy_access(request):
     if denied:
         return denied
     return reply(author=allowed['author'])
-
-
-@never_cache
-@require_http_methods(['GET'])
-def release_status(request):
-    _, denied = grants(request)
-    if denied:
-        return denied
-    return reply(staging=staging_metadata(), staging_health=health('staging'),
-                 production_health=health('production'), production=None)

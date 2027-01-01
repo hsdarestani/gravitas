@@ -17,13 +17,10 @@ from .oidc_sessions import end_login, parent_session
 
 
 def registration():
-    stage = getattr(settings, "GRAVIQUEST_STAGING", False)
-    site = "https://staging.graviquest.com" if stage else "https://graviquest.com"
-    lms = (
-        "https://learn-staging.graviquest.com"
-        if stage
-        else "https://learn.graviquest.com"
-    )
+    if getattr(settings, "GRAVIQUEST_STAGING", False):
+        return None
+    site = "https://graviquest.com"
+    lms = "https://learn.graviquest.com"
     secret = getattr(settings, "OPENEDX_OIDC_CLIENT_SECRET", "")
     if (
         not settings.OPENEDX_ENABLED
@@ -41,7 +38,7 @@ def registration():
     ):
         return None
     return (
-        "graviquest-openedx-staging" if stage else "graviquest-openedx",
+        "graviquest-openedx",
         lms + "/auth/complete/oidc/",
         secret,
     )
@@ -75,11 +72,6 @@ def launch_url(course, *, approved_url=None):
     )
     if not registration():
         return url
-    if (
-        getattr(settings, "GRAVIQUEST_STAGING", False)
-        and key not in settings.OPENEDX_STAGING_COURSE_KEYS
-    ):
-        return ""
     # Use a relative target generated from the course key. Custom URLs never
     # become a redirect parameter, even when entered by an authorized editor.
     if not re.fullmatch(

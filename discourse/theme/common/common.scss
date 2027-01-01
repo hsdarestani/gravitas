@@ -3011,10 +3011,10 @@ html body.mobile-view .d-header .contents>.panel{margin-left:auto}
    the rl-* rules from assets/production-overrides.css, copied as they are, and
    the brand tokens they use that the Forum does not define, copied from
    assets/gravitas.css and scoped to the drawer. Change one, change both. */
-.rl-drawer{--g-z-modal:1000;--g-dur:220ms;--g-ease-fall:cubic-bezier(0.55, 0, 0.35, 1);--g-ease-orbit:cubic-bezier(0.16, 1, 0.3, 1);--g-space-sm:1rem;--g-space-md:1.5rem;--g-fs-h4:1.15rem;--g-track-head:-0.014em;--g-radius-pill:999px;--g-space-lg:2rem;--g-space-2xs:0.5rem;--g-fs-caption:0.8125rem;--g-lh-snug:1.35;--g-fs-eyebrow:0.75rem;--g-w-semibold:600;--g-track-eyebrow:0.1em;--g-fs-small:0.875rem;--g-w-medium:500;--g-signal-critical:#c9705f;--g-tint:212 201 190;--g-lh-body:1.65;--g-space-xs:0.75rem;--g-signal-caution:#c9a86c;--g-radius-sm:6px;--g-space-3xs:0.25rem;--g-dur-fast:120ms;--g-w-regular:400;--g-font-mono:"DM Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;font-family:"DM Sans",sans-serif;color:var(--g-text)}
-:root[data-theme="light"] .rl-drawer{--g-signal-critical:#a2483a;--g-tint:0 48 73;--g-signal-caution:#8a6a2f}
-.rl-drawer .g-nums{font-variant-numeric:tabular-nums}
-.rl-drawer h2,.rl-drawer h3{font-family:"DM Sans",sans-serif}
+.rl-drawer,.gq-saved-page{--g-z-modal:1000;--g-dur:220ms;--g-ease-fall:cubic-bezier(0.55, 0, 0.35, 1);--g-ease-orbit:cubic-bezier(0.16, 1, 0.3, 1);--g-space-sm:1rem;--g-space-md:1.5rem;--g-fs-h4:1.15rem;--g-track-head:-0.014em;--g-radius-pill:999px;--g-space-lg:2rem;--g-space-2xs:0.5rem;--g-fs-caption:0.8125rem;--g-lh-snug:1.35;--g-fs-eyebrow:0.75rem;--g-w-semibold:600;--g-track-eyebrow:0.1em;--g-fs-small:0.875rem;--g-w-medium:500;--g-signal-critical:#c9705f;--g-tint:212 201 190;--g-lh-body:1.65;--g-space-xs:0.75rem;--g-signal-caution:#c9a86c;--g-radius-sm:6px;--g-space-3xs:0.25rem;--g-dur-fast:120ms;--g-w-regular:400;--g-font-mono:"DM Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;font-family:"DM Sans",sans-serif;color:var(--g-text)}
+:root[data-theme="light"] :is(.rl-drawer,.gq-saved-page){--g-signal-critical:#a2483a;--g-tint:0 48 73;--g-signal-caution:#8a6a2f}
+:is(.rl-drawer,.gq-saved-page) .g-nums{font-variant-numeric:tabular-nums}
+:is(.rl-drawer,.gq-saved-page) :is(h2,h3){font-family:"DM Sans",sans-serif}
 html.rl-locked{overflow:hidden}
 
 .rl-drawer { position: fixed; inset: 0; z-index: var(--g-z-modal); }
@@ -3218,4 +3218,15 @@ html.rl-locked{overflow:hidden}
 /* Above the Forum header (z-index 1000) and the phone sheet, as on the site. */
 .rl-drawer{--g-z-modal:1200}
 /* Discourse colours every link; the drawer rows keep the text colour, as on the site. */
-.rl-drawer a.rl-row__link,.rl-drawer a.rl-row__link:visited,.rl-drawer a.rl-row__link:hover{color:var(--g-text)}
+:is(.rl-drawer,.gq-saved-page) a.rl-row__link,:is(.rl-drawer,.gq-saved-page) a.rl-row__link:visited,:is(.rl-drawer,.gq-saved-page) a.rl-row__link:hover{color:var(--g-text)}
+
+/* ---- 2026-12-15: Activity > Bookmarks lists everything saved ----------------
+   SavedPage (account-tools.gjs) draws the drawer's list on the member's own
+   Bookmarks tab, from the above-user-bookmarks outlet. Forum bookmarks are in
+   that list as Saved Threads, so Discourse's own list, its search box and its
+   "You haven't bookmarked anything yet" go; on anyone else's profile the
+   outlet stays empty and Discourse's page is as it was. */
+html body.user-activity-bookmarks-page .user-content .loading-container:has(.gq-saved-page) > :not(.gq-saved-page,:has(.gq-saved-page)){display:none!important}
+.gq-saved-page{display:grid;gap:var(--g-space-lg);align-content:start;max-width:48rem;padding-block:.5rem 1rem}
+.gq-saved-page .rl-filter{justify-self:start;max-width:100%}
+.gq-saved-page .rl-foot__note{margin:0}

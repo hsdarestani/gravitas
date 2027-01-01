@@ -3,7 +3,7 @@ import html
 import json
 import logging
 import secrets
-import uuid
+import hashlib
 from datetime import timedelta
 
 import requests
@@ -45,12 +45,26 @@ FIELD_LABELS = {
 
 
 def _user_name(user):
-    return user.get_full_name() or user.first_name or user.email or user.get_username()
+    if not user.is_active:
+        return 'Former member'
+    username = user.get_username()
+    return user.get_full_name() or (username if username and '@' not in username else 'A team member')
 
 
-def _task_url(task_id=None):
+def _task_url(task_id=None, detail='details'):
     base = settings.PUBLIC_BASE_URL.rstrip('/')
-    return f'{base}/workspace/core/tasks' + (f'?task={task_id}' if task_id else '')
+    return f'{base}/api/workspace-v2/studio/#page=mine' + (
+        f'&task={task_id}&detail={detail}' if task_id else ''
+    )
+
+
+def _may_notify(user, task):
+    from .platform_access import can_view
+    from .studio_scope import eligible_notice
+    from .platform_runtime_v3 import core_access
+
+    return (user.is_active and core_access(user, task.workspace) and eligible_notice(task)
+            and can_view(user, task) and (not task.project_id or can_view(user, task.project)))
 
 
 def _display(value):
@@ -72,6 +86,10 @@ def _change_lines(detail):
     for field, change in changes.items():
         if not isinstance(change, dict):
             continue
+        if field not in FIELD_LABELS:
+            continue
+        if change.get('from') == change.get('to'):
+            continue
         label = FIELD_LABELS.get(field, field.replace('_', ' ').title())
         before, after = change.get('from'), change.get('to')
         if field in {'description', 'definition_of_done', 'blocked_reason'}:
@@ -84,7 +102,7 @@ def _change_lines(detail):
 def _event_copy(task, action, actor, detail):
     actor_name = _user_name(actor) if actor else 'GraviQuest'
     title = task.title
-    link = _task_url(task.pk)
+    link = _task_url(task.pk, 'notes' if action == 'task.comment_added' else 'details')
 
     if action == 'task.created':
         subject = f'New task assigned: {title}'
@@ -99,8 +117,13 @@ def _event_copy(task, action, actor, detail):
         lines = _change_lines(detail or {})
         if not lines:
             return None
-        subject = f'Task updated: {title}'
-        intro = f'{actor_name} updated your task.'
+        if 'owner' in (detail or {}).get('changes', {}):
+            subject = f'Task assigned: {title}'
+            intro = f'{actor_name} assigned this task to you. Review the requirements and due date.'
+        else:
+            fields = ', '.join(line.split(':', 1)[0].removesuffix(' updated') for line in lines)
+            subject = f'{fields} changed: {title}'
+            intro = f'{actor_name} changed {fields.lower()}.'
     elif action == 'task.moved':
         old = (detail or {}).get('from_status')
         new = (detail or {}).get('to_status')
@@ -110,6 +133,8 @@ def _event_copy(task, action, actor, detail):
         intro = f'{actor_name} changed the task status.'
         lines = [f'Status: {_display(old)} → {_display(new)}']
     elif action.startswith('task.checklist_item_'):
+        if action == 'task.checklist_item_updated' and not (detail or {}).get('changes', {}).get('title'):
+            return None
         subject = f'Checklist changed: {title}'
         item = (detail or {}).get('checklist_item_title') or ''
         changes = (detail or {}).get('changes') or {}
@@ -137,12 +162,15 @@ def _event_copy(task, action, actor, detail):
         name = str((detail or {}).get('name') or '').strip()
         lines = [name] if name else []
     else:
-        subject = f'Task changed: {title}'
-        intro = f'{actor_name} changed your task.'
+        if action not in ('task.attachment_deleted', 'task.external_link_added', 'task.external_link_removed'):
+            return None
+        change = action.split('.')[1].replace('_', ' ')
+        subject = f'{change.capitalize()}: {title}'
+        intro = f'{actor_name} · {change}.'
         lines = []
 
     due = task.due_date.isoformat() if task.due_date else None
-    body_lines = [intro, '', f'Task: {title}']
+    body_lines = [intro]
     body_lines.extend(lines)
     if due:
         body_lines.append(f'Due: {due}')
@@ -152,17 +180,13 @@ def _event_copy(task, action, actor, detail):
 
 def _recipient_ids(task, action, actor, detail):
     ids = {task.owner_id}
-    if action == 'task.updated':
-        changes = (detail or {}).get('changes') or {}
-        owner_change = changes.get('owner') if isinstance(changes, dict) else None
-        if isinstance(owner_change, dict):
-            old = owner_change.get('from')
-            if isinstance(old, dict) and old.get('id'):
-                ids.add(int(old['id']))
-    elif action == 'task.comment_added':
-        # A comment is a reply to everyone who already spoke on the task, not
-        # only to its owner.
-        ids.update(task.board_comments.order_by().values_list('author_id', flat=True).distinct())
+    # A reassignment only concerns the new owner. A reply is for its
+    # parent author and the owner, not every past participant.
+    if action == 'task.comment_added' and (detail or {}).get('comment_id'):
+        parent_author = task.board_comments.filter(pk=detail['comment_id']).values_list(
+            'parent__author_id', flat=True).first()
+        if parent_author:
+            ids.add(parent_author)
     excluded = set()
     for value in (detail or {}).get('exclude_user_ids') or []:
         try:
@@ -181,8 +205,10 @@ def _preference(user):
 
 
 def _enqueue_for_user(user, task, event_key, event_type, subject, body, payload, *, reminder=False, actor=None):
-    if not user or not user.is_active:
+    if not user or not user.is_active or (task and not _may_notify(user, task)):
         return 0
+    if task:
+        payload = {**payload, 'task_id': task.pk}
     pref = _preference(user)
     if reminder:
         if not pref.due_reminders_enabled:
@@ -276,7 +302,13 @@ def enqueue_task_event(task, action, actor=None, detail=None):
     if not copy:
         return 0
     subject, body, payload = copy
-    event_key = f'event:{uuid.uuid4().hex}'
+    # Stable on a retry of the same write. Distinct comments and later
+    # changes back to the same value still have independent identities.
+    info = detail or {}
+    revision = info.get('comment_id') or info.get('attachment_id') or task.updated_at.isoformat()
+    key = json.dumps([task.pk, action, getattr(actor, 'pk', None), revision, info],
+                     sort_keys=True, default=str)
+    event_key = 'event:' + hashlib.sha256(key.encode()).hexdigest()
     recipient_ids = _recipient_ids(task, action, actor, detail or {})
     users = User.objects.filter(pk__in=recipient_ids, is_active=True)
     return sum(
@@ -290,13 +322,13 @@ def enqueue_studio_task_notice(task, actor, event_type, event_id, recipients, la
     from .platform_access import can_view
     from .platform_runtime_v3 import core_access
 
-    link = _task_url(task.pk)
+    link = _task_url(task.pk, 'workflow' if event_type.startswith('task.qa_') else 'details')
     title = f'{label}: {task.title}'
     users = User.objects.filter(pk__in=set(recipients) - {actor.pk}, is_active=True)
     return sum(
         _enqueue_for_user(
             user, task, f'studio:{task.pk}:{event_type}:{event_id}', event_type,
-            title, f'{title}\n\nOpen task: {link}', {'url': link}, actor=actor,
+            title, f'{_user_name(actor)} · {label}\n\nOpen task: {link}', {'url': link}, actor=actor,
         )
         for user in users
         if core_access(user, task.workspace) and can_view(user, task)
@@ -310,7 +342,7 @@ def enqueue_task_mentions(task, actor, mentioned_users, *, comment_id, comment_p
         return 0
     actor_name = _user_name(actor) if actor else 'GraviQuest'
     subject = f'You were mentioned: {task.title}'
-    link = _task_url(task.pk)
+    link = _task_url(task.pk, 'notes')
     preview = str(comment_preview or '').strip()
     body = (
         f'{actor_name} mentioned you in a task comment.\n\n'
@@ -445,10 +477,18 @@ def _send_telegram(row):
         if not eligible or DailyWorkReport.objects.filter(user=row.recipient, report_date=report_day(), status='confirmed').exists():
             return 'skipped'
     text = f'{row.subject}\n\n{row.body}'
+    if not row.task_id and row.event_type.startswith('task.'):
+        text = text.replace(settings.PUBLIC_BASE_URL.rstrip('/') + '/workspace/core/tasks', _task_url())
+    if row.task_id and row.event_type.startswith('task.'):
+        detail = ('workflow' if row.event_type.startswith('task.qa_') else
+                  'notes' if row.event_type in ('task.comment_added', 'task.mentioned') else 'details')
+        # Upgrade queued links too and reserve space for the destination.
+        suffix = '\n\nOpen task: ' + _task_url(row.task_id, detail)
+        text = text.rsplit('\nOpen task:', 1)[0].rstrip()[:4096-len(suffix)] + suffix
     payload = {
         'chat_id': pref.telegram_chat_id,
         'text': text[:4096],
-        'disable_web_page_preview': False,
+        'disable_web_page_preview': True,
     }
     if row.event_type == 'daily.checkin':
         payload['reply_markup'] = {'inline_keyboard': [[{'text': 'Write daily report · گزارش روزانه', 'callback_data': 'wr:start'}]]}
@@ -474,16 +514,48 @@ def deliver_pending(limit=100):
     )
     sent = failed = skipped = 0
     for row_id in ids:
+        # A conditional lease prevents two workers with the same snapshot
+        # from sending the same delivery. A crashed worker's lease expires.
+        claimed = TaskNotificationOutbox.objects.filter(
+            pk=row_id, status__in=['pending', 'failed'], attempts__lt=5, available_at__lte=timezone.now(),
+        ).update(available_at=timezone.now() + timedelta(minutes=5))
+        if not claimed:
+            continue
         row = TaskNotificationOutbox.objects.select_related('recipient', 'task').filter(pk=row_id).first()
         if not row:
             continue
         try:
-            result = _send_email(row) if row.channel == TaskNotificationOutbox.Channel.EMAIL else _send_telegram(row)
+            if not row.recipient.is_active or (row.task_id and not _may_notify(row.recipient, row.task)):
+                result = 'excluded'
+            elif not row.task_id and row.payload.get('task_id') and row.event_type != 'task.deleted':
+                result = 'excluded'
+            elif row.event_type.startswith('workflow_review.'):
+                from .workspace_studio_workflow_review import review_delivery_allowed
+                result = _send_telegram(row) if (
+                    row.channel == TaskNotificationOutbox.Channel.TELEGRAM
+                    and _preference(row.recipient).task_changes_enabled and review_delivery_allowed(row)
+                ) else 'excluded'
+            elif row.event_type.startswith('task.due_') and (
+                not row.task_id or row.task.owner_id != row.recipient_id
+                or str(row.task.due_date) != row.payload.get('due_date')
+                or row.task.status in (WorkStatus.DONE, WorkStatus.ARCHIVED)
+                or not _preference(row.recipient).due_reminders_enabled
+            ):
+                result = 'excluded'
+            elif row.event_type.startswith('task.') and not _preference(row.recipient).task_changes_enabled:
+                result = 'excluded'
+            elif row.event_type in ('task.created', 'task.updated') and row.task_id and row.task.owner_id != row.recipient_id:
+                result = 'excluded'
+            else:
+                result = _send_email(row) if row.channel == TaskNotificationOutbox.Channel.EMAIL else _send_telegram(row)
             row.status = TaskNotificationOutbox.Status.SENT
             row.sent_at = timezone.now()
             row.last_error = '' if result == 'sent' else 'skipped_by_current_preference'
             row.attempts += 1
-            row.save(update_fields=['status', 'sent_at', 'last_error', 'attempts', 'updated_at'])
+            # Release the lease on terminal rows so an explicit requeue
+            # immediately rechecks current preferences and report state.
+            row.available_at = row.sent_at
+            row.save(update_fields=['status', 'sent_at', 'available_at', 'last_error', 'attempts', 'updated_at'])
             if result == 'sent':
                 sent += 1
             else:
@@ -524,6 +596,20 @@ def _settings_json(pref):
     }
 
 
+def studio_notice(row):
+    """Same read-only shape for initial state and the periodic Inbox refresh."""
+    notice = {k: row[k] for k in ('id', 'title', 'event_type', 'actor', 'task_id', 'read', 'created_at')}
+    if row['payload'].get('studio'):
+        notice['body'] = row['body']
+        notice.update({k: row['payload'][k] for k in ('url', 'project_id', 'reminder_target', 'reminder_type')
+                       if k in row['payload']})
+        if 'actionable' in row:
+            notice['actionable'] = row['actionable']
+    elif row['task_id']:
+        notice.update(body=row.get('studio_summary', ''), project_id=row.get('studio_project_id'))
+    return notice
+
+
 def _in_app_json(row):
     return {
         'id': row.pk,
@@ -544,12 +630,14 @@ def _in_app_json(row):
 
 @require_http_methods(['GET', 'PATCH'])
 def task_in_app_notifications(request):
-    from .workspace_studio_mentions import studio_notification_access, studio_scoped_filter
+    from .workspace_studio_mentions import studio_notification_access
 
     if not request.user.is_authenticated:
         return JsonResponse({'ok': False, 'error': 'authentication_required'}, status=401)
 
-    qs = TaskInAppNotification.objects.filter(recipient=request.user).select_related('actor', 'task')
+    qs = TaskInAppNotification.objects.filter(recipient=request.user).select_related(
+        'actor', 'task__workspace', 'task__project__workspace')
+    scope_access = studio_notification_access(request.user)
     if request.method == 'PATCH':
         try:
             payload = json.loads(request.body or '{}')
@@ -567,29 +655,64 @@ def task_in_app_notifications(request):
             target = target.filter(pk__in=clean)
         elif not payload.get('all'):
             return JsonResponse({'ok': False, 'error': 'ids_or_all_required'}, status=400)
-        target.update(read_at=timezone.now())
-
-    scope_access = studio_notification_access(request.user)
+        visible = [row.pk for row in target.iterator() if scope_access(row) is not None]
+        target.filter(pk__in=visible).update(read_at=timezone.now())
     notifications = []
+    review_requests = {}
+    unread_count = 0
     for row in qs.iterator(chunk_size=50):
         scope = scope_access(row)
         if scope is None:
             continue
+        unread_count += int(row.read_at is None)
+        if len(notifications) >= 50 and row.read_at is not None:
+            continue
         item = _in_app_json(row)
+        if row.task_id and not scope:
+            # Provide an allowlisted summary, never pass raw change metadata to Studio.
+            detail = item['payload'].get('changes', {})
+            summary = ''
+            if row.event_type == 'task.updated':
+                summary = ' · '.join(_change_lines(detail))
+                if isinstance(detail, dict) and 'owner' in (detail.get('changes') or {}):
+                    item['title'] = 'Task reassigned'
+            elif row.event_type == 'task.moved' and isinstance(detail, dict):
+                summary = f"{_display(detail.get('from_status'))} → {_display(detail.get('to_status'))}"
+            elif row.event_type == 'task.comment_added' and isinstance(detail, dict):
+                summary = str(detail.get('comment_preview') or '')
+            elif row.event_type == 'task.mentioned':
+                summary = row.body.partition('Comment: ')[2].split('\nOpen task:')[0].strip()
+            elif row.event_type.startswith('task.checklist_item_') and isinstance(detail, dict):
+                summary = str(detail.get('checklist_item_title') or '')
+            item['studio_summary'] = summary[:400]
+            item['studio_project_id'] = row.task.project_id
         if scope:
+            if 'meeting_title' in scope:
+                item['title'] = scope['meeting_title']
             item['body'] = scope['body']
             item['payload'] = {'url': scope['url'], 'project_id': scope['project_id'], 'studio': True}
             item['payload'].update({k: row.payload[k] for k in ('reminder_target', 'reminder_type') if k in row.payload})
+        if row.event_type == 'workflow_review.submitted':
+            item['actionable'] = False
+            parts = row.event_key.split(':')
+            if (len(parts) == 3 and parts[0] == 'workflow-review' and parts[2] == 'submitted'
+                    and parts[1].isdecimal() and len(parts[1]) <= 18):
+                review_requests[int(parts[1])] = item
         notifications.append(item)
-        if len(notifications) == 50:
-            break
-    unread = qs.filter(read_at__isnull=True)
-    scoped = studio_scoped_filter()
+    if review_requests:
+        # Keep history readable without prompting decisions on old revisions.
+        from .models import WorkspaceStudioWorkflowReview as Review
+        pending = Review.objects.filter(pk__in=review_requests, status=Review.Status.PENDING,
+                                        project__archived=False)
+        for pk, project_id in pending.values_list('pk', 'project_id'):
+            entry = review_requests[pk]
+            entry['actionable'] = str(entry['payload'].get('project_id')) == str(project_id)
+        for item in review_requests.values():
+            if not item['actionable']:
+                item['body'] = ' · '.join(filter(None, (item['body'], 'Review request closed')))
     return JsonResponse({
         'ok': True,
-        'unread_count': unread.exclude(scoped).count() + sum(
-            scope_access(row) is not None for row in unread.filter(scoped).iterator(chunk_size=50)
-        ),
+        'unread_count': unread_count,
         'notifications': notifications,
     })
 

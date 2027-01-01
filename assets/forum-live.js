@@ -37,7 +37,7 @@
   }
   function forumURL(value) {
     var parsed = new URL(value, location.href);
-    if (parsed.protocol !== 'https:' || (location.hostname === 'staging.graviquest.com' && parsed.origin !== 'https://forum-staging.graviquest.com')) throw new Error('unsafe_url');
+    if (parsed.protocol !== 'https:') throw new Error('unsafe_url');
     return parsed.href;
   }
   function count(value) { return Number.isInteger(value) && value >= 0 ? String(value) : '—'; }
@@ -76,7 +76,9 @@
     a.append(main, who, replies, views, activity); li.append(a); return li;
   }
   function initials(p) {
-    var avatar = el('span', 'avatar fm-av', Array.from(p.name || p.username || '?').slice(0, 2).join('').toUpperCase());
+    var raw = String(p.name || p.username || '').trim();
+    var first = raw ? (window.Intl && Intl.Segmenter ? Array.from(new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(raw))[0].segment : Array.from(raw)[0]) : '?';
+    var avatar = el('span', 'avatar fm-av', (first || '?').toLocaleUpperCase());
     avatar.title = nameOf(p); return avatar;
   }
   function row(t, layout) {
@@ -273,7 +275,7 @@
           if (host.closest('[data-forum-topic]')) replaceLegacyWriter(host, key);
         }).catch(function () {
           failure(host, load, 'This conversation is not available here yet.');
-          host.append(link('Open the Forum', location.hostname === 'staging.graviquest.com' ? 'https://forum-staging.graviquest.com/' : 'https://forum.graviquest.com/'));
+          host.append(link('Open the Forum', 'https://forum.graviquest.com/'));
         });
       }
       load();

@@ -347,7 +347,11 @@ class NextcloudOIDCSSOTests(TestCase):
         spaces = ensure_platform_workspaces(self.user)
         peer = User.objects.create_user(username='readly-peer@example.test')
         core = spaces['core']
+        from .operating_models import OperatingProcess
+        from .test_workspace_studio import bind_project
         project = ResearchProject.objects.create(workspace=spaces['research'], owner=self.user, title='Reading')
+        self.assertEqual(studio_scope(self.user), [])
+        bind_project(project, OperatingProcess.objects.create(workspace=core, key='qa', name='QA'))
         task = OperatingTask.objects.create(workspace=core, project=project, owner=self.user,
                                             title='Read', status=WorkStatus.READY, definition_of_done='Discuss')
         ResearchProject.objects.create(workspace=spaces['research'], owner=peer, title='Unrelated')
@@ -363,6 +367,38 @@ class NextcloudOIDCSSOTests(TestCase):
         self.assertNotIn(project.pk, [p['id'] for p in studio_scope(peer)])
         membership.delete()
         self.assertEqual(studio_scope(peer), [])
+
+    @override_settings(PUBLIC_BASE_URL='https://graviquest.com', GRAVIQUEST_STAGING=False,
+                       STAGING_RP_SECRET='s'*48, READLY_OIDC_CLIENT_SECRET='r'*48)
+    def test_staging_rp(self):
+        from . import staging_client as rp
+        from .email_verification import mark_email_verified
+        self.client.force_login(self.user)
+        verifier = 'x'*64
+        query = dict(client_id=rp.CLIENT, response_type='code', scope='openid', state='state', nonce='nonce',
+                     code_challenge_method='S256', code_challenge=_b64url(hashlib.sha256(verifier.encode()).digest()),
+                     redirect_uri=rp.CALLBACK)
+        url = '/api/oidc/authorize/'
+        self.assertEqual(self.client.get(url, query).status_code, 403)
+        mark_email_verified(self.user)
+        with override_settings(GRAVIQUEST_STAGING=True):
+            self.assertIsNone(rp.registration())
+        for change in ({'scope':'openid email'}, {'nonce':''}, {'redirect_uri':'https://graviquest.com/'}):
+            self.assertEqual(self.client.get(url, {**query, **change}).status_code, 400)
+        code = parse_qs(urlparse(self.client.get(url, query)['Location']).query)['code'][0]
+        body = dict(client_id=rp.CLIENT, redirect_uri=rp.CALLBACK, grant_type='authorization_code',
+                    code=code, code_verifier=verifier, client_secret='s'*48)
+        endpoint = '/api/oidc/token/'
+        self.assertEqual(self.client.post(endpoint, {**body,'client_secret':'r'*48}).status_code, 401)
+        token = self.client.post(endpoint,body).json()
+        self.assertEqual(self.client.post(endpoint,body).status_code, 400)
+        self.assertEqual(set(_decode_part(token['id_token'].split('.')[1])),
+                         {'iss','sub','aud','exp','iat','auth_time','nonce'})
+        def info():
+            return self.client.get('/api/oidc/userinfo/', HTTP_AUTHORIZATION='Bearer '+token['access_token'])
+        self.assertEqual(info().json(), {'sub':f'gravitas:{self.user.pk}'})
+        self.client.logout()
+        self.assertEqual(info().status_code,401)
 
     def test_guest_launch_preserves_folder_and_rechecks_entitlements(self):
         target = '/api/platform/nextcloud/sso/?next=%2Fapps%2Ffiles%2Ffiles%3Fdir%3D%252FResearch'
@@ -491,20 +527,21 @@ class NextcloudOIDCSSOTests(TestCase):
 
 
 @override_settings(
-    GRAVIQUEST_STAGING=True,
-    PUBLIC_BASE_URL='https://staging.graviquest.com',
-    GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc',
-    GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud-staging',
-    GRAVITAS_OIDC_CLIENT_SECRET='stage-nextcloud-client-test',
-    NEXTCLOUD_PUBLIC_URL='https://staging.graviquest.com/nextcloud',
+    GRAVIQUEST_STAGING=False,
+    PUBLIC_BASE_URL='https://graviquest.com',
+    GRAVITAS_OIDC_ISSUER='https://graviquest.com/api/oidc',
+    GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud',
+    GRAVITAS_OIDC_CLIENT_SECRET='test-cloud-client',
+    NEXTCLOUD_PUBLIC_URL='https://cloud.graviquest.com',
+    NEXTCLOUD_OIDC_PROVIDER_ID='7',
     NEXTCLOUD_OIDC_LOGOUT_ENABLED=True,
     GRAVITAS_FORUM_URL='',
 )
 class NextcloudLogoutTests(TestCase):
-    issuer = 'https://staging.graviquest.com/api/oidc'
-    origin = 'https://staging.graviquest.com/nextcloud'
+    issuer = 'https://graviquest.com/api/oidc'
+    origin = 'https://cloud.graviquest.com'
     end = '/api/oidc/end-session/'
-    client_id = 'gravitas-nextcloud-staging'
+    client_id = 'gravitas-nextcloud'
 
     def setUp(self):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -533,7 +570,7 @@ class NextcloudLogoutTests(TestCase):
         self.assertEqual(response.status_code, 302)
         code = parse_qs(urlparse(response['Location']).query)['code'][0]
         response = browser.post('/api/oidc/token/', {
-            'client_id': self.client_id, 'client_secret': 'stage-nextcloud-client-test',
+            'client_id': self.client_id, 'client_secret': 'test-cloud-client',
             'redirect_uri': callback, 'grant_type': 'authorization_code', 'code': code,
         })
         self.assertEqual(response.status_code, 200)
@@ -556,7 +593,7 @@ class NextcloudLogoutTests(TestCase):
             retry_pending()
             self.assertEqual(post.call_count, 2)
         url = post.call_args.args[0]
-        self.assertEqual(url, self.origin + '/index.php/apps/user_oidc/backchannel-logout/gravitas-staging')
+        self.assertEqual(url, self.origin + '/index.php/apps/user_oidc/backchannel-logout/gravitas')
         self.assertFalse(post.call_args.kwargs['allow_redirects'])
         claims = _decode_part(post.call_args.kwargs['data']['logout_token'].split('.')[1])
         self.assertEqual((claims['aud'], claims['iss'], claims['sid'], claims['events']),
@@ -577,7 +614,7 @@ class NextcloudLogoutTests(TestCase):
         self.assertEqual(external.get(self.end, params).status_code, 303)
         self.assertTrue(external.get('/api/auth/me/').json()['authenticated'])
         self.assertEqual(self.client.get(self.end, {**params, 'post_logout_redirect_uri':
-                                                   'https://cloud.graviquest.com/'}).status_code, 400)
+                                                   'https://staging.graviquest.com/nextcloud/'}).status_code, 400)
         with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)):
             with self.captureOnCommitCallbacks(execute=True):
                 self.assertEqual(self.client.get(self.end, params).status_code, 303)
@@ -587,11 +624,14 @@ class NextcloudLogoutTests(TestCase):
         self.assertEqual(self.client.get(self.end, params).status_code, 303)
         self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
 
-    def test_explicit_flag_and_staging_issuer_are_required(self):
+    def test_explicit_flag_and_production_issuer_are_required(self):
         for overrides in (
-            {'GRAVIQUEST_STAGING': False},
+            {'GRAVIQUEST_STAGING': True},
+            {'NEXTCLOUD_OIDC_PROVIDER_ID': ''},
+            {'NEXTCLOUD_PUBLIC_URL': 'https://staging.graviquest.com/nextcloud'},
+            {'GRAVITAS_OIDC_CLIENT_ID': 'gravitas-nextcloud-staging'},
             {'NEXTCLOUD_OIDC_LOGOUT_ENABLED': False},
-            {'GRAVITAS_OIDC_ISSUER': 'https://graviquest.com/api/oidc'},
+            {'GRAVITAS_OIDC_ISSUER': 'https://staging.graviquest.com/api/oidc'},
         ):
             with self.subTest(**overrides), override_settings(**overrides):
                 discovery = self.client.get('/api/oidc/.well-known/openid-configuration').json()
@@ -609,3 +649,175 @@ class NextcloudLogoutTests(TestCase):
             retry_pending()
         self.assertEqual(post.call_count, 2)
         self.assertEqual(OIDCAccessToken.objects.filter(scope=PENDING).count(), 1)
+
+    def test_hint_is_not_a_bearer_or_a_cross_user_logout(self):
+        from django.test import Client
+
+        hint = self.issue_hint(self.client)
+        response = self.client.get('/api/oidc/userinfo/', HTTP_AUTHORIZATION='Bearer ' + hint)
+        self.assertEqual(response.status_code, 401)
+        other = Client()
+        other.force_login(User.objects.create_user(username='other'))
+        params = {'client_id': self.client_id, 'id_token_hint': hint,
+                  'post_logout_redirect_uri': self.origin + '/'}
+        self.assertEqual(other.get(self.end, params).status_code, 303)
+        self.assertTrue(other.get('/api/auth/me/').json()['authenticated'])
+        self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+        params['client_id'] = [self.client_id, self.client_id]
+        self.assertEqual(self.client.get(self.end, params).status_code, 400)
+
+    def test_existing_logout_job_retries_only_relevant_session(self):
+        from django.core.management import call_command
+        from .nextcloud_oidc_logout import PENDING
+
+        self.issue_hint(self.client)
+        self.client.post('/api/auth/logout/')
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with override_settings(GRAVIQUEST_STAGING=True):
+                call_command('process_forum_logouts')
+            send.assert_not_called()
+            call_command('process_forum_logouts')
+            send.assert_called_once()
+            self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())
+
+    def test_expired_cloud_parent_without_logout_is_recovered(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import retry_pending
+
+        sibling = Client()
+        sibling.force_login(self.user)
+        hint = self.issue_hint(self.client)
+        self.issue_hint(sibling)
+        expired = timezone.now() - timedelta(seconds=10)
+        Session.objects.filter(session_key=self.client.session.session_key).update(expire_date=expired)
+        OIDCAccessToken.objects.filter(token_hash=hashlib.sha256(hint.encode()).hexdigest()).update(
+            expires_at=expired + timedelta(days=1))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with override_settings(GRAVIQUEST_STAGING=True):
+                retry_pending()
+            send.assert_not_called()
+            retry_pending()
+            retry_pending()
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(hint.split('.')[1])['sid'])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])
+
+    def test_deleted_cloud_parent_is_recovered_without_ending_live_sibling(self):
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+
+        stale, sibling = Client(), Client()
+        for browser in (stale, sibling):
+            browser.force_login(self.user)
+        old = self.issue_hint(stale)
+        self.issue_hint(sibling)
+        current = self.issue_hint(self.client)
+        Session.objects.filter(session_key=stale.session.session_key).delete()
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            with self.captureOnCommitCallbacks(execute=True):
+                self.client.post('/api/auth/logout/')
+            sids = [_decode_part(call.kwargs['data']['logout_token'].split('.')[1])['sid']
+                    for call in send.call_args_list]
+            self.assertEqual(sids, [_decode_part(token.split('.')[1])['sid'] for token in (current, old)])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])
+
+    def test_timer_moves_past_renewed_parent_to_expired_login(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import SESSION, retry_pending
+
+        expired = Client()
+        expired.force_login(self.user)
+        self.issue_hint(self.client)
+        old = self.issue_hint(expired)
+        now = timezone.now()
+        Session.objects.filter(session_key=expired.session.session_key).delete()
+        # The first parent was renewed after its hint was recorded.
+        OIDCAccessToken.objects.filter(scope=SESSION).update(expires_at=now + timedelta(hours=23))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            retry_pending(limit=1)
+            send.assert_not_called()
+            retry_pending(limit=1)
+            retry_pending(limit=1)
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(old.split('.')[1])['sid'])
+        self.assertTrue(self.client.get('/api/auth/me/').json()['authenticated'])
+
+    def test_timer_revisits_failed_delivery_after_next_batch(self):
+        from django.contrib.sessions.models import Session
+        from .nextcloud_oidc_logout import PENDING, SESSION, retry_pending
+
+        hints = [self.issue_hint(self.client) for _ in range(2)]
+        Session.objects.filter(session_key=self.client.session.session_key).delete()
+        OIDCAccessToken.objects.filter(scope=SESSION).update(scope=PENDING)
+        responses = [SimpleNamespace(status_code=status) for status in (503, 200, 200)]
+        with patch('core.nextcloud_oidc_logout.requests.post', side_effect=responses) as send:
+            for count in range(1, 4):
+                retry_pending(limit=1)
+                self.assertEqual(send.call_count, count)
+            sent = [_decode_part(call.kwargs['data']['logout_token'].split('.')[1])['sid']
+                    for call in send.call_args_list]
+            self.assertEqual(sent, [_decode_part(hint.split('.')[1])['sid'] for hint in hints + hints[:1]])
+        self.assertFalse(OIDCAccessToken.objects.filter(scope=PENDING).exists())
+
+    def test_timer_recovers_deleted_parent_before_recorded_expiry(self):
+        from django.contrib.sessions.models import Session
+        from django.test import Client
+        from .nextcloud_oidc_logout import retry_pending
+
+        active = Client()
+        active.force_login(self.user)
+        self.issue_hint(active)
+        gone = self.issue_hint(self.client)
+        Session.objects.filter(session_key=self.client.session.session_key).delete()
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            for _ in range(3):
+                retry_pending(limit=1)
+            send.assert_called_once()
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(gone.split('.')[1])['sid'])
+        self.assertTrue(active.get('/api/auth/me/').json()['authenticated'])
+
+    @override_settings(GRAVIQUEST_STAGING=True, PUBLIC_BASE_URL='https://staging.graviquest.com',
+                       GRAVITAS_OIDC_ISSUER='https://staging.graviquest.com/api/oidc',
+                       GRAVITAS_OIDC_CLIENT_ID='gravitas-nextcloud-staging',
+                       NEXTCLOUD_PUBLIC_URL='https://staging.graviquest.com/nextcloud')
+    def test_isolated_staging_expiry_only_targets_bound_login(self):
+        from datetime import timedelta
+        from django.contrib.sessions.models import Session
+        from django.core.management import call_command
+        from django.test import Client
+        from django.utils import timezone
+        from .nextcloud_oidc_logout import enabled
+        self.origin = 'https://staging.graviquest.com/nextcloud'
+        self.client_id = 'gravitas-nextcloud-staging'
+        self.assertTrue(enabled())
+        for wrong in ({'NEXTCLOUD_PUBLIC_URL': 'https://cloud.graviquest.com'},
+                      {'NEXTCLOUD_OIDC_LOGOUT_ENABLED': False}, {'GRAVIQUEST_STAGING': False},
+                      {'GRAVITAS_OIDC_CLIENT_ID': 'gravitas-nextcloud'},
+                      {'GRAVITAS_OIDC_ISSUER': 'https://graviquest.com/api/oidc'}):
+            with override_settings(**wrong):
+                self.assertFalse(enabled())
+        sibling = Client()
+        sibling.force_login(self.user)
+        self.issue_hint(sibling)
+        hint = self.issue_hint(self.client)
+        params = dict(client_id=self.client_id, post_logout_redirect_uri='https://cloud.graviquest.com/')
+        self.assertEqual(self.client.get(self.end, params).status_code, 400)
+        Session.objects.filter(session_key=self.client.session.session_key).update(
+            expire_date=timezone.now() - timedelta(seconds=1))
+        with patch('core.nextcloud_oidc_logout.requests.post', return_value=SimpleNamespace(status_code=200)) as send:
+            call_command('process_nextcloud_logouts')
+            call_command('process_nextcloud_logouts')
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[0], self.origin + '/index.php/apps/user_oidc/backchannel-logout/gravitas-staging')
+            claims = _decode_part(send.call_args.kwargs['data']['logout_token'].split('.')[1])
+            self.assertEqual(claims['sid'], _decode_part(hint.split('.')[1])['sid'])
+        self.assertTrue(sibling.get('/api/auth/me/').json()['authenticated'])

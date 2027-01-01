@@ -18,7 +18,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from . import cloud, nextcloud_bridge, nextcloud_oidc_logout, openedx_sso
+from . import cloud, nextcloud_bridge, nextcloud_oidc_logout, openedx_sso, staging_client
 from .layer_guards import require_research_or_core
 from .oidc_sessions import bind, parent_session
 from .oidc_models import OIDCAccessToken, OIDCAuthorizationCode
@@ -216,16 +216,20 @@ def oidc_authorize(request):
     readly = bool(client and client_id == client[0])
     lms = openedx_sso.registration()
     edx = bool(lms and client_id == lms[0])
+    rp = staging_client.registration()
+    staging = bool(rp and client_id == rp[0])
+    if staging:
+        client = rp
     if edx:
         client = lms
-    if readly or edx:
-        scopes = ['openid'] if readly else ['email', 'openid', 'profile']
+    if readly or edx or staging:
+        scopes = ['openid'] if readly or staging else ['email', 'openid', 'profile']
         if (sorted(scope.split()) != scopes or not nonce or not state or code_challenge_method != 'S256'
                 or not re.fullmatch(r'[A-Za-z0-9_-]{43}', code_challenge)):
             return _oauth_error('invalid_request', 'Expected registered scopes, state, nonce and S256 PKCE')
     elif client_id != _client_id() or not _cloud_enabled():
         return _oauth_error('unauthorized_client', 'Unknown OIDC client')
-    if not (redirect_uri == client[1] if readly or edx else _valid_redirect_uri(redirect_uri)):
+    if not (redirect_uri == client[1] if readly or edx or staging else _valid_redirect_uri(redirect_uri)):
         return _oauth_error('invalid_request', 'Invalid redirect URI')
     if response_type != 'code':
         return _oauth_error('unsupported_response_type', 'Only authorization code flow is supported')
@@ -242,7 +246,7 @@ def oidc_authorize(request):
     if not openedx_sso.eligible(request.user):
         return _oauth_error('access_denied', 'A verified, active account is required', 403)
     try:
-        if not (readly or edx):
+        if not (readly or edx or staging):
             if not _cloud_allowed(request.user):
                 return _oauth_error('access_denied', 'Research or Core access required', 403)
             nextcloud_bridge.ensure_user(request.user)
@@ -298,12 +302,16 @@ def oidc_token(request):
     readly = bool(client and supplied_id == client[0])
     lms = openedx_sso.registration()
     edx = bool(lms and supplied_id == lms[0])
+    rp = staging_client.registration()
+    staging = bool(rp and supplied_id == rp[0])
+    if staging:
+        client = rp
     if edx:
         client = lms
-    configured_secret = client[2] if readly or edx else _client_secret()
-    if not configured_secret or (not (readly or edx) and not _cloud_enabled()):
+    configured_secret = client[2] if readly or edx or staging else _client_secret()
+    if not configured_secret or (not (readly or edx or staging) and not _cloud_enabled()):
         return _oauth_error('temporarily_unavailable', 'OIDC client secret is not configured', 503)
-    if (not (readly or edx) and supplied_id != _client_id()) or not secrets.compare_digest(supplied_secret.encode(), configured_secret.encode()):
+    if (not (readly or edx or staging) and supplied_id != _client_id()) or not secrets.compare_digest(supplied_secret.encode(), configured_secret.encode()):
         response = _oauth_error('invalid_client', 'Client authentication failed', 401)
         response['WWW-Authenticate'] = 'Basic realm="GraviQuest OIDC"'
         return response
@@ -325,16 +333,16 @@ def oidc_token(request):
     parent = parent_session(code.code_hash, code.user)
     if not parent or not openedx_sso.eligible(code.user):
         return _oauth_error('invalid_grant', 'Login no longer active')
-    nextcloud_logout = not (readly or edx) and nextcloud_oidc_logout.enabled()
+    nextcloud_logout = not (readly or edx or staging) and nextcloud_oidc_logout.enabled()
     if nextcloud_logout:
         locked_parent = Session.objects.select_for_update().filter(
             session_key=parent.session_key, expire_date__gt=now,
         ).first()
         if locked_parent is None:
             return _oauth_error('invalid_grant', 'Login no longer active')
-    if not (readly or edx) and (not _valid_redirect_uri(redirect_uri) or not _cloud_allowed(code.user)):
+    if not (readly or edx or staging) and (not _valid_redirect_uri(redirect_uri) or not _cloud_allowed(code.user)):
         return _oauth_error('invalid_grant', 'Account no longer eligible')
-    if (readly or edx) and (redirect_uri != client[1] or not code.code_challenge or
+    if (readly or edx or staging) and (redirect_uri != client[1] or not code.code_challenge or
                    not re.fullmatch(r'[A-Za-z0-9._~-]{43,128}', verifier)):
         return _oauth_error('invalid_grant', 'Invalid client exchange')
     if code.code_challenge:
@@ -359,7 +367,9 @@ def oidc_token(request):
         scope=code.scope,
         expires_at=now + timedelta(seconds=expires_in),
     )
-    if readly:
+    if staging:
+        claims = {'sub': f'gravitas:{code.user_id}'}
+    elif readly:
         session_id = secrets.token_hex(32)
         issue(token_hash=_hash_token(session_id), user=code.user,
             client_id=supplied_id, scope='readly_session', expires_at=now + timedelta(hours=12))
@@ -411,13 +421,17 @@ def oidc_userinfo(request):
     raw = authorization[7:].strip()
     token = OIDCAccessToken.objects.select_related('user').filter(token_hash=_hash_token(raw)).first()
     if not token or token.scope in {
-            'readly_session', 'openedx_session', nextcloud_oidc_logout.SESSION, nextcloud_oidc_logout.PENDING,
-        } or token.expires_at <= timezone.now():
+        'readly_session', 'openedx_session', nextcloud_oidc_logout.SESSION, nextcloud_oidc_logout.PENDING,
+    } or token.expires_at <= timezone.now():
         return _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)
     if not parent_session(token.token_hash, token.user) or not openedx_sso.eligible(token.user):
         response = _oauth_error('invalid_token', 'Bearer token is invalid or expired', 401)
         response['WWW-Authenticate'] = 'Bearer error="invalid_token"'
         return response
+    if token.client_id == staging_client.CLIENT:
+        if not staging_client.registration() or not openedx_sso.eligible(token.user):
+            return _oauth_error('invalid_token', 'Inactive account or client', 401)
+        return _no_store(JsonResponse({'sub': f'gravitas:{token.user_id}'}))
     lms = openedx_sso.registration()
     if lms and token.client_id == lms[0] and openedx_sso.eligible(token.user):
         return _no_store(JsonResponse(openedx_sso.claims(token.user)))

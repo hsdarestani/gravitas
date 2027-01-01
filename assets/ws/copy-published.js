@@ -23,3 +23,18 @@
     }).catch(() => { /* Keep the shipped copy if the projection is unavailable. */ });
 })();
 });
+
+// Hide the contextual link unless the active Core session can author copy.
+(async()=>{
+  const page=document.currentScript?.dataset.copyPage;
+  if(!page||location.hostname!=='staging.graviquest.com'||window.top!==window||document.documentElement.dataset.publicSession!=='member')return;
+  try{
+    const res=await fetch('/api/release-center/access/',{cache:'no-store'});
+    if(!res.ok||!(await res.json()).author)return;
+    const link=document.createElement('a');
+    link.textContent='Edit Page';
+    link.href='/workspace/core/copy-studio?'+new URLSearchParams({page,lang:document.documentElement.lang,section:location.hash.slice(1)});
+    const area=document.querySelector('header nav');
+    if(area)area.append(link);
+  }catch{ /* Editorial availability never blocks reading. */ }
+})();

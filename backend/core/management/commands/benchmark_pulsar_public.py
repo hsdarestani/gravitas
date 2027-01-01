@@ -3,6 +3,7 @@ import json
 from time import monotonic
 
 from django.conf import settings
+from django.db import DatabaseError
 from django.core.management.base import BaseCommand, CommandError
 
 from core import topic_01
@@ -10,18 +11,14 @@ from core.pulsar import PulsarError
 from core.pulsar_public_evalset import public_questions
 from core.pulsar_public_guide import PUBLIC_SYSTEM, present_answer
 from core.pulsar_public_knowledge import published_labs, records, retrieve, topic_inventory
-from core.pulsar_runtime.providers import ModelGateway
 from core.pulsar_public_pages import public_pages
-from core.pulsar_runtime.staging_provider import (
-    StagingCloudflareGateway, StagingPublicGemini, staging_budget_status,
-)
+from core.pulsar_runtime.production_provider import ProductionPublicCloudflare, production_budget_status
 from core.topic_essay_api import TOPIC_01_PAGE
 
 
 # Only the fixed public topic URL can leave the benchmark in URL Context mode.
 TOPIC_URL = 'https://graviquest.com/topic-answer-that-looked-right.html'
-PROFILES = ('no-context', 'gemini-url', 'gemini-manual', 'gemini-retrieved', 'other-retrieved',
-            'cloudflare-fast', 'cloudflare-general')
+PROFILES = ('no-context', 'manual-evidence', 'cloudflare-fast', 'cloudflare-general', 'cloudflare-deep')
 
 
 class Command(BaseCommand):
@@ -34,7 +31,6 @@ class Command(BaseCommand):
         parser.add_argument('--budget-only', action='store_true')
         parser.add_argument('--reserve', type=int, default=12)
         parser.add_argument('--max-tokens', type=int, default=320)
-        parser.add_argument('--other-provider', choices=('cloudflare', 'openai', 'anthropic'))
         parser.add_argument('--public-revision', help='Verified revision of the URL and manually supplied public excerpt.')
         parser.add_argument('--manual-evidence', help='Reviewed public excerpt at that same revision.')
 
@@ -55,46 +51,29 @@ class Command(BaseCommand):
         budget = self._budget()
         if len(profiles) > min(budget['remaining'] - options['reserve'], budget['burst_remaining']):
             raise CommandError('The comparison would exceed the available budget or the acceptance reserve.')
-        if any(profile in profiles for profile in ('gemini-url', 'gemini-manual')) and not options['public_revision']:
+        if 'manual-evidence' in profiles and not options['public_revision']:
             raise CommandError('Verify and supply the public source revision first.')
-        if 'gemini-manual' in profiles and not options['manual_evidence']:
+        if 'manual-evidence' in profiles and not options['manual_evidence']:
             raise CommandError('Supply a reviewed public excerpt from that revision.')
-        gemini = StagingPublicGemini()
-        cloudflare = StagingCloudflareGateway()
+        cloudflare = ProductionPublicCloudflare()
         evidence = retrieve(records(public_pages(), topic_inventory(), published_labs()), question=case['question'],
                             history=[], page=case['page'], topic=topic_01.SLUG, section='', level='', language='en')
-        gateway = ModelGateway()
         allowed = {row['url']: row['title'] for row in evidence}
         rows = []
         for profile in profiles:
             started = monotonic()
             payload = {'question': case['question']}
-            if profile == 'gemini-url':
-                payload['verified_public_url'] = TOPIC_URL
-            if profile == 'gemini-manual':
+            if profile == 'manual-evidence':
                 payload['manually_supplied_public_evidence'] = options['manual_evidence'][:8000]
-            if profile.endswith('-retrieved') or profile.startswith('cloudflare-'):
+            if profile.startswith('cloudflare-'):
                 payload['retrieved_public_evidence'] = evidence
             parameters = {'system': PUBLIC_SYSTEM, 'user': json.dumps(payload, ensure_ascii=False),
                           'temperature': 0, 'max_tokens': options['max_tokens'], 'tier': 'general'}
             try:
-                if profile.startswith('cloudflare-'):
-                    if not cloudflare.configured():
-                        rows.append({'profile': profile, 'status': 'eligible_provider_unavailable'})
-                        continue
-                    response = cloudflare.complete(**{**parameters, 'tier': profile.split('-')[1]})
-                elif profile == 'other-retrieved':
-                    other = options['other_provider']
-                    if not other or not any(row['configured'] and row['provider'].startswith(other)
-                                            for row in gateway.status()):
-                        rows.append({'profile': profile, 'status': 'eligible_provider_unavailable'})
-                        continue
-                    response = gateway.complete(provider_override=other, **parameters)
-                else:
-                    if not gemini.configured():
-                        rows.append({'profile': profile, 'status': 'eligible_provider_unavailable'})
-                        continue
-                    response = gemini.complete(public_url_context=profile == 'gemini-url', **parameters)
+                if not cloudflare.configured():
+                    raise CommandError('Production Workers AI is unavailable.')
+                tier = profile.removeprefix('cloudflare-') if profile.startswith('cloudflare-') else 'general'
+                response = cloudflare.complete(**{**parameters, 'tier': tier}, evaluation=True)
             except PulsarError as exc:
                 rows.append({'profile': profile, 'status': 'provider_failure', 'error': str(exc)})
                 continue
@@ -111,9 +90,9 @@ class Command(BaseCommand):
         }, ensure_ascii=False, indent=2))
 
     def _budget(self):
-        if not getattr(settings, 'GRAVIQUEST_STAGING', False):
-            raise CommandError('Live budget inspection requires isolated staging settings.')
+        if not settings.GQ_PULSAR_V11_PILOT:
+            raise CommandError('Live benchmark requires the production pilot to be enabled.')
         try:
-            return staging_budget_status()
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            raise CommandError('The current shared staging budget could not be verified.') from exc
+            return production_budget_status()
+        except DatabaseError as exc:
+            raise CommandError('The production budget could not be verified.') from exc

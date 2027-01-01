@@ -12,13 +12,14 @@ from time import monotonic
 from uuid import uuid4
 
 from django.conf import settings
-from django.db import close_old_connections, connections, transaction
+from django.db import close_old_connections, connections
 from django.utils import timezone
 
 from .errors import PulsarError, PulsarProviderError
 
 logger = logging.getLogger('core.pulsar')
 current = ContextVar('pulsar_observation', default=None)
+CONTENT_PERMISSION = 'core.inspect_pulsar_content'
 _PENDING = queue.Queue(maxsize=256)
 _LOCK = Lock()
 _worker = None
@@ -36,7 +37,21 @@ _SECRET = re.compile(
 
 
 def enabled():
-    return getattr(settings, 'GRAVIQUEST_STAGING', False) and getattr(settings, 'GQ_PULSAR_OBSERVATIONS', False)
+    return settings.GQ_PULSAR_OBSERVATIONS
+
+
+def pilot_for_user(actor):
+    if not settings.GQ_PULSAR_V11_PILOT or not getattr(actor, 'is_authenticated', False):
+        return False
+    from core.platform_models import WorkspaceProfile
+    from core.platform_runtime_v3 import _canonical_workspace, core_role
+
+    core = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+    return bool(core and core_role(actor, core) in ('owner', 'admin'))
+
+
+def feedback_enabled(actor):
+    return settings.GQ_PULSAR_V11_PUBLIC or pilot_for_user(actor)
 
 
 def retention_days():
@@ -75,10 +90,7 @@ def _writer():
         try:
             close_old_connections()
             request_id = row.pop('request_id')
-            if 'lab_receipt' in row:
-                _apply_receipt(PulsarObservation, request_id, row)
-            else:
-                PulsarObservation.objects.update_or_create(request_id=request_id, defaults=row)
+            PulsarObservation.objects.update_or_create(request_id=request_id, defaults=row)
             if monotonic() - last_prune >= 60:
                 prune_observations(PulsarObservation)
                 last_prune = monotonic()
@@ -123,7 +135,8 @@ class Observation:
         self.steps = {}
         self.content = {}
         self.remaining = _MAX_CONTENT
-        self.capture = getattr(settings, 'GQ_PULSAR_CAPTURE_CONTENT', False) and surface != 'forum_moderation'
+        self.capture = (settings.GQ_PULSAR_CAPTURE_CONTENT and surface != 'forum_moderation'
+                        and pilot_for_user(actor) and actor.has_perm(CONTENT_PERMISSION))
         self.partial = False
 
     def start(self):
@@ -159,9 +172,11 @@ class Observation:
         return code
 
     def finish(self, status):
+        capture = 'metadata'
+        if self.capture:
+            capture = ('partial' if self.partial else 'redacted') if self.content else 'unavailable'
         self.row.update(status=status, finished_at=timezone.now(), latency_ms=elapsed(self.started),
-                        capture=('metadata' if not self.capture else 'partial' if self.partial
-                                 else 'redacted' if self.content else 'unavailable'),
+                        capture=capture,
                         steps=self.steps, content=self.content)
         enqueue(self.row)
 
@@ -273,7 +288,7 @@ def observe_agent(method):
                 trace.private('response', result.reply)
                 trace.row['outcome'] = {'cancelled': 'cancelled', 'failed': 'failed',
                                         'approval_required': 'waiting'}.get(result.status, 'completed')
-            if feedback and result.status == 'completed' and result.reply and result.run_id:
+            if feedback and feedback_enabled(actor) and result.status == 'completed' and result.reply and result.run_id:
                 from core.pulsar_feedback_api import response_receipt
 
                 result.feedback_receipt = response_receipt(
@@ -296,35 +311,3 @@ def dispatch(provider, model, system, user, max_tokens, *, temperature):
                context_chars=trace.row['context_chars'])
     trace.private('dispatched_system', str(system))
     trace.private('dispatched_user', str(user))
-
-
-def record_lab_receipt(request_id, *, status, command, state_revision, response=None):
-    if not enabled() or not isinstance(request_id, str) or not re.fullmatch(r'[a-f0-9]{32}', request_id):
-        return
-    enqueue({'request_id': request_id, 'lab_receipt': {'status': safe_code(status),
-              'command': safe_code(command), 'state_revision': state_revision},
-              'response': redact(response, 1500) if isinstance(response, str)
-                          and getattr(settings, 'GQ_PULSAR_CAPTURE_CONTENT', False) else None})
-
-
-def _apply_receipt(model, request_id, row):
-    with transaction.atomic():
-        target = model.objects.select_for_update().filter(pk=request_id, surface='lab_controller').first()
-        if target is None:
-            return
-        events = target.steps.setdefault('tools', [])
-        detail = row['lab_receipt']
-        if detail in events or len(events) >= 16:
-            return
-        events.append(detail)
-        status = detail['status']
-        if status not in ('succeeded', 'step_succeeded'):
-            target.error_code = 'lab_receipt_' + status
-            target.status = 'failed'
-        elif status == 'succeeded':
-            target.status = 'completed'
-        if status != 'step_succeeded':
-            target.steps.setdefault('response', []).append({'status': status})
-        if row['response'] and target.capture in ('redacted', 'partial'):
-            target.content.setdefault('response', []).append(row['response'])
-        target.save(update_fields=['steps', 'status', 'content', 'error_code'])

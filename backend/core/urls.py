@@ -1,14 +1,14 @@
-from . import staging_signin
-from core.release_center_api import published_copy, release_change, release_changes, release_status, visual_catalog, visual_preview
+from core.release_center_api import (destination_compatibility, production_compatibility, copy_access, publication_history, import_staging_publication,
+                                     published_copy, release_change, release_changes, visual_catalog, visual_preview,
+                                     production_transfer, staging_publication, remote_publication_history,
+                                     remote_publication_detail, remote_restoration, remote_history,
+                                     remote_history_detail, remote_restore)
 from core.canonical_api import project_files, project_file_content, project_file_revisions
-from core.topic_essay_events_api import nextcloud_essay_event
 from core.topic_essay_api import essay_editor, project_topic_essay_versions, project_topic_essays, public_topic_essays, topic_essay_reaction
+from core.topic_essay_events_api import nextcloud_essay_event
+from core.studio_idea_events_api import nextcloud_idea_event
 from core.work_reports import reports_api, report_decision_api, report_overview_api
 from django.urls import path
-from core.release_center_api import (destination_compatibility, production_compatibility, copy_access, import_staging_publication, production_transfer,
-    publication_history, promotion_source, remote_history, remote_history_detail,
-    remote_publication_detail, remote_publication_history, remote_restore, remote_restoration,
-    staging_publication)
 from core.prelaunch_feedback_api import prelaunch_feedback, admin_prelaunch_feedback
 
 from core.content_api import community_polls, content_detail, content_list, topic_media, topic_poll
@@ -182,7 +182,6 @@ from core.lms_extended_api import (
     admin_learning_assets,
     admin_lms_analytics,
     admin_lms_meta,
-    admin_openedx_import,
     admin_openedx_status,
     learning_asset_detail,
     learning_asset_download,
@@ -273,13 +272,9 @@ from .course_interest import course_interest, course_interest_confirm
 from .lab_learning import lab_access, lab_conversation, lab_scenario_comparison
 from .lab_usage import lab_usage, admin_lab_usage, admin_usage_visits, admin_usage_visit, admin_usage_saved
 
-from core.donation_checkout import donation_csrf, donation_checkout, donation_status
-
 urlpatterns = [
-    path('support/donation/csrf/', donation_csrf),
-    path('support/donation/checkout/', donation_checkout),
-    path('support/donation/status/', donation_status),
     path('nextcloud/essay-events/', nextcloud_essay_event),
+    path('nextcloud/idea-events/', nextcloud_idea_event),
     path('labs/<slug:slug>/access/', lab_access),
     path('labs/<slug:slug>/usage/', lab_usage),
     path('labs/<slug:slug>/conversation/', lab_conversation),
@@ -296,6 +291,24 @@ urlpatterns = [
     path('platform/work-reports/overview/', report_overview_api),
     path('platform/work-reports/<uuid:report_id>/', report_decision_api),
     path('health/', health),
+    path('release-center/history/<slug:page>/', publication_history),
+    path('release-center/copy/<slug:page>/', published_copy),
+    path('release-center/changes/', release_changes),
+    path('release-center/changes/<int:change_id>/', release_change),
+    path('release-center/visual/', visual_catalog),
+    path('release-center/visual/<slug:page>/preview/', visual_preview),
+    path('release-center/production-transfer/', production_transfer),
+    path('release-center/staging-publication/', staging_publication),
+    path('release-center/compatibility/<slug:page>/', destination_compatibility),
+    path('release-center/remote/compatibility/<slug:page>/', production_compatibility),
+    path('release-center/remote/history/<slug:page>/', remote_publication_history),
+    path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
+    path('release-center/remote/restore/', remote_restoration),
+    path('release-center/production-history/<slug:page>/', remote_history),
+    path('release-center/production-history/<slug:page>/<int:change_id>/<int:revision>/', remote_history_detail),
+    path('release-center/production-restore/', remote_restore),
+    path('release-center/promote/', import_staging_publication),
+    path('release-center/access/', copy_access),
     path('content/', content_list),
     path('content/topic-page/<slug:slug>/', dedicated_topic_page),
     path('content/topic-page/', generic_topic_page),
@@ -315,8 +328,6 @@ urlpatterns = [
     path('platform/admin/prelaunch-feedback/', admin_prelaunch_feedback),
     path('auth/csrf/', auth_csrf),
     path('auth/signup/', auth_signup),
-    path('auth/core/start/', staging_signin.start),
-    path('auth/core/callback/', staging_signin.callback),
     path('auth/login/', auth_login),
     path('auth/google/start/', auth_google_start),
     path('auth/google/callback/', auth_google_callback),
@@ -391,26 +402,6 @@ urlpatterns = [
     path('platform/admin/labs/<int:lab_id>/revisions/', admin_lab_revisions),
     path('platform/admin/labs/<int:lab_id>/preview/', preview_lab_file),
     path('platform/admin/labs/<int:lab_id>/preview/<path:file_path>', preview_lab_file),
-    path('release-center/history/<slug:page>/', publication_history),
-    path('release-center/promotion-source/', promotion_source),
-    path('release-center/copy/<slug:page>/', published_copy),
-    path('release-center/status/', release_status),
-    path('release-center/changes/', release_changes),
-    path('release-center/changes/<int:change_id>/', release_change),
-    path('release-center/visual/', visual_catalog),
-    path('release-center/visual/<slug:page>/preview/', visual_preview),
-    path('release-center/production-transfer/', production_transfer),
-    path('release-center/staging-publication/', staging_publication),
-    path('release-center/compatibility/<slug:page>/', destination_compatibility),
-    path('release-center/remote/compatibility/<slug:page>/', production_compatibility),
-    path('release-center/remote/history/<slug:page>/', remote_publication_history),
-    path('release-center/remote/history/<slug:page>/<int:change_id>/<int:revision>/', remote_publication_detail),
-    path('release-center/remote/restore/', remote_restoration),
-    path('release-center/production-history/<slug:page>/', remote_history),
-    path('release-center/production-history/<slug:page>/<int:change_id>/<int:revision>/', remote_history_detail),
-    path('release-center/production-restore/', remote_restore),
-    path('release-center/promote/', import_staging_publication),
-    path('release-center/access/', copy_access),
     path('platform/team/', core_team),
     path('platform/team/storage/', team_storage),
     path('platform/team/<int:user_id>/', core_team_member),
@@ -525,7 +516,6 @@ urlpatterns = [
     path('platform/admin/lms/meta/', admin_lms_meta),
     path('platform/admin/lms/analytics/', admin_lms_analytics),
     path('platform/admin/lms/openedx/', admin_openedx_status),
-    path('platform/admin/lms/openedx/import/', admin_openedx_import),
     path('platform/admin/lms/payments/', admin_course_payments),
     path('platform/admin/lms/repositories/', admin_learning_repositories),
     path('platform/admin/lms/courses/<int:course_id>/assets/', admin_learning_assets),
@@ -594,3 +584,13 @@ urlpatterns = [
     path('workspace/tags/<int:tag_id>/', require_research_or_core(tag_detail)),
     path('workspace/storage/', require_research_or_core(storage_status)),
 ]
+
+# Existing Staging-only, explicit federation. Never expose a second login
+# callback on Production.
+from django.conf import settings as _route_settings
+if getattr(_route_settings, 'GRAVIQUEST_STAGING', False):
+    from . import staging_signin
+    urlpatterns += [
+        path('auth/core/start/', staging_signin.start),
+        path('auth/core/callback/', staging_signin.callback),
+    ]

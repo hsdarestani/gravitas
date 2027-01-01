@@ -23,6 +23,8 @@ class StudioMyWorkTests(TestCase):
         self.member = users.create_user('my-work-member@example.test')
         self.spaces = ensure_platform_workspaces(self.owner)
         WorkspaceMembership.objects.create(workspace=self.spaces['core'], user=self.member)
+        from .operating_models import OperatingProcess
+        self.area = OperatingProcess.objects.create(workspace=self.spaces['core'], key='qa', name='QA')
         self.client.force_login(self.owner)
 
     def task(self, title, *, owner=None):
@@ -49,21 +51,24 @@ class StudioMyWorkTests(TestCase):
 
     def test_quick_create_private_task_preserves_record_across_column_moves(self):
         self.client.force_login(self.member)
+        from .test_workspace_studio import bind_project
+        project = ResearchProject.objects.create(workspace=self.spaces['research'], owner=self.member, title='Test')
+        bind_project(project, self.area)
         create = self.client.post('/api/workspace-v2/tasks/', {
-            'title': 'Validate labels', 'definition_of_done': 'Reviewed', 'visibility': 'private',
+            'project_id':project.pk, 'title': 'Validate labels', 'definition_of_done': 'Reviewed', 'visibility': 'private',
             'client_create_id': str(uuid.uuid4()), 'status': 'draft', 'duration_days': 2,
             'due_date': '2027-01-15', 'labels': [' Research ', 'research', 'Urgent'],
         }, content_type='application/json')
         self.assertEqual(create.status_code, 201, create.content)
         created = create.json()['task']
-        self.assertIsNone(created['project_id'])
+        self.assertEqual(created['project_id'],project.pk)
         self.assertEqual(created['labels'], ['Research', 'Urgent'])
         self.assertEqual(created['due_date'], '2027-01-15')
         self.assertTrue(created['private'])
         task = OperatingTask.objects.get(pk=created['id'])
         waiting = self.revise(task, status='waiting')
         self.assertEqual(waiting.status_code, 200, waiting.content)
-        self.assertEqual(waiting.json()['task']['status'], 'waiting')
+        self.assertEqual(self.state()['tasks'][0]['status'], 'waiting')
         task.refresh_from_db()
         item = task.checklist_items.create(created_by=self.member, title='Confirm final evidence')
         self.assertEqual(self.revise(task, status='done').json()['error'], 'task_checklist_incomplete')
@@ -72,7 +77,7 @@ class StudioMyWorkTests(TestCase):
         done = self.revise(task, status='done')
         self.assertEqual(done.status_code, 200, done.content)
         self.assertEqual(done.json()['id'], task.pk)
-        self.assertIsNotNone(done.json()['task']['completed_at'])
+        self.assertIsNotNone(self.state()['tasks'][0]['completed_at'])
         self.assertEqual(self.state()['tasks'][0]['labels'], ['Research', 'Urgent'])
 
         unrelated = get_user_model().objects.create_user('my-work-unrelated@example.test')
@@ -84,6 +89,8 @@ class StudioMyWorkTests(TestCase):
         task = self.task('Add to existing workflow')
         policy_for(task, create=True, created_by=self.owner, default_visibility=ObjectPolicy.Visibility.PRIVATE)
         project = ResearchProject.objects.create(workspace=self.spaces['research'], owner=self.owner, title='Existing')
+        from .test_workspace_studio import bind_project
+        bind_project(project, self.area)
         CanonicalProject.objects.create(project=project, enabled=True)
         with patch('core.canonical_signals.export_object', side_effect=AssertionError('No inline export')):
             result = self.my_work('attach', tasks=self.selection(task), project_id=project.pk, confirm_access=True)
@@ -114,7 +121,7 @@ class StudioMyWorkTests(TestCase):
         first = self.task('Review intake notes')
         second = self.task('Review intake decisions')
         foreign = self.task('Review intake tasks', owner=self.member)
-        workflow = {'title': 'Intake reviews', 'start_date': '2027-01-10', 'process_id': None, 'confirm_access': True}
+        workflow = {'title': 'Intake reviews', 'start_date': '2027-01-10', 'process_id': self.area.pk, 'confirm_access': True}
         refused = self.my_work('create_workflow', tasks=self.selection(first, foreign), **workflow)
         self.assertEqual(refused.status_code, 404, refused.content)
         self.assertFalse(ResearchProject.objects.filter(title=workflow['title']).exists())

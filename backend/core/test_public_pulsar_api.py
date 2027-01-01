@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from .models import ContentItem
 from .pulsar_public_context import (
@@ -84,6 +84,7 @@ class PublicPulsarContextTests(TestCase):
         self.assertEqual(links[0]['href'], '/topics')
 
 
+@override_settings(GQ_PULSAR_V11_PUBLIC=True)
 class PublicPulsarApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -143,7 +144,7 @@ class PublicPulsarApiTests(TestCase):
         self.assertIn('Is AI reliable in research', payload['reply'])
         self.assertNotIn('Is the universe computable', payload['reply'])
         self.assertEqual(
-            payload['links'][0]['href'], '/topic-answer-that-looked-right',
+            payload['links'][0]['href'], '/topic-is-ai-reliable-in-research',
         )
         model.assert_not_called()
 
@@ -182,7 +183,7 @@ class PublicPulsarApiTests(TestCase):
         self.assertNotIn('Can a machine form a hypothesis?', kwargs['user'])
         self.assertIn('Treat page observations', kwargs['system'])
         self.assertIn('An article is not necessarily a Topic', kwargs['system'])
-        self.assertEqual(kwargs['surface'], 'public')
+        self.assertEqual(kwargs['surface'], 'public_v11')
 
     @patch('core.pulsar_api.run_text')
     @patch('core.pulsar_api.configured', return_value=False)

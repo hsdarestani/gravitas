@@ -12,8 +12,9 @@ from django.utils import timezone
 
 from .annotation_forum import schedule_post
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote
-from .annotation_forum_worker import _approve_website_review, _claim, _finish, _import_post, _raw, _withdraw, Forum, SyncError, synchronize_post
+from .annotation_forum_worker import _category, _approve_website_review, _claim, _finish, _import_post, _raw, _withdraw, Forum, SyncError, synchronize_post
 from .email_verification import mark_email_verified
+from .forum_models import ForumDiscussion
 from .models import Comment, ContentItem
 
 
@@ -273,5 +274,35 @@ class AnnotationForumTests(TestCase):
         _withdraw(api, mapping)
         mapping.refresh_from_db()
         self.assertTrue(mapping.withdrawn)
-        self.assertEqual(api.request.call_args_list[0].args, ('GET', '/posts/1.json'))
-        self.assertEqual(api.request.call_count, 1)
+        api.request.assert_not_called()
+
+    def test_category_retry_recovers_the_existing_native_subcategory(self):
+        api = Mock()
+        api.request.return_value = {'category_list': {'categories': [{
+            'id': 30, 'subcategory_list': [{'id': 31, 'slug': f'gq-topic-{self.topic.pk}-essay'}],
+        }]}}
+        self.assertEqual(_category(api, self.topic, 'essay', 30), 31)
+        api.request.assert_called_once_with('GET', '/categories.json?include_subcategories=true')
+
+    @override_settings(GRAVITAS_FORUM_URL='https://forum.graviquest.com', PUBLIC_BASE_URL='https://graviquest.com')
+    def test_category_reuses_a_verified_unshared_native_room(self):
+        ForumDiscussion.objects.create(content=self.topic, content_key=self.topic.slug, is_public=True,
+                                       discourse_topic_id=156, discourse_category_id=6)
+        api = Mock()
+        api.request.return_value = {
+            'category_list': {'categories': [{'id': 6, 'slug': 'ai-in-research', 'read_restricted': False}]},
+        }
+        self.assertEqual(_category(api, self.topic, ''), 6)
+        api.request.assert_called_once_with('GET', '/categories.json?include_subcategories=true')
+
+    def test_external_redirect_distinguishes_numeric_topic_and_post(self):
+        forum = Forum()
+        self.addCleanup(forum.close)
+        with patch.object(forum.http, 'request') as request:
+            request.return_value.status_code = 302
+            for path in ['/t/42/1', '/t/a-slug/42/1', '/t/42.json']:
+                request.return_value.headers = {'Location': path}
+                self.assertEqual(forum.request('GET', '/t/external_id/example.json', redirect=True), {'id': 42})
+            request.return_value.headers = {'Location': 'https://forum.graviquest.com/t/42/1'}
+            with self.assertRaisesRegex(SyncError, 'forum_redirect'):
+                forum.request('GET', '/t/external_id/example.json', redirect=True)

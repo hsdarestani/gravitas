@@ -45,8 +45,7 @@ python3 -I - "$root" > "$temp/protected-tree.json" <<'PY'
 import json, subprocess, sys
 root = sys.argv[1]
 paths = (".github", "ops", "backend/requirements.txt",
-         "backend/gravitas_backend/workspace_staging_settings.py",
-         "scripts/test-prelaunch-public-browser.cjs")
+         "backend/gravitas_backend/workspace_staging_settings.py")
 print(json.dumps({path: subprocess.check_output(
     ["git", "-C", root, "rev-parse", "HEAD:" + path], text=True).strip()
     for path in paths}))

@@ -758,6 +758,19 @@
     border-radius: var(--g-radius-pill); padding-inline: 0.625rem;
   }
   a.g-tag:hover, button.g-tag:hover { color: var(--g-text); border-color: var(--g-border-strong); }
+  /* A hashtag: a Topic's subject, and a link to every Topic that carries it.
+     It keeps the tag's own shape, because the # already says it can be
+     pressed. The mark is drawn here, so the subject's name stays clean for
+     search, copying and a screen reader. Only subjects take it; a label such
+     as Planned or Optional is not one. */
+  .g-tag--hash { gap: 0.1em; }
+  .g-tag--hash::before { content: "#"; content: "#" / ""; color: var(--g-accent); font-weight: var(--g-w-semibold); }
+  a.g-tag--hash {
+    position: relative; background: rgb(var(--g-tint) / 0.12); border-color: transparent;
+    border-radius: var(--g-radius-sm); padding-inline: 0.5rem;
+  }
+  a.g-tag--hash::after { content: ""; position: absolute; inset: -0.4rem -0.125rem; }
+  a.g-tag--hash:hover, .g-tag--hash[data-tag]:hover { color: var(--g-text); background: rgb(var(--g-tint) / 0.22); border-color: transparent; }
   .g-tag--solid { background: var(--g-sisal); color: var(--g-cosmos-600); border-color: transparent; font-weight: var(--g-w-semibold); }
 
   .g-badge {
@@ -1010,3 +1023,6 @@
     clip-path: inset(50%); white-space: nowrap; border: 0;
   }
 }
+/* Keep the persistent shell visually stable while a page fragment is fetched. */
+html.gq-navigating #main { opacity: .72; transition: opacity .12s ease; }
+@media (prefers-reduced-motion: reduce) { html.gq-navigating #main { transition: none; } }

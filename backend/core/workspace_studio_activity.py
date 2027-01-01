@@ -114,7 +114,8 @@ def _visible(user, rows):
 
 def _scope(workspace, user, project_id, area_id):
     projects = _projects_for_workspace(workspace)
-    areas = OperatingProcess.objects.filter(workspace=workspace)
+    from . import studio_scope
+    areas = studio_scope.areas(workspace)
     if area_id:
         projects = projects.filter(studio_project__process_id=area_id)
         areas = areas.filter(pk=area_id)
@@ -122,9 +123,7 @@ def _scope(workspace, user, project_id, area_id):
         projects = projects.filter(pk=project_id)
     projects = _visible(user, projects)
     project_filter = Q(project_id__in=projects)
-    if not project_id and not area_id:
-        project_filter |= Q(project_id__isnull=True)
-    tasks = OperatingTask.objects.filter(project_filter, workspace=workspace).select_related(
+    tasks = studio_scope.tasks(workspace).filter(project_filter).select_related(
         'workspace', 'project__workspace', 'parent',
     )
     meetings = OperatingMeeting.objects.filter(workspace=workspace) if not project_id and not area_id else []
@@ -312,28 +311,28 @@ def _event(code, event, scope):
         obj = scope['task'].get(object_id)
         if obj:
             project_id = obj.project_id
-        link = f'/workspace-v2#task={object_id}' if obj else None
+        link = f'/workspace/core/studio#task={object_id}' if obj else None
     elif entity in ('workflow', 'project'):
         if not project_id:
             project_id = object_id
         obj = scope['project'].get(str(project_id))
         view = 'workflow-review' if event.object_type == 'WorkspaceStudioWorkflowReview' else 'summary'
-        link = f'/workspace-v2#page=area&project={project_id}&view={view}' if obj else None
+        link = f'/workspace/core/studio#page=area&project={project_id}&view={view}' if obj else None
     elif entity == 'area':
         obj = scope['area'].get(object_id)
-        link = f'/workspace-v2#page=area&area=area-{object_id}' if obj else None
+        link = f'/workspace/core/studio#page=area&area=area-{object_id}' if obj else None
     elif entity == 'meeting':
         obj = scope['meeting'].get(object_id)
-        link = '/workspace-v2#page=meetings' if obj else None
+        link = '/workspace/core/studio#page=meetings' if obj else None
     elif entity == 'member':
         obj = None
-        link = '/workspace-v2#page=admin&view=people'
+        link = '/workspace/core/studio#page=admin&view=people'
     else:
         obj = scope.get(entity, {}).get(object_id)
         if entity in ('trash', 'context_note'):
             raw = event.detail if isinstance(event.detail, dict) else {}
             project_id = raw.get('project_id')
-        link = f'/workspace-v2#page=area&project={project_id}&view=summary' if str(project_id) in scope['project'] else None
+        link = f'/workspace/core/studio#page=area&project={project_id}&view=summary' if str(project_id) in scope['project'] else None
         if entity == 'context_note':
             link = scope['context_note'].get(object_id)
 

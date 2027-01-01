@@ -99,7 +99,6 @@
      the brand book does. Signed in, the label becomes Forum and the link
      starts the Forum's sign-in through our own server, so the member lands
      there already signed in. */
-  var staging = location.hostname === 'staging.graviquest.com';
   var FORUM_HOME = '/api/forum/resume/';
 
   /* The Forum's mark (2026-11-19). A member's account control used to keep
@@ -259,8 +258,8 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = staging ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
-  function forumLink(path) { return FORUM_ORIGIN + path; }
+  var FORUM_ORIGIN = location.hostname === 'staging.graviquest.com'
+    ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from
@@ -388,7 +387,7 @@
       // Skeletons): a name line over a shorter one, as the real items are.
       '<div class="gh-bell__list"><div class="gh-pop__note skel" role="status"><span class="g-visually-hidden">Loading notifications</span>' +
         '<span class="skel__stack"><span class="skel__line skel__line--mid"></span><span class="skel__line skel__line--short"></span></span>'.repeat(3) + '</div></div>' +
-      '<footer class="gh-pop__foot"><a href="' + forumLink('/my/notifications') + '">See all in Forum</a></footer>';
+      '<footer class="gh-pop__foot"><a href="' + FORUM_ORIGIN + '/my/notifications">See all in Forum</a></footer>';
     bellWrap.append(bell, bellPanel);
     bell.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -430,7 +429,7 @@
     ].forEach(function (row) {
       var li = document.createElement('li');
       var a = document.createElement('a');
-      a.href = forumLink(row[2]);
+      a.href = FORUM_ORIGIN + row[2];
       a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>';
       a.querySelector('span').textContent = row[1];
       li.append(a);
@@ -548,7 +547,7 @@
 
     var bellRow = document.createElement('a');
     bellRow.className = 'g-nav__tool g-nav__bell';
-    bellRow.href = forumLink('/my/notifications');
+    bellRow.href = FORUM_ORIGIN + '/my/notifications';
     bellRow.innerHTML = ACCOUNT_ICONS.bell + '<span>Notifications</span><b></b>';
     foot.appendChild(bellRow);
 
@@ -598,7 +597,7 @@
       ['preferences', 'Preferences', '/my/preferences']
     ].forEach(function (row) {
       var a = document.createElement('a');
-      a.href = forumLink(row[2]);
+      a.href = FORUM_ORIGIN + row[2];
       a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>' + CHEVRON;
       a.querySelector('span').textContent = row[1];
       list.append(a);
@@ -648,10 +647,6 @@
   function loadNotifications(bell, panel) {
     var badge = bell.querySelector('b');
     var target = panel && panel.querySelector('.gh-bell__list');
-    if (!FORUM_ORIGIN) {
-      if (target) target.innerHTML = '<p class="gh-pop__note">Forum notifications are unavailable on staging.</p>';
-      return;
-    }
     fetch(FORUM_ORIGIN + '/notifications.json?recent=true&limit=8', {
       credentials: 'include',
       headers: { 'Accept': 'application/json' }
@@ -677,7 +672,7 @@
         var a = document.createElement('a');
         a.href = n.topic_id
           ? FORUM_ORIGIN + '/t/' + encodeURIComponent(n.slug || 'topic') + '/' + encodeURIComponent(n.topic_id) + (n.post_number ? '/' + encodeURIComponent(n.post_number) : '')
-          : forumLink('/my/notifications');
+          : FORUM_ORIGIN + '/my/notifications';
         var whoEl = document.createElement('b');
         whoEl.textContent = d.display_username || d.username || '';
         var what = document.createElement('span');
@@ -978,10 +973,6 @@
     }).then(function (response) { return response.ok ? response.json() : null; });
     return read.then(function (data) {
       if (!data) return;
-      if (!data.authenticated && data.core_login && location.pathname === '/login' && !params.has('local') && !resetUid && !params.has('email_verified')) {
-        location.replace('/api/auth/core/start/');
-        return;
-      }
       if (!data.authenticated) return applyPublicSession('guest');
       if (sessionState !== 'member') applyPublicSession('member');
       sessionProfileLoaded = true;
@@ -1788,7 +1779,8 @@
   function libSavedTotal() {
     if (!libAuthKnown) return null;
     if (!libAuthed) return libCount();
-    if (libOffline || !libMemberReady || !forumSaved || !forumSaved.verified || forumSaved.state === 'failed') return null;
+    if (libOffline || !libMemberReady || !forumSaved || forumSaved.state === 'idle' || forumSaved.state === 'failed' ||
+        (forumSaved.state === 'loading' && !forumSaved.verified)) return null;
     return libCount() + forumSaved.items.length;
   }
 
@@ -1859,9 +1851,9 @@
      so "no threads" is never shown for "could not ask". */
   var forumSaved = { state: 'idle', items: [], verified: false };
   function forumSavedLoad() {
-    if (!FORUM_ORIGIN) return;
     if (forumSaved.state === 'loading') return;
     forumSaved.state = 'loading';
+    // Keep a previously verified total during refresh. The first request stays neutral.
     // Discourse answers 404 both for "not signed in here" and for "no
     // bookmarks yet"; neither is a failure to report.
     var NONE = { user_bookmark_list: { bookmarks: [] } };
@@ -1892,7 +1884,7 @@
           // Post bookmarks carry a path, topic bookmarks a full URL.
           url: url.charAt(0) === '/' ? FORUM_ORIGIN + url
             : url.indexOf(FORUM_ORIGIN + '/') === 0 ? url
-            : forumLink('/my/activity/bookmarks'),
+            : FORUM_ORIGIN + '/my/activity/bookmarks',
           saved_at: b.created_at || '',
           meta: { detail: 'Forum' }
         };
@@ -1901,6 +1893,7 @@
       forumSaved.verified = true;
     }).catch(function () {
       forumSaved.state = 'failed';
+      forumSaved.verified = false;
     }).then(function () { libPaintTrigger(); libPaintDrawer(); });
   }
 
@@ -1909,7 +1902,6 @@
   var libRemoveFailed = false;
 
   function forumUnbookmark(id) {
-    if (!FORUM_ORIGIN) return Promise.reject(new Error('forum unavailable'));
     var opts = { credentials: 'include', headers: { 'Accept': 'application/json' } };
     return fetch(FORUM_ORIGIN + '/session/csrf.json', opts).then(function (res) {
       if (!res.ok) throw new Error('forum csrf ' + res.status);
@@ -2098,7 +2090,7 @@
     });
     // The drawer can open before the session answer lands (/#saved from the
     // Forum); the threads are asked for once it does.
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'idle') forumSavedLoad();
+    if (libAuthed && forumSaved.state === 'idle') forumSavedLoad();
     if (libAuthed && (forumSaved.state === 'ready' || forumSaved.state === 'loading')) {
       // During a reload the last answer stays on screen; on the first load
       // there is none yet and the empty state below waits for it.
@@ -2114,7 +2106,7 @@
       removeNote.textContent = 'That item could not be removed. Try again in a moment.';
       body.append(removeNote);
     }
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'ready' && forumSaved.signedOut) {
+    if (libAuthed && forumSaved.state === 'ready' && forumSaved.signedOut) {
       // Signed in here but not on the Forum: its threads cannot be read
       // until it is, which one click through our own sign-in does.
       var signInNote = document.createElement('p');
@@ -2122,10 +2114,10 @@
       signInNote.innerHTML = 'Threads you bookmark in the Forum show here once you are signed in there. <a href="/api/forum/resume/">Enter Forum</a>.';
       body.append(signInNote);
     }
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'failed') {
+    if (libAuthed && forumSaved.state === 'failed') {
       var forumNote = document.createElement('p');
       forumNote.className = 'rl-group__hint';
-      forumNote.innerHTML = 'Threads you bookmarked in the Forum could not be loaded here. <a href="' + forumLink('/my/activity/bookmarks') + '">Open in Forum</a>.';
+      forumNote.innerHTML = 'Threads you bookmarked in the Forum could not be loaded here. <a href="' + FORUM_ORIGIN + '/my/activity/bookmarks">Open in Forum</a>.';
       body.append(forumNote);
     }
 
@@ -2137,7 +2129,7 @@
       body.append(warning);
     }
 
-    if (!entries.length && !paths.length && libAuthed && FORUM_ORIGIN && forumSaved.state === 'loading') {
+    if (!entries.length && !paths.length && libAuthed && forumSaved.state === 'loading') {
       var waiting = document.createElement('p');
       waiting.className = 'rl-group__hint';
       waiting.textContent = 'Loading…';

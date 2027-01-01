@@ -12,11 +12,13 @@ from django.views.decorators.http import require_POST
 
 from . import topic_01
 from .models import TopicEssayPublication
+from .pulsar_legacy_public_api import public_pulsar_ask as legacy_public_pulsar_ask
 from .topic_essay_api import TOPIC_01_PAGE
+from .topic_public_url import published_dedicated_topic, rewrite_topic_href, topic_public_path
 from .topic_essay_sources import SLOTS
 from .pulsar import PulsarError, configured, run_text
 from .pulsar_runtime.errors import PulsarProviderError
-from .pulsar_runtime.observation import current, observe_view, safe_code
+from .pulsar_runtime.observation import current, feedback_enabled, observe_view, safe_code
 from .pulsar_public_guide import PUBLIC_SYSTEM, destinations, present_answer, recent_history, progression_answer, public_thread_context
 from .pulsar_public_knowledge import published_labs, records, retrieve, topic_href, topic_inventory
 from .pulsar_public_pages import public_pages
@@ -56,8 +58,7 @@ def _unavailable(error, started):
         'cloudflare_ai_rate_limited': 'Pulsar’s AI provider is temporarily limiting requests. Please wait before trying again.',
         'cloudflare_ai_authentication_failed': 'Pulsar’s AI connection needs attention from the site team. Please try again later.',
         'cloudflare_ai_timeout': 'Pulsar’s AI provider took too long to respond. Please try again later.',
-        'staging_cloudflare_timeout': 'Pulsar’s AI provider took too long to respond after retrying. Please try again later.',
-        'staging_ai_budget_exhausted': 'Pulsar has reached its staging AI budget. Try again later.',
+        'pulsar_production_budget_exhausted': 'Pulsar has reached its usage limit. Try again later.',
         'gemini_rate_limited': 'Pulsar’s AI provider is limiting requests. Try again later.',
     }.get(code, 'Pulsar could not answer just now. Please try your question again in a moment.')
     response = JsonResponse({'ok': False, 'reply': reply, 'links': [], 'provider': 'fallback',
@@ -114,8 +115,22 @@ def _synced_page_context(snapshot, message, anchor):
 
 @csrf_exempt
 @require_POST
-@observe_view('public', feedback=True)
 def public_pulsar_ask(request):
+    if feedback_enabled(request.user):
+        response = public_pulsar_v11(request)
+        if response.status_code == 200:
+            dedicated = published_dedicated_topic()
+            if dedicated:
+                payload = json.loads(response.content)
+                for link in payload.get('links', []):
+                    link['href'] = rewrite_topic_href(link['href'], dedicated)
+                response.content = json.dumps(payload, ensure_ascii=False).encode()
+        return response
+    return legacy_public_pulsar_ask(request)
+
+
+@observe_view('public', feedback=True)
+def public_pulsar_v11(request):
     started = time.monotonic()
     if len(request.body) > 24000:
         return JsonResponse({'ok': False, 'error': 'request_too_large'}, status=413)
@@ -137,13 +152,22 @@ def public_pulsar_ask(request):
         trace.step('input', started=started, question_chars=len(message),
                    section=safe_code(data.get('section'), None), language=safe_code(data.get('locale'), None))
     key = public_page(data.get('page')) if data.get('page') else ''
+    dedicated = published_dedicated_topic()
+    def stable_topic_href(href):
+        if not dedicated or not isinstance(href, str):
+            return href
+        canonical = topic_public_path(dedicated)
+        target = rewrite_topic_href(href, dedicated).removeprefix('https://graviquest.com')
+        if target == canonical or target.startswith((canonical + '#', canonical + '?')):
+            return TOPIC_01_PAGE + target[len(canonical):]
+        return href
+
+    key = stable_topic_href(key)
     if trace and key in ('/education', '/education-de'):
         trace.row['surface'] = 'education'
     pages = public_pages()
     topics = topic_inventory()
     labs = published_labs()
-    from .pulsar_runtime.demonstrations import public_observation
-    simulation = public_observation(data, key)
     snapshot = pages.get(key, {})
     slug = ''
     if key == '/topic':
@@ -158,7 +182,10 @@ def public_pulsar_ask(request):
                 for href, title in authoritative_links.items()]
                + [row for row in static_catalog if row['status'] == 'planned'])
     history = recent_history(data.get('history'))
-    if not simulation and not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
+    for turn in history:
+        for link in turn.get('links', []):
+            link['href'] = stable_topic_href(link.get('href'))
+    if not snapshot and re.search(r'\b(summari[sz]e (?:this|the)(?: page)?|what (?:is|s) this page about)\b', message, re.I):
         if trace:
             trace.row['error_code'] = 'public_context_missing'
             trace.step('assembly', status='missing_knowledge', page=key)
@@ -181,8 +208,6 @@ def public_pulsar_ask(request):
         r'(?:where (?:is|are|can i (?:find|open)) (?:the )?labs?|'
         r'can i (?:use|open|access) (?:the )?lab(?: now)?|(?:what|which) labs are available)', q,
     )
-    if simulation:
-        lab_links['/lab'] = 'Inclined plane'
     if lab_availability:
         links = [{'href': href, 'label': title} for href, title in list(lab_links.items())[:2]]
         if links and q.startswith('where'):
@@ -206,15 +231,20 @@ def public_pulsar_ask(request):
             if published else 'That essay reading level is currently unavailable.'
         ), 'links': [{'href': TOPIC_01_PAGE + '#essay', 'label': 'Read the essays'}] if published else [],
             'provider': 'public_navigation', 'version': 'public-guide-v2'})
-    suggested = data.get('suggested') if isinstance(data.get('suggested'), list) else []
+    suggested = []
+    if isinstance(data.get('suggested'), list):
+        suggested = [
+            {**link, 'href': stable_topic_href(link.get('href'))}
+            for link in data['suggested'][-10:] if isinstance(link, dict)
+        ]
     progression = progression_answer(message, key, observation, catalog, pages, allowed, history, anchor, suggested[:10])
-    if progression and not simulation:
+    if progression:
         reply, links = progression
         return JsonResponse({'ok': True, 'reply': reply, 'links': links,
             'provider': 'public_progression', 'version': 'public-guide-v2'})
     answer = short_public_answer(message, page=key, observation=observation,
                                  catalog=catalog, history=history)
-    if not simulation and answer is not None and route not in ('deep', 'evidence', 'science', 'page_explanation', 'follow_up'):
+    if answer is not None and route not in ('deep', 'evidence', 'science', 'page_explanation', 'follow_up'):
         reply, links = answer
         return JsonResponse({'ok': True, 'reply': reply,
             'links': [link for link in links if link['href'] in allowed],
@@ -295,9 +325,6 @@ def public_pulsar_ask(request):
         context['Recent conversation'] = recent
     if offered:
         context['Available destinations'] = offered
-    if simulation:
-        context['Live simulation'] = simulation
-        context['Verified availability']['current_interactive_preview'] = True
     prompt = json.dumps(context, ensure_ascii=False, separators=(',', ':'))
     if trace:
         included = {row['source_id'] for row in context.get('Retrieved published evidence', [])}
@@ -310,11 +337,11 @@ def public_pulsar_ask(request):
                    page=key, section=safe_code(anchor, ''), language=safe_code(language, None))
         if trace.capture:
             trace.private('selected_history', json.dumps(recent, ensure_ascii=False))
-    if configured(surface='public'):
+    if configured(surface='public_v11'):
         try:
             result = run_text(system=PUBLIC_SYSTEM, user=prompt,
                 max_tokens=answer_tokens(route),
-                surface='public', skill='public', operation=model_operation(route),
+                surface='public_v11', skill='public', operation=model_operation(route),
                 thread_id=thread_id or None,
                 # Public continuity is the visitor's bounded local thread.
                 # Never resolve an anonymous client-supplied thread to DB memory.

@@ -592,17 +592,14 @@ function configPanel(container,title){
   section.append(node('h3','lab-ui-heading',title));
   var inner=node('div','lab-ui-panel-body');section.append(inner);container.append(section);return inner;
 }
-var stopLabController=null;
 pageLife?.cleanup(() => {
   session++;
-  stopLabController?.();
   controller?.abort();
   usage?.stop();
   focusWorkspace?.close();
 });
 function runLab(lab,initialScenario){
   if(!lab||!lab.ready)return;
-  stopLabController?.();stopLabController=null;
   lastQuestion='';replyFailed=false;
   labLevel='simple';root.dataset.pulsarPane='experiment';missionProgress=null;missionUnlocks=new Set();root.dataset.level=labLevel;
   if(usage)usage.stop();usage=window.GraviLabUsage?window.GraviLabUsage.start(lab):null;
@@ -619,10 +616,6 @@ function runLab(lab,initialScenario){
   metricHistory={};lastMetrics={};speaking=true;aiBusy=false;
   active=lab;
   var cfg=lab.config||{};
-  if(cfg.command_manifest){
-    document.querySelector('.lab-landing')?.setAttribute('hidden','');
-    document.querySelector('.lab-soon')?.setAttribute('hidden','');
-  }
   missionEnabled=cfg.learning_workspace?.auto_start_guide!==false||!!initialScenario;
   cfg.components=Array.isArray(cfg.components)?cfg.components:['stage','controls','metrics'];
   var main=node('div','lab-runtime');
@@ -713,8 +706,6 @@ function runLab(lab,initialScenario){
   var source=null,steps=null,speech=null;
   if(lab.slug==='science-universe'){
     mountPulsarChat(sidebar);
-  }else if(cfg.command_manifest&&window.GraviLabController){
-    stopLabController=window.GraviLabController.mount({frame:iframe,lab:lab,host:sidebar});
   }else{
     source=node('p','lab-pulsar-source','Pulsar · Lab guide');
     var title=node('h2','lab-assistant-title','Pulsar');
@@ -755,13 +746,6 @@ function runLab(lab,initialScenario){
 }
 var shellLayerContainer=null;
 function showCatalog(){
- stopLabController?.();stopLabController=null;
-  document.querySelector('.lab-landing')?.removeAttribute('hidden');
-  if(labs.some(lab=>lab.config?.command_manifest)){
-    document.querySelector('.lab-soon')?.setAttribute('hidden','');
-    const catalogLink=document.querySelector('.lab-landing a[href="#labs"]');
-    if(catalogLink){catalogLink.href='#lab-experiences';catalogLink.textContent='Browse Labs';}
-  }
   if(usage)usage.stop();usage=null;
   if(focusWorkspace)focusWorkspace.close();focusWorkspace=null;root.classList.remove('is-reading-lab');
   if(tourActive)tellIframe('lab:tutorial',{target:'off'});
@@ -795,13 +779,10 @@ function showCatalog(){
       question.append(node('span','','The question'),document.createTextNode('Does faster research lead to more reliable knowledge?'));
       body.append(question);
     }
-    var cta=node('span','lab-card-cta');
-    cta.append(node('span','',lab.config?.command_manifest?'Open Lab':'Preview Lab'));
-    cta.insertAdjacentHTML('beforeend',icon('arrow'));body.append(cta);
+    var cta=node('span','lab-card-cta');cta.innerHTML='<span>Preview Lab</span>'+icon('arrow');body.append(cta);
     card.append(body);
     card.addEventListener('click',function(e){
       if(e.metaKey||e.ctrlKey||e.shiftKey||e.button!==0)return;
-      if(lab.config?.command_manifest)return;
       e.preventDefault();previewLab(lab);
     });
     cards.append(card);
@@ -951,10 +932,6 @@ async function saveSnapshot(seed){
 listen(window, 'message',function(e){
   if(!active||!iframe||e.source!==iframe.contentWindow||e.origin!=='null')return;
   var data=e.data;if(!data||data.schema!==protocol||typeof data.type!=='string')return;
-  if(data.type==='lab:resize'&&active.config.command_manifest&&Number.isFinite(data.height)){
-    iframe.style.height=Math.round(Math.max(320,Math.min(1400,data.height)))+'px';
-    return;
-  }
   if(data.type==='lab:usage'&&usage&&data.usage){if(data.usage.kind==='parameter_changed')usage.debounced(data.usage.kind,data.usage.data);else usage.record(data.usage.kind,data.usage.data);return;}
   if(active.slug==='science-universe'&&data.type==='lab:companion-layout'){
     var g=data.layout;if(!g||typeof g!=='object'||!['left','top','width','height','dockTop','viewportWidth','viewportHeight'].every(function(k){return Number.isFinite(g[k])&&Math.abs(g[k])<=20000;})||g.width<=0||g.height<=0)return;
@@ -1040,8 +1017,7 @@ listen(window, 'message',function(e){
 var labs=[];
 // The catalog is off /lab since 2026-11-17, at the owner's request: the
 // page shows only its under-construction card until the Lab is agreed. A
-// direct ?lab=<slug> link still opens that Lab. A published command
-// manifest explicitly enables discovery for the staged interactive Lab.
+// direct ?lab=<slug> link still opens that Lab. Set true to list them again.
 var CATALOG_PUBLIC=false;
 var directSlug=new URLSearchParams(location.search).get('lab');
 // The public Lab landing card loads the registry in landing.js.
@@ -1063,14 +1039,11 @@ fetch('/api/labs/',{credentials:'same-origin',cache:'no-store'})
   .then(function(payload){
     labs=(Array.isArray(payload.labs)?payload.labs:[]).filter(function(l){return l.ready;});
     var requested=labs.find(function(l){return l.slug===directSlug;});
-    if(requested?.config?.command_manifest){
-      runLab(requested);
-    }else if(directSlug==='science-universe'){
+    if(directSlug==='science-universe'){
       if(requested)runLab(requested);else showUnavailableLab();
     }else if(requested){
       if(enteredLab(requested.slug))runLab(requested);else{showCatalog();previewLab(requested);}
     }else if(labs.length&&CATALOG_PUBLIC)showCatalog();
-    else if(labs.some(lab=>lab.config?.command_manifest))showCatalog();
   }).catch(function(){if(directSlug==='science-universe')showUnavailableLab();});
 })();
 });
