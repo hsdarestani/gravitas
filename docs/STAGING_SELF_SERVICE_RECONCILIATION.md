@@ -11,3 +11,7 @@ This reconciliation candidate deliberately starts from the exact live tree and p
 The existing GitHub environment `workspace-staging-self-service` already has no human reviewer and allows only `release/consolidated-staging`; no permission expansion is needed. No production deploy, credentials change, or branch protection change is part of this candidate.
 
 Next: validate this PR, exact reviewed tree, and root host registration update; then controlled integration branch merge and live self-service acceptance. Do not claim completion until the restricted operator receipt verifies the current candidate and a routine test-changing contributor PR can deploy without owner approval.
+
+## Independent trusted checks
+
+The candidate now keeps the contributor browser driver and all existing PR/three-engine checks intact, adds an independently executed root-enrolled public entry-point smoke and operator policy test, and requires both exact-SHA push jobs in the host gate. Only the contributor browser driver is removed from the root manifest; the trusted smoke is within the already-enrolled `.github` tree. Existing root lock, QA hold, rollback receipt, actor, branch, and remaining protected objects stay mandatory. An owner-approved host update remains necessary; do not merge before that operation succeeds.

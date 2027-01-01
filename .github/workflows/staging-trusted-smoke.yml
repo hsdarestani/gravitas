@@ -1,0 +1,25 @@
+name: Trusted Staging release smoke
+on:
+  pull_request:
+    branches: [release/consolidated-staging]
+permissions:
+  contents: read
+jobs:
+  trusted-release-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Root-reviewed workflow and operator policy
+        run: |
+          set -euo pipefail
+          python3 ops/staging/audit-workflows.py
+          python3 -m unittest discover -s ops/staging/self-service -p 'test_*.py'
+      - name: Root-reviewed public entry point smoke
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/gq-trusted-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/gq-trusted-browser/node_modules" node .github/staging-trusted/public-smoke.cjs

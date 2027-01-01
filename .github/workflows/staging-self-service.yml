@@ -57,8 +57,26 @@ jobs:
           gh api "$endpoint" | jq -e '.name == "workspace-staging-self-service" and .can_admins_bypass == false and .deployment_branch_policy.custom_branch_policies == true and .deployment_branch_policy.protected_branches == false and all(.protection_rules[]; .type != "required_reviewers")' >/dev/null
           gh api "$endpoint/deployment-branch-policies" | jq -e '.total_count == 1 and .branch_policies[0].type == "branch" and .branch_policies[0].name == "release/consolidated-staging"' >/dev/null
           gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/release/consolidated-staging" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
+  trusted-release-checks:
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging' && (github.actor == 'hsdarestani' || github.actor == 'kiaa-raad') && (github.triggering_actor == 'hsdarestani' || github.triggering_actor == 'kiaa-raad')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Root-reviewed workflow and operator policy
+        run: |
+          set -euo pipefail
+          python3 ops/staging/audit-workflows.py
+          python3 -m unittest discover -s ops/staging/self-service -p 'test_*.py'
+      - name: Root-reviewed public entry point smoke
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/gq-trusted-browser" --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          NODE_PATH="$RUNNER_TEMP/gq-trusted-browser/node_modules" node .github/staging-trusted/public-smoke.cjs
   deploy:
-    needs: integration-checks
+    needs: [integration-checks, trusted-release-checks]
     # The protected host operator takes the Staging lock and refuses Nginx changes.
     if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/release/consolidated-staging' && (github.actor == 'hsdarestani' || github.actor == 'kiaa-raad') && (github.triggering_actor == 'hsdarestani' || github.triggering_actor == 'kiaa-raad')
     runs-on: ubuntu-latest

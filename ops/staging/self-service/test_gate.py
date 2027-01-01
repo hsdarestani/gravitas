@@ -35,8 +35,9 @@ def evidence():
             "status": "in_progress", "actor": {"login": "kiaa-raad"}, "triggering_actor": {"login": "kiaa-raad"}, "path": gate.WORKFLOW, "repository": {"full_name": gate.REPO},
             "head_repository": {"full_name": gate.REPO}},
         f"contents/{gate.WORKFLOW}?ref={B}": {"sha": W},
-        f"actions/runs/{R}/jobs?per_page=100": {"total_count": 1, "jobs": [
-            {"head_sha": B, "name": "integration-checks", "status": "completed", "conclusion": "success"}]},
+        f"actions/runs/{R}/jobs?per_page=100": {"total_count": 2, "jobs": [
+            {"head_sha": B, "name": "integration-checks", "status": "completed", "conclusion": "success"},
+            {"head_sha": B, "name": "trusted-release-checks", "status": "completed", "conclusion": "success"}]},
         "actions/workflows/deploy.yml/runs?branch=main&per_page=100": {"workflow_runs": [{"status": "completed"}]},
     }
 
@@ -72,6 +73,22 @@ class GateTests(unittest.TestCase):
         data = evidence()
         data[f"git/trees/{A}"]["tree"][1]["sha"] = E
         with self.assertRaisesRegex(ValueError, "protected infrastructure"): self.allow(data)
+
+    def test_allow_contributor_browser_driver_change(self):
+        data = evidence()
+        data[f"git/trees/{E}"]["tree"][0]["sha"] = D
+        self.allow(data)
+
+    def test_reject_missing_trusted_checks(self):
+        data = evidence()
+        data[f"actions/runs/{R}/jobs?per_page=100"]["jobs"].pop()
+        data[f"actions/runs/{R}/jobs?per_page=100"]["total_count"] = 1
+        with self.assertRaisesRegex(ValueError, "trusted-release-checks"): self.allow(data)
+
+    def test_reject_failed_trusted_checks(self):
+        data = evidence()
+        data[f"actions/runs/{R}/jobs?per_page=100"]["jobs"][1]["conclusion"] = "failure"
+        with self.assertRaisesRegex(ValueError, "trusted-release-checks"): self.allow(data)
 
     def test_reject_unknown_actor(self):
         data = evidence()

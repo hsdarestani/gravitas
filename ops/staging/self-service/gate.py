@@ -14,8 +14,7 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 RUN = re.compile(r"[1-9][0-9]{0,19}\Z")
 ACTORS = {"hsdarestani", "kiaa-raad"}
 PROTECTED = (".github", "ops", "backend/requirements.txt",
-             "backend/gravitas_backend/workspace_staging_settings.py",
-             "scripts/test-prelaunch-public-browser.cjs")
+             "backend/gravitas_backend/workspace_staging_settings.py")
 
 
 def require(ok, message):
@@ -84,10 +83,11 @@ def verify(revision, expected, run_id, workflow_blob, approved, get=api):
     require(file.get("sha") == workflow_blob, "workflow differs from root-reviewed version")
     jobs = get("actions/runs/" + run_id + "/jobs?per_page=100")
     require(jobs.get("total_count") == len(jobs.get("jobs", [])), "incomplete job evidence")
-    verified = [j for j in jobs["jobs"] if j.get("name") == "integration-checks"]
-    require(len(verified) == 1 and verified[0].get("head_sha") == revision and
-            verified[0].get("status") == "completed" and verified[0].get("conclusion") == "success",
-            "required exact-revision integration checks did not pass")
+    for name in ("integration-checks", "trusted-release-checks"):
+        verified = [j for j in jobs["jobs"] if j.get("name") == name]
+        require(len(verified) == 1 and verified[0].get("head_sha") == revision and
+                verified[0].get("status") == "completed" and verified[0].get("conclusion") == "success",
+                "required exact-revision integration checks did not pass: " + name)
     prod = get("actions/workflows/deploy.yml/runs?branch=main&per_page=100")
     require(all(r.get("status") == "completed" for r in prod.get("workflow_runs", [])),
             "production release is in progress or awaiting approval")
