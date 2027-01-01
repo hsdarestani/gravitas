@@ -1500,3 +1500,98 @@ body .wf9-menu section .btn{border-radius:9px;justify-content:flex-start;text-al
 .bank-sync-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px solid color-mix(in srgb,var(--line,#d8dce2) 70%,transparent)}
 .bank-history{display:grid;gap:10px;padding-left:22px;max-height:55vh;overflow:auto}.bank-history li{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line,#d8dce2);border-radius:8px}.bank-history small{color:var(--muted,#6f7480)}.bank-history em{font-size:.75rem;color:#b24b4b}
 @media (max-width:640px){.bank-sync-actions{align-items:stretch}.bank-sync-actions button{flex:1 1 44%}.bank-head{align-items:flex-start;flex-wrap:wrap}}
+
+/* My work views and focus session */
+.tabs12,.lab12 header{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tabs12{margin-bottom:14px}
+.metrics12,.pair12{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px;margin:12px 0}
+.metrics12>div{background:color-mix(in srgb,var(--accent) 6%,var(--surface));padding:12px;border-radius:12px;border:1px solid var(--border)}
+.metrics12 b{display:block;font:600 clamp(21px,2vw,28px) var(--font);letter-spacing:-.05em;margin-top:3px}
+.metrics12>div:nth-child(5):nth-last-child(2) b{color:#d69832}
+.metrics12>div:nth-child(6) b{color:#eb707e}
+.lab12 small,.metrics12 small{font:500 12px/1.5 var(--font);color:var(--muted)}
+.lab12.panel{display:block;padding:18px;min-width:0;margin:0 0 15px;font:400 14px/1.5 var(--font);overflow-wrap:anywhere}
+.lab12 h2,.lab12 summary{font:620 18px/1.35 var(--font);margin:0;letter-spacing:-.025em}
+.lab12 summary{cursor:pointer}
+.lab12 h3{margin:16px 0 6px;font-size:14px}
+.lab12 p{margin:6px 0;color:var(--muted)}
+.lab12 header{justify-content:space-between;margin:10px 0}
+.range12,.trend12 button{color:inherit;border:0;background:transparent;cursor:pointer;font:500 13px var(--font);text-align:left}
+.range12{width:100%;border-top:1px solid var(--border);display:grid;align-items:center;padding:11px 9px;gap:10px;grid-template-columns:minmax(128px,1.3fr) 1fr 45px}
+.range12 i{display:flex;background:var(--border);height:9px;border-radius:6px;overflow:hidden}
+.pair12{grid-template-columns:1fr 1.2fr;align-items:stretch;gap:28px}
+.pair12 section{min-width:0}
+.trend12{height:170px;display:flex;align-items:end;gap:4px}
+.trend12 button{height:100%;flex:1;display:flex;flex-direction:column;justify-content:end;align-items:center;gap:6px;padding:0}
+.trend12 i{display:block;width:100%;background:linear-gradient(#52c3cd,#3281bd);border-radius:5px}
+.week13 small,.mini13 small,.taskmeter13 small{font:500 12px/1.5 var(--font);color:var(--muted)}
+.week13 summary,.taskmeter13{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.mini13{background:transparent;color:inherit;width:100%;text-align:left;border:0;cursor:pointer;font:500 14px/1.45 var(--font);overflow-wrap:anywhere}
+.week13.panel{padding:10px 16px;margin:10px 0;font:500 13px var(--font)}
+.week13 summary{cursor:pointer}
+.week13 summary>span{margin-left:auto;max-width:44%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.week13 summary>b{font-weight:550}
+.week13 summary>.ico:first-child{color:var(--accent)}
+.matrix13{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0}
+.matrix13>section,.mini13{padding:14px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--ink,var(--accent)) 5%,var(--surface))}
+.matrix13>section{border-top:3px solid var(--ink)}
+.list13{overflow:auto;max-height:300px}
+.mini13{margin:3px 0;background:var(--surface);border-left:3px solid var(--ink);padding:11px}
+.mini13 small{display:block}
+.meter13{height:5px;border-radius:9px;overflow:hidden;background:var(--border);flex:1}
+.meter13 i{display:block;height:100%;background:var(--ink,var(--accent));border-radius:inherit}
+.mini13:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--surface))}
+.taskmeter13{gap:7px}
+.line15,.clock15{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.line15 input,.line15 select{flex:1;min-width:120px;width:auto}
+.line15 input[type=date]{flex:0 1 152px}
+.line15 .btn{font-size:12px;padding:7px 10px;min-height:31px}
+.studio15{padding:20px;margin-block:14px}
+.studio15{max-width:780px;padding:clamp(20px,4vw,48px);margin:20px auto;background:radial-gradient(ellipse at top right,#7fb6dc24,transparent 60%),var(--surface)}
+.studio15 select{margin-block:20px;width:100%}
+.clock15{margin:22px 0}
+.clock15 strong{font:500 clamp(38px,5vw,68px)/1 var(--mono);letter-spacing:-.06em;color:var(--accent-text);margin-right:auto}
+body .work16,.areas16 header,.areas16 footer{display:flex;align-items:center;gap:10px}
+.work16{margin:12px 0 18px}
+.work16 label{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}
+.work16 select{width:auto;flex:none}
+.areas16{display:grid;grid-auto-flow:column;grid-auto-columns:clamp(240px,23%,320px);gap:14px;overflow:auto;align-items:start;max-height:calc(100vh - 270px);padding-bottom:18px}
+.areas16 section{border:1px solid var(--border);padding:0 10px 11px;background:var(--well);border-radius:16px}
+.areas16 header,.areas16 footer{justify-content:space-between}
+.areas16 header{position:sticky;top:0;background:var(--well);z-index:2;padding:14px 5px 9px;border-radius:15px;font-size:14px}
+.areas16 header small{font:12px var(--mono);color:var(--accent-text)}
+.areas16 .unit16{margin:8px 0 0;background:var(--surface);display:grid;gap:10px;padding:14px;border:1px solid var(--border);border-radius:13px}
+.areas16 .unit16[hidden]{display:none}
+.unit16 footer,.unit16 small{color:var(--muted);font-size:12px}
+.unit16 footer span{color:var(--accent-text)}
+.unit16 footer span:before{content:"";width:7px;height:7px;background:currentColor;display:inline-block;border-radius:50%;margin-right:6px}
+.unit16[data-phase=blocked] footer span{color:var(--warning)}
+.unit16[data-phase=done] footer span{color:var(--good)}
+.unit16[data-phase=doing] footer span{color:var(--loop)}
+.unit16:hover{border-color:var(--accent)}
+.session22,.session22 label,.session22 span{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.session22{justify-content:space-between}
+.session22{color:var(--muted);font-size:14px;border-top:1px solid var(--border);padding-top:15px;margin-top:18px}
+.session22 b{color:var(--text)}
+#minutes22{width:77px;text-align:center;padding:7px}
+.personal23{display:flex;align-items:center;gap:2px;border-right:1px solid var(--border);padding-right:7px}
+.topbar .personal23 .btn{font-size:13px;border:0;gap:7px;padding:7px 9px;white-space:nowrap}
+.topbar .personal23 .btn:hover{background:var(--hover)}
+.workspace-hero .personal23{border:0;gap:6px;flex-wrap:wrap}
+.workspace-hero .personal23 .btn{font-size:13px;border:1px solid var(--border);background:var(--well);padding:8px 11px}
+.workspace-hero .personal23 span{display:inline}
+.main .workspace-hero:has(.personal23) .hero-actions{display:flex!important;align-items:center;gap:8px;flex-wrap:wrap}
+.main .metrics12 {display:flex;align-items:center;gap:7px 0;flex-wrap:wrap}
+.main .metrics12>div {display:inline-flex;align-items:baseline;gap:8px;padding:0 16px;border-right:1px solid var(--border)}
+.main .metrics12>div:first-child {padding-left:0}
+.main .metrics12>div:last-child {border:0}
+.main .metrics12 b {font:600 15px var(--font);margin:0;color:var(--accent-text)}
+.main .my-work-views {overflow-x:auto;flex-wrap:nowrap}
+.my-work-views button {white-space:nowrap;flex-shrink:0}
+.main .areas16 section[hidden] {display:none}
+.week13 .btn {display:flex;max-width:100%;text-align:left;white-space:normal}
+.main .workspace-hero:has(.personal23) .hero-actions {display:flex!important;align-items:center;gap:8px;flex-wrap:wrap}
+@media(max-width:1050px){.pair12{grid-template-columns:1fr}.lab12.panel{padding:12px}}
+@media(max-width:900px){.matrix13{grid-template-columns:1fr}}
+@media(max-width:850px){.main .workspace-hero:has(.personal23) .date-chip{display:none}.main .workspace-hero .personal23 .btn{min-height:32px;font-size:12px;padding:6px 9px}}
+@media(max-width:600px){.week13 summary>span,.week13 summary>small{display:none}.line15.work16 input{flex-basis:100%}.session22{flex-wrap:wrap}}
