@@ -398,15 +398,15 @@ function areaPage() {
     (canEdit(flow.id)?button('editor',ui.editor?'Done editing':hasCanvasItems?'Edit workflow':'Build workflow',ui.editor?'check':'edit','primary'):
       isArchivedProject(flow)?button('page','Archive','inbox','ghost','archive'):'')+
     (!ui.editor&&ui.view!=='flow'&&canCreateTask(flow.id)?button('new-task','New task','plus',''):'');
-  return `<header class="project-hero ${ui.view==='flow'?'workflow-hero':''}">
+  return `<header class="project-hero compact13 ${ui.view==='flow'?'workflow-hero':''}">
 
     <div class="hero">
       <div class="project-hero-title"><span class="project-emblem">${symbol(group.icon)}</span><div class="hero-copy">
         <div class="eyebrow">${esc(flow.sample?group.title+' · Sample project':group.title)}</div>
-        <h1>${esc(flow.title)}</h1>${flow.description?`<p>${esc(flow.description)}</p>`:''}
+        <h1>${esc(flow.title)}</h1>${flow.description?`<details class="brief13"><summary>Brief</summary><p>${esc(flow.description)}</p></details>`:''}
       </div></div>
-      ${actions||!ui.editor?`<div class="hero-actions">${actions}
-        ${!idea&&!ui.editor?iconButton('workflow-project-options','Project actions','more',flow.id):''}</div>`:''}
+      ${actions||!ui.editor?`<div class="hero-actions">${actions}${!idea?(canEdit(flow.id)?button('workflow-md-text','Workflow files','file','ghost',flow.id):''):""}
+        ${!idea&&!ui.editor?button('workflow-project-options','Actions','down','ghost actionMenu21',flow.id).replace('<button','<button aria-label="Project actions"'):''}</div>`:''}
     </div>
     <div class="project-meta">${projectStateChip(flow)}
       ${flow.workflowReview&&flow.workflowReview.state!=='active'?`<span class="status ${flow.workflowReview.active?'quiet':'attention'}">${esc(reviewStatusLabel(flow.workflowReview.state))}</span>`:''}
@@ -415,17 +415,9 @@ function areaPage() {
       ${idea?ideaStatus(idea)+button('view','Idea notes','message','ghost','idea-notes'):''}${isArchivedProject(flow)?'<span class="status quiet">'+symbol('inbox')+'Archived</span>':''}
       ${flow.ideaSource?button('open-idea','Source idea','light','ghost',flow.ideaSource):''}
     </div>
+    ${views19(flow,idea)}
     </header>
     ${ui.view!=='flow'?workflowScheduleCard(flow):''}
-    <div class="project-viewbar">
-      <div class="views project-views" role="tablist" aria-label="Project views">
-        ${tab('view','flow','Flowchart','flow',ui.view)}${tab('view','stages','Stages','list',ui.view)}
-        ${tab('view','board','Board','board',ui.view)}${tab('view','updates','Milestones','timeline',ui.view)}
-        ${tab('view','project-notes','Notes','message',ui.view)}
-        ${flow.id!=='unassigned'&&!idea?tab('view','workflow-review','Workflow review','check',ui.view):''}
-      </div>
-      ${extraProjectViews()}
-    </div>
     ${!ui.editor&&!['flow','summary','updates','calendar','timeline','idea-notes','idea-bank','project-notes','project-report','workflow-review'].includes(ui.view)?projectFilters(items,filtered):''}
     ${ui.view==='flow' ? canvas(flow,items)+projectWorkflowActions(flow,items) :
       ui.view==='stages' ? stagesView(flow,items,filtered) : ui.view==='updates' ? projectUpdates(flow) :
@@ -449,24 +441,65 @@ function projectWorkflowActions(flow,items) {
   </footer>`;
 }
 
-function projectWorkflowInfo(id) {
-  const flow=project(id);
-  if (!flow) return;
-  const visible=projectTasks(id);
-  const items=visible.filter(item=>item.status!=='idea');
-  const done=items.filter(item=>item.status==='done');
-  const blocked=items.filter(isBlocked);
-  const ideas=visible.length-items.length;
-  showDialog('Workflow info',`<article class="workflow-info-sheet">
-    <header><h3>${esc(flow.title)}</h3>${flow.description?`<p>${esc(flow.description)}</p>`:''}</header>
-    <dl class="workflow-info-stats"><div><dt>Workflow steps</dt><dd>${done.length}/${items.length} complete</dd></div>
-      <div><dt>Waiting on prerequisites</dt><dd>${blocked.length}</dd></div>
-      <div><dt>Owner</dt><dd>${esc(ownerName(flow.owner))}</dd></div>
-      <div><dt>Deadline</dt><dd>${flow.deadlineMode==='none'?'No deadlines':flow.scheduleDeadline?esc(asDate(flow.scheduleDeadline,true)):'Optional'}</dd></div></dl>
-    <div class="form-actions">${ideas?button('workflow-idea-basket',`Idea basket (${ideas})`,'light','ghost',flow.id):''}
-      ${button('close-dialog','Close','','ghost')}</div></article>`,'flow');
+function summary21(f){
+ const ts=projectTasks(f.id).filter(t=>t.status!=='idea'),done=ts.filter(t=>t.status==='done').length,p=ts.length?Math.round(done/ts.length*100):0;
+ return `<div class="head21"><div class="ring21" style="--pct:${p}%"><b>${p}%</b></div><div><small>${esc(area(f.area)?.title)} · ${done} / ${ts.length} done</small><h3>${esc(f.title)}</h3><span>${esc(f.owner?ownerName(f.owner):'Unassigned')} · ${f.deadlineMode!=='none'&&f.scheduleDeadline?'Est. '+asDate(f.scheduleDeadline,true):'No estimated deadline'}</span></div></div>`
 }
+function workflowInfo21(f){
+ const items=projectTasks(f.id).filter(t=>t.status!=='idea'),phase=t=>t.status==='done'?0:isBlocked(t)||['blocked','waiting'].includes(t.canonicalStatus)||t.workflowState==='pending'?3:t.status==='doing'?1:2;
+ const totals=items=>[0,1,2,3].map(i=>items.filter(t=>phase(t)===i).length);
+ const bar=ts=>`<div class="stack21">${totals(ts).map((v,i)=>v?`<i class="c21-${i}" style="width:${v/ts.length*100}%"></i>`:'').join('')}</div>`;
+ const people=Array.from(new Set(items.flatMap(t=>t.owners.length?t.owners:[''])));
+ const open=items.filter(t=>phase(t)===1||phase(t)===2).sort((a,b)=>(a.dueDate||'z').localeCompare(b.dueDate||'z'));
+ return `<article class="info21">${summary21(f)}${f.description?`<p>${esc(f.description)}</p>`:''}${bar(items)}
+ <div class="key21">${totals(items).map((n,i)=>`<span><i class="c21-${i}"></i>${['Done','In progress','Ready','Blocked'][i]} <b>${n}</b></span>`).join('')}</div>
+ <h4>Progress by owner</h4>${people.map(id=>{const ts=items.filter(t=>id?t.owners.includes(id):!t.owners.length);return `<div class="line21"><span>${avatar(person(id),'small')}${esc(id?ownerName(id):'Unassigned')}</span>${bar(ts)}<small>${totals(ts)[0]}/${ts.length}</small></div>`}).join('')||'<p>No tasks yet.</p>'}
+ <h4>Next up</h4>${open.slice(0,3).map(t=>`<button type="button" class="item21" data-action="open-dialog-task" data-value="${esc(t.id)}">${symbol('play')}<span>${esc(t.title)}</span><small>${t.dueDate?asDate(t.dueDate):'No date'}</small>${symbol('chevron')}</button>`).join('')||'<p>No actionable tasks.</p>'}
+ <div class="tools20">${button('report21','KPIs & report','journal','primary',f.id)}${canManageProject(f)&&f.id!=='unassigned'?button('workflow-schedule','Edit estimated timeline','timeline','ghost',f.id):''}${projectTasks(f.id).some(t=>t.status==='idea')?button('workflow-idea-basket','Idea basket','light','ghost',f.id):''}</div></article>`
+}
+function action21(k,id,title,icon,detail){
+ return `<button class="item21" type="button" data-action="${k}" data-value="${esc(id)}">${symbol(icon)}<span>${title}<small>${detail}</small></span>${symbol('chevron')}</button>`
+}
+function actions21(id){
+ const f=project(id),active=isActiveProject(f),real=id!=='unassigned';
+ const manage=(isAdmin()&&active?action21('project-settings',id,'Project settings','edit','Update project details'):'')+(f.canManageAccess?action21('project-access',id,'Manage access','admin','Members and permissions'):'');
+ showDialog('Project actions',`<section class="actions21">${summary21(f)}
+ ${ui.linkReturns.at(-1)?.target===id?action21('return-linked-node','','Back to source','left','Return to the linked workflow'):''}
+ <h4>Project</h4><div class="group21">
+ ${action21('project-workflow-info',id,'Workflow info','flow','Progress and next tasks')}
+ ${active&&real&&(f.owner===ui.actor||isAdmin())?action21('flow-guide',id,'Setup checklist','checklist','Review optional setup steps'):''}
+ ${action21('report21',id,'KPIs & report','journal','Review results')}
+ ${active&&real?action21('project-files',id,'Project files','file','Browse attachments'):''}
+ ${action21('workflow-area',f.area,'Work area','layout','Browse related projects')}
+ ${canCreateTask(id)?action21('new-task','','Add a task','plus','Open task details'):''}
+ </div>
+ ${manage?`<h4>Manage</h4><div class="group21">${manage}</div>`:''}
+ ${f.canManageAccess&&real?`<div class="delete21">${action21('studio-trash-record',JSON.stringify({kind:'project',id:Number(id)}),'Delete project','trash','Review before deleting')}</div>`:''}</section>`)
+}
+function projectWorkflowInfo(id){const f=project(id);if(f)showDialog('Workflow info',workflowInfo21(f),'flow')}
 
+function setupGuide(id) {
+  const f=project(id),all=projectTasks(id).filter(t=>t.status!=='idea'),assigned=all.every(t=>person(t.owners[0]));
+ const list=[['tasks','Tasks & owners',!!all.length&&assigned,'list'],['connections','Dependencies',!!f.edges.length,'flow'],['schedule','Start and end dates',!!all.length&&all.every(t=>t.recordedDue&&t.recordedStart),'timeline'],['checks','Task checklists',!!all.length&&all.every(t=>t.workflowChecklist.length),'checklist'],['dod','Definitions of Done',!!all.length&&all.every(t=>t.dod.length),'target'],['kpi','KPIs & targets',!!f.kpis.length,'spark'],['milestones','Milestones & OKRs',!!f.milestones.length,'target'],['notes','Project notes',!!f.notes?.length,'message'],['report','Automatic report',true,'journal']];
+
+  showDialog('Setup checklist',`<section class="actions21">
+    <p>Optional · ${list.filter(row=>row[2]).length} of ${list.length} checked. Work continues while you set up.</p>
+    ${list.map(([key,title,ready,icon])=>action21('setup-step',key,title,ready?'check':icon,ready?'Complete':'Review')).join('')}
+  </section>`);
+}
+function setupStep(key) {
+  const flow=currentProject();
+  dialog.close();
+  if (key==='checks'||key==='dod'||key==='tasks') {
+    const rows=projectTasks(flow.id).filter(t=>t.status!=='idea');
+    if (!rows.length&&canCreateTask(flow.id)) return editTaskDialog(null);
+    const ready=t=>key==='checks'?t.workflowChecklist.length:key==='dod'?t.dod.length:person(t.owners[0]);
+    return showDialog({checks:'Task checklists',dod:'Definitions of Done',tasks:'Tasks & owners'}[key],
+      rows.map(t=>button('open-dialog-task',t.title,ready(t)?'check':'circle','ghost',t.id)).join('')||'<p>No tasks yet.</p>');
+  }
+  if(key==='schedule'&&canEdit(flow.id)) return workflowScheduleDialog(flow.id);
+  handlers.view(({connections:'flow',schedule:'timeline',kpi:'summary',milestones:'updates',notes:'project-notes',report:'summary'})[key]);
+}
 function remindTaskDialog(projectId,taskId='') {
   const flow=project(projectId);
   const pending=projectTasks(projectId).filter(item=>canRemindTask(flow,item));
@@ -575,14 +608,13 @@ function networkState() {
   if (!ui.areaGraphs.has(ui.area)) ui.areaGraphs.set(ui.area,newNetworkState());
   return ui.areaGraphs.get(ui.area);
 }
-function extraProjectViews() {
-  const views=[['summary','KPIs & report','journal'],['list','Task list','list'],['calendar','Calendar','timeline'],['timeline','Timeline','clock']];
-  if (currentProject()?.area===ideaArea.id) views.push(['idea-notes','Idea notes','message']);
-  const chosen=views.find(([id])=>id===ui.view);
-  return `<details class="extra-views">
-    <summary aria-label="${chosen?'More project views, '+chosen[1]+' selected':'More project views'}">${symbol(chosen?.[2]||'more')}${chosen?`<span>${chosen[1]}</span>`:''}</summary>
-    <div class="extra-view-menu">${views.map(([id,label,icon])=>`<button class="btn ghost" data-action="view" data-value="${id}" type="button" ${ui.view===id?'aria-current="true"':''}>${symbol(icon)}${label}</button>`).join('')}</div>
-  </details>`;
+function views19(flow,idea){
+ const views=[['flow','Flowchart','flow'],['stages','Stages','list'],['board','Board','board'],['updates','Milestones','timeline'],['project-notes','Notes','message']];
+ if(flow.id!=='unassigned'&&!idea)views.push(['workflow-review','Review','check']);
+ views.push(['summary','KPIs & report','journal'],['list','Task list','list'],['calendar','Calendar','timeline'],['timeline','Timeline','clock']);
+ if(flow.area===ideaArea.id)views.push(['idea-notes','Idea notes','light']);
+ const glyphs={list:'<path d="M9 6h12M9 12h12M9 18h12M2 5l1 1 2-2M2 11l1 1 2-2M2 17l1 1 2-2"/>',calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h1m5 0h1m-7 3h1"/>',timeline:'<path d="M3 3v18h18M6 6h7v2H6zM10 11h9v2h-9zM8 16h6v2H8z"/>',summary:'<path d="M4 20V4m0 16h17M9 16v-5m5 5V6m5 10V9"/>',updates:'<path d="M5 21V4m0 1c5-5 9 4 15-1v10c-6 5-10-4-15 1"/>'};
+ return `<nav class="project-viewbar dock14" aria-label="Workflow"><div class="views project-views strip19" role="tablist" aria-label="Project views">${views.map(([key,title,icon])=>`<button type="button" class="tab" data-action="view" data-value="${key}" title="${title}" aria-label="${title}" role="tab" aria-selected="${ui.view===key}">${glyphs[key]?`<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${glyphs[key]}</svg>`:symbol(icon)}<span>${title}</span></button>`).join('')}</div><small aria-live="polite">${views.find(v=>v[0]===ui.view)?.[1]||''}</small></nav>`
 }
 function projectStateChip(flow) {
   const [label,tone,icon]=({active:['Active','doing','play'],done:['Done','done','check'],failed:['Failed','late','close']})[flow.state]||['Active','doing','play'];
@@ -1205,32 +1237,37 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
   const defaultArea=currentProject()?.area;
   const targets=data.projects.filter(flow=>flow.id!=='unassigned'&&canManageProject(flow));
   const defaultTarget=replaceTarget||currentProject()?.id||targets[0]?.id||'';
-  formDialog('Workflow files','workflow-md-form',`<div class="workflow-transfer-actions">
-    <label class="workflow-upload btn ghost">${symbol('file')} Open file<input name="file" type="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
-    ${source?button('workflow-md-download','Export .md','download','ghost')+button('workflow-json-download','Export .json','download','ghost'):''}
-  </div>
-  <details class="workflow-prompt"><summary>${symbol('message')} AI prompt & writing rules</summary>
-    <p>Copy the prompt, add your notes and paste the AI’s JSON into the import field.</p>
-    <textarea id="workflow-ai-prompt" aria-label="AI prompt and workflow rules" rows="9" readonly>${esc(workflowPrompt)}</textarea>
-    ${button('workflow-copy-prompt','Copy prompt','file','ghost')}
-  </details>
-  <label class="field">Workflow Markdown or JSON
-    <textarea name="source" rows="10" spellcheck="false" placeholder="Paste your workflow here">${esc(source)}</textarea>
-  </label>
+ const doc=source?parseWorkflowMarkdown(source):null;
+ const tabs=[...(source?[['out','Export','download']]:[]),['in','Import','file'],['ai','AI prompt','spark']];
+ formDialog('Workflow files','workflow-md-form',`
+ <div class="switch23">${tabs.map(([k,t,i])=>`<button type="button" data-file23="${k}">${symbol(i)} ${t}</button>`).join('')}</div>
+ ${source?`<section data-pane23="out">
+ <div class="file23">${symbol('flow')}<div><small>MARKDOWN · .MD</small><h3>${esc(doc.name)}</h3><span>${doc.workflow.tasks.length} tasks · ${(new Blob([source]).size/1024).toFixed(1)} KB</span></div></div>
+ <p>Includes tasks, dates, checklists, dependencies and sections. Project links, layout arrows and activity stay in the original project.</p>
+ <details><summary>Preview Markdown</summary><textarea rows="7" readonly aria-label="Export preview">${esc(source)}</textarea></details>
+ <div class="foot23"><button type="button" class="btn ghost" id="copy23">Copy Markdown</button>${button('workflow-json-download','Download .json','download','ghost')}${button('workflow-md-download','Download .md','download','primary')}</div>
+ </section>`:''}
+ <section data-pane23="in">
+ <label class="workflow-upload upload23">${symbol('file')}<strong>Choose a workflow file</strong><small>Markdown or JSON</small><input type="file" name="file" accept=".md,.markdown,.json,text/markdown,application/json,text/plain"></label>
+ <label class="field">Or paste Markdown or JSON<textarea name="source" rows="6" spellcheck="false" placeholder="Paste workflow content here"></textarea></label>
+  <output data-workflow-validation aria-live="polite"></output>
   <div class="workflow-import-footer">
-    ${selectField('mode','Import mode',option('create','Create new workflow')+option('replace','Replace existing workflow',replaceTarget?'replace':'create'))}
+    ${selectField('mode','Import mode',option('create','Create new workflow')+option('replace','Replace existing workflow','create'))}
     <label class="field" data-workflow-target hidden>Replace workflow
       <select name="target">${targets.map(flow=>option(flow.id,flow.title,String(defaultTarget))).join('')}</select>
     </label>
     <label class="field" data-workflow-area>Import into
       <select name="area">${flows.map(group=>option(group.id,group.title,defaultArea)).join('')}</select>
     </label>
-    <output class="dim" data-workflow-validation></output>
   </div>
   <section class="workflow-replacement-preview" data-workflow-replacement-preview hidden aria-live="polite"></section>
   <label class="workflow-replacement-confirm" data-workflow-replacement-confirm hidden><input type="checkbox" name="confirm"> I reviewed the changes and understand that unmatched tasks will be archived.</label>
-  ${source?'<small class="dim">Export includes tasks, dates, checklists, dependencies and sections. Named dependencies are included. Project links and activity stay in the original project.</small>':''}`,
-  'Create workflow');
+  </section>
+ <section data-pane23="ai">
+ <h3>Generate a workflow with AI</h3><p>Copy these instructions into your AI chat and add your project brief. Paste the resulting JSON into Import.</p>
+ <textarea id="workflow-ai-prompt" aria-label="AI prompt and workflow rules" rows="10" readonly>${esc(workflowPrompt)}</textarea>
+ <div class="foot23"><button type="button" class="btn ghost" id="go23">Go to import</button>${button('workflow-copy-prompt','Copy prompt','file','primary')}</div>
+ </section>`,'Create project');
   const form=dialog.querySelector('#workflow-md-form');
   const report=form.querySelector('[data-workflow-validation]');
   const submit=form.querySelector('[type="submit"]');
@@ -1239,7 +1276,24 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
   const areaFieldNode=form.querySelector('[data-workflow-area]');
   const previewNode=form.querySelector('[data-workflow-replacement-preview]');
   const confirmNode=form.querySelector('[data-workflow-replacement-confirm]');
-  const download=form.querySelector('[data-action="workflow-md-download"]');
+  function selectTransferPane(key) {
+    form.dataset.pane=key;
+    for(const pane of form.querySelectorAll('[data-pane23]')) pane.hidden=pane.dataset.pane23!==key;
+    for(const tab of form.querySelectorAll('[data-file23]')) tab.setAttribute('aria-pressed',String(tab.dataset.file23===key));
+    submit.hidden=key!=='in';
+  }
+  for(const tab of form.querySelectorAll('[data-file23]')) tab.onclick=()=>selectTransferPane(tab.dataset.file23);
+  form.querySelector('#go23').onclick=()=>{selectTransferPane('in');form.elements.source.focus()};
+  selectTransferPane(source?'out':'in');
+  const copy=form.querySelector('#copy23');
+  if(copy) copy.onclick=async()=>{
+    try {await navigator.clipboard.writeText(source);announce('Markdown copied.','success')}
+    catch {
+      const field=form.querySelector('[aria-label="Export preview"]');
+      field.closest('details').open=true;field.focus();field.select();
+      announce('Press Ctrl+C or ⌘+C to copy the selected workflow.');
+    }
+  };
   const sourceInput=form.elements.source;
   let previewSerial=0;
   const renderPreview=(preview)=>{
@@ -1287,16 +1341,17 @@ function markdownWorkflowDialog(source='', replaceTarget='') {
         }).catch(error=>{
           if (serial!==previewSerial||!form.isConnected) return;
           report.textContent=error.message;
+          report.dataset.ok='no';
           submit.disabled=true;
         });
       } else {
         submit.disabled=!legacy&&!flows.length;
       }
-      if (download) download.disabled=false;
+      report.dataset.ok='yes';
     } catch (error) {
       report.textContent=sourceInput.value.trim()?error.message:'Import creates a new project.';
       submit.disabled=true;
-      if (download) download.disabled=true;
+      report.dataset.ok=sourceInput.value.trim()?'no':'';
     }
   };
   sourceInput.addEventListener('input',validate);
@@ -1325,6 +1380,7 @@ async function openWorkflowMarkdown(id) {
   } catch(error){announce(error.message,'danger');}
 }
 function importWorkflowMarkdown(form,fields) {
+  if (form.dataset.pane!=='in') return;
   let document;
   try {document=parseWorkflowMarkdown(fields.get('source'));}
   catch(error){return formError(form,error.message);}
@@ -1347,7 +1403,7 @@ function importWorkflowMarkdown(form,fields) {
 function exportWorkflowMarkdown(json=false) {
   const form=dialog.querySelector('#workflow-md-form');
   if (!form) return;
-  try {const doc=parseWorkflowMarkdown(form.elements.source.value);downloadWorkflow(json?JSON.stringify(doc):workflowMarkdown(doc),json);}
+  try {const doc=parseWorkflowMarkdown(form.querySelector('[aria-label="Export preview"]').value);downloadWorkflow(json?JSON.stringify(doc):workflowMarkdown(doc),json);}
   catch(error){formError(form,error.message);}
 }
 
@@ -5974,9 +6030,9 @@ const handlers = {
   breakdown:value=>{
     const [label,ids]=JSON.parse(value);
     const rows=ids.map(task).filter(Boolean);
-    showDialog(label,rows.length?rows.map(t=>button('insight-task',t.title,'checklist','ghost',t.id)).join(''):'<p>No tasks in this period.</p>');
+    showDialog(label,rows.length?rows.map(t=>button('open-dialog-task',t.title,'checklist','ghost',t.id)).join(''):'<p>No tasks in this period.</p>');
   },
-  'insight-task':id=>{dialog.close();showTask(id)},
+  'open-dialog-task':id=>{dialog.close();showTask(id)},
   focusTask15:selectFocus,
   next15:selectFocus,
   focusNotes15:id=>showTask(id,'notes'),
@@ -6482,17 +6538,10 @@ const handlers = {
         `<li>${symbol(entry.done?'check':'circle')}${esc(entry.label)}</li>`).join('')}</ul></div>`).join('')}</section>`).join('')}</div>`);
   },
   'workflow-area':id=>{dialog.close();chooseArea(id);},
-  'workflow-project-options':id=>{
-    const flow=project(id);
-    showDialog('Project actions',`<div class="builder-settings">
-      ${ui.linkReturns.at(-1)?.target===id?button('return-linked-node','Back to source workflow','left'):''}
-      ${button('workflow-area','Work area projects','layout','',flow.area)}
-      ${isActiveProject(flow)&&id!=='unassigned'?button('project-files','Project files','file','',id):''}
-      ${flow.canManageAccess?button('project-access','Manage access','admin','',id)+trashButton('project',id,'Delete project'):''}
-      ${isAdmin()&&isActiveProject(flow)?button('project-settings','Project settings','admin','',id):''}
-      ${canCreateTask(id)?button('new-task','Task details form','plus'):''}
-    </div>`);
-  },
+  'workflow-project-options':actions21,
+  'flow-guide':setupGuide,
+  'setup-step':setupStep,
+  report21:()=>{dialog.close();handlers.view('summary')},
   editor:()=>{
     if (!canEdit(ui.project)) return;
     const finishing=ui.editor;
