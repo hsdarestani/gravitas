@@ -516,12 +516,18 @@ class DemoReadinessTests(TestCase):
         for path in (
             '.github/workflows/production-auth-e2e.yml',
             '.github/workflows/workspace-production-e2e.yml',
-            '.github/workflows/team-folder-migration.yml',
         ):
             with self.subTest(nextcloud_dependency=path):
                 content = (root / path).read_text(encoding='utf-8')
                 self.assertIn("workflows: ['Provision Gravitas Nextcloud']", content.replace('"', "'"))
                 self.assertIn("github.event.workflow_run.event == 'workflow_run'", content)
+
+        # Team Folder migration is a historical one-time operation. It remains
+        # available through an explicit dispatch and must not resubscribe to the
+        # provisioning workflow.
+        migration = (root / '.github/workflows/team-folder-migration.yml').read_text(encoding='utf-8')
+        self.assertIn('workflow_dispatch:', migration)
+        self.assertNotIn('workflow_run:', migration)
 
         ensure = (root / 'ops/nextcloud/ensure.sh').read_text(encoding='utf-8')
         self.assertIn('user:resetpassword --password-from-env', ensure)
