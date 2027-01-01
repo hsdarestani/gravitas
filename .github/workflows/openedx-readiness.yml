@@ -69,6 +69,50 @@ jobs:
           systemctl is-active nginx || true
           systemctl is-active postgresql || true
           systemctl is-active gravitas-backend || true
+          echo '=== HOST_MEMORY_MIB ==='
+          free -m
+          awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):/ {printf "%s %.1f MiB\n", $1, $2/1024}' /proc/meminfo
+          echo '=== MEMORY_PRESSURE ==='
+          if [ -r /proc/pressure/memory ]; then cat /proc/pressure/memory; fi
+          echo '=== SYSTEMD_SERVICES_MEMORY_MIB (cgroup memory, not additive with container/process views) ==='
+          printf '%-65s %12s %10s\n' SERVICE MEMORY_MIB RESTARTS
+          systemctl list-units --type=service --state=running --no-legend --plain --no-pager | awk '{print $1}' |
+            while IFS= read -r unit; do
+              mem="$(systemctl show "$unit" -p MemoryCurrent --value 2>/dev/null || true)"
+              restarts="$(systemctl show "$unit" -p NRestarts --value 2>/dev/null || true)"
+              if [[ "$mem" =~ ^[0-9]+$ ]] && [ "$mem" != 18446744073709551615 ]; then
+                awk -v u="$unit" -v m="$mem" -v r="${restarts:-n/a}" 'BEGIN {printf "%-65s %12.1f %10s\n",u,m/1048576,r}'
+              else
+                printf '%-65s %12s %10s\n' "$unit" unavailable "${restarts:-n/a}"
+              fi
+            done
+          echo '=== DOCKER_CONTAINER_MEMORY (working set, limit, CPU, PIDs) ==='
+          if command -v docker >/dev/null 2>&1; then
+            DOCKER=(docker)
+            if ! docker info --format '{{.ServerVersion}}' >/dev/null 2>&1; then DOCKER=(sudo -n docker); fi
+            if "${DOCKER[@]}" info --format '{{.ServerVersion}}' >/dev/null 2>&1; then
+              timeout 45 "${DOCKER[@]}" stats --no-stream --format '{{.Name}} | {{.MemUsage}} | {{.MemPerc}} | {{.CPUPerc}} | {{.PIDs}}' || echo 'docker stats unavailable or timed out'
+              echo '=== CONTAINER_RESTART_AND_OOM_STATE ==='
+              "${DOCKER[@]}" ps -aq | while IFS= read -r id; do
+                "${DOCKER[@]}" inspect --format '{{.Name}} | project={{index .Config.Labels "com.docker.compose.project"}} | status={{.State.Status}} | restarts={{.RestartCount}} | oom_killed={{.State.OOMKilled}} | memory_limit_bytes={{.HostConfig.Memory}}' "$id" 2>/dev/null || true
+              done
+            else
+              echo 'Docker metrics unavailable (insufficient access)'
+            fi
+          else
+            echo 'Docker not installed'
+          fi
+          echo '=== PROCESS_RSS_BY_NAME_MIB (shared pages may be double-counted) ==='
+          ps -eo comm=,rss= | awk '{rss[$1]+=$2; n[$1]++} END {for (p in rss) printf "%.1f MiB | %s | %d processes\n",rss[p]/1024,p,n[p]}' | sort -nr | head -40 || true
+          echo '=== RECENT_KERNEL_OOM_COUNT (7 days) ==='
+          if command -v journalctl >/dev/null 2>&1; then
+            if [ "$(id -u)" -eq 0 ]; then J=(journalctl); else J=(sudo -n journalctl); fi
+            if "${J[@]}" -k --since '7 days ago' -n 1 --no-pager >/dev/null 2>&1; then
+              "${J[@]}" -k --since '7 days ago' --no-pager -o cat 2>/dev/null | awk 'tolower($0) ~ /out of memory|oom-kill|killed process/ {n++} END {print n+0}' || echo unavailable
+            else
+              echo unavailable
+            fi
+          fi
           echo '=== PORTS ==='
           ss -lnt | awk 'NR==1 || /:80 |:443 |:8000 |:5432 /'
           REMOTE
