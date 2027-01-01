@@ -108,7 +108,7 @@ from core.workspace_studio_data_management import studio_data_management
 from core.workspace_meeting_import import studio_meeting_import
 from core.workspace_studio_report_data import studio_project_report_data
 from core.workspace_studio_okrs import studio_okrs
-from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
+from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval, studio_shared_calendar
 from core.workspace_studio_my_work import studio_my_work, peer_board
 from core.studio_bank import content_bank, bank_image
 from core.studio_idea_api import (idea_conflict, idea_diff, idea_history, idea_restore, idea_sync_control, idea_sync_status)
@@ -180,6 +180,7 @@ urlpatterns = [
     path('api/workspace-v2/results/<int:result_id>/', studio_result),
     path('api/workspace-v2/preferences/', studio_preferences),
     path('api/workspace-v2/review-interval/', studio_review_interval),
+    path("api/workspace-v2/calendar/shared/", studio_shared_calendar),
     path('api/workspace-v2/profile/', studio_profile),
     path('api/workspace-v2/areas/', studio_area),
     path('api/workspace-v2/areas/<int:process_id>/', studio_area),

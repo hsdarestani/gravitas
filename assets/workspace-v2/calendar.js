@@ -30,7 +30,7 @@ export function inPeriod(item,period,anchor=today()) {
 export function calendarState() {
   return {date:today(),mode:'month',area:'',owner:'',kind:'',includeDone:true,dayView:'all'};
 }
-const typeMeta={task:['checklist','Tasks'],meeting:['people','Meetings'],milestone:['target','Milestones'],note:['message','Day notes']};
+const typeMeta={project:['flow','Projects'],task:['checklist','Tasks'],meeting:['people','Meetings'],milestone:['target','Milestones'],note:['message','Day notes']};
 const filterSet=[['','Everything'],...Object.entries(typeMeta).map(([key,[,title]])=>[key,title])];
 const kinds=Object.keys(typeMeta);
 
@@ -39,7 +39,7 @@ function dateList(start,end) {
 }
 export function entrySpan(entry) {
   if (!valid(entry.date)) return null;
-  const from=entry.kind==='task'&&valid(entry.startDate)&&entry.startDate<=entry.date?entry.startDate:entry.date;
+  const from=['task','project'].includes(entry.kind)&&valid(entry.startDate)&&entry.startDate<=entry.date?entry.startDate:entry.date;
   return [from,entry.date];
 }
 export function calendarItemTiming(entry,date) {

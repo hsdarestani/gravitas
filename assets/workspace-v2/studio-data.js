@@ -231,7 +231,7 @@ export function workspaceData(payload) {
     log:payload.activity||[], ideas:(payload.ideas||[]).map(row=>({
       ...row,id:id(row.id),author:id(row.author),area:row.process_id?areaId(row.process_id):'',
       draftProject:row.state==='brought'?null:id(row.project_id),project:row.state==='brought'?id(row.project_id):null,
-    })), dailyLogs, confirmedReports, meetingSeries:payload.meeting_series||[], calendarNotes:payload.calendar_notes||[],
+    })), dailyLogs, confirmedReports, meetingSeries:payload.meeting_series||[], sharedCalendars:payload.shared_calendars||[], calendarNotes:payload.calendar_notes||[],
     templates:[...(payload.project_templates||[]),...templates,...(payload.saved_templates||[])], showroomColors:payload.showroom_colors||{},
     canCreateTask:payload.can_create_task, showroomView:payload.showroom_view||{}, adminReviewDays:payload.admin_review_days,
     myWorkColumns:payload.my_work_columns||[],

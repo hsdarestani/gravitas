@@ -2,6 +2,8 @@ const studio = '/api/workspace-v2/';
 const taskUrl = id => `${studio}tasks/${Number(id)}/`;
 
 const messages = {
+  calendar_changed: "This calendar changed. Reopen it after refreshing.",
+  invalid_calendar: "Check the calendar name, notes and selected sources.",
   invalid_effort:'Choose a valid date through today and enter up to 24 actual hours.',
   effort_changed:'Your time entry changed elsewhere. Reload before editing it.',
   invalid_link_url:'Enter an HTTP or HTTPS address without embedded credentials.',
@@ -292,6 +294,7 @@ export const workspaceApi = {
     for (const [key,value] of Object.entries(scope)) body.set(key,value);
     return request(studio+'notebook/images/','POST',body);
   },
+  sharedCalendar: fields => request(studio+'calendar/shared/','POST',fields),
   calendarNote: (note,method,fields={}) => request(studio+'calendar/notes/'+(note?Number(note.id)+'/':''),method,{
     ...fields,expected_updated_at:note?.updatedAt,
   }),

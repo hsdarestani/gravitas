@@ -3972,7 +3972,7 @@ function viewPage() {
   if (ui.page==='mine') return myWork();
   if (ui.page==='calendar') {
     const {scope,state}=activeCalendar();
-    return hero('Workspace','Calendar','',`<select aria-label="Calendar picker" data-calendar-picker>${option('mine','My calendar',scope)}${option('team','Team calendar',scope)}</select>`)+calendar.page(state,scope);
+    return hero('Workspace','Calendar','',calendarPicker(scope))+calendar.page(state,scope);
   }
   if (ui.page==='profile') return profilePage();
   if (ui.page==='ideas') return ideasPage();
@@ -4739,7 +4739,9 @@ function durationField(value='',required=true) {
     inputmode="numeric" value="${esc(value)}" ${required?'required':''}></label>`;
 }
 function calendarProjects(){
-  return data.projects.filter(flow=>canCreateTask(flow.id)&&projectInWork(flow)&&(activeCalendar().scope!=='project'||ui.project===flow.id));
+  const current=selectedCalendar(),refs=current&&new Set(current.refs);
+  return data.projects.filter(flow=>canCreateTask(flow.id)&&projectInWork(flow)&&calendarIncludes(flow,refs)&&
+    (activeCalendar().scope!=='project'||ui.project===flow.id));
 }
 function editTaskDialog(item,startingStatus = 'backlog',date='') {
   const destinations=date?calendarProjects():[];
@@ -6093,15 +6095,67 @@ function saveArea(form,fields) {
 function periodFilter(scope) {
   return `<label class="period-control"><span class="sr-only">Filter by period</span><select data-period-filter="${scope}">${(scope==='meetings'?[['next7','Next 7 days'],...periodChoices]:periodChoices).map(([id,label])=>option(id,label,ui.periods[scope]||'')).join('')}</select></label>`;
 }
+function selectedCalendar() {
+  if (ui.page==='calendar' && ui.calendarScope==='team') return data.sharedCalendars.find(row=>row.id===ui.sharedId);
+}
+function calendarPicker(scope) {
+  const current=selectedCalendar(),value=current?.id||scope;
+  return `<select aria-label="Calendar picker" data-calendar-picker>
+    ${option('mine','My calendar',value)}${option('team','Team calendar',value)}
+    ${data.sharedCalendars.map(row=>option(row.id,row.name,value)).join('')}
+    ${isAdmin()?`<optgroup label="Manage">${current?option('@edit','Edit calendar'):''}${option('@new','+ New calendar')}</optgroup>`:''}</select>`;
+}
+function sharedNoteRow(note={}) {
+  return `<div class="shared-note"><input type="date" name="day" required aria-label="Note date" value="${esc(note.date||activeCalendar().state.date)}">
+    <input name="note" aria-label="Note text" maxlength="500" placeholder="Add a note or clear to remove" value="${esc(note.title||'')}"></div>`;
+}
+function editSharedCalendar(row) {
+  if (!isAdmin()) return;
+  const selected=new Set(row?.refs);
+  const group=(title,items)=>`<details class="shared-source"><summary>${title} · ${items.length}</summary>${items.map(([key,label])=>
+    `<label><input type="checkbox" name="refs" value="${esc(key)}" ${selected.has(key)?'checked':''}>${esc(label)}</label>`).join('')}</details>`;
+  formDialog(row?'Edit calendar':'New team calendar','shared-calendar-form',`
+    <input type="hidden" name="id" value="${esc(row?.id||'')}"><input type="hidden" name="revision" value="${esc(row?.revision||'')}">
+    ${textField('name','Calendar name',row?.name||'')}
+    <p>Visible to the team. Areas include their projects, tasks and milestones. Choose individual items below to add more.</p>
+    ${group('Work areas',data.areas.map(a=>['a:'+a.id,a.title]))}
+    ${group('Projects',data.projects.filter(projectInWork).map(p=>['p:'+p.id,p.title]))}
+    ${group('Tasks',workingTasks().filter(t=>t.visibility!=='private').map(t=>['t:'+t.id,t.title+' · '+(project(t.project)?.title||'')]))}
+    ${group('Meetings',data.meetings.map(m=>['m:'+m.id,m.title+' · '+asDate(m.date)]))}
+    ${group('Team notes',data.calendarNotes.filter(n=>n.visibility==='team').map(n=>['n:'+n.id,n.text.slice(0,100)]))}
+    <h3>Calendar notes</h3><div id="shared-notes">${(row?.notes||[]).map(sharedNoteRow).join('')}${sharedNoteRow()}</div>
+    ${button('shared-add','Another note','plus','ghost')}${row?button('shared-remove','Delete calendar','trash','ghost'):''}`,'Save calendar');
+}
+function saveSharedCalendar(form,remove=false) {
+  if (!isAdmin()||!form) return;
+  const fields=new FormData(form),days=fields.getAll('day');
+  const notes=fields.getAll('note').map((title,i)=>({title:title.trim(),date:days[i]})).filter(n=>n.title);
+  const payload={id:fields.get('id'),revision:fields.get('revision'),name:fields.get('name').trim(),refs:fields.getAll('refs'),notes,remove};
+  if (remove&&!confirm('Delete this calendar and its calendar notes? Linked records will be kept.')) return;
+  runWrite(()=>workspaceApi.sharedCalendar(payload),result=>{
+    dialog.close();
+    selectCalendar(remove?'team':result.id);
+  },form);
+}
+function selectCalendar(value) {
+  const date=activeCalendar().state.date;
+  ui.sharedId=data.sharedCalendars.find(row=>row.id===value)?.id;
+  ui.calendarScope=value==='mine'?'mine':'team';
+  Object.assign(activeCalendar().state,{date,area:'',owner:'',kind:'',dayView:'all',search:''});
+}
+function calendarIncludes(flow,refs) {
+  return !refs||refs.has('p:'+flow.id)||refs.has('a:'+flow.area);
+}
 function activeCalendar() {
   const scope=ui.page==='calendar'?(ui.calendarScope||'mine'):ui.page==='mine'&&ui.myView==='calendar'?'mine':'project';
   return {scope,state:ui.calendars[scope]};
 }
 function calendarSource(scope,start,end) {
   const own=scope==='mine',specific=scope==='project';
-  const flows=data.projects.filter(flow=>specific?flow.id===ui.project:projectInWork(flow));
+  const current=selectedCalendar(),keys=current&&new Set(current.refs);
+  const flows=data.projects.filter(flow=>specific?flow.id===ui.project:projectInWork(flow)&&calendarIncludes(flow,keys));
   const included=new Set(flows.map(flow=>flow.id));
-  const tasks=activeTasks().filter(item=>included.has(item.project)&&(!own||item.owners.includes(ui.actor))&&
+  const tasks=activeTasks().filter(item=>(included.has(item.project)||keys?.has('t:'+item.id))&&(!own||item.owners.includes(ui.actor))&&
     (item.status!=='idea'||own&&item.project==='unassigned'&&Boolean(item.dueDate||item.startDate)));
   const taskIds=new Set(tasks.map(item=>item.id));
   const entries=tasks.map(item=>{
@@ -6110,6 +6164,14 @@ function calendarSource(scope,start,end) {
       startDate:item.startDate,durationDays:item.durationDays,deadline:isScheduleDate(item.dueDate),done:item.status==='done',needsSchedule:isOpen(item)&&!item.dueDate,
       owners:item.owners,area:flow?.area};
   });
+  const state=activeCalendar().state;
+  if (current||state.kind==='project'||state.mode==='timeline') for (const flow of flows) {
+    const dates=tasks.filter(t=>t.project===flow.id).flatMap(t=>[t.startDate,t.dueDate]).filter(Boolean).sort();
+    if (own&&!tasks.some(t=>t.project===flow.id)) continue;
+    entries.push({kind:'project',action:'calendar-project',id:flow.id,title:flow.title,projectName:flow.title,
+      context:area(flow.area)?.title||'',area:flow.area,owners:flow.owner?[flow.owner]:[],
+      startDate:flow.scheduleStart||dates[0],date:flow.scheduleDeadline||dates.at(-1)||flow.scheduleStart});
+  }
   for (const flow of flows) for (const milestone of flow.milestones||[]) {
     if (own&&flow.owner!==ui.actor&&!milestone.tasks.some(id=>taskIds.has(id))) continue;
     entries.push({kind:'milestone',action:'calendar-project',id:flow.id,title:milestone.title,context:flow.title,
@@ -6118,6 +6180,7 @@ function calendarSource(scope,start,end) {
   for (const meeting of meetingsInWindow(data,start,end)) {
     const refs=meetingProjectRefs([...meeting.refs,...meeting.followups]);
     const related=refs.map(ref=>ref.startsWith('workflow:')?project(ref.slice(9)):ref.startsWith('task:')?project(task(ref.slice(5))?.project):null).filter(Boolean);
+    if (keys&&!keys.has('m:'+meeting.id)&&!related.some(flow=>keys.has('a:'+flow.area))) continue;
     if (own&&!meetingParticipant(meeting,ui.actor)) continue;
     if (specific&&!related.some(flow=>included.has(flow.id))) continue;
     const meta={id:meeting.id,title:meeting.title,projectName:related.map(p=>p.title).join(', ')||'Meetings',date:meeting.date,owners:[...new Set([meeting.owner,...(meeting.participants||[])])],area:related[0]?.area,areas:related.map(flow=>flow.area)};
@@ -6127,10 +6190,13 @@ function calendarSource(scope,start,end) {
       context:meeting.time+' · '+ownerName(meeting.owner),pinned:true,text:meeting.note});
   }
   if (!specific) for (const note of data.calendarNotes) {
+    if (keys&&!keys.has('n:'+note.id)) continue;
     if (own?note.actor!==ui.actor:note.visibility!=='team') continue;
     entries.push({kind:'note',action:'calendar-note',id:note.id,title:note.text.trim().split('\n')[0].slice(0,95),
       context:ownerName(note.actor)+(note.visibility==='personal'?' · Private':''),date:note.date,owners:[note.actor],pinned:note.pinned,text:note.text});
   }
+  if (current) current.notes.forEach((note,i)=>entries.push({...note,kind:'note',action:'shared-read',
+    id:String(i),text:note.title,context:current.name,owners:[]}));
   return {entries,areas:data.areas,team:data.team};
 }
 function getCalendarNote(id) {
@@ -6892,6 +6958,16 @@ dateItem16,
   },
   reset15:()=>{resetSession();render()},
   ...calendar.handlers,
+  'shared-add':()=>{
+    const rows=document.getElementById('shared-notes');
+    rows.insertAdjacentHTML('beforeend',sharedNoteRow());
+    rows.lastElementChild.querySelector('input').focus();
+  },
+  'shared-remove':()=>saveSharedCalendar(document.getElementById('shared-calendar-form'),true),
+  'shared-read':id=>{
+    const row=selectedCalendar(),note=row?.notes[Number(id)];
+    if (note) formDialog('Calendar note','calendar-read-note',`<p>${esc(row.name)} · ${asDate(note.date,true)}</p><p dir="auto">${esc(note.title)}</p>`,'Close');
+  },
   'calendar-new-task':date=>editTaskDialog(null,'backlog',date),
   'calendar-project':id=>openProject(id,null,'updates'),
   'profile-remove-photo':()=>runWrite(()=>workspaceApi.profile(null,{photo:null})),
@@ -7810,8 +7886,12 @@ document.addEventListener('change',event=>{
     field.form.elements.milestone.innerHTML=milestoneOptions(project(field.value));
   }
   if(field.matches('[data-calendar-picker]')){
-    const date=activeCalendar().state.date;
-    ui.calendarScope=field.value;activeCalendar().state.date=date;render();return;
+    const value=field.value;
+    if (value==='@new'||value==='@edit') {
+      field.value=selectedCalendar()?.id||activeCalendar().scope;
+      return editSharedCalendar(value==='@edit'?selectedCalendar():null);
+    }
+    selectCalendar(value);render();return;
   }
   if (field.matches('[data-calendar-filter],[data-calendar-date]')) return calendar.change(field);
   if (field.dataset.periodFilter) {
@@ -7928,6 +8008,7 @@ document.addEventListener('submit',event=>{
   if (studioForms.has(formId)) return studioForms.get(formId)(form,fields,item,flow);
   if (contentBank?.forms[formId]) return contentBank.forms[formId](form,fields);
   if (personalWork?.forms[formId]) return personalWork.forms[formId](form,fields);
+  if (formId==='shared-calendar-form') return saveSharedCalendar(form);
   if (formId==='calendar-note-form'||formId==='calendar-read-note') return calendar.submit(form,fields);
   if (form.querySelector('.form-error')) formError(form,'This action is unavailable in the current preview.');
 });

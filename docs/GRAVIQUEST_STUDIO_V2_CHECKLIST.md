@@ -2,6 +2,14 @@
 
 Continue on feature/ahmad-studio-v2 against release/consolidated-staging. No production changes. Keep the shared shell, independent Platform Admin, Workflow Replace and all existing integrations. Use the existing staging protection and QA process. Stop after starting each CI, deployment or remote acceptance run and report its SHA and URL.
 
+## Shared calendars after 3d830e08
+
+- [x] Compared the supplied User Manual (141 procedure entries) and Change Report (60 entries) with the matrix. All indexed texts match after removing step numbering and formatting. This checks coverage of the source documents only.
+- [x] C36, M101, M258 implementation follows the HTML import map's calEditor15, saveCal15 and data24. Admins can create, edit and delete named team calendars, combine five source types and add dated notes. WorkspaceProfile stores definitions via migration 0155. State filters references per viewer. Writes use the Studio admin gate, row lock and per-calendar revision. Deletion leaves linked records intact.
+- [x] Local JS module syntax, Python compilation and diff checks passed. Node fixture selected one area, a team note and a dated calendar note and excluded the other project and private note.
+- [ ] Check Studio Integration (test_shared_calendar_scope_and_concurrent_edit) and Workspace Reliability (390 and 1440 px creation, reload and edit). Django and Chromium were unavailable locally. No authenticated acceptance yet.
+- [ ] Continue the open inventory below, including meeting tabs and linked work, Talk attachments and replies, handoffs, template authoring, OKRs and reporting. Compare remaining embedded HTML screens and controls. Before Staging, confirm the exact revision, full CI, active QA owner and hold status.
+
 ## Recovery checkpoint
 
 - [x] Confirmed ad98cbd175f98aaaf794f628950620aa15ec6c7d as the starting head. Diagnosed [browser failure](https://github.com/hsdarestani/gravitas/actions/runs/53182273963) and recovered the missing entry-module span from 1ef338f5fb50caf22c31235c5e0d41169c013881. See CI_FAILURES.md.

@@ -274,3 +274,25 @@ class StudioVersionNine(TestCase):
         self.client.force_login(self.member)
         self.assertEqual(self.client.get(base.STUDIO+f'content-bank/images/{pk}/').content, content)
         self.assertEqual(self.post('content-bank/',dict(scope='workspace',action='remove-card',id=pk)).status_code,403)
+
+    def test_shared_calendar_scope_and_concurrent_edit(self):
+        endpoint = 'calendar/shared/'
+        task = self.task('Team deadline')
+        fields = dict(name='Release', refs=[f'a:area-{self.area.pk}', f'p:{self.project.pk}', f't:{task.pk}'],
+                      notes=[dict(date='2026-02-01', title='Handoff')])
+        private = self.post('calendar/notes/', dict(date='2026-02-01', text='Private', visibility='personal'))
+        self.assertEqual(private.status_code, 201)
+        hidden = dict(fields, refs=[f"n:{private.json()['id']}"])
+        self.assertEqual(self.post(endpoint, hidden).status_code, 400)
+        self.assertEqual(self.post(endpoint, fields).status_code, 200)
+        saved, = self.state()['shared_calendars']
+        self.assertEqual(saved['refs'], fields['refs'])
+        self.client.force_login(self.member)
+        self.assertEqual(self.post(endpoint, saved).status_code, 403)
+        self.assertEqual(self.state()['shared_calendars'][0]['notes'], fields['notes'])
+        self.client.force_login(self.admin)
+        self.assertEqual(self.post(endpoint, dict(saved, name='Ship')).status_code, 200)
+        self.assertEqual(self.post(endpoint, dict(saved, remove=True)).status_code, 409)
+        updated, = self.state()['shared_calendars']
+        self.assertEqual(self.post(endpoint, dict(updated, remove=True)).status_code, 200)
+        self.assertFalse(self.state().get('shared_calendars'))

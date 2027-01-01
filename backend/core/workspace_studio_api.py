@@ -208,6 +208,26 @@ def studio_state(request, workspace):
     user = request.user
     if request.GET.get('view') == 'archive':
         return JsonResponse({'ok': True, 'archive': studio_scope.archive(workspace, user)})
+    payload = _studio_payload(request, workspace)
+    calendars = workspace.platform_profile.studio_calendars
+    if calendars:
+        allowed = _calendar_sources(payload)
+        payload['shared_calendars'] = [
+            {**row, 'refs': [key for key in row['refs'] if key in allowed]} for row in calendars
+        ]
+    return JsonResponse(payload)
+
+
+def _calendar_sources(payload):
+    return ({f"a:area-{row['id']}" for row in payload['areas']}
+            | {f"p:{row['id']}" for row in payload['projects'] if not row.get('idea_id')}
+            | {f"t:{row['id']}" for row in payload['tasks'] if not row.get('private')}
+            | {f"m:{row['id']}" for row in payload['meetings']}
+            | {f"n:{row['id']}" for row in payload['calendar_notes'] if row['visibility'] == 'team'})
+
+
+def _studio_payload(request, workspace, *, calendar_only=False):
+    user = request.user
     # Reuse the board's canonical consolidation and task ACLs. Studio builds
     # its own navigation and does not need V1's choice lists or JSON response.
     trashed = defaultdict(set)
@@ -337,6 +357,9 @@ def studio_state(request, workspace):
     from .workspace_studio_evidence import calendar_notes
     from .layer_models import ActivityEvent
     meetings, series = meeting_records(workspace, project_ids, visible_ids, {idea.pk for idea in ideas_by_project.values()})
+    if calendar_only:
+        return {"areas": studio_scope.areas(workspace).values("id"), "projects": projects,
+                "tasks": tasks, "meetings": meetings, "calendar_notes": calendar_notes(workspace, user)}
     milestones = (OperatingMilestone.objects.filter(workspace=workspace, project_id__in=project_ids)
                   .exclude(pk__in=trashed['milestone'])
                   .exclude(status=WorkStatus.ARCHIVED).select_related('workspace', 'project__workspace').prefetch_related('studio_linked_tasks'))
@@ -363,7 +386,7 @@ def studio_state(request, workspace):
     from .workspace_studio_okrs import studio_okr_state
     from .studio_bank import bank_state
 
-    return JsonResponse({
+    return {
         'ok': True,
         'workspace': {'id': workspace.pk, 'name': workspace.name},
         'pulsar_control': role in ('owner', 'admin') and pulsar_observations_enabled(),
@@ -415,7 +438,7 @@ def studio_state(request, workspace):
                                        {row.pk for row in visible_milestones},
                                        {row['id'] for row in tasks}, {row['id'] for row in areas}),
         'notifications': [studio_notice(row) for row in notifications],
-    })
+    }
 
 
 def _predecessors(workspace, rows):

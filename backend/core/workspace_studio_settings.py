@@ -156,3 +156,56 @@ def studio_add_member(request, workspace):
         return error('already_core_member', 409)
     WorkspaceMembership.objects.create(workspace=workspace, user=user, role=requested)
     return JsonResponse({'ok': True, 'id': user.pk}, status=201)
+
+
+@require_http_methods(['POST'])
+@studio_access
+def studio_shared_calendar(request, workspace):
+    from datetime import date
+    from .workspace_studio_api import _calendar_sources, _studio_payload
+
+    if core_role(request.user, workspace) not in ('owner', 'admin'):
+        return error('permission_denied', 403)
+    body = _body(request) or {}
+    key = body.get('id')
+    profile = WorkspaceProfile.objects.select_for_update().get(workspace=workspace)
+    calendars = profile.studio_calendars
+    previous = next((row for row in calendars if row['id'] == key), None)
+    if key and (not previous or previous['revision'] != body.get('revision')):
+        return error('calendar_changed', 409)
+    if body.get('remove') is True:
+        if not previous:
+            return error('invalid_calendar', 400)
+        calendars.remove(previous)
+    else:
+        name, refs, notes = body.get('name'), body.get('refs'), body.get('notes')
+        if (not isinstance(name, str) or not name.strip() or len(name) > 80
+                or not isinstance(refs, list) or len(refs) > 2000
+                or not all(isinstance(ref, str) for ref in refs)
+                or not isinstance(notes, list) or len(notes) > 100
+                or (not previous and len(calendars) >= 100)):
+            return error('invalid_calendar', 400)
+        clean = []
+        for note in notes:
+            try:
+                day = date.fromisoformat(note['date'])
+                title = note['title']
+            except (TypeError, KeyError, ValueError):
+                return error('invalid_calendar', 400)
+            if not isinstance(title, str) or not title.strip() or len(title) > 500:
+                return error('invalid_calendar', 400)
+            clean.append({'date': day.isoformat(), 'title': title.strip()})
+        # Use exactly the viewer's Studio projection, including task policies and trash.
+        allowed = _calendar_sources(_studio_payload(request, workspace, calendar_only=True))
+        if set(refs) - allowed:
+            return error('invalid_calendar', 400)
+        if previous:
+            # Preserve selections another administrator is unable to see.
+            refs = refs + [ref for ref in previous['refs'] if ref not in allowed]
+        else:
+            key = uuid.uuid4().hex
+            previous = {'id': key}
+            calendars.append(previous)
+        previous.update(name=name.strip(), refs=list(dict.fromkeys(refs)), notes=clean, revision=uuid.uuid4().hex)
+    profile.save(update_fields=['studio_calendars'])
+    return JsonResponse({'ok': True, 'id': key})
