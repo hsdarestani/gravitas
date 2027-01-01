@@ -15,3 +15,20 @@ Next: validate this PR, exact reviewed tree, and root host registration update; 
 ## Independent trusted checks
 
 The candidate now keeps the contributor browser driver and all existing PR/three-engine checks intact, adds an independently executed root-enrolled public entry-point smoke and operator policy test, and requires both exact-SHA push jobs in the host gate. Only the contributor browser driver is removed from the root manifest; the trusted smoke is within the already-enrolled `.github` tree. Existing root lock, QA hold, rollback receipt, actor, branch, and remaining protected objects stay mandatory. An owner-approved host update remains necessary; do not merge before that operation succeeds.
+
+## CI run 53141874161
+
+Thirty workflows passed. Trusted release checks failed before browser smoke: the restored historical privileged-workflow inventory was missing 12 workflows already present in the exact verified live tree. Reviewed their credential-bearing jobs and owner/main guards (including prerequisite verification for the orchestration install job); all twelve use the existing protected workspace-production or workspace-staging-bootstrap environments. No workflow definitions, privilege scopes, or triggers were changed. Updated the root-enrolled inventory explicitly for these paths; unknown credential paths continue to fail closed. Browser smoke has not yet run on CI.
+
+- annotation-production-maintenance.yml
+- forum-cors.yml
+- forum-plugins.yml
+- openedx-maintenance.yml
+- readly-infrastructure.yml
+- sso-readiness.yml
+- staging-deployment-orchestration.yml
+- staging-integration-manifest-790.yml
+- staging-operator-bootstrap.yml
+- staging-topic-routes-790.yml
+- topic-essay-recovery.yml
+- workspace-calendar-recovery.yml
