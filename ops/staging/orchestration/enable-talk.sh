@@ -7,8 +7,8 @@ enable_talk() {
 trap 'echo "Staging Talk setup failed at line $LINENO" >&2' ERR
 run=$1
 [[ "$run" =~ ^[0-9]{1,20}$ ]]
-live=2ead50d656c1de07f38f5dba4ef30909f6f657aa
-live_run=53267152700
+live=a806203698d43b800951fdfb4a1bee651b147b30
+live_run=53319628084
 test "$(id -u)" = 0
 service=gravitas-workspace-staging
 operator=/usr/local/lib/gravitas-staging
@@ -114,34 +114,64 @@ resources() {
 restarts=$(docker inspect -f '{{.RestartCount}}' "$cloud")
 health
 resources
-# No custom store, pre-existing Talk files, disabled installation or forced compatibility.
+# Only the signed installation left disabled after run 53317671372 is eligible.
 store=$(occ config:system:get appstoreurl --default-value=https://apps.nextcloud.com/api/v1)
 test "$store" = https://apps.nextcloud.com/api/v1
-occ app:list --output=json | python3 -I -c '
-import json, sys
-d=json.load(sys.stdin)
-if "spreed" in d["enabled"] or "spreed" in d["disabled"]: sys.exit("Talk already present")'
-docker exec "$cloud" sh -ec 'for d in apps custom_apps; do test ! -e "$d/spreed" && test ! -L "$d/spreed"; done'
 archive=/var/backups/$service
-test "$(realpath "$archive")" = "$archive"
-test "$(stat -c %u:%a "$archive")" = 0:700
-backup=$(mktemp -d "$archive/talk-$run.XXXXXXXX")
-occ app:list --output=json > "$backup/apps.json"
+backup=$archive/talk-53317671372.fluTAc9q
+for dir in "$archive" "$backup"; do
+  test "$(realpath -e "$dir")" = "$dir"
+  test "$(stat -c %u:%a "$dir")" = 0:700
+done
+# Read the original backup in place. No restore, new snapshot or log writes here.
+(
+  cd "$backup"
+  for file in SHA256SUMS gravitas_workspace_staging.dump workspace_staging_nextcloud.dump cloud.tar.gz apps.json; do
+    test ! -L "$file"
+    test -f "$file"
+    test -s "$file"
+    test "$(stat -c %u:%a "$file")" = 0:600
+  done
+  sha256sum gravitas_workspace_staging.dump workspace_staging_nextcloud.dump cloud.tar.gz apps.json | cmp -s - SHA256SUMS
+)
 for database in workspace_staging_nextcloud gravitas_workspace_staging; do
-  docker exec "$db" nice -n 15 pg_dump --lock-wait-timeout=4000 -U postgres -Fc "$database" > "$backup/$database.dump"
   docker exec -i "$db" pg_restore --exit-on-error --file=/dev/null < "$backup/$database.dump"
 done
-snapshot_kib=$(du -sk --apparent-size "$state/nextcloud/data" "$state/nextcloud/config" "$state/nextcloud/custom_apps" | awk '{n+=$1} END{print n}')
-test "$(df -Pk "$backup" | awk 'NR==2 {print $4}')" -gt "$((snapshot_kib + 20971520))"
-ionice -c 3 nice -n 15 tar -czf "$backup/cloud.tar.gz" --one-file-system \
-  --exclude='./data/nextcloud.log*' --exclude='./data/audit.log*' --exclude='./data/updater.log*' \
-  -C "$state/nextcloud" ./config ./data ./custom_apps
-tar -tzf "$backup/cloud.tar.gz" > "$backup/contents"
-grep -Fxq './config/config.php' "$backup/contents"
-(cd "$backup"; sha256sum *.dump cloud.tar.gz apps.json > SHA256SUMS; sha256sum -c --quiet SHA256SUMS)
-echo "verified_root_backup=$backup"
-test ! -e "$marker" && test ! -L "$marker" && test ! -e "$config/qa-hold" && test ! -L "$config/qa-hold"
+tar -tzf "$backup/cloud.tar.gz" | grep -Fx './config/config.php' >/dev/null
+echo 'verified_existing_backup_run=53317671372'
+
+check_inventory() {
+  occ app:list --output=json | python3 -I -c '
+import json, sys
+with open(sys.argv[1]) as f:
+    baseline = json.load(f)
+current = json.load(sys.stdin)
+state = sys.argv[2]
+version = current[state].pop("spreed", None)
+expected = "24.0.11 (installed 24.0.11)" if state == "disabled" else "24.0.11"
+if version != expected or current != baseline:
+    sys.exit("Unexpected Staging Talk version, state or application inventory")
+print(state + "_spreed=24.0.11")
+' "$backup/apps.json" "$1"
+}
+check_inventory disabled
+docker exec -u www-data "$cloud" sh -ec '
+  test ! -e /var/www/html/apps/spreed
+  test ! -L /var/www/html/apps/spreed
+  app=/var/www/html/custom_apps/spreed
+  for path in "$app" "$app/appinfo/info.xml" "$app/appinfo/signature.json"; do
+    test "$(realpath -e "$path")" = "$path"
+  done
+  test -s "$app/appinfo/signature.json"'
+docker exec -u www-data "$cloud" php -r '
+  $a=simplexml_load_file("/var/www/html/custom_apps/spreed/appinfo/info.xml");
+  if (!$a || (string)$a->id !== "spreed" || (string)$a->version !== "24.0.11") exit(1);
+  echo "official_talk_version=".$a->version.PHP_EOL;'
+occ integrity:check-app spreed --path=/var/www/html/custom_apps/spreed >/dev/null
+echo signed_staging_talk_integrity_verified
 health
+test ! -e "$marker" && test ! -L "$marker" || exit 1
+test ! -e "$config/qa-hold" && test ! -L "$config/qa-hold" || { echo qa_hold_active; exit 1; }
 # Failure containment never removes Talk data or restores over concurrent writes.
 rollback() {
   rc=$?
@@ -154,26 +184,8 @@ rollback() {
   exit "$rc"
 }
 trap rollback EXIT
-occ app:install --keep-disabled spreed > "$backup/install.log"
-docker exec -u www-data "$cloud" php -r '
-  $a=simplexml_load_file("/var/www/html/custom_apps/spreed/appinfo/info.xml");
-  if (!$a || (string)$a->id !== "spreed" || !preg_match("/^24[.][0-9]+[.][0-9]+$/D",(string)$a->version)) exit(1);
-  echo "official_talk_version=".$a->version.PHP_EOL;'
-occ integrity:check-app spreed > "$backup/integrity.log"
-echo signed_staging_talk_integrity_verified
-occ app:enable spreed > "$backup/enable.log"
-occ app:list --output=json > "$backup/after.json"
-python3 -I - "$backup" <<'PY'
-import json,re,sys
-from pathlib import Path
-p=Path(sys.argv[1])
-before=json.loads((p/'apps.json').read_text())
-after=json.loads((p/'after.json').read_text())
-version=after['enabled'].pop('spreed')
-if not re.fullmatch(r'24\.\d+\.\d+',version) or before!=after:
-    sys.exit('unexpected application inventory difference')
-print('enabled_spreed='+version)
-PY
+occ app:enable spreed >/dev/null
+check_inventory enabled
 health
 resources
 # Feed only test credentials over the SSH input stream to the unprivileged process.

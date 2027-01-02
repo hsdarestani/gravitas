@@ -55,7 +55,7 @@ with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as pro
             else:
                 print(line, flush=True)
                 retired |= line == 'qa_access_retired'
-                verified |= line == 'staging_talk_verified=2ead50d656c1de07f38f5dba4ef30909f6f657aa'
+                verified |= line == 'staging_talk_verified=a806203698d43b800951fdfb4a1bee651b147b30'
     finally:
         proc.stdin.close()
 if proc.returncode or not (sent and passed and retired and verified):
