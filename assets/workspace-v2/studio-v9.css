@@ -847,7 +847,7 @@
 .studio-annotation-pin:disabled { opacity: .82; cursor: default; }
 .studio-annotation-hud {
   position: fixed;
-  bottom: max(20px,env(safe-area-inset-bottom));
+  bottom: calc(var(--gchat-bottom, 20px) + 52px + 12px);
   left: 50%;
   transform: translateX(-50%);
   width: min(560px,calc(100vw - 26px));
@@ -862,6 +862,7 @@
   border: 1px solid var(--annotation-ink);
   border-radius: 11px;
   box-shadow: 0 8px 32px #0007;
+  z-index: calc(var(--g-z-overlay, 100) + 1);
 }
 .studio-annotation-hud span:nth-child(2) { flex: 1; display: grid; gap: 2px; }
 .studio-annotation-hud small { font-size: .74rem; color: var(--subtle); }

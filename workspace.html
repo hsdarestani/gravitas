@@ -43,6 +43,10 @@
   <!-- Last on purpose: the unified sheet is the authoritative layer, which
        a runtime script used to enforce by moving it here. -->
   <link id="ws-unified-design" rel="stylesheet" href="/assets/ws/ws-unified-design.css?v=20261016-task1&patch=20261108indexorbit2">
+  <style>
+    body:has(> .gq-environment-banner) { --ws-environment-banner-h: 32px; }
+    body:has(> .gq-environment-banner) .ws { height: calc(100dvh - var(--ws-environment-banner-h)); }
+  </style>
   <script>
     (function () {
       var path = location.pathname.replace(/\/$/, '') || '/';
@@ -184,19 +188,19 @@
       studioStyles();
       const style = document.createElement('style');
       style.textContent = `
-        #ws { grid-template-rows: var(--ws-topbar-h) minmax(0,1fr); overflow:hidden }
+        #ws { grid-template-rows: var(--ws-topbar-h) minmax(0,1fr); height:calc(100dvh - var(--ws-environment-banner-h, 0px)); overflow:hidden }
         #ws .ws-status, #ws .ws-grip, #ws .ws__index, #ws .ws__dock { display:none }
         #ws .ws-topbar { display:flex; background:var(--ground) }
         #ws-studio-tools { flex:1; min-width:0 }
         #ws-studio-tools .topbar { position:static; height:var(--ws-topbar-h); border:0 }
-        #ws-view { padding:0; overflow:auto }
-        #app { min-height:100%; grid-template-rows:0 1fr }
-        @media(min-width:721px){ #app .sidebar { height:calc(100dvh - var(--ws-topbar-h)) } }
-        @media(max-width:720px){ #app .sidebar { top:var(--ws-topbar-h); height:calc(100dvh - var(--ws-topbar-h)) } }
+        #ws-view { padding:0; overflow:auto; min-height:0; height:100% }
+        #app { height:100%; min-height:0; grid-template-rows:0 1fr }
+        @media(min-width:721px){ #app .sidebar { height:100%; min-height:0 } }
+        @media(max-width:720px){ #app .sidebar { top:var(--ws-topbar-h); height:calc(100dvh - var(--ws-environment-banner-h, 0px) - var(--ws-topbar-h)) } }
         @media(max-width:640px){
           #ws .ws-topbar__brand { display:none }
           #ws .ws__body { margin-bottom:calc(var(--ws-rail-h) + var(--ws-safe-b)) }
-          #app .sidebar { height:calc(100dvh - var(--ws-topbar-h) - var(--ws-rail-h) - var(--ws-safe-b)) }
+          #app .sidebar { height:calc(100dvh - var(--ws-environment-banner-h, 0px) - var(--ws-topbar-h) - var(--ws-rail-h) - var(--ws-safe-b)) }
         }`;
       document.head.append(style);
       import('/assets/workspace-v2/workspace.js?v=studio-nav-v2-task1');
