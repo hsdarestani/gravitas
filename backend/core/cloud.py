@@ -103,12 +103,15 @@ def _request(method, url, *, auth, expected, **kwargs):
     raise CloudError('Cloud storage is temporarily unavailable')
 
 
-def _ocs_data(response, message='Invalid response from Nextcloud'):
+def _ocs_data(response, message='Invalid response from Nextcloud', *, allow_created=False):
     try:
         payload = response.json()['ocs']
         meta = payload.get('meta') or {}
         statuscode = int(meta.get('statuscode', 100))
-        if statuscode not in {100, 200}:
+        # OCS v2 mirrors HTTP 201 for a newly created Talk room or message.
+        created = (allow_created and statuscode == 201 and response.status_code == 201
+                   and meta.get('status') == 'ok')
+        if statuscode not in {100, 200} and not created:
             raise CloudError(str(meta.get('message') or message))
         return payload.get('data')
     except (KeyError, TypeError, ValueError, requests.JSONDecodeError) as exc:

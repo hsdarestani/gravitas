@@ -65,7 +65,10 @@ def _talk_request(identity, method, path, *, expected=(200,), data=None, params=
     if not response.content:
         return []
     try:
-        return cloud._ocs_data(response, 'Invalid response from Nextcloud Talk')
+        return cloud._ocs_data(
+            response, 'Invalid response from Nextcloud Talk',
+            allow_created=method == 'POST' and 201 in expected,
+        )
     except cloud.CloudError as exc:
         raise TalkIntegrationError(_talk_error_code(exc)) from exc
 
