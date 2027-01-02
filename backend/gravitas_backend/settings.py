@@ -48,7 +48,7 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'core.public_session.PublicSessionMiddleware',
     'core.execution_history.ExecutionActorMiddleware',
-    'core.canonical_middleware.CanonicalProjectMiddleware',
+    'core.studio_project_middleware.StudioProjectMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -207,6 +207,7 @@ NEXTCLOUD_ADMIN_PASSWORD = os.environ.get('NEXTCLOUD_ADMIN_PASSWORD', '')
 GRAVITAS_NEXTCLOUD_EVENT_SECRET = os.environ.get('GRAVITAS_NEXTCLOUD_EVENT_SECRET', '')
 NEXTCLOUD_CONNECT_TIMEOUT = int(os.environ.get('NEXTCLOUD_CONNECT_TIMEOUT', '5'))
 NEXTCLOUD_READ_TIMEOUT = int(os.environ.get('NEXTCLOUD_READ_TIMEOUT', '300'))
+NEXTCLOUD_OIDC_LOGOUT_ENABLED = os.getenv('GQ_PRODUCTION_NEXTCLOUD_OIDC_LOGOUT_ENABLED') == '1'
 NEXTCLOUD_OIDC_PROVIDER_ID = os.environ.get('NEXTCLOUD_OIDC_PROVIDER_ID', '')
 GRAVITAS_OIDC_ISSUER = os.environ.get('GRAVITAS_OIDC_ISSUER', f'{PUBLIC_BASE_URL}/api/oidc').rstrip('/')
 GRAVITAS_OIDC_CLIENT_ID = os.environ.get('GRAVITAS_OIDC_CLIENT_ID', 'gravitas-nextcloud')
@@ -217,6 +218,19 @@ CLOUDFLARE_AI_ACCOUNT_ID = os.environ.get('CLOUDFLARE_AI_ACCOUNT_ID', '')
 CLOUDFLARE_AI_API_TOKEN = os.environ.get('CLOUDFLARE_AI_API_TOKEN', '')
 CLOUDFLARE_AI_MODEL = os.environ.get('CLOUDFLARE_AI_MODEL', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
 CLOUDFLARE_AI_TIMEOUT = int(os.environ.get('CLOUDFLARE_AI_TIMEOUT', '45'))
+# Keep the existing public assistant active during the Core-only pilot.
+GQ_PULSAR_V11_PILOT = os.environ.get('GQ_PULSAR_V11_PILOT', '0') == '1'
+GQ_PULSAR_V11_PUBLIC = GQ_PULSAR_V11_PILOT and os.environ.get('GQ_PULSAR_V11_PUBLIC', '0') == '1'
+GQ_PULSAR_OBSERVATIONS = GQ_PULSAR_V11_PILOT
+GQ_PULSAR_CAPTURE_CONTENT = GQ_PULSAR_V11_PILOT and os.environ.get('GQ_PULSAR_CAPTURE_CONTENT', '0') == '1'
+GQ_PULSAR_RETENTION_DAYS = os.environ.get('GQ_PULSAR_RETENTION_DAYS', '7')
+GQ_PULSAR_DAILY_CALLS = max(1, min(160, int(os.environ.get('GQ_PULSAR_DAILY_CALLS', '40'))))
+GQ_PULSAR_BURST_CALLS = max(1, min(8, int(os.environ.get('GQ_PULSAR_BURST_CALLS', '4'))))
+GQ_PULSAR_CF_MODELS = {
+    'fast': os.environ.get('GQ_PULSAR_CF_MODEL_FAST', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+    'general': os.environ.get('GQ_PULSAR_CF_MODEL_GENERAL', '@cf/google/gemma-4-26b-a4b-it'),
+    'deep': os.environ.get('GQ_PULSAR_CF_MODEL_DEEP', '@cf/google/gemma-4-26b-a4b-it'),
+}
 PULSAR_MODEL_FAST = os.environ.get('PULSAR_MODEL_FAST', '')
 PULSAR_MODEL_GENERAL = os.environ.get('PULSAR_MODEL_GENERAL', '')
 PULSAR_MODEL_DEEP = os.environ.get('PULSAR_MODEL_DEEP', '')
@@ -330,9 +344,23 @@ GRAVITAS_CANONICAL_ADOPTION_ENABLED = os.environ.get('GRAVITAS_CANONICAL_ADOPTIO
 # Production Research Workspace project for the first public Topic.
 TOPIC_01_RESEARCH_PROJECT_ID = int(os.environ.get('TOPIC_01_RESEARCH_PROJECT_ID', '213'))
 
-# The parallel Studio remains opt-in on an isolated Core preview.
-WORKSPACE_STUDIO_ENABLED = os.environ.get('WORKSPACE_STUDIO_ENABLED') == '1'
-WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS = False
+
+# Separate feature switches keep application rollout independent of data import.
+WORKSPACE_STUDIO_ENABLED = os.getenv('WORKSPACE_STUDIO_ENABLED', '1') == '1'
+WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS = WORKSPACE_STUDIO_ENABLED and os.getenv('WORKSPACE_STUDIO_AUTO_TEAM_FOLDERS') == '1'
+WORKSPACE_STUDIO_CALENDAR_ENABLED = WORKSPACE_STUDIO_ENABLED and os.getenv('WORKSPACE_STUDIO_CALENDAR_ENABLED', '1') == '1'
+GOOGLE_MEETINGS_CALENDAR_ID = os.getenv('GOOGLE_MEETINGS_CALENDAR_ID', '').strip()
+
+OPENEDX_OIDC_CLIENT_SECRET = os.getenv('OPENEDX_OIDC_CLIENT_SECRET', '')
+READLY_OIDC_CLIENT_SECRET = os.getenv('READLY_OIDC_CLIENT_SECRET', '')
+STAGING_RP_SECRET = os.getenv('STAGING_RP_SECRET', '')
+READLY_ALLOWED_CORE_IDS = frozenset(filter(None, os.getenv('READLY_ALLOWED_CORE_IDS', '').split(',')))
+
+# Local, copy-only projection. No application deployment authority.
+COPY_STAGING_URL = os.environ.get('COPY_STAGING_URL', 'https://staging.graviquest.com').rstrip('/')
+COPY_PRODUCTION_URL = os.environ.get('COPY_PRODUCTION_URL', 'https://graviquest.com').rstrip('/')
+RELEASE_CENTER_ENABLED = os.environ.get('GQ_COPY_STUDIO_ENABLED', '1') == '1'
+GQ_PUBLISH_REVIEWED_COPY = os.environ.get('GQ_PUBLISH_REVIEWED_COPY', '1') == '1'
 
 # Enable only after separately provisioning and validating the paired forum.
 GRAVITAS_ANNOTATION_FORUM_ENABLED = os.getenv('GRAVITAS_ANNOTATION_FORUM_ENABLED') == '1'

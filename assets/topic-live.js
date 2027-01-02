@@ -1,9 +1,14 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-live', function (pageLife) {
+  const { fetch, requestAnimationFrame, setTimeout, clearTimeout, IntersectionObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 (function () {
   'use strict';
 
   var root = document.querySelector('[data-topic-shell]');
   if (!root) return;
 
+  /* A subject is shown in title case however the record spells it. */
+  function subject(tag){return String(tag).trim().replace(/\S+/g,function(w,at){return at&&/^(a|an|and|as|at|by|for|in|of|on|or|the|to|with)$/.test(w)?w:w.charAt(0).toUpperCase()+w.slice(1);});}
   function esc(value) {
     return String(value == null ? '' : value)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -155,7 +160,7 @@
         aside = '<aside class="aside"><div class="callout"><h4>' + esc(essay.aside_title || 'Try It Yourself') + '</h4><p>' +
           (essay.aside_text ? esc(essay.aside_text) : '') + '</p></div></aside>';
       }
-      html += '<article class="topic-live__item topic-essay-item" data-topic-essay>' +
+      html += '<article class="topic-live__item topic-essay-item" data-topic-essay id="essay-' + (index + 1) + '">' +
         (essay.title ? '<h3 class="topic-live__item-title">' + esc(essay.title) + '</h3>' : '') +
         '<div class="depthbar"><p class="depthbar__note">This essay reads two ways. Pick one.</p>' +
         '<div class="depth" role="group" aria-label="Reading depth for essay ' + esc(index + 1) + '">' +
@@ -293,7 +298,7 @@
         fitView();
       }
       size();
-      window.addEventListener('resize', size);
+      listen(window, 'resize', size);
 
       var A, B, trailA, trailB, t, diverged;
       function init() {
@@ -344,12 +349,12 @@
           }
         }
         draw();
-        window.requestAnimationFrame(tick);
+        requestAnimationFrame(tick);
       }
       eps.addEventListener('input', init);
       reset.addEventListener('click', init);
       init();
-      window.requestAnimationFrame(tick);
+      requestAnimationFrame(tick);
     });
   }
 
@@ -414,7 +419,7 @@
       '<p class="crumb"><a href="/">Home</a> / <a href="/topics">Topics</a>' +
       '</p>' +
       '<h1>' + esc(item.title) + '</h1><p class="g-lead">' + esc(data.hero_lead || item.summary || '') + '</p>' +
-      (tags.length ? '<div class="pill-row g-mt-md">' + tags.map(function (tag) { return '<span class="g-tag">' + esc(tag) + '</span>'; }).join('') + '</div>' : '') +
+      (tags.length ? '<div class="pill-row g-mt-md">' + tags.map(function (tag) { return '<a class="g-tag g-tag--hash" href="/topics?tag=' + encodeURIComponent(subject(tag)) + '#all">' + esc(subject(tag)) + '</a>'; }).join('') + '</div>' : '') +
       '</div></section>' +
       '<div class="topic-nav"><div class="g-container"><nav class="topic-nav__row" aria-label="In this topic">' +
       '<a href="#video">Video</a><a href="#essay">Essay</a><a href="#sources">Sources</a><a href="#timeline">Timeline</a><a href="#sim">Lab</a><a href="#views">Viewpoints</a><a href="#talk">Discussion</a>' +
@@ -582,7 +587,7 @@
         .then(function () {
           form.reset();
           note.textContent = 'Posted. A moderator will review it before it appears.';
-          if (parentId) window.setTimeout(function () { showComposer(slug, host, null, '', true, true); }, 900);
+          if (parentId) setTimeout(function () { showComposer(slug, host, null, '', true, true); }, 900);
         })
         .catch(function (err) {
           note.textContent = err && err.error === 'authentication_required' ? 'Please sign in again.' : 'Comment could not be posted.';
@@ -624,13 +629,13 @@
               entries.forEach(function (entry) {
                 if (entry.isIntersecting && entry.intersectionRatio >= .55) {
                   if (!timers.has(entry.target)) {
-                    timers.set(entry.target, window.setTimeout(function () {
+                    timers.set(entry.target, setTimeout(function () {
                       finishVideo();
                       observer.disconnect();
                     }, 10000));
                   }
                 } else if (timers.has(entry.target)) {
-                  window.clearTimeout(timers.get(entry.target));
+                  clearTimeout(timers.get(entry.target));
                   timers.delete(entry.target);
                 }
               });
@@ -654,7 +659,7 @@
             }, {once: true, capture: true});
             var frame = sim.querySelector('iframe');
             if (frame) {
-              window.addEventListener('blur', function onBlur() {
+              listen(window, 'blur', function onBlur() {
                 if (document.activeElement === frame) {
                   finishSim();
                   window.removeEventListener('blur', onBlur);
@@ -696,9 +701,18 @@
       var page = (item.topic_data || {}).page_url;
       if (/^\/[a-z0-9-]+(?:\.html)?$/.test(page || '')) {
         var canonicalPage = page.replace(/\.html$/, '');
-        if (canonicalPage !== location.pathname) { location.replace(canonicalPage + location.hash); return []; }
+        if (canonicalPage !== location.pathname) {
+          const destination = canonicalPage + location.hash;
+          if (!pageLife?.signal.aborted && !window.GQPages?.replace(destination)) location.replace(destination);
+          return [];
+        }
       }
       renderTopic(item);
+      var selectedEssay = new URLSearchParams(location.search).get('essay');
+      if (/^[1-9][0-9]{0,3}$/.test(selectedEssay || '') && !location.hash) {
+        var selected = document.getElementById('essay-' + selectedEssay);
+        if (selected) selected.scrollIntoView();
+      }
       setupTopicProgress(slug);
       return Promise.all([
         loadPolls(slug),
@@ -709,3 +723,4 @@
       root.innerHTML = '<section class="page-head"><div class="g-container"><p class="crumb"><a href="/topics">Topics</a></p><h1>Topic unavailable</h1><p class="g-lead">This topic is not published or could not be loaded.</p></div></section>';
     });
 })();
+});

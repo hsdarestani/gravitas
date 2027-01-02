@@ -110,3 +110,18 @@ class WorkspaceRuntimePerformanceAssetTests(SimpleTestCase):
                 versions[filename.split('?')[0]].add(filename)
         duplicates = {name: sorted(urls) for name, urls in versions.items() if len(urls) > 1}
         self.assertEqual(duplicates, {}, 'Different module URLs create separate timers, caches and state')
+
+    def test_copy_studio_import_chain_is_single_version_and_editor_routes_are_scoped(self):
+        import re
+        sources = [(ROOT / 'workspace.html').read_text(encoding='utf-8')]
+        sources += [self.read(x) for x in ('ws-app.js','ws-five-layer.js','ws-release-center.js')]
+        tokens = [re.search(r'(?:copy=|copy-studio\.js\?v=)([0-9a-z]+)', source).group(1)
+                  for source in sources]
+        self.assertEqual(len(set(tokens)), 1)
+        self.assertIn("location.hostname !== 'staging.graviquest.com'", self.read('ws-five-layer.js'))
+        self.assertIn("location.hostname!=='staging.graviquest.com'", self.read('ws-release-center.js'))
+
+        nginx = (ROOT / 'ops/bootstrap-production.sh').read_text(encoding='utf-8')
+        for path in ('copy-studio','copy-studio/','visual-editor','visual-editor/'):
+            self.assertEqual(nginx.count('location = /workspace/core/'+path+' { return 302 /workspace/core/admin; }'),2)
+        self.assertIn("location.hostname!=='staging.graviquest.com'", self.read('copy-published.js'))

@@ -8,6 +8,7 @@ def record_publication(current, *, depth, project, path, etag, markdown,
                        publisher=None, publisher_name=None, source_file_id=None,
                        asset_manifest=None, change_note='', restored_from=None):
     """Call inside the transaction holding the Topic 01 project row lock."""
+    from .topic_essay_covers import current_snapshot
     latest = current.versions.values_list('number', flat=True).first() if current else None
     publication = current or TopicEssayPublication(depth=depth)
     publication.project = project
@@ -30,4 +31,5 @@ def record_publication(current, *, depth, project, path, etag, markdown,
         published_at=publication.published_at, published_by=publisher,
         publisher_name=publisher_name or (publisher.get_username() if publisher else ''),
         change_note=change_note, restored_from=restored_from,
+        cover_snapshot=current_snapshot(depth, project),
     )

@@ -112,6 +112,40 @@ export default class GraviQuestForumHome extends Component {
       .map((c) => ({ slug: c.slug, name: c.name, url: c.url, active: c.id === current }));
   }
 
+  // The Explorer directory is backed by Discourse's category collection. It
+  // deliberately exposes no fixture content, counts or people from the
+  // reference prototype. Native category visibility and permissions remain
+  // the source of truth for every room shown here.
+  get publicRooms() {
+    const categories = this.site.categories || [];
+    const byId = new Map(categories.map((c) => [c.id, c]));
+    return categories
+      .filter((category) => publicRoom(category, byId))
+      .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+      .map((category) => ({
+        name: category.name,
+        url: category.url,
+        description: category.description_text,
+        topics: category.topic_count ?? category.topicCount ?? 0,
+        posts: category.post_count ?? category.postCount ?? 0,
+      }));
+  }
+
+  get explorerTabs() {
+    return [
+      {
+        label: "Latest",
+        href: this.latestUrl,
+        active: this.isLatest,
+      },
+      {
+        label: "Popular",
+        href: this.topUrl,
+        active: this.isTop,
+      },
+    ];
+  }
+
   get sort() {
     const name = this.router.currentRouteName || "";
     return name.includes("top") ? "top" : "latest";
@@ -223,10 +257,44 @@ export default class GraviQuestForumHome extends Component {
           <a class="gq-sort__option {{if this.isTop 'is-active'}}" href={{this.topUrl}} aria-current={{if this.isTop "page"}} {{on "click" this.switchList}}>Top</a>
         </nav>
         <form class="gq-search" action="/search" method="get" role="search">
-          <input type="search" name="q" placeholder="Search threads" aria-label="Search threads" />
+          <input type="search" name="q" placeholder="Search rooms, threads, tags…" aria-label="Search rooms, threads and tags" />
         </form>
       </div>
     </div>
+    {{! Explorer controls use native Discourse routes. Saved is only shown
+        for an authenticated member and therefore never promises a guest a
+        private list. }}
+    <section class="gq-explorer" aria-labelledby="gq-explorer-title">
+      <div class="gq-explorer__heading">
+        <div>
+          <span class="gq-eyebrow">Forum Explorer</span>
+          <h2 id="gq-explorer-title">Find a conversation</h2>
+          <p>Browse live rooms and open discussions from the GraviQuest community.</p>
+        </div>
+        <a class="gq-explorer__directory" href="/categories">Browse all rooms <span aria-hidden="true">→</span></a>
+      </div>
+      <div class="gq-explorer__tabs" role="navigation" aria-label="Forum views">
+        {{#each this.explorerTabs as |item|}}
+          <a class="gq-explorer__tab {{if item.active 'is-active'}}" href={{item.href}} aria-current={{if item.active "page"}} {{on "click" this.switchList}}>{{item.label}}</a>
+        {{/each}}
+        {{#if this.currentUser}}
+          <a class="gq-explorer__tab" href="/my/activity/bookmarks">Saved</a>
+        {{/if}}
+      </div>
+      {{#unless this.category}}
+        <div class="gq-room-directory" aria-label="Explore rooms">
+          {{#each this.publicRooms as |room|}}
+            <a class="gq-room-card" href={{room.url}}>
+              <span class="gq-room-card__name">{{room.name}}</span>
+              {{#if room.description}}
+                <span class="gq-room-card__description">{{room.description}}</span>
+              {{/if}}
+              <span class="gq-room-card__meta">{{room.topics}} threads · {{room.posts}} posts <span aria-hidden="true">→</span></span>
+            </a>
+          {{/each}}
+        </div>
+      {{/unless}}
+    </section>
     {{#if this.category}}
       <section class="gq-room" aria-labelledby="gq-room-title">
         <div class="gq-room__text">

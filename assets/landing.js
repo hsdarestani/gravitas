@@ -1,3 +1,5 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('landing', function (pageLife) {
+  const { fetch } = pageLife || globalThis;
 // The home page's two chapters that are still being built: Lab (02) and
 // Learn (03). Both have been shown as under construction since 2026-11-17, at
 // the owner's request, while /lab and /learn keep their own heroes.
@@ -23,6 +25,48 @@
       if (lab) title.textContent = String(lab.title);
     })
     .catch(function () {});
+})();
+
+// Learn: the planned course's card on /learn opens in place. The course has
+// no page of its own, so its card carries everything there is to know, shut
+// until asked for. A link to the card (/learn#ai-in-research, which is where
+// the landing's card points) arrives with it open.
+(function () {
+  var card = document.querySelector('[data-course-card]');
+  if (!card) return;
+  var toggle = card.querySelector('[data-course-toggle]');
+
+  function set(open) {
+    card.classList.toggle('is-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  }
+  function arrive() { if (location.hash === '#' + card.id) set(true); }
+
+  toggle.addEventListener('click', function () { set(!card.classList.contains('is-open')); });
+  card.querySelector('[data-course-jump]').addEventListener('click', function (e) {
+    e.preventDefault();
+    card.querySelector('input[type="email"]').focus();
+  });
+  const listen = pageLife?.listen || ((target, event, handler) => target.addEventListener(event, handler));
+  listen(window, 'hashchange', arrive);
+  arrive();
+
+  // The five parts of the course sit side by side on a wide screen, all open
+  // with nothing to press. Stacked (the 960px of landing.css) they shut to
+  // their names, or a phone has to scroll past every one to reach the form.
+  var parts = Array.prototype.slice.call(card.querySelectorAll('.crs__stop details'));
+  var stacked = window.matchMedia('(max-width: 960px)');
+  function fold() {
+    parts.forEach(function (part) {
+      part.open = !stacked.matches;
+      part.firstElementChild.tabIndex = stacked.matches ? 0 : -1;
+    });
+  }
+  parts.forEach(function (part) {
+    part.firstElementChild.addEventListener('click', function (e) { if (!stacked.matches) e.preventDefault(); });
+  });
+  listen(stacked, 'change', fold);
+  fold();
 })();
 
 // Learn (03): "tell me when it opens".
@@ -109,3 +153,4 @@
       });
   });
 })();
+});

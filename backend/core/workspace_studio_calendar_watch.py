@@ -1,4 +1,4 @@
-"""Authenticated wake-ups for the staging Google Calendar worker."""
+"""Authenticated wake-ups for the shared Google Calendar worker."""
 from datetime import datetime, timedelta, timezone as utc
 from hashlib import sha256
 from secrets import compare_digest, token_urlsafe
@@ -18,6 +18,15 @@ from .models import WorkspaceStudioGoogleCalendar
 WEBHOOK_PATH = '/api/workspace-v2/calendar/google/notifications/'
 RENEW_BEFORE = timedelta(hours=12)
 WATCH_RETRY = timedelta(hours=1)
+
+
+def calendar_allowed():
+    return getattr(settings, 'GRAVIQUEST_STAGING', False) or (
+        getattr(settings, 'WORKSPACE_STUDIO_CALENDAR_ENABLED', False)
+        and settings.PUBLIC_BASE_URL == 'https://graviquest.com'
+        and bool(getattr(settings, 'GOOGLE_MEETINGS_CALENDAR_ID', ''))
+        and settings.GOOGLE_MEETINGS_CALENDAR_ID != 'primary'
+    )
 
 
 def wake_calendar(query):
@@ -74,7 +83,7 @@ def maintain_watch(calendar, headers, events_url, now):
 @csrf_exempt
 @require_POST
 def google_calendar_notification(request):
-    if not getattr(settings, 'GRAVIQUEST_STAGING', False):
+    if not calendar_allowed():
         return HttpResponse(status=404)
     token = request.headers.get('X-Goog-Channel-Token', '')
     resource = request.headers.get('X-Goog-Resource-Id', '')

@@ -1,3 +1,7 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-01-live', function (pageLife) {
+  const { fetch, requestAnimationFrame, setTimeout, clearTimeout, setInterval, clearInterval } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+  const appendOverlay = pageLife?.appendOverlay || ((...nodes) => document.body.append(...nodes));
 /* =========================================================================
    TOPIC 01 FROM ITS RECORD
    Everything a reader sees of Topic 01, on its own page and in the rail on the
@@ -29,8 +33,7 @@
   'use strict';
 
   var SLUG = 'answer-that-looked-right';
-  var PAGE = location.hostname === 'staging.graviquest.com'
-    ? 'topic-answer-that-looked-right' : 'topic-is-ai-reliable-in-research';
+  var PAGE = 'topic-is-ai-reliable-in-research';
   var CHANNEL = 'https://www.youtube.com/@GraviQuest';
   var ARROW = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
   var BACK = '<svg class="g-btn__icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></svg>';
@@ -38,6 +41,8 @@
   var shell = document.querySelector('[data-topic-01-shell]');
   var rail = document.querySelector('[data-rail][data-public-featured-topic]');
 
+  /* A subject is shown in title case however the record spells it. */
+  function subject(tag){return String(tag).trim().replace(/\S+/g,function(w,at){return at&&/^(a|an|and|as|at|by|for|in|of|on|or|the|to|with)$/.test(w)?w:w.charAt(0).toUpperCase()+w.slice(1);});}
   function esc(value) {
     return String(value == null ? '' : value)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -208,7 +213,7 @@
       status = document.createElement('p');
       status.className = 'g-visually-hidden';
       status.setAttribute('role', 'status');
-      document.body.append(status);
+      appendOverlay(status);
     }
     status.textContent = '';
     setTimeout(function () { status.textContent = text; }, 30);
@@ -243,7 +248,7 @@
       area.value = text;
       area.setAttribute('readonly', '');
       area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-      document.body.append(area);
+      appendOverlay(area);
       area.select();
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
@@ -271,7 +276,10 @@
 
   function pageUrl(hash) {
     var canonical = document.querySelector('link[rel="canonical"]');
-    var url = new URL('/' + PAGE, canonical ? canonical.href : location.href);
+    var url = new URL(canonical ? canonical.href : '/' + PAGE, location.href);
+    url.searchParams.delete('essay');
+    var essay = /^essay-(\d+)$/.exec(hash || '');
+    if (essay) url.searchParams.set('essay', essay[1]);
     url.hash = hash || '';
     return url.href;
   }
@@ -486,6 +494,8 @@
       var layout = shell.querySelector('.tq-layout');
       var header = document.querySelector('.g-header, header');
       var top = layout ? layout.getBoundingClientRect().top + window.scrollY - (header ? header.offsetHeight : 64) - 16 : 0;
+      /* On a phone the head is one line, the way back, so it stays in view. */
+      if (matchMedia('(max-width: 760px)').matches) top = 0;
       if (window.scrollY > top) window.scrollTo({ top: Math.max(0, top), behavior: 'instant' });
     } else if (scroll && scroll.scrollIntoView) {
       scroll.scrollIntoView({ block: 'center', behavior: reduceMotion.matches ? 'auto' : 'smooth' });
@@ -494,7 +504,7 @@
   }
 
   function route(scrollTop) {
-    var found = resolve(location.hash);
+    var found = resolve(location.hash || (new URLSearchParams(location.search).has('essay') ? '#essay-' + new URLSearchParams(location.search).get('essay') : ''));
     if (found.stay) return;
     show(found.id, found.target || (scrollTop && !found.reading ? 'top' : false));
   }
@@ -517,8 +527,8 @@
       event.preventDefault();
       go(link.getAttribute('data-toc-go'), true);
     });
-    window.addEventListener('popstate', function () { route(true); });
-    window.addEventListener('hashchange', function () { route(true); });
+    listen(window, 'popstate', function () { route(true); });
+    listen(window, 'hashchange', function () { route(true); });
   }
 
   if (shell) window.GQTopicToc = {
@@ -650,8 +660,8 @@
   }
 
   if (shell) {
-    document.addEventListener('gq:topic-section', stopPlayer);
-    window.addEventListener('pagehide', stopPlayer);
+    listen(document, 'gq:topic-section', stopPlayer);
+    listen(window, 'pagehide', stopPlayer);
   }
 
   function namedLink(label, address) {
@@ -811,8 +821,8 @@
       var index = location.hash === '#video' ? firstOpen : askedIndex(location.hash);
       if (index >= 0 && index !== at) show(index);
     }
-    window.addEventListener('hashchange', followVideo);
-    window.addEventListener('popstate', followVideo);
+    listen(window, 'hashchange', followVideo);
+    listen(window, 'popstate', followVideo);
   }
 
   /* ---- Overview -----------------------------------------------------------
@@ -975,16 +985,16 @@
       show(next, true);
     });
     /* Leaving the section stops the story; it does not run unseen. */
-    document.addEventListener('gq:topic-section', function (event) { if (event.detail.id !== 'timeline') play(false); else centre(); });
+    listen(document, 'gq:topic-section', function (event) { if (event.detail.id !== 'timeline') play(false); else centre(); });
     function follow() {
       var asked = /^#milestone-(\d+)$/.exec(location.hash);
       if (asked) { play(false); show(Number(asked[1]) - 1); }
     }
-    window.addEventListener('hashchange', follow);
+    listen(window, 'hashchange', follow);
     var linked = /^#milestone-(\d+)$/.exec(location.hash);
     show(linked ? Number(linked[1]) - 1 : 0);
     requestAnimationFrame(centre);
-    window.addEventListener('load', centre);
+    listen(window, 'load', centre);
     return n;
   }
 
@@ -1076,7 +1086,7 @@
       return { label: room.label || room.section || 'Room', href: '#room-' + (room.section || room.key) };
     })));
     /* "Discuss the videos" and its kind point at a room by its section. */
-    document.addEventListener('click', function (event) {
+    listen(document, 'click', function (event) {
       var jump = event.target.closest('[data-room-jump]');
       if (!jump) return;
       /* The section's own room when the record lists one, else the main
@@ -1126,7 +1136,7 @@
       key: 'topic-' + SLUG, kind: 'topic', title: item.title, url: '/' + PAGE,
       summary: data.hero_lead || item.summary, detail: (data.tags || [])[0] || ''
     }));
-    fill('tags', (data.tags || []).map(function (tag) { return '<span class="g-tag">' + esc(tag) + '</span>'; }).join(''));
+    fill('tags', (data.tags || []).map(function (tag) { return '<a class="g-tag g-tag--hash" href="/topics?tag=' + encodeURIComponent(subject(tag)) + '#all">' + esc(subject(tag)) + '</a>'; }).join(''));
     var published = longDate(item.published_at), updated = longDate(item.updated_at);
     fill('facts', (published ? '<div><dt>Published</dt><dd>' + published + '</dd></div>' : '') +
       (updated && updated !== published ? '<div><dt>Updated</dt><dd>' + updated + '</dd></div>' : ''));
@@ -1359,8 +1369,7 @@
         return response.json();
       })
       .then(function (payload) {
-        if (payload.item.topic_data?.page_url) PAGE = payload.item.topic_data.page_url.slice(1);
-        else if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
+        if (payload.item.public_slug) PAGE = 'topic-' + payload.item.public_slug;
         if (shell) renderPage(payload.item);
         if (rail) renderRail(payload.item);
         return payload.item;
@@ -1371,3 +1380,4 @@
         return null;
       });
 })();
+});

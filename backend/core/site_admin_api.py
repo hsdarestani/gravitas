@@ -245,8 +245,13 @@ def admin_site_content_detail(request, item_id):
         return JsonResponse({'ok': False, 'error': 'invalid_json'}, status=400)
     try:
         with transaction.atomic():
+            from .topic_essay_covers import lock_project, track_changes
+            project = lock_project() if is_dedicated_topic(item) and ('topic_data' in data or 'status' in data) else None
             item = ContentItem.objects.select_for_update().get(pk=item.pk)
+            previous = item.topic_data if item.status == ContentItem.Status.PUBLISHED else None
             item = _apply_content(item, data)
+            if project and is_dedicated_topic(item):
+                track_changes(project, previous, item, request.user)
     except ValueError as exc:
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
     except IntegrityError:
@@ -333,11 +338,12 @@ def admin_site_comments(request):
 
 
 @require_http_methods(['PATCH'])
+@transaction.atomic
 def admin_site_comment_detail(request, comment_id):
     if not _is_admin(request):
         return _denied(request)
     try:
-        comment = Comment.objects.select_related('author').get(pk=comment_id)
+        comment = Comment.objects.select_for_update(of=('self',)).select_related('author').get(pk=comment_id)
     except Comment.DoesNotExist:
         return JsonResponse({'ok': False, 'error': 'comment_not_found'}, status=404)
     data = _payload(request)

@@ -20,7 +20,7 @@
    ========================================================================== */
 
 import * as notes from './ws-notes-store.js?v=20261016-task1';
-import { fiveLayerRoute, renderFiveLayer, coreAdminEntry } from './ws-five-layer.js?v=20261016-task1&patch=20261125essaysource1&survey=20261125a&support=2&olx=2';
+import { fiveLayerRoute, renderFiveLayer } from './ws-five-layer.js?v=20261016-task1&patch=20261210capture&copy=20261224f&shell=951';
 import { renderNotesRoute, renderMirrorRoute, leaveNotes } from './ws-nextcloud-native.js?v=20261016-task1&patch=20261022canonicalnote1';
 import * as P from './ws-platform.js?v=20261016-task1&patch=20261027reliability1';
 import { renderCoreTeam } from './ws-core-team.js?v=20261016-task1';
@@ -186,9 +186,8 @@ function shellDrawsIndex(path = location.pathname) {
 
 function fiveLayerName(path = location.pathname) {
   if (path.startsWith('/workspace/core/work-reports')) return 'Core';
-  if (fiveLayerRoute(path)?.kind === 'release-tools') return 'Platform Admin';
   if (path.startsWith('/workspace/learning')) return 'Learning';
-  if (path.startsWith('/workspace/core/admin')) return 'Platform Admin';
+  if (path.startsWith('/workspace/admin')) return 'Platform Admin';
   if (path.startsWith('/workspace/research')) return 'Research';
   return 'Dashboard';
 }
@@ -218,6 +217,13 @@ function parse(path) {
 }
 
 export function go(path, { replace = false } = {}) {
+  path = path.replace(/^\/workspace\/core\/admin(?=[/?#]|$)/, '/workspace/admin');
+  // Studio binds document listeners. Use a clean document when crossing that boundary.
+  if (document.documentElement.dataset.studioRoute || /^\/workspace\/(?:studio|core(?:\/studio)?)\/?(?:[?#]|$)/.test(path)) {
+    if (replace) location.replace(path);
+    else location.assign(path);
+    return;
+  }
   // Public pages and paths leave the workspace shell rather than falling
   // through to its Home route.
   if (!String(path || '').startsWith('/workspace')) {
@@ -228,6 +234,10 @@ export function go(path, { replace = false } = {}) {
   else history.pushState({}, '', path);
   dispatchEvent(new CustomEvent('ws:navigate'));
   apply(path);
+}
+
+function workspaceArea(path) {
+  return /^\/workspace\/admin(?:[/?#]|$)/.test(path) ? 'core' : areaOf(path);
 }
 
 async function apply(path) {
@@ -242,15 +252,15 @@ async function apply(path) {
      URL from an old bookmark or a shared link without being a member, and
      the honest answer is to send them to the workspace they can open, not
      to render an empty Core screen. */
-  if (areaOf(path).startsWith('core') && !P.canOpenCore() && P.platform.boot) {
+  if (workspaceArea(path).startsWith('core') && !P.canOpenCore() && P.platform.boot) {
     go('/workspace/dashboard', { replace: true });
     return;
   }
-  if (areaOf(path) === 'research' && !P.canOpenResearch() && P.platform.boot) {
+  if (workspaceArea(path) === 'research' && !P.canOpenResearch() && P.platform.boot) {
     go('/workspace/dashboard', { replace: true });
     return;
   }
-  if (areaOf(path) === 'kms' && !P.canOpenLms() && P.platform.boot) {
+  if (workspaceArea(path) === 'kms' && !P.canOpenLms() && P.platform.boot) {
     go('/workspace/dashboard', { replace: true });
     return;
   }
@@ -262,7 +272,7 @@ async function apply(path) {
      the reader into the Research index with none of its rows lit, and the
      rail claimed they had changed workspace. The page decides, because the
      page is the thing they asked for. */
-  ui.area = areaOf(path);
+  ui.area = workspaceArea(path);
 
   // Keep the section containing the current route open in the index.
   const { section } = activeSection(ui.area, path);
@@ -315,11 +325,31 @@ function notesPath(space) {
    here flashed it on every refresh. This draws the same buttons, with the
    same icons and in the same order, so the hand-over is invisible. */
 function railArea(path = location.pathname) {
+  if (path === '/workspace/studio') return 'core';
+  if (path.startsWith('/workspace/admin')) return 'admin';
   if (path.startsWith('/workspace/core') || path.startsWith('/workspace/operating')) return 'core';
   if (path.startsWith('/workspace/research') || path.startsWith('/workspace/people') || path.startsWith('/workspace/community') || path.startsWith('/workspace/shared')) return 'research';
   if (path.startsWith('/workspace/learning') || path.startsWith('/workspace/kms')) return 'learning';
   if (path.startsWith('/workspace/dashboard') || path === '/workspace' || path.startsWith('/workspace/my-work')) return 'dashboard';
   return '';
+}
+
+export async function startStudioShell() {
+  await P.loadBootstrap();
+  if (!P.platform.boot || !P.canOpenCore()) {
+    if (P.platform.boot) location.replace('/workspace/dashboard');
+    else if (P.platform.error === 'signed-out') {
+      const login = el('a', 'ws-btn', 'Sign in to open Work Studio');
+      login.href = '/login';
+      login.target = '_blank';
+      login.rel = 'noopener';
+      $('#ws-view').replaceChildren(login, document.createTextNode(' Then reload this page.'));
+    } else $('#ws-view').textContent = 'Workspace access could not be verified. Reload to retry.';
+    return false;
+  }
+  renderRail();
+  P.myProfile().then(({profile}) => { ui.profile = profile; renderRail(); }).catch(() => {});
+  return true;
 }
 
 function renderRail() {
@@ -332,7 +362,8 @@ function renderRail() {
 
   if (P.canOpenLms() || area === 'learning') rail.append(railButton('space-knowledge', 'Learning', area === 'learning', () => go('/workspace/learning')));
   if (P.canOpenResearch() || area === 'research') rail.append(railButton('space-research', 'Research', area === 'research', () => go('/workspace/research')));
-  if (P.canOpenCore() || area === 'core') rail.append(railButton('space-core', 'Core', area === 'core', () => go('/workspace/core')));
+  if (P.canOpenCore() || area === 'core') rail.append(railButton('space-core', 'Work Studio', area === 'core', () => go('/workspace/studio')));
+  if (P.canOpenCore() && P.isCoreAdmin()) rail.append(railButton('team', 'Platform Admin', area === 'admin', () => go('/workspace/admin')));
 
   rail.append(el('div', 'ws-rail__spacer'));
 
@@ -546,8 +577,6 @@ function renderIndex() {
   }
 
   body.append(tree);
-  // Owners and admins reach Platform Admin from the top of the Core index.
-  if (ui.area === 'core' && P.isCoreAdmin()) body.prepend(coreAdminEntry(go));
   foot.textContent = '';
 }
 
@@ -1264,21 +1293,7 @@ function render() {
     stopClock();
     leaveNotes();
     if (ui.booting) renderHandoff();
-    else if (fiveLayerRoute()?.kind === 'release-tools' && !P.platform.boot) {
-      const signedOut = P.platform.error === 'signed-out';
-      const message = signedOut ? 'Sign in to open these tools.' : 'Workspace could not load. Try again.';
-      const recovery = signedOut ? el('a', 'g-btn g-btn--secondary', 'Sign in') :
-        el('button', 'g-btn g-btn--secondary', 'Retry');
-      if (signedOut) recovery.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
-      else {
-        recovery.type = 'button';
-        recovery.addEventListener('click', () => location.reload());
-      }
-      const notice = el('p', 'g-muted', message);
-      notice.setAttribute('role', 'status');
-      $('#ws-index-body').replaceChildren(notice);
-      host.replaceChildren(el('p', 'g-muted', message), recovery);
-    } else renderFiveLayer(host, { go, renderNotesMirror: renderMirrorRoute });
+    else renderFiveLayer(host, { go, renderNotesMirror: renderMirrorRoute });
     updateStatus();
     return;
   }
@@ -1842,7 +1857,7 @@ export async function start() {
   const redirect = fiveLayerRoute(location.pathname);
   if (redirect?.kind === 'redirect') history.replaceState({}, '', redirect.to);
   ui.route = parse(location.pathname);
-  ui.area = areaOf(location.pathname);
+  ui.area = workspaceArea(location.pathname);
 
   // One paint before the network, so the shell is on screen immediately.
   // ui.booting is still true, so the views draw skeletons rather than
@@ -1877,10 +1892,6 @@ export async function start() {
   // Dashboard/LMS-only accounts do not use the editor tree. Avoid hydrating
   // Research/Space entirely for them: this both enforces the layer boundary
   // in the client and removes a large unnecessary startup request.
-  if (P.platform.error === 'unreachable' && fiveLayerRoute()?.kind === 'release-tools') {
-    render();
-    return;
-  }
   if (!P.canOpenResearch() && !P.canOpenCore()) {
     const here = location.pathname;
     if (here.startsWith('/workspace/research') || here.startsWith('/workspace/operating') || here.startsWith('/workspace/core')) {

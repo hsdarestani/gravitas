@@ -146,8 +146,7 @@ Group=$identity
 WorkingDirectory=$release/source/backend
 EnvironmentFile=$config/application.env
 ExecStart=$runtime/bin/python -m django process_canonical_task_sync --limit 2
-# Initial canonical export journals and verifies each native file in sequence.
-TimeoutStartSec=20min
+TimeoutStartSec=5min
 MemoryMax=384M
 CPUQuota=50%
 NoNewPrivileges=yes

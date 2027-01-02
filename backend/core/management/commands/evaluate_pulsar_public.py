@@ -20,8 +20,6 @@ EXPECTED_SOURCES = {
     'page-sources-1': (TOPIC_01_PAGE, 'sources'),
     'page-viewpoints-1': (TOPIC_01_PAGE, 'views'),
     'page-timeline-1': (TOPIC_01_PAGE, 'timeline'),
-    'visual-pathway-1': ('/lab?lab=brain-map', 'visual-pathway'),
-    'anatomy-1': ('/lab?lab=brain-map', 'cerebellum'),
 }
 
 

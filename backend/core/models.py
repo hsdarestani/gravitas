@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 
 class NewsletterSubscriber(models.Model):
@@ -605,6 +606,214 @@ class StudioMaterial(models.Model):
     retired = models.BooleanField(default=False)
 
 
+class StudioNoteSource(models.Model):
+    """Stable link between a Nextcloud file and the original team card."""
+    material = models.OneToOneField(StudioMaterial, on_delete=models.CASCADE)
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE)
+    file_id = models.PositiveBigIntegerField()
+    observed_at = models.DateTimeField()
+    snapshot = models.CharField(max_length=64)
+    withdrawn = models.BooleanField(default=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=('workspace', 'file_id'), name='studio_unique_cloud_note'),
+        ]
+
+
+
+
+class StudioIdeaSyncState(models.Model):
+    """Durable synchronization state for one shared Idea Bank card.
+
+    ``shared_id`` is the identity exchanged by both editing surfaces. The
+    legacy material and native file identifiers remain intact and are never
+    used as a replacement for this identity.
+    """
+
+    class Status(models.TextChoices):
+        SYNCED = 'synced', 'Synced'
+        LOCAL = 'local_changes', 'Local changes'
+        INCOMING = 'incoming_changes', 'Incoming changes'
+        SYNCING = 'syncing', 'Syncing'
+        CONFLICT = 'conflict', 'Conflict'
+        PENDING = 'pending', 'Pending'
+        OFFLINE = 'offline', 'Offline'
+        FAILED = 'failed', 'Sync failed'
+        DELETED = 'deleted', 'Deleted'
+
+    shared_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    material = models.OneToOneField(
+        'StudioMaterial', on_delete=models.PROTECT, related_name='idea_sync_state',
+    )
+    workspace = models.ForeignKey('Workspace', on_delete=models.CASCADE, related_name='idea_sync_states')
+    native_file_id = models.PositiveBigIntegerField(null=True, blank=True)
+    native_file_etag = models.CharField(max_length=255, blank=True)
+    native_shared_id = models.CharField(max_length=120, blank=True)
+    status = models.CharField(max_length=24, choices=Status.choices, default=Status.PENDING)
+    common_revision = models.ForeignKey(
+        'StudioIdeaRevision', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='+',
+    )
+    local_revision = models.ForeignKey(
+        'StudioIdeaRevision', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='+',
+    )
+    remote_revision = models.ForeignKey(
+        'StudioIdeaRevision', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='+',
+    )
+    last_synced_at = models.DateTimeField(null=True, blank=True)
+    last_event_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=240, blank=True)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('workspace', 'status', '-updated_at'), name='studio_idea_sync_status'),
+            models.Index(fields=('native_file_id',), name='studio_idea_sync_native'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=('workspace', 'native_file_id'),
+                condition=Q(native_file_id__isnull=False),
+                name='studio_idea_sync_native_unique',
+            ),
+        ]
+
+
+class StudioIdeaRevision(models.Model):
+    """Immutable recoverable snapshot of one Idea Bank revision."""
+
+    class Source(models.TextChoices):
+        STUDIO = 'studio', 'Work Studio'
+        NEXTCLOUD = 'nextcloud', 'Nextcloud'
+        MERGE = 'merge', 'Automatic merge'
+        RESTORE = 'restore', 'Restored version'
+        MIGRATION = 'migration', 'Migration baseline'
+        RESOLUTION = 'resolution', 'Conflict resolution'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    state = models.ForeignKey(StudioIdeaSyncState, on_delete=models.CASCADE, related_name='revisions')
+    parent = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='children')
+    base = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='based_revisions')
+    content_hash = models.CharField(max_length=64)
+    snapshot = models.JSONField(default=dict)
+    title = models.CharField(max_length=160)
+    category = models.CharField(max_length=512)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    editor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    source = models.CharField(max_length=20, choices=Source.choices)
+    is_tombstone = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('state', '-created_at'), name='studio_idea_revision_history'),
+            models.Index(fields=('content_hash',), name='studio_idea_revision_hash'),
+        ]
+
+
+class StudioIdeaConflict(models.Model):
+    """Explicit unresolved three-way merge, retaining both sides."""
+
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Open'
+        RESOLVED = 'resolved', 'Resolved'
+        CANCELLED = 'cancelled', 'Cancelled'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    state = models.ForeignKey(StudioIdeaSyncState, on_delete=models.CASCADE, related_name='conflicts')
+    base_revision = models.ForeignKey(StudioIdeaRevision, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    nextcloud_revision = models.ForeignKey(StudioIdeaRevision, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    studio_revision = models.ForeignKey(StudioIdeaRevision, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
+    base_snapshot = models.JSONField(default=dict)
+    nextcloud_snapshot = models.JSONField(default=dict)
+    studio_snapshot = models.JSONField(default=dict)
+    conflicting_fields = models.JSONField(default=list)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN)
+    resolution = models.CharField(max_length=24, blank=True)
+    resolved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('state', 'status', '-created_at'), name='studio_idea_conflict_queue'),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=('state',), condition=Q(status='open'), name='studio_idea_one_open_conflict',
+            ),
+        ]
+
+
+class StudioIdeaEvent(models.Model):
+    """Idempotent receipt for a signed native event or local sync event."""
+
+    class Status(models.TextChoices):
+        RECEIVED = 'received', 'Received'
+        PROCESSING = 'processing', 'Processing'
+        PROCESSED = 'processed', 'Processed'
+        FAILED = 'failed', 'Failed'
+        IGNORED = 'ignored', 'Ignored'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event_key = models.CharField(max_length=180, unique=True)
+    source = models.CharField(max_length=20)
+    event_type = models.CharField(max_length=32)
+    state = models.ForeignKey(StudioIdeaSyncState, null=True, blank=True, on_delete=models.SET_NULL, related_name='events')
+    native_file_id = models.PositiveBigIntegerField(null=True, blank=True)
+    shared_id = models.UUIDField(null=True, blank=True)
+    payload = models.JSONField(default=dict)
+    payload_sha256 = models.CharField(max_length=64)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.RECEIVED)
+    occurred_at = models.DateTimeField(null=True, blank=True)
+    received_at = models.DateTimeField(auto_now_add=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=0)
+    last_error = models.CharField(max_length=240, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('source', 'native_file_id'), name='studio_idea_event_native'),
+            models.Index(fields=('status', '-received_at'), name='studio_idea_event_status'),
+        ]
+
+
+class StudioIdeaOutbox(models.Model):
+    """Transactional queue for pushes, pulls and received event processing."""
+
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'Pending'
+        PROCESSING = 'processing', 'Processing'
+        SUCCEEDED = 'succeeded', 'Succeeded'
+        FAILED = 'failed', 'Failed'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.OneToOneField(StudioIdeaEvent, null=True, blank=True, on_delete=models.SET_NULL, related_name='outbox')
+    state = models.ForeignKey(StudioIdeaSyncState, null=True, blank=True, on_delete=models.CASCADE, related_name='outbox')
+    operation = models.CharField(max_length=24)
+    source = models.CharField(max_length=20, default='studio')
+    payload = models.JSONField(default=dict)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    attempts = models.PositiveIntegerField(default=0)
+    available_at = models.DateTimeField(default=timezone.now)
+    locked_at = models.DateTimeField(null=True, blank=True)
+    processed_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=240, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=('status', 'available_at', 'created_at'), name='studio_idea_outbox_ready'),
+            models.Index(fields=('state', 'status'), name='studio_idea_outbox_state'),
+        ]
+
 class WorkspaceStudioPreferences(models.Model):
     placements = models.JSONField(default=dict, db_default=models.Value({}, output_field=models.JSONField()))
     personal_checks = models.JSONField(default=list, db_default=models.Value([], output_field=models.JSONField()))
@@ -722,6 +931,7 @@ class WorkspaceStudioContextAttachment(models.Model):
     filename = models.CharField(max_length=180)
     content = models.BinaryField()
     size = models.PositiveIntegerField()
+
 
 
 class WorkspaceStudioNotebookImage(models.Model):
@@ -1283,6 +1493,8 @@ class TopicEssayVersion(models.Model):
     publisher_name = models.CharField(max_length=150, blank=True)
     change_note = models.CharField(max_length=1000, blank=True)
     restored_from = models.PositiveIntegerField(null=True)
+    # Null for pre-migration history, {} for an explicitly absent cover.
+    cover_snapshot = models.JSONField(null=True, blank=True)
 
     class Meta:
         ordering = ['-number']
@@ -1369,7 +1581,7 @@ class PrelaunchFeedback(models.Model):
         return self.name or 'Anonymous response'
 
 # Registered here with the other Core models for migration discovery.
-from .pulsar_observation_models import PulsarObservation  # noqa: E402,F401
+from .pulsar_observation_models import PulsarObservation, PulsarProductionBudget  # noqa: E402,F401
 from .workspace_studio_trash_models import WorkspaceStudioTrash  # noqa: E402,F401
 
 from .annotation_forum_models import AnnotationForumCategory, AnnotationForumEvent, AnnotationForumPost, AnnotationForumVote  # noqa: E402,F401

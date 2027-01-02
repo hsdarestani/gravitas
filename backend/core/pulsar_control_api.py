@@ -5,6 +5,7 @@ import json
 from time import monotonic
 
 from django.conf import settings
+from django.db import DatabaseError
 from django.db.models import Avg, Count, Q, Sum
 from django.db.models.functions import TruncDay, TruncHour
 from django.http import JsonResponse
@@ -27,13 +28,11 @@ from .pulsar_public_knowledge import published_labs, records, retrieve, topic_in
 from .pulsar_public_pages import public_pages
 from .pulsar_runtime import default_harness
 from .pulsar_runtime.context import _candidate_resources, _resource_text, _terms
-from .pulsar_runtime.observation import enabled, redact, retention_days
-from .pulsar_runtime.staging_provider import StagingCloudflareGateway, staging_budget_status
+from .pulsar_runtime.observation import CONTENT_PERMISSION, enabled, redact, retention_days
+from .pulsar_runtime.production_provider import ProductionPublicCloudflare, production_budget_status
 from .topic_essay_api import TOPIC_01_PAGE
-from .workspace_studio_api import error, studio_access
 
 
-CONTENT_PERMISSION = 'core.inspect_pulsar_content'
 SUMMARY_FIELDS = ('request_id', 'run_id', 'surface', 'status', 'started_at', 'finished_at', 'provider', 'model',
                   'error_code', 'fallback', 'latency_ms', 'retrieval_ms', 'provider_ms', 'context_chars',
                   'input_tokens', 'output_tokens', 'estimated_cost', 'capture')
@@ -41,15 +40,26 @@ ACTIVE_AGE = timedelta(minutes=5)
 PERCENTILE_LIMIT = 5000
 
 
+def error(code, status):
+    return JsonResponse({'ok': False, 'error': code}, status=status)
+
+
 def control_admin(view):
-    @studio_access
     @wraps(view)
-    def wrapped(request, workspace, *args, **kwargs):
+    def wrapped(request, *args, **kwargs):
         if not enabled():
-            return error('pulsar_control_unavailable', 404)
-        if core_role(request.user, workspace) not in ('owner', 'admin'):
-            return error('core_admin_required', 403)
-        return view(request, workspace, *args, **kwargs)
+            response = error('pulsar_control_unavailable', 404)
+        elif not request.user.is_authenticated:
+            response = error('authentication_required', 401)
+        else:
+            workspace = _canonical_workspace(WorkspaceProfile.Purpose.CORE)
+            if workspace is None or core_role(request.user, workspace) not in ('owner', 'admin'):
+                response = error('core_admin_required', 403)
+            else:
+                response = view(request, workspace, *args, **kwargs)
+        response['Cache-Control'] = 'private, no-store'
+        response['X-Robots-Tag'] = 'noindex, nofollow'
+        return response
     return wrapped
 
 
@@ -116,11 +126,9 @@ def _groups(rows, *fields):
 
 
 def _read_budget():
-    if not getattr(settings, 'STAGING_STATE', None):
-        return None
     try:
-        return staging_budget_status()
-    except (OSError, ValueError, KeyError, TypeError):
+        return production_budget_status()
+    except DatabaseError:
         return None
 
 
@@ -148,7 +156,7 @@ def overview(request, workspace):
     ).order_by('bucket')
     return JsonResponse({'ok': True, 'start': start, 'end': end, 'metrics': _metrics(selected),
                          'previous': _metrics(previous), 'active': active, 'retention_days': retention_days(),
-                         'capture_enabled': getattr(settings, 'GQ_PULSAR_CAPTURE_CONTENT', False),
+                         'capture_enabled': settings.GQ_PULSAR_CAPTURE_CONTENT,
                          'content_permission_granted': request.user.has_perm(CONTENT_PERMISSION),
                          'series': list(series), 'series_unit': 'hour' if truncation is TruncHour else 'day',
                          'surfaces': _groups(selected, 'surface'), 'providers': _groups(selected, 'provider', 'model'),
@@ -397,7 +405,7 @@ def providers(request, workspace):
     except (ValueError, OverflowError):
         return error('invalid_dates', 400)
     rows = rows.filter(started_at__gte=start, started_at__lt=end).exclude(provider='')
-    stage = StagingCloudflareGateway()
+    gateway = ProductionPublicCloudflare()
     budget = _read_budget()
     usage = rows.order_by().values('provider', 'model').annotate(
         requests=Count('pk'), successful=Count('pk', filter=Q(status='completed')),
@@ -405,10 +413,11 @@ def providers(request, workspace):
         average_ms=Avg('provider_ms'), input_tokens=Sum('input_tokens'), output_tokens=Sum('output_tokens'),
         estimated_cost=Sum('estimated_cost')).order_by('-requests', 'provider', 'model')[:40]
     return JsonResponse({'ok': True, 'providers': default_harness.models.status(), 'usage': list(usage),
-                         'staging': {'provider': stage.name, 'configured': stage.configured(),
-                                     'tiers': stage._models(), 'connect_timeout_seconds': 8, 'read_timeout_seconds': 40,
-                                     'burst_limit': 8, 'budget': budget,
-                                     'daily_limit': getattr(settings, 'GQ_STAGING_PULSAR_DAILY_CALLS', None)}})
+                         'gateway': {'provider': gateway.name, 'configured': gateway.configured(),
+                                     'tiers': settings.GQ_PULSAR_CF_MODELS, 'connect_timeout_seconds': 8,
+                                     'read_timeout_seconds': max(15, settings.CLOUDFLARE_AI_TIMEOUT),
+                                     'burst_limit': settings.GQ_PULSAR_BURST_CALLS, 'budget': budget,
+                                     'daily_limit': settings.GQ_PULSAR_DAILY_CALLS}})
 
 
 def _memory_scope(request, workspace):
@@ -520,12 +529,12 @@ def _live_evaluation(data, actor):
     if (case is None or strategy not in STRATEGIES or not isinstance(tiers, list) or not 1 <= len(tiers) <= 2
             or any(tier not in ('fast', 'general', 'deep') for tier in tiers) or len(tiers) != len(set(tiers))):
         return error('invalid_evaluation', 400)
-    gateway = StagingCloudflareGateway()
+    gateway = ProductionPublicCloudflare()
     if not gateway.configured():
-        return error('staging_provider_unavailable', 503)
+        return error('production_provider_unavailable', 503)
     budget = _read_budget()
     if budget is None:
-        return error('staging_budget_unavailable', 503)
+        return error('production_budget_unavailable', 503)
     if min(budget['remaining'] - 12, budget['burst_remaining']) < len(tiers):
         return error('evaluation_budget_reserved', 429)
 
@@ -550,7 +559,7 @@ def _live_evaluation(data, actor):
     for tier in tiers:
         with observing('evaluation', actor=actor) as trace:
             try:
-                response = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=320, temperature=0, tier=tier)
+                response = gateway.complete(system=PUBLIC_SYSTEM, user=prompt, max_tokens=320, temperature=0, tier=tier, evaluation=True)
             except PulsarProviderError as exc:
                 if trace:
                     trace.failure(exc)

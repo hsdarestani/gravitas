@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('topic-rail', function (pageLife) {
+  const { requestAnimationFrame, setTimeout, clearTimeout, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 /* Topic rail — the "Start here" reel under the landing hero -----------------
  *
  * The earlier version of this file did two things on top of the scroller: it
@@ -20,7 +23,13 @@
  *    without this script, or with a modified click, they go to the item's page.
  *    The click is handled on the rail because a list can arrive after this
  *    runs: Topic 01's essays are written in once their route answers.
- * 4. Two fixes from the previous build stay, because the bugs they fixed are
+ * 4. The reel is a loop: forward from the last panel is the first. It already
+ *    was, but in user testing (December 2026) a reader pressed Back all the way
+ *    home, because the last panel still showed a plain forward arrow and the
+ *    jump gave no sign of direction. So the last panel now says so (.is-last:
+ *    a return arrow and "Back to Overview"), and the rail visibly runs back,
+ *    exactly as it does when the Overview step is pressed.
+ * 5. Two fixes from the previous build stay, because the bugs they fixed are
  *    still real: scroll to the snap point itself (start less scroll-padding,
  *    clamped), and switch snapping off for the length of a programmatic
  *    scroll so Firefox cannot re-aim it mid-flight.
@@ -38,6 +47,7 @@
   var prev = root.querySelector('[data-rail-prev]');
   var next = root.querySelector('[data-rail-next]');
   var count = root.querySelector('[data-rail-count]');
+  var back = root.querySelector('[data-rail-back]');
   if (panels.length < 2) return;
 
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -83,6 +93,16 @@
     index = i;
     fit();
     if (count) count.textContent = pad2(i + 1) + ' / ' + pad2(panels.length);
+    /* Before the steps: the link takes room from their strip, and the current
+       step is scrolled into what is left. */
+    var last = i === panels.length - 1;
+    root.classList.toggle('is-last', last);
+    if (back) {
+      /* A focused control that disappears drops the reader at the page top. */
+      if (!last && document.activeElement === back) rail.focus({ preventScroll: true });
+      back.hidden = !last;
+    }
+    if (next) next.setAttribute('aria-label', last ? 'Next panel, back to the first' : 'Next panel');
     steps.forEach(function (s, k) { s.setAttribute('aria-current', k === i ? 'true' : 'false'); });
     panels.forEach(function (p, k) { p.classList.toggle('is-current', k === i); });
     var cur = steps[i];
@@ -98,41 +118,44 @@
   }
 
   function landed() {
-    window.clearTimeout(settle);
+    clearTimeout(settle);
     settle = 0;
     heading = -1;
     rail.classList.remove('is-paging');
     update();
   }
 
-  function goTo(i, wrap) {
+  function goTo(i) {
     i = Math.max(0, Math.min(panels.length - 1, i));
     heading = i;
     rail.classList.add('is-paging');
-    rail.scrollTo({ left: snapLeft(panels[i]), behavior: wrap || reduce.matches ? 'instant' : 'smooth' });
+    rail.scrollTo({ left: snapLeft(panels[i]), behavior: reduce.matches ? 'instant' : 'smooth' });
     setIndex(i);
     /* scrollend never fires when the rail was already there, or where it is
        not supported; this is the backstop. */
-    window.clearTimeout(settle);
-    settle = window.setTimeout(landed, 900);
+    clearTimeout(settle);
+    settle = setTimeout(landed, 900);
   }
 
   function step(d) {
     var nextIndex = (heading >= 0 ? heading : index) + d;
-    var wrap = nextIndex < 0 || nextIndex >= panels.length;
-    goTo((nextIndex + panels.length) % panels.length, wrap);
+    goTo((nextIndex + panels.length) % panels.length);
   }
 
   rail.addEventListener('scroll', function () {
+    /* The run from the last panel to the first can outlast the backstop, so
+       the backstop counts from the last movement, not from the click. */
+    if (heading >= 0) { clearTimeout(settle); settle = setTimeout(landed, 900); }
     if (queued) return;
     queued = true;
-    window.requestAnimationFrame(function () { queued = false; update(); });
+    requestAnimationFrame(function () { queued = false; update(); });
   }, { passive: true });
   rail.addEventListener('scrollend', function () { if (heading >= 0) landed(); });
 
   steps.forEach(function (s, i) { s.addEventListener('click', function () { goTo(i); }); });
   if (prev) prev.addEventListener('click', function () { step(-1); });
   if (next) next.addEventListener('click', function () { step(1); });
+  if (back) back.addEventListener('click', function () { goTo(0); });
 
   rail.addEventListener('keydown', function (e) {
     if (e.target !== rail) return;
@@ -200,8 +223,8 @@
     choose(panel, link);
   });
 
-  window.addEventListener('load', update);
-  window.addEventListener('resize', function () { update(); fit(); });
+  listen(window, 'load', update);
+  listen(window, 'resize', function () { update(); fit(); });
   if ('ResizeObserver' in window) {
     new ResizeObserver(update).observe(rail);
     /* A panel's content arrives after first paint (topic-01-live.js), so
@@ -213,3 +236,4 @@
   root.classList.add('is-live');
   update();
 })();
+});

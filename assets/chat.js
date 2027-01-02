@@ -448,15 +448,15 @@
   var publicTopicsPromise = null;
 
   function readPublicTopicCards(doc) {
-    return Array.prototype.slice.call(doc.querySelectorAll('#all a.entry'), 0, 40)
+    return Array.prototype.slice.call(doc.querySelectorAll('#all [data-topic-live], #all [data-topic-planned]'), 0, 40)
       .map(function (card) {
         var title = card.querySelector('h3');
-        var planned = card.classList.contains('is-soon') ||
-          card.getAttribute('aria-disabled') === 'true';
+        var link = card.querySelector('a.tp-card[href]');
+        var planned = card.classList.contains('is-soon');
         return {
           title: title ? title.textContent.trim().slice(0, 220) : '',
           status: planned ? 'planned' : 'open',
-          href: planned ? '' : (card.getAttribute('href') || '')
+          href: planned || !link ? '' : link.getAttribute('href')
         };
       })
       .filter(function (row) { return Boolean(row.title); });
@@ -527,6 +527,14 @@
 
   function currentSection() {
     var main = document.querySelector('main');
+    // A Topic shell initially shows its default section until its data arrives.
+    // Use the requested section for questions submitted during that interval.
+    if (main?.hasAttribute('data-topic-01-shell') && !window.GQTopicToc?.current()) {
+      var requested = location.hash.slice(1).replace(/^(essay|video)-\d+(?:-.*)?$/, '$1');
+      var target = document.getElementById(requested);
+      var section = target?.closest('.tq-sec');
+      if (section && main.contains(section)) return section.id;
+    }
     var active = main && main.querySelector('.tq-sec:not([hidden])');
     if (active) return active.id;
     if (location.hash) return location.hash.slice(1);
@@ -544,14 +552,13 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          simulation: window.GraviLabSession?.snapshot(),
           message: q, history: history, thread_id: threadId, page: CFG.publicPage || location.pathname, forum_topic: CFG.forumTopic || null,
           suggested: (current() ? current().msgs : []).filter(function (m) { return m.who === 'bot'; }).reduce(function (all, m) { return all.concat(m.links || []); }, []).slice(-10),
           section: currentSection(), reading: readingContext(), locale: document.documentElement.lang || 'en',
           topic_slug: location.pathname === '/topic' ? new URLSearchParams(location.search).get('slug') : '',
           page_context: publicPageContext(), topic_catalog: catalog
         })
-      }, location.hostname === 'staging.graviquest.com' ? 55000 : 25000);
+      }, 25000);
     }).then(function (r) {
       return r.json().catch(function () {
         console.warn('Pulsar request failed', {status: r.status, code: 'invalid_response'});
@@ -564,9 +571,7 @@
             'cloudflare_ai_authentication_failed', 'cloudflare_ai_timeout',
             'cloudflare_ai_failed', 'cloudflare_ai_network_error',
             'cloudflare_ai_invalid_response', 'cloudflare_ai_empty_response',
-            'pulsar_provider_not_configured', 'pulsar_unavailable',
-            'staging_cloudflare_timeout', 'staging_cloudflare_network_error',
-            'staging_cloudflare_rate_limited', 'staging_ai_budget_exhausted'];
+            'pulsar_provider_not_configured', 'pulsar_unavailable'];
           console.warn('Pulsar request failed', {
             status: r.status,
             code: d && codes.indexOf(d.error) !== -1 ? d.error : 'http_error',
@@ -641,7 +646,6 @@
   function isOpen() { return root.classList.contains('is-open'); }
 
   function setOpen(open) {
-    if (open) window.GraviLabSession?.interrupt();
     if (open) {
       if (!isOpen()) {
         root.classList.add('is-open');
@@ -744,11 +748,10 @@
   /* The hero's orbit is a drag surface on touch. The launcher is fixed above
      it, so it steps aside while a drag is in progress rather than swallowing
      the gesture. */
-  var hit = document.getElementById('lp-orbit-hit');
-  if (hit) {
-    hit.addEventListener('pointerdown', function () { root.classList.add('is-dragging-hero'); });
-    ['pointerup', 'pointercancel'].forEach(function (ev) {
-      window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
-    });
-  }
+  document.addEventListener('pointerdown', function (event) {
+    if (event.target.closest?.('#lp-orbit-hit')) root.classList.add('is-dragging-hero');
+  });
+  ['pointerup', 'pointercancel'].forEach(function (ev) {
+    window.addEventListener(ev, function () { root.classList.remove('is-dragging-hero'); });
+  });
 })();

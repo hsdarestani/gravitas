@@ -1,29 +1,34 @@
-// Learn hero: many sources, one order.
+(globalThis.GQPages?.define || ((name, mount) => mount()))('learn-hero', function (pageLife) {
+  const { requestAnimationFrame, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
+// Learn hero: find your way through the archive.
 //
-// The page's own first sentence is the brief: the archive is searchable but
-// not ordered, and a path is the ordered version. So the figure is exactly
-// that and nothing more.
+// The headline is "Find your trajectory through the archive", and the figure
+// is that sentence. It drew the same idea before, but the route was fixed and
+// the pointer only bent it by a few pixels, so in user testing (December 2026)
+// it read as a picture that ignored the hand. Now the hand chooses the route.
 //
-//   The archive  , a scatter of small bodies, each drifting on its own slow
-//                  loop. Nothing joins them, which is what "searchable but not
-//                  ordered" looks like.
-//   The path     , eight stations threaded through the scatter on one smooth
-//                  curve, numbered in the order you take them. Each station is
-//                  tied by a faint line to the two sources nearest it, because
-//                  a step is made of the archive, not laid over it. Eight is
-//                  the length of AI in Research, the path that is open.
-//   The traveller, one pulse that walks the curve from the first station to
-//                  the last, lighting each as it passes, then starts again.
-//   The pointer  , a mass. Bring it near and the archive and the stations are
-//                  pulled towards it, so the curve bends; take it away and
-//                  everything settles back. The numbering never changes,
-//                  which is the claim: the route can bend, the order holds.
+//   The archive  , a scatter of small sources, each on its own slow loop.
+//                  Nothing joins them.
+//   The route    , eight numbered steps from a fixed start to a fixed goal.
+//                  Every step stands on a real source, never between two.
+//   The pointer  , where the reader wants to go through. The step nearest to
+//                  it takes the source under it, and the steps before and
+//                  after find sources on the way there and on the way out. So
+//                  every move gives a whole route at once: the way changes,
+//                  the start, the goal and the order do not.
+//   The traveller, one pulse that walks the route from the first step to the
+//                  last once the hand is gone, lighting each as it passes.
+//
+// The route stays where the reader left it. Until somebody has touched it, it
+// tries another way by itself after each walk, which is also the hint that it
+// can change.
 //
 // hero.js runs the grid, the starfield and the comet on this page as it does
 // on the home page; this file owns only the canvas in the right column. It
 // reads the same --g-canvas-* channels, so the light theme is ink on paper
-// here too. Allocation-free in the frame loop, and it stops drawing whenever
-// the canvas is off screen or the tab is hidden.
+// here too, and it stops drawing whenever the canvas is off screen or the tab
+// is hidden.
 (function () {
   var canvas = document.getElementById('ln-path');
   if (!canvas) return;
@@ -40,11 +45,10 @@
     }
     INK.line = ch('line', '241,239,236');
     INK.core = ch('core', '255,255,255');
-    INK.body = [ch('body-a', '241,239,236'), ch('body-b', '212,201,190'), ch('body-c', '111,169,206')];
+    INK.body = [ch('body-a', '241,239,236'), ch('body-b', '127,182,220'), ch('body-c', '111,169,206')];
     MONO = cs.getPropertyValue('--g-font-mono').trim() || 'monospace';
     blend = document.documentElement.getAttribute('data-theme') === 'light' ? 'source-over' : 'lighter';
   }
-
   var SPRITE = 48, sprites = [], coreSprite = null;
   function sprite(rgb, coreA, coreR) {
     var c = document.createElement('canvas');
@@ -65,88 +69,86 @@
   }
   readInk(); buildSprites();
 
-  // ---- The figure, in model units ------------------------------------------
-  var SPAN = 3.0;                  // framing across the canvas
-  var N = 64;                      // sources in the archive
-  var S = 8;                       // stations on the path
-  var SEG = 22;                    // curve samples between two stations
-  var M = (S - 1) * SEG + 1;
-  var PULL = 0.06, PULL_MAX = 0.22, SOFT = 0.08;
-  var R_NEAR = 1.1, R_FAR = 1.9;
-  var TRIP = 9.5, REST = 2.2;      // seconds on the path, seconds lit at the end
-
+  // ---- The archive, in model units -----------------------------------------
+  var SPAN = 3.0;
+  var N = 120, S = 8, SEG = 22, M = (S - 1) * SEG + 1;
   var AX0 = new Float32Array(N), AY0 = new Float32Array(N), APH = new Float32Array(N), AW = new Float32Array(N);
   var AX = new Float32Array(N), AY = new Float32Array(N), AK = new Uint8Array(N), AS = new Float32Array(N);
-  var SX0 = new Float32Array(S), SY0 = new Float32Array(S), SX = new Float32Array(S), SY = new Float32Array(S);
-  var NEAR = new Uint8Array(S * 2);
-  var CX = new Float32Array(M), CY = new Float32Array(M);
 
-  // Deterministic scatter, so the figure is the same figure on every visit.
+  // Seeded, so every visit draws the same archive.
   var seedState = 11;
   function rand() { seedState = (seedState * 16807) % 2147483647; return (seedState - 1) / 2147483646; }
+  // The first two sources are the start and the goal.
+  AX0[0] = -1.12; AY0[0] = 0.78; AX0[1] = 1.12; AY0[1] = -0.78;
+  (function () {
+    var placed = 2, guard = 0, gap = 0.19;
+    while (placed < N) {
+      if (++guard % 800 === 0) gap *= 0.94;      // loosen until all fit
+      var r = 1.38 * Math.sqrt(rand()), a = rand() * Math.PI * 2;
+      var x = r * Math.cos(a), y = r * Math.sin(a), ok = true;
+      for (var i = 0; i < placed && ok; i++) if (Math.hypot(x - AX0[i], y - AY0[i]) < gap) ok = false;
+      if (ok) { AX0[placed] = x; AY0[placed] = y; placed++; }
+    }
+    for (var k = 0; k < N; k++) {
+      APH[k] = rand() * Math.PI * 2; AW[k] = 0.18 + rand() * 0.22;
+      AK[k] = rand() < 0.6 ? 0 : (rand() < 0.55 ? 1 : 2);
+      AS[k] = rand() < 0.12 ? 1.05 : 0.55 + rand() * 0.3;
+    }
+  })();
 
-  function seed() {
-    // Stations on a gentle S from lower left to upper right.
-    for (var k = 0; k < S; k++) {
-      var u = k / (S - 1);
-      SX0[k] = -1.08 + 2.16 * u;
-      SY0[k] = 0.78 - 1.56 * u + 0.34 * Math.sin(u * Math.PI * 2);
+  // ---- The route -----------------------------------------------------------
+  var AT = new Int16Array(S).fill(-1);           // the source each step stands on
+  var SX = new Float32Array(S), SY = new Float32Array(S), SVX = new Float32Array(S), SVY = new Float32Array(S);
+  var CX = new Float32Array(M), CY = new Float32Array(M);
+  var KEEP = 0.06;                               // how much nearer a source must be to take over
+  var lead = 0;                                  // the step under the pointer
+
+  function nearest(x, y, step) {
+    var best = -1, bd = 1e9;
+    for (var i = 2; i < N; i++) {
+      var taken = false;
+      for (var s = 1; s < S - 1; s++) if (s !== step && AT[s] === i) taken = true;
+      if (taken) continue;
+      var d = Math.hypot(AX0[i] - x, AY0[i] - y) - (AT[step] === i ? KEEP : 0);
+      if (d < bd) { bd = d; best = i; }
     }
-    // Sources fill a disc, but keep a little clear of the stations so the
-    // numbers stay legible.
-    var placed = 0, guard = 0;
-    while (placed < N && guard++ < 4000) {
-      var r = 1.42 * Math.sqrt(rand()), a = rand() * Math.PI * 2;
-      var x = r * Math.cos(a), y = r * Math.sin(a) * 0.86, ok = true;
-      for (var s = 0; s < S && ok; s++) {
-        var dx = x - SX0[s], dy = y - SY0[s];
-        if (dx * dx + dy * dy < 0.028) ok = false;
-      }
-      if (!ok) continue;
-      AX0[placed] = x; AY0[placed] = y;
-      APH[placed] = rand() * Math.PI * 2; AW[placed] = 0.18 + rand() * 0.22;
-      AK[placed] = rand() < 0.6 ? 0 : (rand() < 0.55 ? 1 : 2);
-      AS[placed] = rand() < 0.12 ? 1.15 : 0.55 + rand() * 0.3;
-      placed++;
-    }
-    N = placed;
-    // The two sources nearest each station.
-    for (var t = 0; t < S; t++) {
-      var b1 = -1, b2 = -1, d1 = 1e9, d2 = 1e9;
-      for (var i = 0; i < N; i++) {
-        var ex = AX0[i] - SX0[t], ey = AY0[i] - SY0[t], d = ex * ex + ey * ey;
-        if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = i; }
-        else if (d < d2) { d2 = d; b2 = i; }
-      }
-      NEAR[t * 2] = b1; NEAR[t * 2 + 1] = b2;
+    return best;
+  }
+  // Lead the whole route through (x, y).
+  function route(x, y) {
+    var r = Math.hypot(x, y);
+    if (r > 1.3) { x *= 1.3 / r; y *= 1.3 / r; }
+    var ax = AX0[0], ay = AY0[0], zx = AX0[1], zy = AY0[1];
+    var before = Math.hypot(x - ax, y - ay), after = Math.hypot(zx - x, zy - y);
+    var at = Math.max(1, Math.min(S - 2, (S - 1) * before / (before + after)));
+    // Hold the leading step until the pointer is clearly in the next one's
+    // share, or the numbers swap back and forth on the border.
+    if (!lead || Math.abs(at - lead) > 0.65) lead = Math.round(at);
+    AT[0] = 0; AT[S - 1] = 1;
+    AT[lead] = nearest(x, y, lead);
+    for (var s = 1; s < S - 1; s++) {
+      if (s === lead) continue;
+      var way = s < lead, u = way ? s / lead : (s - lead) / (S - 1 - lead);
+      var fx = way ? ax : x, fy = way ? ay : y, tx = way ? x : zx, ty = way ? y : zy;
+      // A slight bow on each half, opposite ways, so it reads as a path and
+      // not as two ruled lines.
+      var bow = (way ? 0.16 : -0.16) * Math.sin(u * Math.PI);
+      AT[s] = nearest(fx + (tx - fx) * u - (ty - fy) * bow, fy + (ty - fy) * u + (tx - fx) * bow, s);
     }
   }
 
-  // ---- Pointer: a mass that bends the route --------------------------------
-  var curX = 0, curY = 0, curOn = false, infl = 0, mX = 0, mY = 0;
-  var W = 0, H = 0, dpr = 1, scale = 1, cx = 0, cy = 0, t0 = 0;
-
-  // Displacement towards the mass, capped so nothing is swallowed by it.
-  var DX = 0, DY = 0;
-  function pull(x, y) {
-    DX = 0; DY = 0;
-    if (infl <= 0) return;
-    var ex = mX - x, ey = mY - y, e2 = ex * ex + ey * ey;
-    var e = Math.sqrt(e2) || 1, f = PULL * infl / (e2 + SOFT);
-    var len = Math.min(PULL_MAX * infl, f * e, e * 0.55);
-    DX = ex / e * len; DY = ey / e * len;
-  }
-
-  function place(time) {
+  function place(time, dt) {
     for (var i = 0; i < N; i++) {
       var w = AW[i] * time + APH[i];
-      var x = AX0[i] + 0.028 * Math.cos(w), y = AY0[i] + 0.022 * Math.sin(w * 1.3);
-      pull(x, y); AX[i] = x + DX; AY[i] = y + DY;
+      AX[i] = AX0[i] + 0.02 * Math.cos(w); AY[i] = AY0[i] + 0.016 * Math.sin(w * 1.3);
     }
+    // Each step glides from its old source to its new one.
     for (var s = 0; s < S; s++) {
-      pull(SX0[s], SY0[s]); SX[s] = SX0[s] + DX; SY[s] = SY0[s] + DY;
+      SVX[s] += (150 * (AX[AT[s]] - SX[s]) - 21 * SVX[s]) * dt;
+      SVY[s] += (150 * (AY[AT[s]] - SY[s]) - 21 * SVY[s]) * dt;
+      SX[s] += SVX[s] * dt; SY[s] += SVY[s] * dt;
     }
-    // Catmull-Rom through the stations, ends clamped.
+    // Catmull-Rom through the steps, ends clamped.
     var m = 0;
     for (var k = 0; k < S - 1; k++) {
       var p0 = k > 0 ? k - 1 : 0, p3 = k + 2 < S ? k + 2 : S - 1;
@@ -159,13 +161,20 @@
     }
     CX[m] = SX[S - 1]; CY[m] = SY[S - 1];
   }
+  function standStill(time) {
+    for (var s = 0; s < S; s++) { SX[s] = AX0[AT[s]]; SY[s] = AY0[AT[s]]; SVX[s] = SVY[s] = 0; }
+    place(time, 0);
+  }
 
+  // ---- Pointer -------------------------------------------------------------
+  var REACH = 1.6;
+  var curX = 0, curY = 0, curOn = false, held = 0;
+  var W = 0, H = 0, dpr = 1, scale = 1, cx = 0, cy = 0;
   function pointerTo(x, y) {
-    if (!scale) return;
+    if (!W) return;
     var r = canvas.getBoundingClientRect();
     curX = (x - r.left - cx) / scale;
     curY = (y - r.top - cy) / scale;
-    if (!curOn) { mX = curX; mY = curY; }
     curOn = true;
   }
   var hero = document.getElementById('top');
@@ -188,6 +197,94 @@
   }
 
   // ---- Drawing -------------------------------------------------------------
+  var TRIP = 7, REST = 2.2, trip = 0, clock = 0;  // seconds walking, seconds lit at the goal
+  var LABELS = ['01', '02', '03', '04', '05', '06', '07', '08'];
+  function trace(from, to) {
+    ctx.beginPath();
+    ctx.moveTo(cx + CX[from] * scale, cy + CY[from] * scale);
+    for (var m = from + 1; m <= to; m++) ctx.lineTo(cx + CX[m] * scale, cy + CY[m] * scale);
+    ctx.stroke();
+  }
+  // A number sits on the outside of its bend, or square to a straight run, so
+  // the route never crosses it. It eases to a new side instead of jumping.
+  var NX = new Float32Array(S), NY = new Float32Array(S), seated = false;
+  function seatLabels() {
+    for (var k = 0; k < S; k++) {
+      var a = Math.max(0, k - 1), b = Math.min(S - 1, k + 1);
+      var ax = SX[a] - SX[k], ay = SY[a] - SY[k], bx = SX[b] - SX[k], by = SY[b] - SY[k];
+      var al = Math.hypot(ax, ay) || 1, bl = Math.hypot(bx, by) || 1;
+      var x = -(ax / al + bx / bl), y = -(ay / al + by / bl), l = Math.hypot(x, y);
+      if (l < 0.35 || a === k || b === k) {
+        x = by / bl - ay / al; y = ax / al - bx / bl; l = Math.hypot(x, y) || 1;
+        if (y > 0) { x = -x; y = -y; }
+      }
+      NX[k] += (x / l - NX[k]) * (seated ? 0.12 : 1); NY[k] += (y / l - NY[k]) * (seated ? 0.12 : 1);
+    }
+    seated = true;
+  }
+  function render() {
+    if (!W) return;
+    seatLabels();
+    var prog = reduce ? 1 : Math.min(1, trip / TRIP);
+    prog = prog < 0.5 ? 2 * prog * prog : 1 - Math.pow(-2 * prog + 2, 2) / 2;
+    var fade = !reduce && trip > TRIP + REST - 0.6 ? Math.max(0, (TRIP + REST - trip) / 0.6) : 1;
+    var head = Math.floor(prog * (M - 1));
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.globalCompositeOperation = blend;
+
+    for (var i = 0; i < N; i++) {
+      var s = 9 * AS[i];
+      ctx.globalAlpha = 0.5;
+      ctx.drawImage(sprites[AK[i]], cx + AX[i] * scale - s, cy + AY[i] * scale - s, s * 2, s * 2);
+    }
+    ctx.globalAlpha = 1;
+
+    // The route ahead, dashed; the route walked, solid; all of it solid while
+    // the reader is choosing it.
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([2, 5]);
+    ctx.strokeStyle = 'rgba(' + INK.line + ',0.42)';
+    trace(0, M - 1);
+    ctx.setLineDash([]);
+    ctx.lineWidth = 2;
+    if (head > 0) {
+      ctx.strokeStyle = 'rgba(' + INK.body[1] + ',' + (0.85 * fade * (1 - held)).toFixed(3) + ')';
+      trace(0, head);
+    }
+    if (held > 0.01) {
+      ctx.strokeStyle = 'rgba(' + INK.body[1] + ',' + (0.9 * held).toFixed(3) + ')';
+      trace(0, M - 1);
+    }
+
+    ctx.font = '500 ' + Math.max(11, Math.round(scale * 0.078)) + 'px ' + MONO;
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    for (var k = 0; k < S; k++) {
+      var x = cx + SX[k] * scale, y = cy + SY[k] * scale;
+      var lit = Math.max(head >= k * SEG ? fade : 0, held);
+      var r = 13 + 6 * lit + (k === lead ? 12 * held : 0);
+      if (lit > 0.02) {
+        ctx.globalAlpha = lit;
+        ctx.drawImage(sprites[1], x - r, y - r, r * 2, r * 2);
+        ctx.globalAlpha = 1;
+      }
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = 'rgba(' + INK.body[1] + ',' + (0.65 + 0.35 * lit).toFixed(3) + ')';
+      ctx.beginPath(); ctx.arc(x, y, 5.5, 0, 6.28318); ctx.stroke();
+      ctx.fillStyle = 'rgba(' + INK.line + ',' + (0.65 + 0.35 * lit).toFixed(3) + ')';
+      ctx.fillText(LABELS[k], x + NX[k] * 20, y + NY[k] * 18);
+      ctx.globalCompositeOperation = blend;
+    }
+
+    if (!reduce && held < 1 && fade > 0) {
+      ctx.globalAlpha = fade * (1 - held);
+      ctx.drawImage(coreSprite, cx + CX[head] * scale - 16, cy + CY[head] * scale - 16, 32, 32);
+      ctx.globalAlpha = 1;
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
   function size() {
     var r = canvas.getBoundingClientRect();
     if (!r.width) return;
@@ -196,153 +293,64 @@
     canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     scale = Math.min(W, H) / SPAN;
-    if (reduce || !running) render(t0);
-  }
-
-  var LABELS = ['01', '02', '03', '04', '05', '06', '07', '08'];
-
-  function render(now) {
-    var time = (now || 0) / 1000;
-    place(reduce ? 0 : time);
-    // How far along the curve the traveller is, 0..1, and how lit the trip
-    // is as a whole (it fades out before the next one starts).
-    var cyc = reduce ? TRIP : time % (TRIP + REST);
-    var prog = Math.min(1, cyc / TRIP);
-    prog = prog < 0.5 ? 2 * prog * prog : 1 - Math.pow(-2 * prog + 2, 2) / 2;
-    var fade = cyc > TRIP + REST - 0.6 ? (TRIP + REST - cyc) / 0.6 : 1;
-    var head = Math.floor(prog * (M - 1));
-
-    ctx.clearRect(0, 0, W, H);
-    ctx.globalCompositeOperation = blend;
-    ctx.lineWidth = 1;
-
-    // Ties from each station to the sources it is made of.
-    for (var t = 0; t < S; t++) {
-      for (var q = 0; q < 2; q++) {
-        var a = NEAR[t * 2 + q];
-        ctx.strokeStyle = 'rgba(' + INK.line + ',0.07)';
-        ctx.beginPath();
-        ctx.moveTo(cx + SX[t] * scale, cy + SY[t] * scale);
-        ctx.lineTo(cx + AX[a] * scale, cy + AY[a] * scale);
-        ctx.stroke();
-      }
-    }
-
-    // The route ahead, faint and dashed; the route behind, solid.
-    ctx.setLineDash([2, 5]);
-    ctx.strokeStyle = 'rgba(' + INK.line + ',0.34)';
-    ctx.beginPath();
-    ctx.moveTo(cx + CX[head] * scale, cy + CY[head] * scale);
-    for (var m = head + 1; m < M; m++) ctx.lineTo(cx + CX[m] * scale, cy + CY[m] * scale);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    if (head > 0) {
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(' + INK.body[1] + ',' + (0.85 * fade).toFixed(3) + ')';
-      ctx.beginPath();
-      ctx.moveTo(cx + CX[0] * scale, cy + CY[0] * scale);
-      for (var n = 1; n <= head; n++) ctx.lineTo(cx + CX[n] * scale, cy + CY[n] * scale);
-      ctx.stroke();
-      ctx.lineWidth = 1;
-    }
-
-    // The archive.
-    for (var i = 0; i < N; i++) {
-      var s = 9 * AS[i];
-      ctx.globalAlpha = 0.5;
-      ctx.drawImage(sprites[AK[i]], cx + AX[i] * scale - s, cy + AY[i] * scale - s, s * 2, s * 2);
-    }
-    ctx.globalAlpha = 1;
-
-    // Stations: a ring until the traveller reaches them, then lit. The ring
-    // is what sets a step apart from the sources around it before the pulse
-    // gets there.
-    ctx.font = '500 ' + Math.max(10, Math.round(scale * 0.075)) + 'px ' + MONO;
-    ctx.textBaseline = 'middle';
-    for (var k = 0; k < S; k++) {
-      var lit = head >= k * SEG ? fade : 0;
-      var r = 12 + 6 * lit;
-      ctx.globalAlpha = 0.45 + 0.55 * lit;
-      if (lit) ctx.drawImage(sprites[1], cx + SX[k] * scale - r, cy + SY[k] * scale - r, r * 2, r * 2);
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.strokeStyle = 'rgba(' + INK.body[1] + ',' + (0.6 + 0.4 * lit).toFixed(3) + ')';
-      ctx.lineWidth = 1.25;
-      ctx.beginPath(); ctx.arc(cx + SX[k] * scale, cy + SY[k] * scale, 5.5, 0, 6.28318); ctx.stroke();
-      ctx.lineWidth = 1;
-      ctx.fillStyle = 'rgba(' + INK.line + ',' + (0.6 + 0.4 * lit).toFixed(3) + ')';
-      ctx.fillText(LABELS[k], cx + SX[k] * scale + 10, cy + SY[k] * scale - 13);
-      ctx.globalCompositeOperation = blend;
-    }
-    ctx.globalAlpha = 1;
-
-    // The traveller.
-    if (fade > 0 && !reduce) {
-      var hr = 16;
-      ctx.drawImage(coreSprite, cx + CX[head] * scale - hr, cy + CY[head] * scale - hr, hr * 2, hr * 2);
-    }
-    if (infl > 0.02) {
-      var mr = 18 * infl;
-      ctx.drawImage(sprites[2], cx + mX * scale - mr, cy + mY * scale - mr, mr * 2, mr * 2);
-    }
-    ctx.globalCompositeOperation = 'source-over';
-  }
-
-  // ---- Caption -------------------------------------------------------------
-  var nameEl = document.getElementById('ln-path-name');
-  var subEl = document.getElementById('ln-path-sub');
-  var bent = false;
-  function caption(b) {
-    if (b === bent) return;
-    bent = b;
-    if (nameEl) nameEl.textContent = b ? 'Pulled off course' : 'Many sources, one order';
-    if (subEl) subEl.textContent = b ? 'the route bends, the order holds' : 'eight steps, start to finish';
+    if (reduce || !running) render();
   }
 
   // ---- Loop ----------------------------------------------------------------
-  var running = false, visible = true;
+  var nameEl = document.getElementById('ln-path-name');
+  var subEl = document.getElementById('ln-path-sub');
+  var WAYS = [[-0.35, -0.55], [0.45, 0.6], [0.05, 0.1]], way = 2, yours = false;
+  var running = false, visible = true, lastT = 0;
   function frame(now) {
     if (!visible || document.hidden) { running = false; return; }
     if (!W) size();
-    t0 = now;
-    var target = 0;
-    if (curOn) {
-      var d = Math.sqrt(curX * curX + curY * curY);
-      target = d <= R_NEAR ? 1 : d >= R_FAR ? 0 : (R_FAR - d) / (R_FAR - R_NEAR);
-      target = target * target * (3 - 2 * target);
-      mX += (curX - mX) * 0.2; mY += (curY - mY) * 0.2;
+    var dt = lastT ? Math.min(0.033, (now - lastT) / 1000) : 0.016;
+    lastT = now; clock += dt;
+    var on = curOn && Math.hypot(curX, curY) < REACH;
+    held += ((on ? 1 : 0) - held) * Math.min(1, dt * (on ? 12 : 4));
+    if (held < 0.004) held = 0;
+    if (on) {
+      route(curX, curY);
+      trip = 0;                                  // the walk begins when they let go
+      if (!yours) {
+        yours = true;
+        if (nameEl) nameEl.textContent = 'Your route';
+        if (subEl) subEl.textContent = 'same start, same goal, your way through';
+      }
+    } else {
+      trip += dt;
+      if (trip > TRIP + REST) {
+        trip = 0;
+        if (!yours) { way = (way + 1) % WAYS.length; route(WAYS[way][0], WAYS[way][1]); }
+      }
     }
-    infl += (target - infl) * (target > infl ? 0.12 : 0.06);
-    if (infl < 0.002) infl = 0;
-    caption(infl > 0.2);
-    render(now);
+    place(clock, dt);
+    render();
     requestAnimationFrame(frame);
   }
   function start() {
     if (running || reduce || !visible || document.hidden) return;
-    running = true;
+    running = true; lastT = 0;
     requestAnimationFrame(frame);
   }
 
-  seed();
+  route(WAYS[way][0], WAYS[way][1]);
+  standStill(0);
   size();
-  window.addEventListener('resize', size);
+  listen(window, 'resize', size);
   if (window.ResizeObserver) new ResizeObserver(size).observe(canvas);
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk(); buildSprites();
-    if (reduce || !running) render(t0);
+    if (reduce || !running) render();
   });
-
-  if (reduce) {
-    // No motion: the whole route walked and every station lit.
-    render(0);
-    return;
-  }
+  if (reduce) return;                            // no motion: the whole route walked
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(function (entries) {
       visible = entries[0].isIntersecting;
       start();
     }).observe(canvas);
   }
-  document.addEventListener('visibilitychange', start);
+  listen(document, 'visibilitychange', start);
   start();
 })();
+});

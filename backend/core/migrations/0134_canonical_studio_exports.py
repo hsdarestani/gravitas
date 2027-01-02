@@ -7,7 +7,8 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('core', '0133_pulsar_observation'),
+        ('core', '0117_topic_essay_event_sync'),
+        ('core', '0132_workspace_calendar_change_notifications'),
     ]
 
     operations = [

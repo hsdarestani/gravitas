@@ -519,8 +519,8 @@ body.is-deep     [data-level="overview"] { display: none; }
   color: var(--g-text-subtle); cursor: default; }
 .g-soon { font-family: var(--g-font-mono); font-size: .62rem; letter-spacing: .1em;
   text-transform: uppercase; color: var(--g-text-subtle);
-  border: 1px solid var(--g-hairline); border-radius: var(--g-radius-pill);
-  padding: .1rem .45rem; margin-left: .15rem; white-space: nowrap; }
+  background: rgb(var(--g-tint) / 0.12); border-radius: var(--g-radius-sm);
+  padding: .15rem .45rem; margin-left: .15rem; white-space: nowrap; }
 /* The legal row carries the Legal Notice and the Privacy Policy beside the
    copyright, on every page: German law wants both one click from anywhere,
    and the copyright line is where a reader looks for them. The dot is drawn
@@ -586,6 +586,78 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 .entry__meta span + span:not(.entry__lvl)::before { content: "·"; margin-right: var(--g-space-2xs); }
 .entry__meta .entry__lvl { margin-left: var(--g-space-3xs); }
 @media (max-width: 620px) { .entry { grid-template-columns: minmax(0, 1fr); gap: var(--g-space-2xs); } }
+
+/* ---------- Topic shelf (topics.html, filled by cms-live.js) -------------
+   Each Topic is the brand book's video card in .g-grid--3. A published Topic
+   is a .tp-item: the card is the link, and Discuss is that link's sibling,
+   laid over the card's foot, so neither is nested in the other. A Topic that
+   is not open is the book's card without a link, its status on the picture.
+   Every card ends the same way, subjects and then its state, held to the foot,
+   so those two lines run level along a row whatever the cards hold. */
+.tp-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--g-space-xs) var(--g-space-sm);
+  margin-bottom: var(--g-space-md);
+}
+.tp-bar[hidden] { display: none; }
+.tp-bar .result-count { font-family: var(--g-font); }
+.tp-bar { scroll-margin-top: calc(var(--g-header-h) + var(--g-space-sm)); }
+.tp-search { position: relative; flex: 0 1 26rem; min-width: 0; display: flex; }
+.tp-search .search { width: 100%; min-width: 0; min-height: 2.75rem; padding-inline: 2.6rem 1rem; }
+.tp-search__ic {
+  position: absolute; left: .95rem; top: 50%; width: 1.125rem; height: 1.125rem;
+  transform: translateY(-50%); color: var(--g-text-subtle); pointer-events: none;
+}
+.tp-shelf { align-items: stretch; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) { .tp-shelf { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .tp-shelf { grid-template-columns: minmax(0, 1fr); }
+  .tp-card.is-soon .tp-card__state { min-height: 0; }
+  /* The section's own space above is shorter here than the fixed header. */
+  #all:has(> .g-container > .tp-bar) { scroll-margin-top: var(--g-space-lg); }
+  .tp-search { flex-basis: 100%; }
+  /* Below 16px, iOS zooms the page when the field takes focus. */
+  .tp-search .search { font-size: 1rem; }
+}
+.tp-card .g-video-card__thumb { display: block; }
+.tp-card .g-video-card__thumb img { position: relative; display: block; z-index: 1; }
+.tp-card .g-video-card__content { gap: var(--g-space-2xs); }
+.tp-card .g-card__title, .tp-card .g-card__body { margin: 0; }
+.tp-card__tags { display: flex; flex-wrap: wrap; gap: var(--g-space-3xs); margin-top: auto; padding-top: var(--g-space-2xs); }
+.tp-card__has { margin: 0; color: var(--g-text-subtle); font-size: var(--g-fs-caption); }
+.tp-item { position: relative; display: flex; transition: transform var(--g-dur) var(--g-ease-orbit); }
+.tp-item > .tp-card { flex: 1; min-width: 0; }
+/* The card and its button lift together. */
+.tp-item:hover { transform: translateY(-3px); }
+.tp-item > .tp-card:hover { transform: none; }
+.tp-card__state {
+  display: grid; gap: .2rem; align-content: center; min-height: 2.9rem; min-width: 0;
+  padding-top: var(--g-space-2xs); box-sizing: content-box;
+  color: var(--g-text-subtle); font-size: var(--g-fs-caption);
+}
+.tp-item > .tp-item__talk { position: absolute; right: var(--g-space-md); bottom: var(--g-space-md); min-height: 2.75rem; }
+@media (prefers-reduced-motion: reduce) { .tp-item, .tp-item:hover { transform: none; transition: none; } }
+/* Not open: an outline on the page where an open Topic is a filled card, and a
+   picture without its colour. The words stay readable, where .is-soon would
+   fade the whole card. The one in progress keeps more of its picture and a
+   filled label. */
+.tp-card.is-soon, .tp-card.is-soon:hover { background: none; box-shadow: none; border-style: dashed; border-color: var(--g-border) !important; }
+.tp-card.is-soon > .g-video-card__content, .tp-card.is-soon > .g-video-card__thumb { opacity: 1; }
+.tp-card.is-soon .g-video-card__thumb { background: var(--g-surface); }
+.tp-card.is-soon .g-video-card__thumb img { opacity: .4; filter: grayscale(1); }
+.tp-card[data-topic-progress] .g-video-card__thumb img { opacity: .7; filter: grayscale(.6); }
+.tp-card.is-soon .g-card__title { color: var(--g-text-muted); }
+.tp-card.is-soon .soon-chip { color: var(--g-text); }
+.tp-card.is-soon .soon-chip--now { background: var(--g-solid-bg); color: var(--g-solid-fg); }
+.tp-card--note { padding: var(--g-space-md); gap: var(--g-space-sm); align-items: flex-start; justify-content: center; }
+.tp-card--note p { margin: 0; }
+.tp-card--callout { gap: var(--g-space-2xs); }
+.tp-nobreak { white-space: nowrap; }
+[data-topic-empty] .g-btn { margin-top: var(--g-space-sm); }
+/* The well in an empty frame: the whole funnel, not its middle blown up to
+   1400px, and faint in both themes (the light theme lifts every well to
+   0.16, which in a frame this small reads as a grid). */
+.tp-card .g-well { background-size: 150%; }
+:root[data-theme="light"] .tp-card .g-well--faint { opacity: 0.08; }
 
 /* ---------- topic ------------------------------------------------------ */
 .topic-nav {
@@ -737,7 +809,7 @@ body:has(#lab-experiences[data-lab-slug="science-universe"]) > .g-footer { displ
 .comment__who { font-size: var(--g-fs-small); font-weight: var(--g-w-semibold); }
 .comment__role {
   font-family: var(--g-font); font-size: var(--g-fs-caption); color: var(--g-accent);
-  border: 1px solid var(--g-border); border-radius: var(--g-radius-pill); padding: 0 .4rem; margin-left: .4rem;
+  background: rgb(var(--g-tint) / 0.12); border-radius: var(--g-radius-sm); padding: 0 .4rem; margin-left: .4rem;
 }
 .comment p { font-size: var(--g-fs-small); color: var(--g-text-muted); margin: .25rem 0 0; }
 
@@ -917,9 +989,12 @@ a.callout:hover { background: var(--g-surface); border-color: var(--g-border); b
 .callout h4 { font-size: var(--g-fs-body); margin: 0 0 var(--g-space-3xs); }
 .callout p { font-size: var(--g-fs-small); color: var(--g-text-muted); margin: 0; }
 
-.rv { opacity: 0; transform: translateY(14px); transition: opacity .6s var(--g-ease-orbit), transform .6s var(--g-ease-orbit); }
-.rv.in { opacity: 1; transform: none; }
-@media (prefers-reduced-motion: reduce) { .rv { opacity: 1; transform: none; } }
+/* Never hide content while waiting for JS, an observer or a timer. */
+.rv { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .rv.in { animation: gq-arrive .45s var(--g-ease-orbit); }
+  @keyframes gq-arrive { from { transform: translateY(10px); } to { transform: none; } }
+}
 
 /* ---- Footer social icons, uniform circular buttons, one visual weight ---- */
 /* The Follow column needs a little more room than the others so all five
@@ -958,13 +1033,13 @@ a.callout:hover { background: var(--g-surface); border-color: var(--g-border); b
 .entry__lvl {
   font-family: var(--g-font); font-size: .62rem; letter-spacing: .12em;
   text-transform: uppercase; color: var(--g-text-subtle);
-  border: 1px solid var(--g-hairline);
+  background: rgb(var(--g-tint) / 0.12);
 }
 body.is-overview .entry[data-reading="deep"] { opacity: .55; }
 body.is-overview .entry[data-reading="deep"]:hover { opacity: 1; }
 body.is-deep .entry[data-reading="overview"] { opacity: .62; }
 body.is-deep .entry[data-reading="overview"]:hover { opacity: 1; }
-body.is-deep .entry__lvl { color: var(--g-accent); border-color: var(--g-border); }
+body.is-deep .entry__lvl { color: var(--g-accent); }
 .entry[data-reading] { transition: opacity var(--g-dur) var(--g-ease-orbit); }
 
 /* ---- article ---------------------------------------------------------- */
@@ -1076,7 +1151,7 @@ body.is-deep .entry__lvl { color: var(--g-accent); border-color: var(--g-border)
 .src li { display:flex; gap:.8rem; align-items:baseline; padding:.45rem 0;
   border-bottom:1px solid var(--g-hairline); }
 .src__lvl { flex:none; font-family:var(--g-font); font-size:.6rem; letter-spacing:.12em;
-  text-transform:uppercase; color:var(--g-text-subtle); border:1px solid var(--g-hairline); }
+  text-transform:uppercase; color:var(--g-text-subtle); background:rgb(var(--g-tint) / 0.12); }
 .art__next { padding-block: var(--g-space-xl) var(--g-space-2xl); }
 .art__next h3 { font-size:1.1rem; margin-bottom:var(--g-space-md); }
 .nextcard { display:flex; flex-direction:column; gap:.4rem; text-decoration:none;
@@ -1102,8 +1177,8 @@ body.is-deep .entry__lvl { color: var(--g-accent); border-color: var(--g-border)
   position: absolute; top: .7rem; right: .7rem; z-index: 2;
   font-family: var(--g-font); font-size: .6rem; letter-spacing: .14em;
   text-transform: uppercase; color: var(--g-text-subtle);
-  border: 1px solid var(--g-hairline);
-  background: rgb(var(--g-chrome) / 0.85);
+  /* The label's fill, over a scrim: this chip can sit on a card or on art. */
+  background: linear-gradient(rgb(var(--g-tint) / 0.12), rgb(var(--g-tint) / 0.12)) rgb(var(--g-chrome) / 0.85);
 }
 
 /* ---- where the chip sits on its card ------------------------------------
@@ -1144,7 +1219,7 @@ body.is-deep .entry__lvl { color: var(--g-accent); border-color: var(--g-border)
 .path-card.is-soon > p:last-child { margin-bottom: 0; }
 
 
-/* ---- tag pills ----------------------------------------------------------
+/* ---- status labels ----------------------------------------------------------
    PLANNED, TECHNICAL, the source levels: same object, so one rule owns their
    geometry and each component only sets colour and size.
 
@@ -1162,7 +1237,8 @@ body.is-deep .entry__lvl { color: var(--g-accent); border-color: var(--g-border)
   line-height: 1;
   padding: .5em .75em .48em;
 }
-.soon-chip, .entry__lvl, .src__lvl { border-radius: 99px; }
+/* Small corners and no outline: a pill with an outline is a control. */
+.soon-chip, .entry__lvl, .src__lvl { border-radius: var(--g-radius-sm); }
 /* Tracking adds a space after the last letter that the box counts but the eye
    does not, so the label reads left of centre. Half of it back. */
 .soon-chip { text-indent: .07em; }

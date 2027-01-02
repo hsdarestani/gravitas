@@ -142,12 +142,12 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 }
 
 /* ---- Touch play area ------------------------------------------------------
-   On a touch screen there is no hover, so the third mass is driven by a finger
-   drag, and a finger drag is also how you scroll. Rather than kill scrolling
-   across the whole hero (which would trap the reader on a screen the orbit
-   nearly fills), one deliberately small patch centred on the pair opts out of
-   panning. Inside it a drag plays the orbit; a few dozen pixels outside it the
-   page scrolls as usual, so there is always an easy way past.
+   On a touch screen there is no hover, so the figure is driven by a finger
+   drag, and a finger drag is also how you scroll. This patch used to opt out
+   of panning altogether (touch-action: none), which trapped readers: the
+   figure nearly fills a phone, and swipe after swipe landed on it and did
+   nothing. Now a swipe always scrolls, and holding still for a moment hands
+   the rest of that gesture to the figure (the hold lives in hero.js).
    Sized to cover the strong-influence radius (R_NEAR in hero.js) with margin. */
 .lp-orbit__hit {
   position: absolute; left: 50%; top: 50%;
@@ -161,16 +161,11 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 @media (any-pointer: coarse) {
   .lp-orbit__hit {
     pointer-events: auto;
-    touch-action: none;          /* the browser stops treating a drag here as a scroll */
+    touch-action: pan-y pinch-zoom;   /* vertical swipes belong to the page */
     -webkit-user-select: none; user-select: none;
     -webkit-touch-callout: none;
     -webkit-tap-highlight-color: transparent;
   }
-}
-
-/* The homepage orbit keeps horizontal drags and yields vertical gestures to the page. */
-@media (any-pointer: coarse) {
-  #lp-orbit-hit { touch-action: pan-y pinch-zoom; }
 }
 
 /* ---- Copy lock on touch ---------------------------------------------------
@@ -200,6 +195,28 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 }
 .lp-orbit__cap span { color: var(--g-text-muted); transition: color var(--g-dur) var(--g-ease-orbit); }
 .lp-orbit__cap #lp-orbit-name { font-weight: var(--g-w-medium); }
+/* The hold is not discoverable by itself, so touch screens get one line saying
+   so. Not under reduced motion, where the figures stand still. */
+.lp-orbit__hint { display: none; }
+@media (hover: none) and (pointer: coarse) and (prefers-reduced-motion: no-preference) {
+  .lp-orbit__hint { display: block; }
+}
+/* Home: the orbit is the first of several fields. The others are drawn on a
+   second canvas over it (home-fields.js), which is always seen. */
+.lp-orbit #lp-fields { position: absolute; inset: 0; pointer-events: none; }
+.lp-orbit #lp-3body { transition: opacity .4s var(--g-ease-orbit); }
+.lp-orbit #lp-3body.is-away { opacity: 0; }
+/* Coming back, it rises slowly under the bodies that are settling on it. */
+.lp-orbit #lp-3body:not(.is-away) { transition: opacity 1s ease-in-out; }
+@media (prefers-reduced-motion: reduce) { .lp-orbit #lp-3body, .lp-orbit #lp-3body:not(.is-away) { transition: none; } }
+.lp-orbit__cap[hidden] { display: none; }
+/* The field's name between two arrows. The name has the width of the longest
+   one, so the arrows stay under the finger while the names change. */
+.lp-fields { display: flex; justify-content: center; align-items: center; margin-top: var(--g-space-2xs); position: relative; z-index: 3; }
+.lp-fields__name { min-width: 11.5rem; text-align: center; color: var(--g-text); font-weight: var(--g-w-medium); }
+.lp-fields__turn { width: 2.75rem; height: 2.75rem; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--g-text-muted); cursor: pointer; transition: color var(--g-dur) var(--g-ease-orbit), background-color var(--g-dur) var(--g-ease-orbit); }
+.lp-fields__turn svg { width: 1.15rem; height: 1.15rem; }
+.lp-fields__turn:hover { color: var(--g-text); background: rgb(var(--g-tint) / 0.1); }
 @media (max-width: 860px) {
   .lp-hero__grid { grid-template-columns: minmax(0, 1fr); text-align: center; }
   .lp-hero { min-height: 0; padding-block: var(--g-space-3xl); }
@@ -211,6 +228,8 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
      also puts it under the thumb rather than under the status bar. */
   .lp-orbit { order: 0; width: min(78%, 20rem); margin-inline: auto;
               margin-top: var(--g-space-xl); }
+  /* The captions run to one line or two; the buttons must not move with them. */
+  .lp-orbit__cap--turn { min-height: 3.2em; min-height: 2lh; }
   .lp-hero__credit { justify-content: center; }
 }
 
@@ -321,7 +340,7 @@ h1, h2, h3, h4 { overflow-wrap: break-word; }
 .lp-cta-band .g-inline-form { justify-content: center; max-width: 30rem; margin-inline: auto; }
 
 /* small reveal on scroll (respects reduced-motion via the system reset) */
-.reveal { opacity: 0; transform: translateY(18px); transition: opacity var(--g-dur-slow) var(--g-ease-orbit), transform var(--g-dur-slow) var(--g-ease-orbit); }
+.reveal { opacity: 1; transform: none; transition: opacity var(--g-dur-slow) var(--g-ease-orbit), transform var(--g-dur-slow) var(--g-ease-orbit); }
 .reveal.is-in { opacity: 1; transform: none; }
 
 /* ---- Hero lede, split into two weights -----------------------------------

@@ -83,6 +83,14 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging" > staging-protection.json
           gh api "repos/$GITHUB_REPOSITORY/environments/workspace-staging/deployment-branch-policies" > staging-branches.json
           python3 ops/staging/release_gate.py environment staging-protection.json staging-branches.json
+          jq -e 'any(.protection_rules[]; .type == "required_reviewers" and
+            (.reviewers | length) == 1 and .reviewers[0].type == "User" and
+            .reviewers[0].reviewer.login == "hsdarestani")' staging-protection.json >/dev/null
+          if [ "$MODE" = deploy ]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            test "$GITHUB_ACTOR" = "$GITHUB_TRIGGERING_ACTOR"
+            case "$GITHUB_ACTOR" in hsdarestani|kiaa-raad) ;; *) exit 1 ;; esac
+          fi
           if [ "$MODE" = accept ]; then
             test "$selected" = "$EXPECTED"
             [[ "$QA" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$ ]]
@@ -93,6 +101,10 @@ jobs:
           printf 'revision=%s\nref=%s\n' "$selected" "$ref" >> "$GITHUB_OUTPUT"
           printf 'Staging candidate %s at `%s`.\n' "$ref" "$selected" >> "$GITHUB_STEP_SUMMARY"
   stage:
+    name: stage ${{ inputs.operation }} ${{ needs.select.outputs.revision }} ${{ inputs.expected_current_sha }} ${{ needs.select.outputs.ref }} ${{ inputs.ci_run }}
+    concurrency:
+      group: gravitas-production
+      queue: max
     needs: select
     runs-on: ubuntu-latest
     timeout-minutes: 18

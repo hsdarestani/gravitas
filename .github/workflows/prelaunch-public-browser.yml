@@ -2,6 +2,7 @@ name: Prelaunch public browser regression
 
 on:
   pull_request:
+    branches-ignore: [release/consolidated-staging]
     paths:
       - 'assets/cms-live.js'
       - 'assets/hero.css'

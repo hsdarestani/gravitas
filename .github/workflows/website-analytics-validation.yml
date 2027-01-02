@@ -1,0 +1,30 @@
+name: Website analytics validation
+on:
+  pull_request:
+    paths:
+      - '*.html'
+      - 'backend/core/templates/core/content_page.html'
+      - 'assets/website-analytics.js'
+      - 'assets/consent.js'
+      - 'tests/website-analytics.test.cjs'
+      - '.github/workflows/website-analytics-validation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'assets/website-analytics.js'
+      - 'tests/website-analytics.test.cjs'
+permissions:
+  contents: read
+jobs:
+  analytics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check assets/website-analytics.js
+          node --check assets/consent.js
+          node --test tests/website-analytics.test.cjs
+          node scripts/test-extensionless-urls.mjs

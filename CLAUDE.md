@@ -13,11 +13,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The GraviQuest site (`graviquest.com`): a static public frontend, a signed-in
 workspace built as ES modules, and a Django backend under `backend/`. Deployed
-by SSH/rsync to a Strato VPS via `.github/workflows/deploy.yml`. Follow the
-[Development and Release Guide](docs/development-and-release-workflow.md) for
-shared staging, tracking, QA, production approval and rollback. Check the
-[staging architecture](docs/staging-architecture.md) and [feature parity matrix](docs/staging-feature-parity.md)
-before starting subsystem integration QA. See [Release Center](docs/release-center.md) and [Visual Editor](docs/visual-editor.md) for their permission, preview and publication boundaries. Follow the exact SHA gate and the QA owner’s staging hold before switching revisions.
+by SSH/rsync to a Strato VPS via `.github/workflows/deploy.yml` on every push to
+`main`, which also bootstraps nginx, PostgreSQL, certbot and the systemd units.
 
 **There is no build step and no package manager.** No `package.json`, no
 bundler, no CSS preprocessor. HTML files load `assets/*.css` and `assets/*.js`

@@ -99,8 +99,7 @@
      the brand book does. Signed in, the label becomes Forum and the link
      starts the Forum's sign-in through our own server, so the member lands
      there already signed in. */
-  var staging = location.hostname === 'staging.graviquest.com';
-  var FORUM_HOME = staging ? '/forum.html' : '/api/forum/resume/';
+  var FORUM_HOME = '/api/forum/resume/';
 
   /* The Forum's mark (2026-11-19). A member's account control used to keep
      Join Us's figure-and-plus beside the word Forum, which put a sign-up
@@ -259,8 +258,8 @@
      link: never an invented number, never an empty list that reads as
      "nothing new". The sign-out circle stays in the DOM for the phone sheet,
      which proxies it; on desktop the menu's Log Out replaces it. */
-  var FORUM_ORIGIN = staging ? null : 'https://forum.graviquest.com';
-  function forumLink(path) { return FORUM_ORIGIN ? FORUM_ORIGIN + path : '/forum.html'; }
+  var FORUM_ORIGIN = location.hostname === 'staging.graviquest.com'
+    ? 'https://forum-staging.graviquest.com' : 'https://forum.graviquest.com';
   var ACCOUNT_ICONS = {
     // Brand marks (brand.html, section 11), the same ones the Forum draws:
     // My Learning for Saved, People, Activity, Notes, a Sign out cut from
@@ -311,28 +310,59 @@
     return wrap;
   }
 
+  function identityLabel(user) {
+    return user ? [user.name, user.email, user.username].map(function (value) {
+      return String(value || '').trim();
+    }).find(Boolean) || '' : '';
+  }
+
+  var picturePending = true;
+  var firstForumSession;
+
+  function firstIdentityCharacter(value) {
+    var text = String(value || '');
+    if (window.Intl && Intl.Segmenter) {
+      for (var entry of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
+        if (/\p{L}/u.test(entry.segment)) return entry.segment;
+      }
+    }
+    var letter = text.match(/\p{L}\p{M}*/u);
+    return letter ? letter[0] : '';
+  }
+
+  function identityInitial(user) {
+    if (!user || picturePending) return '';
+    var values = [user.name, user.email, user.username];
+    for (var index = 0; index < values.length; index++) {
+      var letter = firstIdentityCharacter(values[index]);
+      if (letter) return letter.toLocaleUpperCase();
+    }
+    return '';
+  }
+
   function mountAccountControls(user) {
+    window.__gqUser = user || {};
     var actions = document.querySelector('.gh-actions');
     if (!actions) return;
     var existing = actions.querySelector('.gh-account');
     if (existing) {
-      if (!user || !user.email) return;
-      var name = user.name || user.email;
+      var name = identityLabel(user);
+      if (!name) return;
       var avatar = existing.querySelector('.gh-avatar');
       avatar.title = name;
       var initial = avatar.querySelector('span');
-      if (initial) initial.textContent = name.trim().charAt(0).toUpperCase();
+      if (initial) initial.textContent = identityInitial(user);
       existing.querySelector('.gh-account__head b').textContent = user.name || '';
-      existing.querySelector('.gh-account__head span').textContent = user.email;
+      existing.querySelector('.gh-account__head span').textContent = user.email || '';
       var sheetName = document.querySelector('.g-nav__me-name');
       if (sheetName) sheetName.textContent = name;
       var sheetNames = document.querySelector('.g-nav__names');
       if (sheetNames) {
         sheetNames.querySelector('b').textContent = user.name || '';
-        sheetNames.querySelector('small').textContent = user.email;
+        sheetNames.querySelector('small').textContent = user.email || '';
       }
       document.querySelectorAll('.g-nav__face:not(.has-picture)').forEach(function (face) {
-        face.textContent = name.trim().charAt(0).toUpperCase();
+        face.textContent = identityInitial(user);
       });
       return;
     }
@@ -357,7 +387,7 @@
       // Skeletons): a name line over a shorter one, as the real items are.
       '<div class="gh-bell__list"><div class="gh-pop__note skel" role="status"><span class="g-visually-hidden">Loading notifications</span>' +
         '<span class="skel__stack"><span class="skel__line skel__line--mid"></span><span class="skel__line skel__line--short"></span></span>'.repeat(3) + '</div></div>' +
-      '<footer class="gh-pop__foot"><a href="' + forumLink('/my/notifications') + '">See all in Forum</a></footer>';
+      '<footer class="gh-pop__foot"><a href="' + FORUM_ORIGIN + '/my/notifications">See all in Forum</a></footer>';
     bellWrap.append(bell, bellPanel);
     bell.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -365,7 +395,7 @@
     });
 
     /* The avatar and its menu. */
-    var name = (user && (user.name || user.email)) || '';
+    var name = identityLabel(user);
     var accWrap = accountWrap('gh-account');
     var avatar = document.createElement('button');
     avatar.type = 'button';
@@ -375,7 +405,7 @@
     avatar.setAttribute('aria-label', 'Your account');
     avatar.title = name || 'Your account';
     var initial = document.createElement('span');
-    initial.textContent = (name.trim().charAt(0) || '·').toUpperCase();
+    initial.textContent = identityInitial(user);
     avatar.append(initial);
 
     var menu = document.createElement('div');
@@ -399,7 +429,7 @@
     ].forEach(function (row) {
       var li = document.createElement('li');
       var a = document.createElement('a');
-      a.href = forumLink(row[2]);
+      a.href = FORUM_ORIGIN + row[2];
       a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>';
       a.querySelector('span').textContent = row[1];
       li.append(a);
@@ -448,32 +478,50 @@
   /* Discourse's letter avatars are generated (a coloured letter); only an
      uploaded picture replaces the brand's initial, on this header and the
      Forum's alike (account-tools.gjs, avatarFor). */
-  function setAccountPicture(template) {
-    if (!template || /letter_avatar/.test(template)) return;
-    var src = template.replace('{size}', '96');
-    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
-    [].forEach.call(document.querySelectorAll('.gh-avatar, .g-nav__face'), function (el) {
-      if (el.querySelector('img')) return;
-      var img = new Image();
-      img.src = src;
-      img.alt = '';
-      img.onload = function () { el.textContent = ''; el.append(img); el.classList.add('has-picture'); };
+  // Resolve the photo before showing a fallback, even when /me wins the race.
+  function showAccountInitial() {
+    picturePending = false;
+    var letter = identityInitial(window.__gqUser);
+    document.querySelectorAll('.gh-avatar:not(.has-picture) span, .g-nav__face:not(.has-picture)').forEach(function (el) {
+      el.textContent = letter;
     });
   }
 
+  function setAccountPicture(template) {
+    if (!template || /letter_avatar/.test(template)) return showAccountInitial();
+    var src = template.replace('{size}', '96');
+    if (src.charAt(0) === '/') src = FORUM_ORIGIN + src;
+    var img = new Image();
+    img.alt = '';
+    img.onload = function () {
+      document.querySelectorAll('.gh-avatar, .g-nav__face').forEach(function (el) {
+        if (el.querySelector('img')) return;
+        el.replaceChildren(img.cloneNode());
+        el.classList.add('has-picture');
+      });
+    };
+    img.onerror = showAccountInitial;
+    img.src = src;
+  }
+
   function loadBellCount(bell) {
-    if (!FORUM_ORIGIN) return;
-    fetch(FORUM_ORIGIN + '/session/current.json', {
-      credentials: 'include',
-      headers: { 'Accept': 'application/json' }
+    // Share only the first read. Reopening Saved still refreshes the session.
+    firstForumSession = fetch(FORUM_ORIGIN + '/session/current.json', {
+      credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }
     }).then(function (res) {
-      if (!res.ok) throw new Error('forum ' + res.status);
+      if (!res.ok) {
+        var error = new Error('forum ' + res.status);
+        error.status = res.status;
+        throw error;
+      }
       return res.json();
-    }).then(function (data) {
+    });
+    firstForumSession.then(function (data) {
       var user = data && data.current_user;
       setBellCount(bell, (user && user.all_unread_notifications_count) || 0);
       setAccountPicture(user && user.avatar_template);
     }).catch(function () {
+      showAccountInitial();
       setBellCount(bell, 0);
     });
   }
@@ -499,12 +547,12 @@
 
     var bellRow = document.createElement('a');
     bellRow.className = 'g-nav__tool g-nav__bell';
-    bellRow.href = forumLink('/my/notifications');
+    bellRow.href = FORUM_ORIGIN + '/my/notifications';
     bellRow.innerHTML = ACCOUNT_ICONS.bell + '<span>Notifications</span><b></b>';
     foot.appendChild(bellRow);
 
-    var name = (user && (user.name || user.email)) || '';
-    var letter = (name.trim().charAt(0) || '·').toUpperCase();
+    var name = identityLabel(user);
+    var letter = identityInitial(user);
     var accountRow = document.createElement('button');
     accountRow.type = 'button';
     accountRow.className = 'g-nav__tool g-nav__me';
@@ -549,7 +597,7 @@
       ['preferences', 'Preferences', '/my/preferences']
     ].forEach(function (row) {
       var a = document.createElement('a');
-      a.href = forumLink(row[2]);
+      a.href = FORUM_ORIGIN + row[2];
       a.innerHTML = ACCOUNT_ICONS[row[0]] + '<span></span>' + CHEVRON;
       a.querySelector('span').textContent = row[1];
       list.append(a);
@@ -599,10 +647,6 @@
   function loadNotifications(bell, panel) {
     var badge = bell.querySelector('b');
     var target = panel && panel.querySelector('.gh-bell__list');
-    if (!FORUM_ORIGIN) {
-      if (target) target.innerHTML = '<p class="gh-pop__note">Forum notifications are unavailable on staging.</p>';
-      return;
-    }
     fetch(FORUM_ORIGIN + '/notifications.json?recent=true&limit=8', {
       credentials: 'include',
       headers: { 'Accept': 'application/json' }
@@ -628,7 +672,7 @@
         var a = document.createElement('a');
         a.href = n.topic_id
           ? FORUM_ORIGIN + '/t/' + encodeURIComponent(n.slug || 'topic') + '/' + encodeURIComponent(n.topic_id) + (n.post_number ? '/' + encodeURIComponent(n.post_number) : '')
-          : forumLink('/my/notifications');
+          : FORUM_ORIGIN + '/my/notifications';
         var whoEl = document.createElement('b');
         whoEl.textContent = d.display_username || d.username || '';
         var what = document.createElement('span');
@@ -913,9 +957,13 @@
     }
     if (state !== 'pending' || !sessionState) sessionState = state;
     if (state === 'guest') readerSignedOut();
-    if (state === 'member' && !sessionProfileLoaded) {
+    if (state === 'member' && !libAuthed) {
       markAccount();
-      adoptReaderLibrary().then(function () { libPaint(); forumSavedLoad(); });
+      adoptReaderLibrary().then(function () {
+        libMemberReady = true;
+        forumSavedLoad();
+        libPaint();
+      });
     }
   }
 
@@ -926,6 +974,7 @@
     return read.then(function (data) {
       if (!data) return;
       if (!data.authenticated) return applyPublicSession('guest');
+      if (sessionState !== 'member') applyPublicSession('member');
       sessionProfileLoaded = true;
       markAccount(data.user && data.user.email, data.user);
       var signupPanel = document.getElementById('p-up');
@@ -943,10 +992,13 @@
     }
     if (hint) sessionKey = hint.key;
     if (sessionState !== state) applyPublicSession(state);
-    if (state === 'pending' || document.getElementById('p-in')) validatePublicAccount();
+    if (state === 'pending' || (state === 'member' && !sessionProfileLoaded) || document.getElementById('p-in')) validatePublicAccount();
   }
 
   window.addEventListener('gq-public-session', initPublicSession);
+  window.addEventListener('gq:navigation', function () {
+    if (sessionState === 'member' || sessionProfileLoaded) markHeroes();
+  });
   window.addEventListener('storage', function (event) {
     if (event.key === 'gq-session-change') location.reload();
   });
@@ -1068,6 +1120,7 @@
      Claiming "kept on this device" and then correcting it to "kept in your
      Knowledge workspace" a moment later is a lie the reader watches happen. */
   var libAuthKnown = false;
+  var libMemberReady = false;
   /* Set when the server refused a write we had already applied locally. The
      drawer says so rather than pretending: a library that silently stops
      saving is worse than one that admits it is offline. */
@@ -1396,7 +1449,12 @@
      ========================================================================== */
 
   var LIB_ICON_SAVE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.75h12a1.25 1.25 0 0 1 1.25 1.25v15.25L12 15.9l-7.25 4.35V5A1.25 1.25 0 0 1 6 3.75Z"/></svg>';
-  var LIB_ICON_FOLLOW = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.25"/><path d="M12 7.75v4.35l3 1.8"/></svg>';
+  /* Follow is the brand set's plus, and its check once the Topic is followed.
+     It was a clock face until 2026-12-28, which said "later" and nothing about
+     following. The fill stays off in the pressed state: these are strokes, and
+     a filled check is a wedge. */
+  var LIB_ICON_FOLLOW = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" style="fill:none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(-2.099 -2.094) scale(1.174958)" stroke-width="1.75"><path d="M12 4.4v15.2"/><path d="M4.4 12h15.2"/></g></svg>';
+  var LIB_ICON_FOLLOWING = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" style="fill:none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(-0.793 -1.901) scale(1.060362)" stroke-width="1.95"><path d="m3.6 12.6 5.6 5.6L20.4 6.4"/></g></svg>';
   var LIB_ICON_CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
 
   function libButton(className, html, label) {
@@ -1435,6 +1493,12 @@
     button.sync = function () {
       var on = !!lib[relation][item.item_key];
       button.setAttribute('aria-pressed', String(on));
+      // Only when it changes: the page's observer sees every node swapped here.
+      if (relation === 'following' && button.dataset.rlMark !== String(on)) {
+        button.dataset.rlMark = String(on);
+        button.querySelector('svg').outerHTML = on ? LIB_ICON_FOLLOWING : LIB_ICON_FOLLOW;
+        if (slot) button.querySelector('svg').setAttribute('class', 'g-btn__icon');
+      }
       var label = slot ? spoken[on ? 1 : 0] : on ? saved : idle;
       button.setAttribute('aria-label', label);
       button.title = label;
@@ -1713,13 +1777,29 @@
      which left the Forum's threads out and, since the workspace left the
      public site, could never go down. */
   function libSavedTotal() {
-    return libCount() + (libAuthed && forumSaved && forumSaved.state !== 'failed' ? forumSaved.items.length : 0);
+    if (!libAuthKnown) return null;
+    if (!libAuthed) return libCount();
+    if (libOffline || !libMemberReady || !forumSaved || forumSaved.state === 'idle' || forumSaved.state === 'failed' ||
+        (forumSaved.state === 'loading' && !forumSaved.verified)) return null;
+    return libCount() + forumSaved.items.length;
   }
 
   function libPaintTrigger() {
     if (!libTrigger) return;
     var total = libSavedTotal();
     var badge = libTrigger.querySelector('b');
+    if (total == null) {
+      var failed = libAuthed && libMemberReady && (libOffline || forumSaved.state === 'failed');
+      var status = failed ? 'Saved total unavailable' : 'Saved items loading';
+      badge.textContent = '';
+      libTrigger.dataset.rlEmpty = failed ? 'true' : 'loading';
+      if (failed) libTrigger.removeAttribute('aria-busy');
+      else libTrigger.setAttribute('aria-busy', 'true');
+      libTrigger.setAttribute('aria-label', status);
+      libTrigger.title = status;
+      return;
+    }
+    libTrigger.removeAttribute('aria-busy');
     badge.textContent = total > 99 ? '99+' : String(total);
     libTrigger.dataset.rlEmpty = total ? 'false' : 'true';
     var label = total ? 'Saved items (' + total + ')' : 'Saved items — nothing kept yet';
@@ -1769,11 +1849,11 @@
      counts. Saving a thread happens only on the Forum. Reloaded on each
      open; a failure says so in the group's place instead of leaving it out,
      so "no threads" is never shown for "could not ask". */
-  var forumSaved = { state: 'idle', items: [] };
+  var forumSaved = { state: 'idle', items: [], verified: false };
   function forumSavedLoad() {
-    if (!FORUM_ORIGIN) return;
     if (forumSaved.state === 'loading') return;
     forumSaved.state = 'loading';
+    // Keep a previously verified total during refresh. The first request stays neutral.
     // Discourse answers 404 both for "not signed in here" and for "no
     // bookmarks yet"; neither is a failure to report.
     var NONE = { user_bookmark_list: { bookmarks: [] } };
@@ -1785,7 +1865,9 @@
           return res.json();
         });
     };
-    getJson('/session/current.json').catch(notFound).then(function (data) {
+    var session = firstForumSession || getJson('/session/current.json');
+    firstForumSession = null;
+    session.catch(notFound).then(function (data) {
       var name = data && data.current_user && data.current_user.username;
       if (!name) { forumSaved.signedOut = true; return NONE; }
       forumSaved.signedOut = false;
@@ -1802,14 +1884,16 @@
           // Post bookmarks carry a path, topic bookmarks a full URL.
           url: url.charAt(0) === '/' ? FORUM_ORIGIN + url
             : url.indexOf(FORUM_ORIGIN + '/') === 0 ? url
-            : forumLink('/my/activity/bookmarks'),
+            : FORUM_ORIGIN + '/my/activity/bookmarks',
           saved_at: b.created_at || '',
           meta: { detail: 'Forum' }
         };
       });
       forumSaved.state = 'ready';
+      forumSaved.verified = true;
     }).catch(function () {
       forumSaved.state = 'failed';
+      forumSaved.verified = false;
     }).then(function () { libPaintTrigger(); libPaintDrawer(); });
   }
 
@@ -1818,7 +1902,6 @@
   var libRemoveFailed = false;
 
   function forumUnbookmark(id) {
-    if (!FORUM_ORIGIN) return Promise.reject(new Error('forum unavailable'));
     var opts = { credentials: 'include', headers: { 'Accept': 'application/json' } };
     return fetch(FORUM_ORIGIN + '/session/csrf.json', opts).then(function (res) {
       if (!res.ok) throw new Error('forum csrf ' + res.status);
@@ -2007,7 +2090,7 @@
     });
     // The drawer can open before the session answer lands (/#saved from the
     // Forum); the threads are asked for once it does.
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'idle') forumSavedLoad();
+    if (libAuthed && forumSaved.state === 'idle') forumSavedLoad();
     if (libAuthed && (forumSaved.state === 'ready' || forumSaved.state === 'loading')) {
       // During a reload the last answer stays on screen; on the first load
       // there is none yet and the empty state below waits for it.
@@ -2023,7 +2106,7 @@
       removeNote.textContent = 'That item could not be removed. Try again in a moment.';
       body.append(removeNote);
     }
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'ready' && forumSaved.signedOut) {
+    if (libAuthed && forumSaved.state === 'ready' && forumSaved.signedOut) {
       // Signed in here but not on the Forum: its threads cannot be read
       // until it is, which one click through our own sign-in does.
       var signInNote = document.createElement('p');
@@ -2031,10 +2114,10 @@
       signInNote.innerHTML = 'Threads you bookmark in the Forum show here once you are signed in there. <a href="/api/forum/resume/">Enter Forum</a>.';
       body.append(signInNote);
     }
-    if (libAuthed && FORUM_ORIGIN && forumSaved.state === 'failed') {
+    if (libAuthed && forumSaved.state === 'failed') {
       var forumNote = document.createElement('p');
       forumNote.className = 'rl-group__hint';
-      forumNote.innerHTML = 'Threads you bookmarked in the Forum could not be loaded here. <a href="' + forumLink('/my/activity/bookmarks') + '">Open in Forum</a>.';
+      forumNote.innerHTML = 'Threads you bookmarked in the Forum could not be loaded here. <a href="' + FORUM_ORIGIN + '/my/activity/bookmarks">Open in Forum</a>.';
       body.append(forumNote);
     }
 
@@ -2046,7 +2129,7 @@
       body.append(warning);
     }
 
-    if (!entries.length && !paths.length && libAuthed && FORUM_ORIGIN && forumSaved.state === 'loading') {
+    if (!entries.length && !paths.length && libAuthed && forumSaved.state === 'loading') {
       var waiting = document.createElement('p');
       waiting.className = 'rl-group__hint';
       waiting.textContent = 'Loading…';
@@ -2208,6 +2291,7 @@
     setAccountLink(false);
     libAuthed = false;
     libAuthKnown = true;
+    libMemberReady = false;
     var mirror = false;
     try { mirror = !!localStorage.getItem(LIB_MIRROR); } catch (err) {}
     if (mirror) {
@@ -2232,6 +2316,7 @@
 
   function libLoad() {
     return fetch(LIB_API, {
+      cache: 'no-store',
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' },
     }).then(function (res) {

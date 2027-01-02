@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('core', '0135_pulsar_feedback'),
+        ('core', '0134_canonical_studio_exports'),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 

@@ -1,0 +1,70 @@
+name: Production Annotation Forum maintenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Audit only, or activate using dedicated Production credentials
+        type: choice
+        options: [audit, activate]
+        default: audit
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gravitas-production
+  queue: max
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/annotation-production
+      - name: Validate the Python and native Discourse scripts
+        run: |
+          set -euo pipefail
+          script=.github/workflows/annotation-production/maintain.py
+          python3 -m py_compile "$script"
+          python3 -c 'import runpy,sys; print(runpy.run_path(sys.argv[1])["NATIVE"])' "$script" | ruby -c
+  maintain:
+    needs: validate
+    if: github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment:
+      name: workspace-production
+      url: https://graviquest.com
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/annotation-production
+      - name: Inspect or activate the bridge on its current deployment
+        env:
+          OPERATION: ${{ inputs.operation }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$OPERATION" == audit || "$OPERATION" == activate ]]
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]+$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 ]]
+          test -n "$SSH_KEY"
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$dir/key"
+          unset SSH_KEY
+          printf '%s ssh-ed25519 %s\n' "$SSH_HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$dir/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          privilege='sudo -n'
+          if [[ "$login" == root ]]; then privilege=''; fi
+          ssh -F /dev/null -T -i "$dir/key" -p "$port" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o "UserKnownHostsFile=$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes "$login@$SSH_HOST" "$privilege /usr/bin/python3 - $OPERATION" < .github/workflows/annotation-production/maintain.py

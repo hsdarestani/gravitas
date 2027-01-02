@@ -46,7 +46,7 @@ assert.match(studio,/frame\.sandbox='allow-scripts'/);
 assert.match(studio,/Studio/);
 assert.match(css,/var\(--g-accent\)/);
 assert.match(adminCss,/var\(--g-accent\)/);
-const nginxDeploy=path(' .github/workflows/deploy.yml'.trim());
+const nginxDeploy=path('ops/bootstrap-production.sh');
 const labRoutes=(nginxDeploy.match(/location \^~ \/lab-run\//g)||[]).length;
 assert.equal(labRoutes,2,'both HTTP and HTTPS nginx sites must proxy Lab code to Django');
 assert.match(nginxDeploy,/location \^~ \/lab-run\/ \{[\s\S]*?proxy_pass http:\/\/127\.0\.0\.1:8000;/,

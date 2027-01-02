@@ -381,8 +381,7 @@ def enqueue_unverified_publications(*, limit=100):
             project_id=settings.TOPIC_01_RESEARCH_PROJECT_ID, depth__in=SLOTS,
         ).filter(
             Q(sync_checked_at__isnull=True) | ~Q(sync_error='')
-            | Q(depth='deep', asset_manifest={})
-            | Q(depth='deep', markdown__startswith='```markdown'),
+            | Q(depth='deep', asset_manifest={}),
         ).order_by('pk').values_list('pk', flat=True)[:limit]
     )
     queued = []

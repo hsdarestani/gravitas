@@ -31,7 +31,7 @@ export const WORKSPACES = {
     blurb: 'Internal team operations',
     long: 'Run GraviQuest: projects, tasks, content production, operating assets and priorities.',
     icon: 'space-core',
-    home: '/workspace/core',
+    home: '/workspace/core/studio',
     note: 'Internal GraviQuest workspace. Projects, execution, content and team planning. Visible only to members of the core team.',
   },
   research: {
@@ -72,11 +72,11 @@ const any = (...tests) => (here) => tests.some((test) => test(here));
 export const CORE_SECTIONS = [
   {
     id: 'core-overview',
-    label: 'Overview',
+    label: 'Work Studio',
     hint: "The team's week at a glance",
     icon: 'overview',
-    path: '/workspace/core',
-    match: exact('/workspace/core'),
+    path: '/workspace/core/studio',
+    match: exact('/workspace/core/studio'),
   },
   {
     id: 'core-tasks',

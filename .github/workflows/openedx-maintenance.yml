@@ -1,0 +1,240 @@
+name: Protected shared Open edX maintenance
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Operation to run
+        type: choice
+        options: [maintain, diagnose, resume-oauth]
+        default: maintain
+
+run-name: ${{ inputs.operation == 'diagnose' && 'Open edX preparation exception diagnostic' || inputs.operation == 'resume-oauth' && 'Resume Open edX OAuth preparation' || 'Protected shared Open edX maintenance' }}
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gravitas-production
+  queue: max
+
+jobs:
+  verify-protection:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm production reviewer, branch protection, and reviewed CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in maintain|diagnose|resume-oauth) ;; *) exit 2 ;; esac
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and
+            .branch_policies[0].type == "branch"
+          ' >/dev/null
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform-ci.yml/runs?head_sha=db751ff722f495e3b98559ee68a9d660b345e7de&status=success" | jq -e '
+              any(.workflow_runs[]; .name == "GraviQuest Platform CI" and
+                .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
+                .conclusion == "success" and .head_sha == "db751ff722f495e3b98559ee68a9d660b345e7de")
+            ' >/dev/null
+          else
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/49818325337" | jq -e '
+              .name == "GraviQuest Platform CI" and
+              .path == ".github/workflows/platform-ci.yml" and .status == "completed" and
+              .conclusion == "success" and .head_sha == "a3cff1124c4461b7328c4bfefd41720eea1c0a4a"
+            ' >/dev/null
+          fi
+          if [[ "$OPERATION" == diagnose ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/openedx-maintenance.yml/runs?event=workflow_dispatch&branch=main&status=success&per_page=100" \
+              --paginate --jq '.workflow_runs[].display_title' > "$RUNNER_TEMP/openedx-completed-runs"
+            if grep -Fxq 'Open edX preparation exception diagnostic' "$RUNNER_TEMP/openedx-completed-runs"; then
+              echo 'The one-time diagnostic has already succeeded.' >&2
+              exit 1
+            fi
+          fi
+
+  maintain:
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani')
+    needs: verify-protection
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: inputs.operation != 'diagnose'
+        with:
+          persist-credentials: false
+          sparse-checkout: ops/maintenance
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: inputs.operation != 'diagnose'
+        with:
+          ref: ${{ inputs.operation == 'resume-oauth' && 'db751ff722f495e3b98559ee68a9d660b345e7de' || 'a3cff1124c4461b7328c4bfefd41720eea1c0a4a' }}
+          persist-credentials: false
+          path: reviewed
+          sparse-checkout: ops/staging
+      - name: Run the approved Open edX operation
+        env:
+          OPERATION: ${{ inputs.operation }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
+          test "$SSH_HOST_FINGERPRINT" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          test -n "$SSH_KEY"
+
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$work/key"
+          unset SSH_KEY
+          if [[ "$port" == 22 ]]; then host_entry="$SSH_HOST"; else host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" \
+            'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$work/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$work/known_hosts" | awk '{print $2}')" = "$SSH_HOST_FINGERPRINT"
+
+          ssh_args=(-F /dev/null -T -i "$work/key" -p "$port"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10
+            -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes)
+          if [[ "$OPERATION" == diagnose ]]; then
+            test "$GITHUB_RUN_ATTEMPT" = 1
+            remote='sudo -n /usr/bin/python3 -'
+            if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
+          from pathlib import Path
+          import base64
+          import json
+          import os
+          import re
+          import stat
+          import subprocess
+          import tempfile
+
+          path = Path('/etc/gravitas-workspace-staging/shared-openedx-preparation.log')
+          with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as stream:
+              info = os.fstat(stream.fileno())
+              if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+                  raise SystemExit('Expected a root-only regular preparation log.')
+              stream.seek(max(0, info.st_size - 128 * 1024))
+              lines = stream.read(128 * 1024).decode('utf-8', 'replace').splitlines()
+
+          frame_pattern = re.compile(r'^  File "(?:[^"]*/)?([A-Za-z0-9_.-]+|<string>)", line ([1-9]\d{0,6}), in ')
+          exception_pattern = re.compile(r'^([A-Za-z_][A-Za-z0-9_.]{0,100})(?:: .*)?$')
+          frames = []
+          diagnosis = None
+          for line in lines:
+              if line == 'Traceback (most recent call last):':
+                  frames = []
+                  continue
+              frame = frame_pattern.match(line)
+              if frame:
+                  frames.append((frame[1], int(frame[2])))
+                  continue
+              exc = exception_pattern.fullmatch(line)
+              if exc and frames and exc[1].endswith(('Error', 'Exception', 'Exit', 'Denied', 'Failure', 'DoesNotExist')):
+                  # The host command prepends one config line and one blank line to PROVISION.
+                  embedded = [n for filename, n in frames if filename == '<string>' and n >= 3]
+                  filename, number = ('shared_openedx.py', 30 + embedded[-1] - 2) if embedded else frames[-1]
+                  diagnosis = {'exception': exc[1], 'filename': filename, 'line': number}
+                  frames = []
+          if diagnosis is None:
+              raise SystemExit('No supported exception and source location found in the private log.')
+
+          public_key = """-----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoDXNcnXkiw76Kw8KPomY
+          GbpZTQz/xo58zC6TGMLP/fLxZZtvBcWzDSaC+hcupId068QuN0eZhoUuItScGBKR
+          3mXBBhmTHFLK+8sb6LEL4iw5h7F1bPgBdABgFEEuEjChCTniGxfDy+IeXXfC962L
+          JOFwYIPwq8sHmHfhFgYU44kN9s1H1A6wQWIOPQexFMLmnrhw+BTup0pLr3FK52xo
+          b0pF5lOEaiVF49cmdWi4T1gkO1VlHynxIbXsfhRsmfLFP0+8UtVZCFAkKQ1j1qBI
+          pH6vVnuM/HNR5xioK2BMFqgbcdQhouI2doHlL6V9MTOGVdwJYBGmYcPtvihqERIZ
+          jk3GgIa/S+T7nBDKa35fVLvd5GUxFKhyfkfp2YfNt3P93gmxZSNktqmANVYJlNSd
+          fLsrPTe/IcfvNo5zFrF9qnxI9s91xQcP7NqiJZ+FWSxnCEa4JZIurHyxg1zjzswl
+          Md6wbOb6RGwOci5YUF2grNph34AI30S7fyPdRZnd6HHpAgMBAAE=
+          -----END PUBLIC KEY-----"""
+          with tempfile.TemporaryFile() as key:
+              key.write(public_key.encode())
+              key.seek(0)
+              fd = key.fileno()
+              encrypted = subprocess.run(
+                  ['/usr/bin/openssl', 'pkeyutl', '-encrypt', '-pubin', '-inkey', f'/proc/self/fd/{fd}',
+                   '-pkeyopt', 'rsa_padding_mode:oaep', '-pkeyopt', 'rsa_oaep_md:sha256'],
+                  input=json.dumps(diagnosis).encode(), pass_fds=(fd,), capture_output=True,
+              )
+          if encrypted.returncode != 0:
+              raise SystemExit('Unable to encrypt the exception metadata.')
+          print('openedx_exception_ciphertext=' + base64.b64encode(encrypted.stdout).decode())
+          PY
+            exit
+          fi
+          candidate=a3cff1124c4461b7328c4bfefd41720eea1c0a4a
+          helper_sha=ea36c5c1ade1883fe457f3ecf53591cda7bdefaa8d3b4991cadfe8d544564d23
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            candidate=db751ff722f495e3b98559ee68a9d660b345e7de
+            helper_sha=5f1a3ecd624c04ed08a0ff66d8f370413060fc8aa96d01afcc73a7a83a017a96
+          else
+            test "$OPERATION" = maintain
+          fi
+          test "$(git -C reviewed rev-parse HEAD)" = "$candidate"
+
+          mkdir -p "$work/bundle/ops/staging"
+          install -m 0600 ops/maintenance/shared-openedx.sh "$work/bundle/host.sh"
+          install -m 0600 reviewed/ops/staging/{shared_openedx.py,site_config.py} "$work/bundle/ops/staging/"
+          (
+            cd "$work/bundle"
+            printf '%s  %s\n' "$helper_sha" ops/staging/shared_openedx.py \
+              '522fff233dcd427d281485d91004f03f12ba6417ae1f72dafc1100d9ad256541' ops/staging/site_config.py | sha256sum --check
+          )
+          if [[ "$OPERATION" == resume-oauth ]]; then
+            boot='set -euo pipefail; umask 077;
+              work=$(mktemp -d /var/tmp/gravitas-openedx.XXXXXXXX);
+              trap '\''rm -rf -- "$work"'\'' EXIT;
+              tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work";
+              active=$(systemctl show -p WorkingDirectory --value gravitas-workspace-staging.service);
+              if [[ "$active" != /opt/gravitas-workspace-staging/releases/b1419037cfbe5c3803177c30280da3f4e7599461/source/backend ]]; then
+                echo "The staging revision changed since this OAuth resume was reviewed." >&2; exit 1;
+              fi;
+              python3 ops/staging/shared_openedx.py --qa-author graviquest_qa_author --run QA20261216 --resume-oauth;
+              flock -n /run/lock/gravitas-workspace-staging.lock install -o root -g root -m 0644 ops/staging/site_config.py /usr/local/lib/gravitas-staging/site_config.py;
+              echo "Scoped staging OAuth, private QA course, and upload renderer are ready.";'
+          else
+            boot='set -euo pipefail; umask 077; work=$(mktemp -d /var/tmp/gravitas-openedx.XXXXXXXX); trap '\''rm -rf -- "$work"'\'' EXIT; tar -xf - -C "$work" --no-same-owner --no-same-permissions; cd "$work"; bash ./host.sh;'
+          fi
+          quoted=$(python3 -c 'import shlex,sys; print(shlex.quote(sys.argv[1]))' "$boot")
+          remote='sudo -n /bin/bash'
+          if [[ "$login" == root ]]; then remote='/bin/bash'; fi
+          tar -c -C "$work/bundle" host.sh ops/staging/shared_openedx.py ops/staging/site_config.py |
+            ssh -F /dev/null -T -i "$work/key" -p "$port" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 \
+              -o UserKnownHostsFile="$work/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+              -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes \
+              "$login@$SSH_HOST" "$remote -c $quoted"
+      - name: Verify the three existing public HTTPS routes
+        if: inputs.operation == 'maintain'
+        run: |
+          set -euo pipefail
+          for target in learn.graviquest.com/heartbeat studio.graviquest.com/heartbeat apps.learn.graviquest.com/catalog/; do
+            code=$(curl -fsS --connect-timeout 8 --max-time 20 -o /dev/null -w '%{http_code}' "https://$target")
+            test "$code" = 200
+            echo "$target HTTP $code"
+          done

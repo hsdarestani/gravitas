@@ -21,14 +21,16 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
 <link rel="mask-icon" href="assets/logos/Logo_White.svg" color="#003049">
 <meta name="theme-color" content="#00263a">
 <link rel="stylesheet" href="assets/local-fonts.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/gravitas.css?v=up-f706806e3a02-g1df6ff09-lit1">
-<link rel="stylesheet" href="assets/site.css?v=20261215-stage-header">
-<link rel="stylesheet" href="assets/hero.css?v=20261110-align5">
+<link rel="stylesheet" href="assets/gravitas.css?v=20261231-hashtags">
+<link rel="stylesheet" href="assets/site.css?v=20261231-hashtags3">
+<link rel="stylesheet" href="assets/hero.css?v=20261231-five&amp;route=1">
 <link rel="stylesheet" href="assets/landing.css?v=20261108-lp14">
 
 <link rel="stylesheet" href="assets/chat.css?v=20261119-public-guide2">
 <link rel="stylesheet" href="assets/production-overrides.css?v=20261216-session">
   <link rel="canonical" href="https://graviquest.com/topics">
+<script src="/assets/website-analytics.js?v=20261226-ga1" defer></script>
+<script src="/assets/public-router.js?v=spa4"></script>
 </head>
 <body class="is-overview">
 <a class="g-skip-link" href="#main">Skip to content</a>
@@ -57,7 +59,7 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </header>
-<main id="main">
+<main id="main" data-gq-page="topics">
 <!-- Topics hero ----------------------------------------------------------------
      The page used to open on the plain page head the Legal Notice uses. It
      now opens like every section the header links to: the grid, stars and
@@ -90,46 +92,88 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
           <div class="lp-orbit__hit" aria-hidden="true"></div>
         </div>
         <p class="lp-orbit__cap"><span id="tp-well-name">Gravitational lens</span>: <span id="tp-well-sub">every field bends toward one question</span></p>
+        <p class="lp-orbit__cap lp-orbit__hint">Hold and drag to play</p>
       </div>
     </div>
   </div>
 </section>
 <section class="g-section" id="all"><div class="g-container">
-    <div class="filters rv">
-      <span class="filters__label">Filter</span>
-      <button data-visual-field="copy_all" class="chip" data-filter="all" aria-pressed="true">All</button>
-      <button data-visual-field="copy_computation" class="chip" data-filter="computation" aria-pressed="false">Computation</button>
-      <button data-visual-field="copy_ai" class="chip" data-filter="ai" aria-pressed="false">AI</button>
-      <button data-visual-field="copy_philosophy" class="chip" data-filter="philosophy" aria-pressed="false">Philosophy</button>
-      <button data-visual-field="copy_society" class="chip" data-filter="society" aria-pressed="false">Society</button>
-      <button data-visual-field="copy_life_sciences" class="chip" data-filter="life" aria-pressed="false">Life Sciences</button>
-      <button data-visual-field="copy_evidence" class="chip" data-filter="evidence" aria-pressed="false">Evidence</button>
-      <input class="search" type="search" placeholder="Search topics…" aria-label="Search topics">
-      <span class="result-count"></span>
+    <!-- Search over the Topics below. cms-live.js reveals it: without a script
+         it could not do anything. -->
+    <div class="tp-bar" data-topic-search hidden>
+      <label class="tp-search"><svg class="g-ic tp-search__ic" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(0.287 0.291) scale(1.000150)" stroke-width="1.700"><circle cx="10.6" cy="10.6" r="7.4"/><path d="m16 16 5 5"/></g></svg><span class="g-visually-hidden">Search Topics</span><input class="search" type="search" placeholder="Search by question or field" autocomplete="off" enterkeyhint="search"></label>
+      <span class="result-count" role="status"></span>
     </div>
-    <div class="rv" data-filterable><a class="is-soon entry"  data-type="society research" data-tags="society research" aria-disabled="true"><span class="soon-chip">Planned</span>
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_what_does_peer_review_actually">What does peer review actually catch?</h3><p data-visual-field="copy_a_system_everyone_leans_on">A system everyone leans on and few defend. What it filters, what it misses, and what has been tried instead.</p>
-      <div class="entry__meta"><span>Video · Essay · Sources</span><span>Coming soon</span></div></div></a><a class="is-soon entry"  data-type="evidence life society" data-tags="evidence life society replication medicine psychology statistics" aria-disabled="true"><span class="soon-chip">Planned</span>
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_why_do_most_findings_shrink">Why do most findings shrink when someone repeats them?</h3><p>The effect that held at p&lt;0.05 comes back half the size, or not at all. Psychology found it first; oncology, ecology and economics all found it after.</p>
-      <div class="entry__meta"><span>Video · Essay · Sources · Game</span><span>Coming soon</span></div></div></a><a class="is-soon entry"  data-type="life computation" data-tags="life computation biology cell simulation" aria-disabled="true"><span class="soon-chip">Planned</span>
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_can_we_model_a_living">Can we model a living cell?</h3><p data-visual-field="copy_whole_cell_simulation_has_gone">Whole-cell simulation has gone from fantasy to funded programme. What a model of something alive would have to get right, and what it is allowed to leave out.</p>
-      <div class="entry__meta"><span>Video · Essay · Simulation</span><span>Coming soon</span></div></div></a><a class="is-soon entry"  data-type="ai philosophy" data-tags="ai philosophy" aria-disabled="true"><span class="soon-chip">Planned</span>
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_can_a_machine_form_a">Can a machine form a hypothesis?</h3><p data-visual-field="copy_systems_now_propose_candidate_explanations">Systems now propose candidate explanations. Whether that is discovery or very good autocomplete depends on what you think a hypothesis is.</p>
-      <div class="entry__meta"><span>Video · Essay · Simulation · Debate</span><span>Coming soon</span></div></div></a><a class="is-soon entry"  data-type="society policy" data-tags="society policy" aria-disabled="true"><span class="soon-chip">Planned</span>
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_who_pays_for_science_and">Who pays for science, and what does that buy?</h3><p data-visual-field="copy_funding_shapes_which_questions_get">Funding shapes which questions get asked. Follow the money through three national systems and one budget game.</p>
-      <div class="entry__meta"><span>Video · Essay · Game</span><span>Coming soon</span></div></div></a><a class="entry" href="/topic-answer-that-looked-right" data-type="ai life evidence" data-tags="ai life evidence protein biology research trust verification">
-      <span class="entry__type">Topic</span><div>
-      <h3 data-visual-field="copy_is_ai_reliable_in_research">Is AI reliable in research?</h3><p>An AI assistant reads a number off a dataset, and it is correct. What did that prove? Our first video, with a professor, a student and Pulsar.</p>
-      <div class="entry__meta"><span>Video · Essay · Sources · Timeline · Exercise</span><span>Open</span></div></div></a></div>
-    <div class="empty is-hidden"><p data-visual-field="copy_nothing_has_landed_here_yet">Nothing has landed here yet. Try a wider filter.</p></div>
-    <div class="callout g-mt-xl rv">
-      <h4 data-visual-field="copy_what_should_we_weigh_next">What Should We Weigh Next?</h4>
-      <p>Members propose Topics and vote on which one we take on next.
+    <!-- One shelf. cms-live.js replaces the [data-topic-live] card with the
+         published Topics; the planned ones are page copy and stay as written. -->
+    <div class="g-grid g-grid--3 tp-shelf" data-topic-shelf>
+      <article class="tp-item" data-topic-live>
+        <a class="g-card g-video-card tp-card" href="/topic-answer-that-looked-right">
+          <span class="g-video-card__thumb"><img src="/assets/img/topics/ai-in-research.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async" data-topic-picture="answer-that-looked-right"></span>
+          <span class="g-video-card__content">
+            <h3 class="g-card__title" data-visual-field="copy_is_ai_reliable_in_research">Is AI reliable in research?</h3>
+            <p class="g-card__body">An AI assistant reads a number off a dataset, and it is correct. What did that prove? Our first video, with a professor, a student and Pulsar.</p>
+          </span>
+        </a>
+      </article>
+      <article class="g-card g-video-card tp-card is-soon" data-topic-planned data-topic-progress data-tags="alphafold structure prediction chemistry">
+        <span class="soon-chip soon-chip--now">In Progress</span>
+        <div class="g-video-card__thumb"><img src="/assets/img/topics/protein-folding.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async"></div>
+        <div class="g-video-card__content">
+          <h3 class="g-card__title" data-visual-field="copy_planned_protein_folding_title">Did AI solve the protein-&NoBreak;folding problem?</h3>
+          <p class="g-card__body" data-visual-field="copy_planned_protein_folding_summary">It predicts a protein&rsquo;s shape from its sequence. What did that settle, and what is still open?</p>
+          <div class="tp-card__tags"><a class="g-tag g-tag--hash" data-tag="AI in Biology" href="/topics?tag=AI%20in%20Biology#all">AI in Biology</a></div>
+          <div class="tp-card__state"><span class="g-badge g-badge--caution">In progress, not open yet</span></div>
+        </div>
+      </article>
+      <article class="g-card g-video-card tp-card is-soon" data-topic-planned data-tags="teaching school university homework">
+        <span class="soon-chip">Planned</span>
+        <div class="g-video-card__thumb"><img src="/assets/img/topics/ai-tutoring.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async"></div>
+        <div class="g-video-card__content">
+          <h3 class="g-card__title" data-visual-field="copy_planned_ai_tutoring_title">Does AI tutoring help students learn, or only help them finish the work?</h3>
+          <p class="g-card__body" data-visual-field="copy_planned_ai_tutoring_summary">An assignment can be finished without anything being learned. How would we tell the two apart?</p>
+          <div class="tp-card__tags"><a class="g-tag g-tag--hash" data-tag="AI in Education" href="/topics?tag=AI%20in%20Education#all">AI in Education</a></div>
+          <div class="tp-card__state"><span class="g-badge">Not open yet</span></div>
+        </div>
+      </article>
+      <article class="g-card g-video-card tp-card is-soon" data-topic-planned data-tags="maths math computer proof verification">
+        <span class="soon-chip">Planned</span>
+        <div class="g-video-card__thumb"><img src="/assets/img/topics/unreadable-proof.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async"></div>
+        <div class="g-video-card__content">
+          <h3 class="g-card__title" data-visual-field="copy_planned_unreadable_proof_title">Should we accept a proof that no human can check?</h3>
+          <p class="g-card__body" data-visual-field="copy_planned_unreadable_proof_summary">Some computer proofs are too long for anyone to read line by line. What would make us trust one?</p>
+          <div class="tp-card__tags"><a class="g-tag g-tag--hash" data-tag="AI in Mathematics" href="/topics?tag=AI%20in%20Mathematics#all">AI in Mathematics</a></div>
+          <div class="tp-card__state"><span class="g-badge">Not open yet</span></div>
+        </div>
+      </article>
+      <article class="g-card g-video-card tp-card is-soon" data-topic-planned data-tags="quantum mechanics measurement">
+        <span class="soon-chip">Planned</span>
+        <div class="g-video-card__thumb"><img src="/assets/img/topics/quantum-measurement.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async"></div>
+        <div class="g-video-card__content">
+          <h3 class="g-card__title" data-visual-field="copy_planned_quantum_measurement_title">What happens when we measure a quantum system?</h3>
+          <p class="g-card__body" data-visual-field="copy_planned_quantum_measurement_summary">Before a measurement, the theory gives odds. After it, there is one result. What happened in between?</p>
+          <div class="tp-card__tags"><a class="g-tag g-tag--hash" data-tag="Physics" href="/topics?tag=Physics#all">Physics</a></div>
+          <div class="tp-card__state"><span class="g-badge">Not open yet</span></div>
+        </div>
+      </article>
+      <article class="g-card g-video-card tp-card is-soon" data-topic-planned data-tags="neurons psychology">
+        <span class="soon-chip">Planned</span>
+        <div class="g-video-card__thumb"><img src="/assets/img/topics/memory-in-the-brain.webp?v=20261231-cards" width="1280" height="720" alt="" loading="lazy" decoding="async"></div>
+        <div class="g-video-card__content">
+          <h3 class="g-card__title" data-visual-field="copy_planned_memory_title">Where in the brain is a memory stored?</h3>
+          <p class="g-card__body" data-visual-field="copy_planned_memory_summary">We speak of storing a memory as if it had an address. What do neuroscientists find when they look for it?</p>
+          <div class="tp-card__tags"><a class="g-tag g-tag--hash" data-tag="Neuroscience" href="/topics?tag=Neuroscience#all">Neuroscience</a></div>
+          <div class="tp-card__state"><span class="g-badge">Not open yet</span></div>
+        </div>
+      </article>
+    </div>
+    <div class="empty is-hidden" data-topic-empty>
+      <p>Nothing matches that search. Clear it to see all Topics.</p>
+      <button type="button" class="g-btn g-btn--secondary g-btn--sm">Clear Search</button>
+    </div>
+    <div class="g-card tp-card tp-card--callout g-mt-xl rv">
+      <h3 class="g-card__title" data-visual-field="copy_what_should_we_weigh_next">What Should We Weigh Next?</h3>
+      <p class="g-card__body">Members propose Topics and vote on which one we take on next.
         <a data-visual-field="copy_see_how_that_works" href="/community">See how that works</a>.</p>
     </div></div></section>
 </main>
@@ -153,13 +197,13 @@ document.documentElement.setAttribute('data-theme',s==='light'?'light':'dark');
     </div>
   </div>
 </footer>
-<script src="assets/site.js?v=20261215-stage-header"></script>
-<script src="assets/hero.js?v=20261109-stars2"></script>
-<script src="assets/topics-hero.js?v=20261122-lens1"></script>
-<script src="assets/cms-live.js?v=20261215-skel1" defer></script>
-<script src="assets/chat.js?v=20261210-pulsar11" defer></script>
+<script src="assets/site.js?v=20261226-p0-ux&amp;route=1"></script>
+<script src="assets/hero.js?v=20261231-rest&amp;route=1"></script>
+<script src="assets/topics-hero.js?v=20261231-ring3&amp;route=1"></script>
+<script src="assets/cms-live.js?v=20261231-hashtags3&amp;route=1" defer></script>
+<script src="assets/chat.js?v=20261228-topic-cards&amp;route=1" defer></script>
 <script src="/assets/public-session.js?v=20261216-session" defer></script>
-<script src="assets/production-bridge.js?v=20261216-session" defer></script>
-<script src="/assets/ws/copy-published.js" data-copy-page="topics" defer></script>
+<script src="assets/production-bridge.js?v=20261216-session-b7c2c9a0769e&amp;route=1" defer></script>
+<script src="/assets/ws/copy-published.js?v=20261226-p0-ux&amp;route=1" data-copy-page="topics" defer></script>
 </body>
 </html>

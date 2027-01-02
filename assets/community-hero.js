@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('community-hero', function (pageLife) {
+  const { requestAnimationFrame, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 // Community hero: many bodies, one question.
 //
 // The home hero is two bodies and a cursor, and the argument it makes is
@@ -198,9 +201,9 @@
   }
 
   // ---- Pointer: a second mass ----------------------------------------------
-  // Same contract as the home orbit: hover with a mouse, press and drag with a
-  // finger inside the play area (.lp-orbit__hit opts that patch out of
-  // scrolling). The box is read fresh on every move; caching it went stale.
+  // Same contract as the home orbit: hover with a mouse, hold and drag with a
+  // finger inside the play area (.lp-orbit__hit; the hold is in hero.js, a
+  // plain swipe scrolls). The box is read fresh on every move; caching it went stale.
   function pointerTo(x, y) {
     if (!scale) return;
     var r = canvas.getBoundingClientRect();
@@ -259,9 +262,9 @@
 
   seed();
   size();
-  window.addEventListener('resize', size);
+  listen(window, 'resize', size);
   if (window.ResizeObserver) new ResizeObserver(size).observe(canvas);
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk(); buildSprites();
     if (reduce || !running) render(t0);
   });
@@ -277,6 +280,7 @@
       start();
     }).observe(canvas);
   }
-  document.addEventListener('visibilitychange', start);
+  listen(document, 'visibilitychange', start);
   start();
 })();
+});

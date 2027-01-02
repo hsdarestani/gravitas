@@ -11,7 +11,9 @@ permissions:
 
 jobs:
   theme:
-    if: github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-forum-theme]'))
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.repository == 'hsdarestani/gravitas' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || contains(github.event.head_commit.message, '[deploy-forum-theme]')))
     # Pinned (2026-11-18): on ubuntu-latest, now Ubuntu 26, installing the
     # browsers' system packages stalled for the whole 10-minute limit twice.
     runs-on: ubuntu-24.04
@@ -23,7 +25,7 @@ jobs:
     timeout-minutes: 25
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Assemble theme and install browser dependencies

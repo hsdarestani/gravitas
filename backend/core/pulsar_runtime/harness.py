@@ -3,9 +3,9 @@ from time import monotonic
 from .continuity import begin_run, build_continuity_prefix, complete_run, fail_run
 from .decisions import DecisionRouter
 from .profiles import assert_skill_allowed, snapshot
+from .production_provider import public_model_gateway
 from .providers import ModelGateway
 from .skills import SkillRegistry
-from .staging_provider import models_for_surface
 from .tools import ToolRegistry
 from .trace import emit
 from .observation import current, observe_harness
@@ -25,8 +25,11 @@ class PulsarHarness:
         self.decisions = decisions or DecisionRouter()
         self.models = models or ModelGateway()
 
+    def models_for_surface(self, surface):
+        return public_model_gateway() if surface == 'public_v11' else self.models
+
     def configured(self, surface=None):
-        return models_for_surface(self.models, surface).configured()
+        return self.models_for_surface(surface).configured()
 
     @observe_harness
     def run_text(
@@ -170,7 +173,7 @@ class PulsarHarness:
                         'additionalProperties': False,
                     },
                 }
-            response = models_for_surface(self.models, invocation.surface).complete(
+            response = self.models_for_surface(invocation.surface).complete(
                 system=system,
                 user=effective_user,
                 max_tokens=max_tokens,

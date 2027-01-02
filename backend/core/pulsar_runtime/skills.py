@@ -17,15 +17,8 @@ DEFAULT_SKILLS = (
     SkillDefinition(
         name='public',
         description='Public GraviQuest navigation and published-content assistance.',
-        surfaces=('public', 'website'),
+        surfaces=('public', 'website', 'public_v11'),
         capabilities=('answer', 'navigate', 'explain_public_content'),
-        requires_auth=False,
-    ),
-    SkillDefinition(
-        name='lab_controller',
-        description='Operate the authorized active simulator and explain observed state.',
-        surfaces=('lab_controller',),
-        capabilities=('read_simulator', 'session_visualization'),
         requires_auth=False,
     ),
     SkillDefinition(

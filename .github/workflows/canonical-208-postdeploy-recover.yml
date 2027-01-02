@@ -14,11 +14,14 @@ concurrency:
 
 jobs:
   recover:
+    concurrency:
+      group: gravitas-production
+      queue: max
+    environment: workspace-production
     # Only the unique hotfix deployment, after its native matched backup
     # and restore rehearsal passed, can run this one-time guarded recovery.
     if: >-
-      ${{ github.event.workflow_run.conclusion == 'success' &&
-          contains(github.event.workflow_run.head_commit.message, 'hotfix: GRV208 native ETag safe recovery') }}
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event.workflow_run.conclusion == 'success' && contains(github.event.workflow_run.head_commit.message, 'hotfix: GRV208 native ETag safe recovery'))
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:

@@ -7,7 +7,7 @@ on:
       - 'backend/core/canonical_models.py'
       - 'backend/core/topic_essay_*.py'
       - 'backend/core/topic_essay_events_api.py'
-      - 'backend/core/migrations/0144_topic_essay_event_sync.py'
+      - 'backend/core/migrations/0117_topic_essay_event_sync.py'
       - 'backend/core/test_topic_essay_events.py'
       - 'backend/core/test_topic_essay_figure_assets.py'
       - 'backend/core/test_topic_essay_sync.py'
@@ -69,5 +69,7 @@ jobs:
           php -l ops/nextcloud/gravitascanonical/lib/BackgroundJob/RetryEssayEventDelivery.php
           bash -n ops/nextcloud/install-canonical.sh
           bash -n ops/nextcloud/install-canonical-staging.sh
+          grep -q 'Type=simple' ops/systemd/gravitas-topic-essay-event-worker.service
+          grep -q 'Restart=always' ops/systemd/gravitas-topic-essay-event-worker.service
           grep -q 'Type=simple' ops/systemd/gravitas-topic-essay-event-worker-staging.service
           grep -q 'Restart=always' ops/systemd/gravitas-topic-essay-event-worker-staging.service

@@ -12,7 +12,7 @@ PAGES = (
     'topic-answer-that-looked-right', 'topics', 'workspace',
 )
 BANNER = (
-    '<aside aria-label="Environment" style="position:relative;z-index:1;padding:.35rem 1rem;'
+    '<aside class="gq-environment-banner" aria-label="Environment" style="position:relative;z-index:1;padding:.35rem 1rem;'
     'text-align:center;background:var(--g-bg,#003049);color:var(--g-text,#f1efec);'
     'border-bottom:1px solid currentColor;font:inherit">Staging</aside>'
 )
@@ -63,10 +63,7 @@ def prepare(source):
         destination = public / path.name
         if destination.is_symlink():
             raise ValueError('invalid public file')
-        page = staging_html(content)
-        if (source / 'assets/ws/staging-edit-page.js').is_file():
-            page = page.replace('</body>', '<script src="/assets/ws/staging-edit-page.js" defer></script></body>', 1)
-        write_page(destination, page)
+        write_page(destination, staging_html(content))
     robots = public / 'robots.txt'
     if robots.is_symlink():
         raise ValueError('invalid robots file')

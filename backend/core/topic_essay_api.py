@@ -344,6 +344,14 @@ def project_topic_essay_versions(request, project_id, depth):
                     raise PermissionError('essay_binding_requires_project_manager')
                 if _source_used_elsewhere(project, depth, source.source_path):
                     return _essay_conflict('essay_file_already_linked')
+                from .topic_essay_covers import restore_cover
+                try:
+                    restore_cover(request, project, source)
+                except ValueError as exc:
+                    if str(exc) != 'essay_cover_unavailable':
+                        raise
+                    transaction.set_rollback(True)
+                    return _essay_conflict('essay_cover_unavailable')
                 restored = record_publication(
                     publication, depth=depth, project=project, path=source.source_path,
                     etag=source.source_etag, markdown=source.markdown, publisher=request.user,

@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from django.test import SimpleTestCase
@@ -20,8 +21,7 @@ class PublicHeaderAuthAssetTests(SimpleTestCase):
         # A member's control carries the Forum's own mark, not Join Us's
         # figure-and-plus (2026-11-19).
         self.assertIn('signedIn ? FORUM_ICON', source)
-        self.assertIn("var staging = location.hostname === 'staging.graviquest.com';", source)
-        self.assertIn("var FORUM_HOME = staging ? '/forum.html' : '/api/forum/resume/';", source)
+        self.assertIn("var FORUM_HOME = '/api/forum/resume/';", source)
         self.assertIn("setAccountLink(true);", source)
         self.assertIn("setAccountLink(false);", source)
 
@@ -100,18 +100,23 @@ class PublicHeaderAuthAssetTests(SimpleTestCase):
     def test_public_auth_bridge_loader_is_cache_busted(self):
         source = LOADER.read_text(encoding='utf-8')
         self.assertIn('/assets/production-bridge-core.js?v=20261216-session', source)
+        digest = hashlib.sha256(BRIDGE.read_bytes()).hexdigest()[:12]
+        self.assertIn(f'&header={digest}', source)
 
     def test_public_pages_reference_current_auth_loader_version(self):
         stale = []
         referenced = []
-        for path in ROOT.glob('*.html'):
+        template = ROOT / 'backend/core/templates/core/content_page.html'
+        digest = hashlib.sha256(LOADER.read_bytes()).hexdigest()[:12]
+        self.assertIn('production-bridge.js?', template.read_text(encoding='utf-8'))
+        for path in [*ROOT.glob('*.html'), template]:
             source = path.read_text(encoding='utf-8')
             if 'production-bridge.js' not in source:
                 continue
             referenced.append(path.name)
             # One loader key on every page since the sign-out controls
             # (2026-11-18), which every public page carries.
-            expected = '20261216-session'
+            expected = f'20261216-session-{digest}'
             if f'production-bridge.js?v={expected}' not in source:
                 stale.append(path.name)
 

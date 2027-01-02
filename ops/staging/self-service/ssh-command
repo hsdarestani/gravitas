@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# New dedicated stage-only SSH identity; no administrative shell access.
+set -euo pipefail
+read -r -a args <<< "${SSH_ORIGINAL_COMMAND:-}"
+test "${#args[@]}" -eq 3
+test "${args[0]}" = deploy
+[[ "${args[1]}" =~ ^[0-9a-f]{40}$ && "${args[2]}" =~ ^[1-9][0-9]{0,19}$ ]]
+live=$(systemctl show gravitas-workspace-staging.service -p WorkingDirectory --value)
+[[ "$live" =~ ^/opt/gravitas-workspace-staging/releases/([0-9a-f]{40})/source/backend$ ]]
+exec sudo -n /usr/local/lib/gravitas-staging/integration-release.sh deploy "${args[1]}" "${BASH_REMATCH[1]}" "${args[2]}" release/consolidated-staging

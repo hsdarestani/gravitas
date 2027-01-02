@@ -1,3 +1,5 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('public-integrations', function (pageLife) {
+  const { fetch } = pageLife || globalThis;
 (function () {
   'use strict';
 
@@ -100,3 +102,4 @@
   community();
   lab();
 })();
+});

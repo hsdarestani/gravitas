@@ -8,7 +8,7 @@ from django.views.decorators.http import require_POST
 
 from .pulsar import PLATFORM_CONTEXT, PulsarError, PulsarPermissionError, configured, run_text
 from .pulsar_feedback_api import response_receipt
-from .pulsar_runtime.observation import observing
+from .pulsar_runtime.observation import feedback_enabled, observing
 from .pulsar_runtime.context import PulsarContextEngine
 from .pulsar_runtime.profiles import assert_skill_allowed
 
@@ -37,10 +37,15 @@ def _workspace_navigation(question):
     return None
 
 
-def _assistant_feedback(request, payload, *, surface, strategy, thread_id, started):
+def _assistant_feedback(request, payload, *, question, surface, strategy, thread_id, started):
+    if not feedback_enabled(request.user):
+        return JsonResponse(payload)
     with observing(surface, actor=request.user) as trace:
         if trace:
             trace.row.update(provider=payload['provider'], fallback=payload['provider'] == 'fallback')
+            trace.private('question', question)
+            trace.private('response', payload['answer'])
+            trace.step('response', status='delivered', provider=payload['provider'])
         payload['feedback_receipt'] = response_receipt(
             request.user, surface=surface, provider=payload['provider'], version='pulsar-runtime-v1',
             strategy=strategy, sources=payload['sources'], thread_id=thread_id, started=started,
@@ -81,7 +86,7 @@ def assistant_ask(request):
             assert_skill_allowed(request.user, 'research')
         except PulsarPermissionError as exc:
             return JsonResponse({'ok': False, 'error': str(exc)}, status=403)
-        return _assistant_feedback(request, navigation, surface=surface, strategy='navigation',
+        return _assistant_feedback(request, navigation, question=question, surface=surface, strategy='navigation',
                                    thread_id=thread_id, started=started)
 
     try:
@@ -107,6 +112,8 @@ def assistant_ask(request):
             with observing(surface, actor=request.user) as trace:
                 if trace:
                     trace.private('question', question)
+                    trace.step('retrieval', status='recorded' if package.sources else 'no_matches',
+                               sources=len(package.sources), mode=package.metadata.get('retrieval_mode', ''))
                 result = run_text(
                     system=(
                         'You are Pulsar inside the authenticated GraviQuest workspace. '
@@ -156,7 +163,7 @@ def assistant_ask(request):
                     request.user, surface=surface, version='pulsar-runtime-v1', result=result,
                     strategy=package.metadata.get('retrieval_mode', ''), sources=package.sources,
                     thread_id=thread_id, started=started,
-                )
+                ) if feedback_enabled(request.user) else None
                 return JsonResponse({
                     'ok': True,
                     'grounded': True,
@@ -164,7 +171,7 @@ def assistant_ask(request):
                     'sources': package.sources[:4],
                     'provider': result.provider,
                     'run_id': result.run_id,
-                    'feedback_receipt': receipt,
+                    **({'feedback_receipt': receipt} if receipt else {}),
                     'surface': surface,
                     'skill': result.skill,
                     'model_tier': result.model_tier,
@@ -183,4 +190,4 @@ def assistant_ask(request):
         'answer': answer,
         'sources': package.sources[:4] if package.text else [],
         'provider': 'fallback',
-    }, surface=surface, strategy=package.metadata.get('retrieval_mode', ''), thread_id=thread_id, started=started)
+    }, question=question, surface=surface, strategy=package.metadata.get('retrieval_mode', ''), thread_id=thread_id, started=started)

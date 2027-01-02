@@ -216,6 +216,14 @@ class TopicEssayPublicationTests(TestCase):
         restored = self.client.get(HISTORY_URL).json()['versions'][0]
         self.assertEqual((restored['publisher'], restored['change_note']), (self.editor.username, restore['change_note']))
         self.assertIn('Original argument', self.client.get(PUBLIC_URL).json()['essays']['overview']['html'])
+        # The crawler reads the restored public projection, not the current
+        # private source or the latest historical version.
+        from lxml import html
+        preview = Client().get('/api/content/topic-page/is-ai-reliable-in-research/?essay=1')
+        self.assertEqual(preview.status_code, 200)
+        doc = html.fromstring(preview.content)
+        self.assertIn('Original argument', doc.xpath('//meta[@property="og:description"]/@content')[0])
+        self.assertNotIn('Revised argument', doc.xpath('//meta[@property="og:description"]/@content')[0])
         self.assertEqual(self.client.get(HISTORY_URL, {'from': 1, 'to': 3}).json()['groups'], [])
 
     def test_open_version_source_uses_that_versions_path_and_the_callers_dav_identity(self):
@@ -318,8 +326,8 @@ class TopicEssayPublicationTests(TestCase):
         self.assertEqual(TopicEssayPublication.objects.get().markdown, '# Revised')
         self.assertEqual(TopicEssayVersion.objects.count(), 2)
 
-    @patch('core.pulsar_api.run_text', return_value=SimpleNamespace(text='Grounded answer', provider='test', run_id='one'))
-    @patch('core.pulsar_api.configured', return_value=True)
+    @patch('core.pulsar_legacy_public_api.run_text', return_value=SimpleNamespace(text='Grounded answer', provider='test', run_id='one'))
+    @patch('core.pulsar_legacy_public_api.configured', return_value=True)
     @patch('core.topic_essay_api._source_markdown', return_value='# Updated by Sajjad\n\nPublished material from Nextcloud.')
     def test_pulsar_uses_current_site_sections_and_published_essay(self, _source, _configured, model):
         root = Path(__file__).resolve().parents[2]
@@ -335,10 +343,10 @@ class TopicEssayPublicationTests(TestCase):
             'topic_catalog': [{'title': 'Obsolete Topic', 'status': 'open', 'href': 'topic-obsolete.html'}],
         }, content_type='application/json')
         self.assertEqual(result.status_code, 200, result.content)
-        self.assertEqual(result.json()['links'][0]['href'], TOPIC_URL + '#essay')
+        self.assertEqual(result.json()['links'][0]['href'], '/topic-is-ai-reliable-in-research#essay')
         prompt = model.call_args.kwargs['user']
         self.assertIn('Published material from Nextcloud.', prompt)
-        self.assertIn('Retrieved published evidence', prompt)
+        self.assertIn('Synchronized public page copy', prompt)
         self.assertIn('Is AI reliable in research?', prompt)
         self.assertNotIn('Obsolete Topic', prompt)
         self.assertNotIn('The dangerous answer from an AI assistant', prompt)

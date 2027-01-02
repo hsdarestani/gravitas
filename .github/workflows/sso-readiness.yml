@@ -1,0 +1,502 @@
+name: Protected SSO readiness
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Inspect identity, activate a client, or repair LMS delivery via Core SMTP
+        type: choice
+        options: [inspect, inspect-lms-owner, repair-studio-callback, repair-lms-mail, validate-lms, activate-lms, activate-staging, activate-nextcloud-logout]
+        default: inspect
+      staging_sha:
+        description: Exact reviewed, currently healthy Staging SHA for activate-staging
+        required: false
+        type: string
+run-name: Protected SSO ${{ inputs.operation }}
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gravitas-production
+  queue: max
+
+jobs:
+  verify-protection:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Confirm production reviewer, branch protection, and main-only policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/environments/workspace-production"
+          gh api "$endpoint" | jq -e '
+            .can_admins_bypass == false and
+            .deployment_branch_policy.custom_branch_policies == true and
+            any(.protection_rules[]; .type == "required_reviewers" and
+              any(.reviewers[]; .type == "User" and .reviewer.login == "hsdarestani"))
+          ' >/dev/null
+          gh api "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and .branch_policies[0].name == "main" and
+            .branch_policies[0].type == "branch"
+          ' >/dev/null
+  maintain:
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani')
+    needs: verify-protection
+    environment: workspace-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        if: inputs.operation == 'repair-studio-callback' || inputs.operation == 'inspect-lms-owner' || inputs.operation == 'repair-lms-mail' || inputs.operation == 'validate-lms' || inputs.operation == 'activate-lms' || inputs.operation == 'activate-nextcloud-logout'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            ops/openedx
+            ops/nextcloud
+            .github/workflows/sso-mail
+            .github/workflows/sso-studio
+      - name: Run reviewed identity operation
+        env:
+          STAGE_SHA: ${{ inputs.staging_sha }}
+          PAIRS: ${{ inputs.operation == 'activate-staging' && secrets.GQ_STAGING_RP_LINKS || '' }}
+          OPERATION: ${{ inputs.operation }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_PORT: ${{ secrets.DEPLOY_PORT }}
+          SSH_HOST_FINGERPRINT: ${{ vars.DEPLOY_SSH_HOST_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          port=${SSH_PORT:-22}
+          login=${SSH_USER:-deploy}
+          [[ "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ "$login" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && (( 10#$port >= 1 && 10#$port <= 65535 ))
+          test "$SSH_HOST_FINGERPRINT" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          test -n "$SSH_KEY"
+
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$work/key"
+          unset SSH_KEY
+          if [[ "$port" == 22 ]]; then host_entry="$SSH_HOST"; else host_entry="[$SSH_HOST]:$port"; fi
+          printf '%s ssh-ed25519 %s\n' "$host_entry" \
+            'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$work/known_hosts"
+          test "$(ssh-keygen -l -E sha256 -f "$work/known_hosts" | awk '{print $2}')" = "$SSH_HOST_FINGERPRINT"
+
+          ssh_args=(-F /dev/null -T -i "$work/key" -p "$port"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10
+            -o "UserKnownHostsFile=$work/known_hosts" -o GlobalKnownHostsFile=/dev/null
+            -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes)
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          remote='sudo -n /usr/bin/python3 -'
+          if [[ "$login" == root ]]; then remote='/usr/bin/python3 -'; fi
+          if [[ "$OPERATION" == repair-studio-callback ]]; then
+            python3 -m unittest discover -s ops/openedx -p test_studio_callback.py -v
+            python3 -m unittest discover -s .github/workflows/sso-studio -v
+            PYTHONPATH="$GITHUB_WORKSPACE" python3 .github/workflows/sso-studio/package_callback.py > "$work/studio"
+            python3 -m py_compile "$work/studio"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/studio"
+            exit 0
+          fi
+          if [[ "$OPERATION" == inspect-lms-owner || "$OPERATION" == repair-lms-mail ]]; then
+            cd .github/workflows/sso-mail
+            python3 -m unittest -q test_delivery
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote $OPERATION" < delivery.py
+            exit 0
+          fi
+          if [[ "$OPERATION" == activate-nextcloud-logout ]]; then
+            [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+            python3 -m py_compile ops/nextcloud/activate-logout.py
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote $GITHUB_SHA" < ops/nextcloud/activate-logout.py
+            exit 0
+          fi
+          if [[ "$OPERATION" == activate-staging ]]; then
+            test -n "$PAIRS" || { echo "Missing protected GQ_STAGING_RP_LINKS"; exit 1; }
+            [[ "$STAGE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            python3 -c 'import json,os; print("reviewed="+repr(os.environ["STAGE_SHA"])); print("pairs="+repr(json.loads(os.environ["PAIRS"])))' > "$work/action"
+            unset PAIRS
+            cat >> "$work/action" <<'PY'
+          import os,json,re,secrets,tempfile,subprocess,fcntl
+          from pathlib import Path
+          os.umask(0o077)
+          stage='gravitas-workspace-staging'
+          lock=open('/run/lock/'+stage+'.lock','a')
+          fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+          def run(*cmd,data=None):
+              result=subprocess.run(cmd,input=data,text=True,capture_output=True,timeout=90)
+              if result.returncode:
+                  raise RuntimeError('SSO preflight or restart failed: '+cmd[0])
+              return result.stdout.strip()
+          def require(value):
+              if not value:
+                  raise RuntimeError('Unexpected host configuration or invalid account links')
+          core=Path('/etc/gravitas/backend.env')
+          preview=Path('/etc/gravitas-workspace-staging/application.env')
+          service='gravitas-backend'
+          receipt=json.loads(Path('/var/lib/gravitas-workspace-staging/release.json').read_text())
+          require(receipt.get('revision') == reviewed and receipt.get('status') == 'healthy')
+          require(run('systemctl','show',stage,'-p','WorkingDirectory','--value')==
+                  '/opt/gravitas-workspace-staging/releases/'+reviewed+'/source/backend')
+          require(run('systemctl','show',service,'-p','WorkingDirectory','--value')=='/opt/gravitas-backend')
+          require(Path('/opt/gravitas-backend/core/staging_client.py').is_file())
+          require(isinstance(pairs,list) and 0<len(pairs)<=100)
+          prod,local=set(),set()
+          for pair in pairs:
+              require(isinstance(pair,list) and len(pair)==2)
+              sub,uid=pair
+              require(isinstance(sub,str) and re.fullmatch('gravitas:[1-9][0-9]{0,17}',sub))
+              require(type(uid) is int and uid>0)
+              prod.add(int(sub.split(':')[1]))
+              local.add(uid)
+          require(len(local)==len(prod)==len(pairs))
+          original={}
+          for path in [core,preview]:
+              require(path.is_file() and not path.is_symlink() and path.stat().st_uid==0 and not path.stat().st_mode & 0o027)
+              original[path]=path.read_bytes()
+              require(b'STAGING_RP_SECRET=' not in original[path] and b'STAGING_RP_LINKS=' not in original[path])
+          def verify(unit,env,user,ids,production):
+              directory=run('systemctl','show',unit,'-p','WorkingDirectory','--value')
+              command=run('systemctl','show',unit,'-p','ExecStart','--value')
+              binary=re.search(r'path=(/opt/gravitas[-a-z0-9./_]+/bin/)gunicorn\s',command)
+              require(binary and '..' not in binary[1])
+              script="""import django,json,sys
+          django.setup()
+          from django.contrib.auth import get_user_model
+          from django.conf import settings
+          from core.email_verification import is_email_verified
+          ids=json.load(sys.stdin)
+          assert bool(getattr(settings,'GRAVIQUEST_STAGING',False)) == STAGE
+          users=list(get_user_model().objects.filter(pk__in=ids,is_active=True))
+          assert len(users)==len(ids)
+          assert all(getattr(getattr(u,'gravitas_community_profile',None),'status','active')=='active' for u in users)
+          assert all(is_email_verified(u) for u in users)
+          assert settings.SESSION_COOKIE_DOMAIN is None and settings.CSRF_COOKIE_DOMAIN is None
+          assert settings.SESSION_COOKIE_SECURE and settings.CSRF_COOKIE_SECURE
+          assert settings.SESSION_ENGINE == 'django.contrib.sessions.backends.db'
+          assert settings.PUBLIC_BASE_URL == ('https://staging.graviquest.com' if STAGE else 'https://graviquest.com')
+          print('validated')
+          """
+              args=['systemd-run','--quiet','--collect','--wait','--pipe','-p','User='+user,
+                    '-p','EnvironmentFile='+str(env),'-p','WorkingDirectory='+directory]
+              if production: args.extend(['-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings'])
+              require('validated' in run(*args,binary[1]+'python','-c','STAGE='+str(not production)+'\n'+script,data=json.dumps(sorted(ids))))
+          verify(service,core,'gravitas',prod,True)
+          verify(stage,preview,'gq-workspace-stage',local,False)
+          print('Validated existing accounts on both sides. No role changes.',flush=True)
+          def write(path,content):
+              st=path.stat()
+              with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+                  f.write(content)
+                  os.fchown(f.fileno(),0,st.st_gid)
+                  os.fchmod(f.fileno(),st.st_mode & 0o640)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.replace(f.name,path)
+          def restart(unit,host):
+              run('systemctl','restart',unit)
+              run('curl','-fsS','--retry','10','--retry-all-errors','--retry-delay','2','--max-time','5',
+                  'https://'+host+'/api/health/')
+          secret=secrets.token_urlsafe(48).encode()
+          try:
+              write(core,original[core]+b'\nSTAGING_RP_SECRET='+secret+b'\n')
+              restart(service,'graviquest.com')
+              write(preview,original[preview]+b'\nGQ_STAGING_RP_SECRET='+secret+
+                    b"\nGQ_STAGING_RP_LINKS='"+json.dumps(pairs,separators=(',',':')).encode()+b"'\n")
+              restart(stage,'staging.graviquest.com')
+              require(json.loads(run('curl','-fsS','--max-time','10','https://staging.graviquest.com/api/auth/me/')).get('core_login') is True)
+          except BaseException:
+              for path in [preview,core]: write(path,original[path])
+              try:restart(service,'graviquest.com')
+              finally:restart(stage,'staging.graviquest.com')
+              raise
+          print('Staging authentication enabled for reviewed account links only')
+          PY
+            python3 -m py_compile "$work/action"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/action"
+            exit 0
+          fi
+          if [[ "$OPERATION" == activate-lms || "$OPERATION" == validate-lms ]]; then
+            echo 'd7601192acc5509157fdaf89dc2586c3119249b781beccaf22831279de0c4d15  ops/openedx/graviquest_identity.py' | sha256sum -c -
+            python3 -c 'from pathlib import Path; print("adapter="+repr(Path("ops/openedx/graviquest_identity.py").read_text()))' > "$work/action"
+            if [[ "$OPERATION" == validate-lms ]]; then
+              echo 'validate_only=True' >> "$work/action"
+            else
+              echo 'validate_only=False' >> "$work/action"
+            fi
+            cat >> "$work/action" <<'PY'
+          import os, sys, json, time, subprocess, secrets, tempfile, shutil, re, fcntl
+          from pathlib import Path
+          os.umask(0o077)
+          lock = open('/run/lock/graviquest-lms-login.lock','a')
+          fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+          def run(*args, data=None, timeout=90):
+              p = subprocess.run(args, input=data, text=True, capture_output=True, timeout=timeout)
+              if p.returncode:
+                  # Never log settings, process environments or exception arguments.
+                  kinds = re.findall(r'(?m)^([a-zA-Z_.]+(?:Error|Exception|Configured|DoesNotExist)):',p.stderr)
+                  raise RuntimeError('command failed: '+Path(args[0]).name+' '+str(p.returncode)+' '+str(kinds[-1:]))
+              return p.stdout.strip()
+          def require(value, message):
+              if not value:
+                  raise RuntimeError(message)
+          def write(path, data, uid, gid, mode):
+              with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+                  f.write(data)
+                  os.fchown(f.fileno(),uid,gid)
+                  os.fchmod(f.fileno(),mode)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.replace(f.name,path)
+          def healthy():
+              for _ in range(45):
+                  try:
+                      run('curl','-fsS','--max-time','5','https://learn.graviquest.com/heartbeat')
+                      run('curl','-fsS','--max-time','5','https://studio.graviquest.com/heartbeat')
+                      return
+                  except RuntimeError:
+                      time.sleep(2)
+              raise RuntimeError('Open edX availability check failed')
+          root=Path('/var/lib/openedx/tutor')
+          dc=['/opt/gravitas-tutor/bin/tutor','--root='+str(root),'local','dc']
+          def machine_ids(output):
+              # Tutor v22 may echo the generated Compose command before the
+              # machine-readable result. Accept only complete hexadecimal ID
+              # lines so command text can never be mistaken for a container.
+              return [line.strip() for line in output.splitlines()
+                      if re.fullmatch(r'[a-f0-9]{12,64}', line.strip())]
+          def container(name):
+              output=run(*dc,'ps','-q',name)
+              ids=machine_ids(output)
+              if len(ids)!=1:
+                  # Fallback to Docker's machine-only formatter and pin the
+                  # lookup to the existing Tutor project and service labels.
+                  output=run('docker','ps',
+                      '--filter','label=com.docker.compose.project=gravitas_openedx_local',
+                      '--filter','label=com.docker.compose.service='+name,
+                      '--format','{{.ID}}')
+                  ids=machine_ids(output)
+              require(len(ids)==1,'Expected one running '+name)
+              return ids[0]
+          def apply():
+              run(*dc,'up','-d','--no-deps','--no-build','--pull','never','lms',timeout=180)
+              healthy()
+          env=Path('/etc/gravitas/backend.env')
+          directory=Path('/etc/gravitas/edx-identity')
+          override=root/'env/local/docker-compose.prod.override.yml'
+          for path in [directory,override]:
+              require(not os.path.lexists(path),'Existing configuration requires review: '+str(path))
+          require(env.is_file() and not env.is_symlink() and env.stat().st_uid==0,'Unexpected Core environment')
+          original=env.read_bytes()
+          require(b'OPENEDX_OIDC_CLIENT_SECRET=' not in original,'Existing client requires reconciliation')
+          # Exercise the deployed registration predicate in a fresh, unprivileged
+          # Django process. Never persist its disposable client or log settings.
+          unit_files=run('systemctl','show','-p','EnvironmentFiles','--value','gravitas-backend.service')
+          require(str(env) in unit_files,'Missing Core EnvironmentFile')
+          edx_env=Path('/etc/gravitas/openedx.env')
+          require(str(edx_env) in unit_files and edx_env.is_file() and not edx_env.is_symlink(),
+                  'Missing linked LMS environment')
+          edx_stat=edx_env.stat()
+          require(edx_stat.st_uid==0 and not edx_stat.st_mode & 0o027,'Unexpected LMS environment permissions')
+          previous=edx_env.read_bytes()
+          def canonical(data):
+              # Only the exact legacy ingress from shared-openedx.sh is eligible.
+              keys=re.findall(rb'(?m)^[ \t]*OPENEDX_LMS_URL[ \t]*=',data)
+              require(len(keys)==1,'Expected one LMS URL')
+              result,count=re.subn(rb'(?m)^OPENEDX_LMS_URL=https://learn\.(?:gravitasplus|graviquest)\.com/?$',
+                                   b'OPENEDX_LMS_URL=https://learn.graviquest.com',data)
+              require(count==1,'Unknown LMS URL, refusing to change it')
+              return result
+          proposed=canonical(previous)
+          print('Canonical LMS URL update required:',previous!=proposed,flush=True)
+          probe_core="""import django, secrets
+          django.setup()
+          from django.conf import settings as s
+          from core.openedx_sso import registration
+          from django.test import override_settings
+          if s.OPENEDX_LMS_URL not in ('https://learn.gravitasplus.com','https://learn.graviquest.com'):
+              raise RuntimeError('Unexpected effective LMS URL')
+          with override_settings(OPENEDX_OIDC_CLIENT_SECRET=secrets.token_urlsafe(48),
+                                 OPENEDX_LMS_URL='https://learn.graviquest.com'):
+              if registration(): print('registration-ok')
+          """
+          def django_check(source):
+              return run('systemd-run','--quiet','--collect','--wait','--pipe','-p','User=gravitas',
+                  '-p','EnvironmentFile='+str(env),'-p','EnvironmentFile='+str(edx_env),
+                  '-p','WorkingDirectory=/opt/gravitas-backend',
+                  '-p','Environment=DJANGO_SETTINGS_MODULE=gravitas_backend.settings',
+                  '/opt/gravitas-backend/.venv/bin/python','-',data=source)
+          output=django_check(probe_core)
+          require('registration-ok' in output.splitlines(),'Core deployment does not permit LMS registration')
+          print('Canonical Core registration validated',flush=True)
+          require(run(*dc[:2],'config','printvalue','LOCAL_PROJECT_NAME')=='gravitas_openedx_local','Wrong Tutor project')
+          lms=container('lms')
+          cms=container('cms')
+          uid=int(run('docker','exec',lms,'id','-u'))
+          require(uid>0,'Expected unprivileged LMS runtime')
+          config=json.loads(run('docker','inspect','--format','{{json .Config.Env}}',lms))
+          variables=dict(x.split('=',1) for x in config if '=' in x)
+          require(variables.get('DJANGO_SETTINGS_MODULE')=='lms.envs.tutor.production','Unexpected LMS configuration')
+          extra=variables.get('PYTHONPATH','')
+          require(re.fullmatch('[A-Za-z0-9_./:-]*',extra),'Unexpected Python path')
+          healthy()
+          print('Validated existing Tutor, LMS, CMS and Core environment',flush=True)
+          secret=secrets.token_urlsafe(48)
+          settings=dict(lms_host='learn.graviquest.com',issuer='https://graviquest.com/api/oidc',client_id='graviquest-openedx',secret=secret)
+          # Verify the existing Django/social-auth pipeline before any persistent change.
+          check="""from django.conf import settings
+          from social_django.models import UserSocialAuth
+          from common.djangoapps.third_party_auth.models import OAuth2ProviderConfig
+          from django.contrib.sites.models import Site
+          if settings.LMS_ROOT_URL != 'https://learn.graviquest.com': raise RuntimeError('host')
+          host='learn.graviquest.com'
+          sites=list(Site.objects.filter(domain__iexact=host).values_list('domain',flat=True))
+          if sites not in ([],[host]): raise RuntimeError('ambiguous site')
+          if not sites and Site.objects.get_current.__module__ != 'django_sites_extensions.models':
+              raise RuntimeError('Expected request-aware Site manager')
+          if UserSocialAuth.objects.filter(provider='oidc').exists(): raise RuntimeError('links')
+          if OAuth2ProviderConfig.objects.filter(backend_name='oidc').exists(): raise RuntimeError('provider')
+          ns={k:getattr(settings,k) for k in dir(settings) if k.isupper()}
+          module={'__name__':'graviquest_identity'}
+          exec(compile(ADAPTER,'<gq-adapter>','exec'),module)
+          module['configure'](ns,**INPUT)
+          print('pipeline-ok')
+          """
+          def shell(code):
+              return run('docker','exec','-i',container('lms'),'./manage.py','lms','shell','-c','import sys;exec(sys.stdin.read())',data=code)
+          # Never log Django exceptions, request data, settings or shell source.
+          probe="""import sys, traceback
+          try:
+              exec(compile(CHECK,'<gq-check>','exec'),dict(ADAPTER=ADAPTER,INPUT=INPUT))
+          except Exception as exc:
+              frames=traceback.extract_tb(exc.__traceback__)
+              for label in ('<gq-check>', '<gq-adapter>'):
+                  print('GQ_LINE',label,next((f.lineno for f in reversed(frames) if f.filename==label),0))
+              print('GQ_TYPE',type(exc).__name__)
+          """
+          result=shell('ADAPTER='+repr(adapter)+'\nINPUT='+repr(settings)+'\nCHECK='+repr(check)+'\n'+probe)
+          if 'pipeline-ok' not in result.splitlines():
+              for line in result.splitlines():
+                  if re.fullmatch(r'GQ_LINE <gq-(check|adapter)> [0-9]{1,4}|GQ_TYPE [A-Za-z]{1,48}',line):
+                      print(line,flush=True)
+              raise RuntimeError('Pipeline validation failed before configuration')
+          print('Existing account and authentication pipeline checks passed',flush=True)
+          if validate_only:
+              print('Read-only LMS validation complete')
+              sys.exit(0)
+          module="""from lms.envs.tutor.production import *
+          import json
+          import graviquest_identity
+          with open('/openedx/gq-identity/config.json') as f:
+              graviquest_identity.configure(globals(), **json.load(f))
+          """
+          custom={'services':{'lms':{'environment':{'DJANGO_SETTINGS_MODULE':'gq_lms_settings',
+              'PYTHONPATH':'/openedx/gq-identity'+(':'+extra if extra else '')},
+              'volumes':[str(directory)+':/openedx/gq-identity:ro']}}}
+          st=env.stat()
+          def core(data,lms_data):
+              if proposed!=previous:
+                  write(edx_env,lms_data,0,edx_stat.st_gid,edx_stat.st_mode & 0o640)
+              write(env,data,0,st.st_gid,st.st_mode & 0o640)
+              run('systemctl','restart','gravitas-backend.service')
+              run('curl','-fsS','--retry','8','--retry-connrefused','--retry-delay','2','--max-time','5',
+                  '-H','X-Forwarded-Proto: https','-H','Host: graviquest.com','http://127.0.0.1:8000/api/health/')
+          changed=False
+          recreate=False
+          directory.mkdir(mode=0o700)
+          try:
+              for name,value in [('graviquest_identity.py',adapter),('config.json',json.dumps(settings)),('gq_lms_settings.py',module)]:
+                  write(directory/name,value.encode(),uid,0,0o400)
+              os.chown(directory,uid,0)
+              os.chmod(directory,0o500)
+              write(override,json.dumps(custom).encode(),0,0,0o600)
+              raw=run(*dc,'config','--format','json')
+              # Tutor may echo its Compose invocation before the JSON.
+              rendered=json.loads(raw[raw.index('{'):])['services']['lms']
+              require(rendered['environment']['DJANGO_SETTINGS_MODULE']=='gq_lms_settings','Override inactive')
+              require(any(m['target']=='/openedx/gq-identity' and m.get('read_only') for m in rendered['volumes']),'Mount mismatch')
+              require(env.read_bytes()==original and edx_env.read_bytes()==previous,'Configuration changed')
+              changed=True
+              core(original.rstrip(b'\n')+b'\nOPENEDX_OIDC_CLIENT_SECRET='+secret.encode()+b'\n',proposed)
+              # A missing session must be inactive, not an unauthorized client.
+              import urllib.request
+              req=urllib.request.Request(settings['issuer']+'/openedx/',data=b'scope=session',
+                                         headers={'Authorization':'Bearer '+secret})
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs): return None
+              with urllib.request.build_opener(NoRedirect).open(req,timeout=10) as response:
+                  require(json.load(response)=={'active':False},'Core registration inactive')
+              print('Core registration confirmed',flush=True)
+              # Check the existing course bridge on the new Host before touching Tutor.
+              verified=django_check("""import django
+          django.setup()
+          from core.openedx_bridge import _token_value
+          from core.openedx_sso import registration
+          if registration() and _token_value(): print('bridge-ok')
+          """)
+              require('bridge-ok' in verified.splitlines(),'Existing LMS bridge failed')
+              print('Course bridge verified',flush=True)
+              recreate=True
+              apply()
+              require(container('cms')==cms,'Unexpected CMS change')
+              require('provider-ok' in shell("""from django.conf import settings
+          from django.db import transaction
+          import graviquest_identity
+          assert settings.SOCIAL_AUTH_OIDC_KEY=='graviquest-openedx'
+          with transaction.atomic():
+              graviquest_identity.provision()
+              print('provider-ok')
+          """),'Provider validation failed')
+          except BaseException:
+              print('Activation failed. Restoring previous LMS and Core configuration.',flush=True)
+              override.unlink(missing_ok=True)
+              try:
+                  if recreate: apply()
+              finally:
+                  if changed: core(original,previous)
+                  shutil.rmtree(directory)
+              raise
+          print('LMS provider enabled. Existing users and CMS unchanged.')
+          PY
+            python3 -m py_compile "$work/action"
+            ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" < "$work/action"
+            exit 0
+          fi
+          [[ "$OPERATION" == inspect ]]
+          ssh "${ssh_args[@]}" "$login@$SSH_HOST" "$remote" <<'PY'
+          from pathlib import Path
+          import json,re,subprocess
+          def run(*args):
+              return subprocess.run(args,capture_output=True,text=True,timeout=60,check=True).stdout.strip()
+          def flags(path,keys):
+              lines=Path(path).read_text().splitlines()
+              for key in keys:
+                  print(key,any(line.startswith(key+'=') and line.split('=',1)[1].strip(" '\"") for line in lines))
+          flags('/etc/gravitas/backend.env',['READLY_OIDC_CLIENT_SECRET','OPENEDX_OIDC_CLIENT_SECRET','GRAVITAS_OIDC_PRIVATE_KEY_B64'])
+          flags('/etc/readly-pilot/web.env',['READLY_OIDC_CLIENT_ID','READLY_GITHUB_CLIENT_ID','READLY_VERIFIED_PILOT_LINKS'])
+          version=json.loads(Path('/etc/readly-pilot/release.json').read_text())['version']
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+',version)
+          print('readly_release',version)
+          for name in ['readly-pilot-web','readly-pilot-db']:
+              print(name,run('docker','inspect','--format','{{.State.Running}}',name)=='true')
+          print('readly_backup_timer',run('systemctl','show','-p','ActiveState','--value','readly-pilot-backup.timer')=='active')
+          print('tutor_config',Path('/var/lib/openedx/tutor/config.yml').is_file())
+          for service in ['lms','cms']:
+              ids=run('docker','ps','--filter','label=com.docker.compose.service='+service,'--format','{{.ID}}').splitlines()
+              print(service,'running',len(ids))
+              if service!='lms' or len(ids)!=1: continue
+              check="""from django.conf import settings as s
+          from social_django.models import UserSocialAuth
+          from django.contrib.auth import get_user_model
+          import json
+          print('GQSTATUS='+json.dumps([bool(getattr(s,'ENABLE_THIRD_PARTY_AUTH',False)),bool(getattr(s,'SOCIAL_AUTH_OIDC_KEY',None)),UserSocialAuth.objects.filter(provider='oidc').count(),get_user_model().objects.filter(is_active=True).count(),sum('graviquest_identity' in x for x in s.MIDDLEWARE)]))"""
+              result=run('docker','exec',ids[0],'./manage.py','lms','shell','-c',check)
+              status=json.loads(next(l[9:] for l in result.splitlines() if l.startswith('GQSTATUS=')))
+              assert len(status)==5 and all(type(v) in (bool,int) for v in status)
+              print('third_party,oidc,linked,active,middleware',status)
+          PY

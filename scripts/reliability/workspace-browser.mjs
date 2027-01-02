@@ -1,11 +1,18 @@
 /* Real Chromium, real Django and SQLite persistence. Only disposable local
  * fixtures may be edited. Production navigation is inspected separately. */
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { verifyImport } from './studio-import.mjs';
 import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE);
 const fixture = JSON.parse(fs.readFileSync(process.env.E2E_FIXTURE, 'utf8'));
 const base = process.env.E2E_BASE || 'http://127.0.0.1:4173';
 assert.equal(new URL(base).hostname, '127.0.0.1', 'This write suite is local-only');
+// Surface entry-module parse failures with a file location before opening Chromium.
+execFileSync(process.execPath, ['--input-type=module', '--check'], {
+  input: fs.readFileSync(new URL('../../assets/workspace-v2/workspace.js', import.meta.url)),
+  stdio: ['pipe', 'inherit', 'inherit'],
+});
 const browser = await chromium.launch({ headless: true });
 const results = [];
 try {
@@ -125,7 +132,82 @@ try {
     assert(dimensions.doc <= dimensions.width + 24, JSON.stringify(dimensions));
     for (const route of ['dashboard','core','core/meetings','core/work-reports','core/content','core/assets','core/planning','core/team','research','research/projects','learning','learning/catalog','learning/my']) {
       await page.goto(base + '/workspace/' + route);
-      await page.locator('#ws-view h1').first().waitFor();
+      if (route === 'core') {
+        await page.waitForURL(base + '/workspace/studio');
+        for (const refresh of [false, true]) {
+          if (refresh) await page.reload();
+          await page.locator('#app #main h1').first().waitFor();
+          assert.equal(await page.locator('#app > aside.sidebar').count(), 1);
+          assert.equal(page.url(), base + '/workspace/studio');
+          for (const selector of ['#ws', '#ws-rail', '#ws-view', '#ws-view > #app', '#ws > header.ws-topbar', '#ws-studio-tools > .topbar']) {
+            assert.equal(await page.locator(selector).count(), 1, selector);
+          }
+          assert.equal(await page.locator('#app > header, #app .studio-admin-link, #ws-view iframe, #ws-index-body:visible').count(), 0);
+          const rail = page.locator('#ws-rail');
+          assert.equal(await rail.locator('[aria-current="page"]').getAttribute('aria-label'), 'Work Studio');
+          assert.equal(await rail.getByRole('button', { name: 'Platform Admin', exact: true }).count(), 1);
+        }
+        await page.getByRole('button', { name: 'Platform Admin', exact: true }).click();
+        await page.waitForURL(base + '/workspace/admin');
+        await page.locator('#ws-index-body nav[aria-label="Platform Admin sections"]').waitFor({ state: 'attached' });
+        assert.equal(await page.locator('#ws-rail [aria-current="page"]').getAttribute('aria-label'), 'Platform Admin');
+        assert.equal(await page.locator('#app').count(), 0);
+        const suffix = '?via=a%20b&via=2';
+        for (const [legacy, canonical, hash] of [
+          ['core/admin/users', 'admin/users', '#accounts'],
+          ['core/studio', 'studio', '#page=templates'],
+        ]) {
+          await page.goto(base + '/workspace/' + legacy + suffix + hash);
+          await page.waitForURL(base + '/workspace/' + canonical + suffix + hash);
+          await page.locator(legacy === 'core/studio' ? '#app [data-action=workflow-md-import]' : '#ws-view h1').first().waitFor();
+          if (canonical === 'admin/users') {
+            const active = page.locator('#ws-index-body .fl-index-link[aria-current="page"]');
+            await active.waitFor({ state: 'attached' });
+            assert.match(await active.textContent(), /^Users/);
+          }
+          assert.equal(page.url(), base + '/workspace/' + canonical + suffix + hash);
+        }
+        // Exercise the real Studio entry points in both viewport sizes.
+        await page.goto(base + '/workspace/studio#page=calendar');
+        const picker=page.locator('#main [data-calendar-picker]');
+        assert.equal(await picker.inputValue(),'mine');
+        await picker.selectOption('team');
+        assert.equal(await picker.inputValue(),'team');
+        const calendarName='Release '+viewport.width;
+        await picker.selectOption('@new');
+        const shared=page.locator('#shared-calendar-form');
+        await shared.locator('[name=name]').fill(calendarName);
+        await shared.locator('[name=note]').fill('Team handoff');
+        await shared.locator('summary').first().click();
+        await shared.locator('input[name=refs]').first().check();
+        assert.ok(await shared.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+        await shared.locator('[type=submit]').click();
+        await shared.waitFor({state:'hidden'});
+        await page.locator('#main [data-action=shared-read]').first().waitFor();
+        await page.reload();
+        await picker.selectOption({label:calendarName});
+        await picker.selectOption('@edit');
+        assert.equal(await shared.locator('[name=note]').first().inputValue(),'Team handoff');
+        assert.equal(await shared.locator('input[name=refs]:checked').count(),1);
+        await shared.locator('[data-action=close-dialog]').click();
+        await picker.selectOption('team');
+        await page.locator('#main [data-action="calendar-mode"][data-value="timeline"]').click();
+        const zoom=page.locator('#main [data-calendar-filter="zoom"]');
+        await zoom.selectOption('7');
+        assert.equal(await page.locator('#main .cal-spans [data-action="calendar-date"]').count(),7);
+        await page.goto(base + '/workspace/studio#page=availability');
+        await page.locator('#main .top19 [data-action="edit20"]').click();
+        const schedule=page.locator('#schedule20');
+        assert.equal(await schedule.locator('[data-cell20]').count(),336);
+        await schedule.locator('[data-brush20="M"]').click();
+        const slot=schedule.locator('[data-cell20]:visible').first();
+        await slot.click();
+        assert.equal(await slot.getAttribute('data-s20'),'M');
+        await page.keyboard.press('Escape');
+        await verifyImport(page, base, 'CI '+viewport.width, async () => {});
+      } else {
+        await page.locator('#ws-view h1').first().waitFor();
+      }
     }
     assert.deepEqual(errors, [], errors.join('\n'));
     results.push({ viewport, modalShiftPx: Math.abs(frame.y-after.y), saveConfirmationMs: Math.round(elapsed), patchCount: mutations.length, conflictDraftRetained: true, inFlightDraftRetained: true, leakedTaskObservers: await page.evaluate(() => window.__taskObservers), apiRequests: timings.length });

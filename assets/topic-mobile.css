@@ -1,0 +1,307 @@
+/* ==========================================================================
+   TOPIC PAGE ON A PHONE (760px and under)
+
+   The desktop page is a rail beside one open section. On a phone that rail
+   had become a strip of eight tabs that showed three, under a head that took
+   570px before anything could be watched or read, and the head came back in
+   full on every section. This file gives the phone its own arrangement of the
+   same parts:
+
+   - The head is short on Overview and one line on every other section.
+   - The contents rail (.tq-toc, the same element) is a sheet with its hints
+     and its entries. One line under the header opens it: the way back on the
+     left, the open section's name on the right. A bar fixed to the foot of the
+     screen held both this and Pulsar at first and was turned down: it read as
+     an app's tab bar, and Pulsar lost its own shape in it.
+   - That line and Pulsar both leave while the reader moves down the page and
+     return on the first move up, so neither lies over text being read.
+   - Overview lists every part of the Topic, so its line is only the way back.
+   - Inside a section the thing itself comes first: the player before its
+     list, the essay's words off its picture, the first source on the first
+     screen.
+
+   Tokens only, so the light theme needs no rules here. topic-mobile.js draws
+   the line, the sheet's head and the list. Above 760px none of it shows.
+   ========================================================================== */
+
+.tqm-bar, .tqm-index, .tqm-more, .tqm-sheet__head, .tqm-scrim { display: none; }
+
+@media (max-width: 760px) {
+  body:has([data-topic-01-shell]) {
+    --tqm-bar-h: 3.25rem;
+    --tqm-safe: env(safe-area-inset-bottom, 0px);
+  }
+
+  /* ---- Head --------------------------------------------------------------- */
+  .tq-head { padding-block: var(--g-space-2xs) var(--g-space-md); }
+  .tq-head .crumb, .tq-head .g-eyebrow { display: none; }
+  .tqm-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--g-space-sm);
+    height: var(--tqm-bar-h); padding-inline: var(--g-gutter); background: var(--g-bg);
+  }
+  .tqm-inside .tqm-bar {
+    position: sticky; top: var(--g-header-h); z-index: 6; border-bottom: 1px solid var(--g-hairline);
+    transition: transform 220ms cubic-bezier(.32, .72, 0, 1), visibility 0s;
+  }
+  .tqm-reading .tqm-inside .tqm-bar { transform: translateY(-100%); visibility: hidden; transition: transform 220ms cubic-bezier(.32, .72, 0, 1), visibility 0s linear 220ms; }
+  .tqm-back {
+    display: inline-flex; align-items: center; gap: .4rem; min-width: 0; min-height: 2.75rem; margin-left: -.2rem;
+    color: var(--g-text-muted); font-size: var(--g-fs-small); font-weight: var(--g-w-medium); text-decoration: none;
+  }
+  .tqm-back svg { width: 1rem; height: 1rem; flex: none; }
+  .tqm-back span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tqm-back:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 2px; border-radius: var(--g-radius-sm); }
+  .tqm-open {
+    display: none; flex: none; align-items: center; gap: .4rem; min-height: 2.75rem; padding: 0; border: 0; background: none;
+    color: var(--g-text); font: inherit; font-size: var(--g-fs-small); font-weight: var(--g-w-semibold); cursor: pointer;
+  }
+  .tqm-inside .tqm-open { display: inline-flex; }
+  .tqm-open svg { width: 1rem; height: 1rem; color: var(--g-accent); }
+  .tqm-open:active { color: var(--g-accent); }
+  .tqm-open:focus-visible { outline: 2px solid var(--g-focus); outline-offset: 2px; border-radius: var(--g-radius-sm); }
+  .tq-head h1 { margin: 0; font-size: clamp(2.1rem, 9.6vw, 2.75rem); line-height: 1.06; }
+  .tq-head__foot { gap: var(--g-space-sm) var(--g-space-2xs); margin-top: var(--g-space-sm); padding-top: 0; border-top: 0; }
+  .tq-head__foot .g-cluster { flex: 1 0 100%; gap: var(--g-space-2xs); }
+  /* One date: the newest. Published stands alone when nothing was updated. */
+  .tq-head .tq-facts { margin-right: auto; }
+  .tq-head .tq-facts div:not(:last-child) { display: none; }
+  .tq-head .tq-facts div { display: flex; align-items: baseline; gap: .4rem; }
+  .tq-head .tq-facts dt { font-size: var(--g-fs-caption); text-transform: none; letter-spacing: 0; }
+  .tq-head .tq-facts dd { font-size: var(--g-fs-caption); }
+  .tq-head__foot .g-btn { margin-left: 0; min-height: 2.75rem; }
+
+  @media (max-width: 359px) { .tq-head .tq-facts dt { display: none; } }
+
+  /* Away from Overview the head is the way back and nothing else. */
+  .tqm-inside .tq-head { padding-block: var(--g-space-2xs) 0; }
+  .tqm-inside .tq-head__foot { display: none; }
+  .tqm-inside .tq-head h1 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* An action that is only its mark. The word stays for a screen reader. */
+  .tq-head [data-t1-share], .tq-vbelow__act .rl-save, .tq-vbelow__act [data-share-video],
+  .tq-src__tools > .g-btn { position: relative; flex: none; width: 2.75rem; height: 2.75rem; min-height: 0; padding: 0; justify-content: center; }
+  .tq-head [data-t1-share] > span, .tq-vbelow__act .rl-save > span, .tq-vbelow__act [data-share-video] > span,
+  .tq-src__tools > .g-btn > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* ---- Sections ------------------------------------------------------------- */
+  .tq-body > .layer { padding-top: var(--g-space-2xs); }
+  .layer__head { margin-bottom: var(--g-space-md); }
+  .tq-sec .layer__n { display: none; }
+  .tq-sec .layer__head h2 { font-size: clamp(1.9rem, 8.6vw, 2.4rem); line-height: 1.08; text-wrap: balance; }
+  #overview > .layer__head { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+  .tq-body > #overview { padding-top: 0; }
+  .tq-intro { margin-bottom: var(--g-space-md); }
+  /* A link to a section opens it from the top of the page: the margin is larger
+     than any head, so the browser stops at zero with the way back in view. */
+  .tq-body > .tq-sec { scroll-margin-top: 100rem; }
+  .tq-essay__head, .tq-src, .tq-room { scroll-margin-top: calc(var(--g-header-h) + 1rem); }
+  .tq-body .g-btn { min-height: 2.75rem; }
+  .tq-reader h4[id] { scroll-margin-top: calc(var(--g-header-h) + 5rem); }
+
+  /* The way on is a row the thumb can hit; the way back is quieter. */
+  .tq-pager { display: grid; gap: var(--g-space-2xs); margin-top: var(--g-space-xl); padding-top: 0; border-top: 0; }
+  .tq-pager__link.is-next {
+    grid-row: 1; margin: 0; justify-items: start; text-align: left; position: relative;
+    padding: var(--g-space-sm) var(--g-space-md); border: 1px solid var(--g-border); border-radius: var(--g-radius); background: var(--g-surface-raised);
+  }
+  .tq-pager__link.is-next .g-btn__icon { position: absolute; right: var(--g-space-md); top: 50%; width: 1.15rem; height: 1.15rem; margin-top: -.575rem; }
+  .tq-pager__link.is-prev { grid-auto-flow: column; justify-content: start; align-items: center; gap: .5rem; min-height: 2.75rem; color: var(--g-text-muted); }
+  .tq-pager__link.is-prev .tq-pager__k { color: inherit; font-size: var(--g-fs-small); }
+  .tq-pager__link.is-prev .tq-pager__t { font-size: var(--g-fs-small); font-weight: var(--g-w-medium); }
+  #overview > .tq-pager { display: none; }
+
+  /* ---- The player: edge to edge, its labels clear of the picture's own words */
+  .tq-ovw__media, .tq-vmain { margin-inline: calc(var(--g-gutter) * -1); }
+  .tq-ovw__media .tq-stage, .tq-vmain .tq-stage { border-radius: 0; border-inline: 0; }
+  .tq-stage .tq-stage__badge { inset: auto var(--g-space-xs) var(--g-space-xs) auto; padding: .2rem .55rem; letter-spacing: .04em; text-transform: none; }
+  .tq-stage .tq-stage__play { width: 3.5rem; height: 3.5rem; box-shadow: 0 .5rem 1.5rem rgb(3 3 3 / .4); }
+  .tq-stage .tq-stage__play svg { width: 1.4rem; height: 1.4rem; margin-left: .15rem; }
+  .tq-stage .tq-stage__where { top: var(--g-space-3xs); right: var(--g-space-3xs); display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; background: none; backdrop-filter: none; font-size: 0; }
+  .tq-stage .tq-stage__where svg { width: 2rem; height: 2rem; padding: .5rem; border-radius: 50%; background: rgb(0 16 26 / .7); }
+
+  /* ---- Overview ------------------------------------------------------------- */
+  .tq-ovw { row-gap: var(--g-space-md); grid-template-areas: "media" "lead" "act" "desc"; }
+  .tq-ovw__lead { margin: 0; font-size: 1.25rem; line-height: 1.45; }
+  .tq-ovw__act { display: grid; grid-template-columns: 1fr 1fr; gap: var(--g-space-2xs); }
+  .tq-ovw__act .g-btn { min-height: 3rem; padding-inline: .5rem; justify-content: center; }
+  .tq-ovw__desc { line-height: var(--g-lh-body); }
+  .tq-ovw__desc.is-short { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  .tqm-more {
+    display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0; border: 0; background: none;
+    color: var(--g-accent); font: inherit; font-size: var(--g-fs-small); font-weight: var(--g-w-medium); cursor: pointer;
+  }
+  .tqm-more[hidden] { display: none; }
+
+  .tqm-index { display: block; margin-top: var(--g-space-md); }
+  .tqm-index h3 { margin: 0 0 var(--g-space-2xs); font-size: var(--g-fs-h4); }
+  .tqm-index ol { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--g-hairline); }
+  .tqm-index li { margin: 0; border-bottom: 1px solid var(--g-hairline); }
+  .tqm-index a {
+    display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 1.1rem; align-items: center; gap: 0 var(--g-space-xs);
+    min-height: 4rem; padding-block: var(--g-space-2xs); color: var(--g-text); text-decoration: none;
+  }
+  .tqm-index a:active { background: var(--g-surface); }
+  .tqm-index a:focus-visible { outline: 2px solid var(--g-focus); outline-offset: -2px; }
+  .tqm-index__ic { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: 50%; background: var(--g-surface-raised); color: var(--g-accent); }
+  .tqm-index__ic svg { width: 1.15rem; height: 1.15rem; }
+  .tqm-index b { display: block; font-weight: var(--g-w-semibold); line-height: 1.3; }
+  .tqm-index small { display: block; font-size: var(--g-fs-caption); line-height: 1.35; color: var(--g-text-muted); }
+  .tqm-index a > svg { width: 1.1rem; height: 1.1rem; color: var(--g-text-subtle); }
+
+  /* ---- Videos: player, what it is, then the others --------------------------- */
+  [data-t1="videos"] { display: flex; flex-direction: column; }
+  .tq-vlayout { display: contents; }
+  .tq-vmain { order: 0; }
+  .tq-vbelow { order: 1; display: grid; gap: var(--g-space-md); }
+  .tq-vlayout .tq-pick { order: 2; }
+  .tq-vtalk { order: 3; }
+  .tq-vbelow__text h3 { font-size: var(--g-fs-h3); }
+  .tq-vfacts { display: grid; gap: var(--g-space-2xs); }
+  .tq-vfacts dt { min-width: 5rem; }
+  .tq-vbelow__act { display: flex; flex-wrap: nowrap; padding-top: 0; }
+  .tq-vbelow__act .g-btn--primary { order: -1; flex: 1; min-height: 2.75rem; justify-content: center; }
+
+  .tq-vlayout .tq-pick { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: var(--g-space-xl); }
+  .tq-vlayout .tq-pick::before { content: attr(aria-label); padding-bottom: var(--g-space-xs); font-size: var(--g-fs-h4); font-weight: var(--g-w-semibold); color: var(--g-text); }
+  .tq-vlayout .tq-pick .tq-pick__item {
+    display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; gap: var(--g-space-sm);
+    padding: var(--g-space-xs) 0; border: 0; border-top: 1px solid var(--g-hairline); border-radius: 0; background: none; box-shadow: none;
+  }
+  .tq-vlayout .tq-pick .tq-pick__thumb { min-height: 0; aspect-ratio: 16 / 9; }
+  .tq-vlayout .tq-pick .tq-pick__text small { white-space: normal; letter-spacing: .04em; }
+
+  /* ---- Essays: choose, then a cover and a title that do not share a space ---- */
+  .tq-elayout { gap: var(--g-space-md); }
+  .tq-elayout .tq-pick { order: -2; gap: var(--g-space-2xs); }
+  .tq-elayout .tq-pick .tq-pick__thumb { display: none; }
+  .tq-elayout .tq-pick .tq-pick__item { padding: var(--g-space-xs); box-shadow: none; }
+  .tq-elayout .tq-pick .tq-pick__text small { letter-spacing: .02em; }
+  .tq-estage { min-height: 0; border: 0; border-radius: 0; overflow: visible; background: none; }
+  .tq-estage__pic { position: static; z-index: auto; margin-inline: calc(var(--g-gutter) * -1); aspect-ratio: 16 / 9; background: var(--g-grad-deep-space); }
+  .tq-estage__shade { display: none; }
+  .tq-estage__text { display: flex; flex-direction: column; padding: var(--g-space-md) 0 0; color: var(--g-text); }
+  .tq-estage__text .tq-estage__k { color: var(--g-accent); }
+  .tq-estage__text h3 { margin: 0; color: var(--g-text); font-size: clamp(1.6rem, 7.4vw, 2rem); }
+  /* The standfirst is the first paragraph of the text two lines below it. */
+  .tq-estage__sum { display: none; }
+  .tq-estage .rl-save { min-height: 2.75rem; background: transparent; border-color: var(--g-border-strong); color: var(--g-text); backdrop-filter: none; }
+  .tq-estage .rl-save[aria-pressed="true"] { background: var(--g-solid-bg); border-color: var(--g-solid-bg); color: var(--g-solid-fg); }
+  .tq-estage__facts { gap: .1rem 0; padding: var(--g-space-sm) 0 0; border: 0; background: none; backdrop-filter: none; }
+  .tq-estage__facts dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tq-estage__facts div:nth-child(3) { display: none; }
+  .tq-estage__facts dd { font-size: var(--g-fs-caption); color: var(--g-text-muted); }
+  .tq-estage__facts div:first-child:not(:last-child) dd::after { content: "·"; margin-inline: .5rem; color: var(--g-text-subtle); }
+  .tq-modes { margin: var(--g-space-sm) 0 var(--g-space-md); }
+  .tq-modes .tq-tabs:first-child { display: flex; flex: 1 0 100%; }
+  .tq-modes .tq-tabs:first-child button { flex: 1; min-height: 2.5rem; }
+  .tq-modes__note { display: none; }
+  /* The switch gives the line above it room when that line returns. */
+  .tq-modes { top: calc(var(--g-header-h) + var(--tqm-bar-h)); transition: top 220ms cubic-bezier(.32, .72, 0, 1); }
+  .tqm-reading .tq-modes { top: var(--g-header-h); }
+  /* In depth the switch stays over the text, so it keeps to one line: the
+     annotation control is its mark and its count. Reading levels, when an
+     essay has them, take a line of their own. */
+  .tq-modes:has(.tq-modes__anno) .tq-tabs:first-child { flex: 1 1 0; }
+  .tq-modes .depth { order: 1; flex: 1 0 100%; }
+  .tq-modes .tq-modes__anno { padding-inline: var(--g-space-xs); border-color: var(--g-border); }
+  .tq-modes__anno > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .tq-ov { gap: var(--g-space-lg); }
+  .tq-ov__sum .g-btn { width: 100%; min-height: 3rem; justify-content: center; }
+  .tq-ov__side { padding: var(--g-space-md); }
+
+  /* ---- Comments: one line until it is wanted ---------------------------------- */
+  .tk-compose { padding: var(--g-space-sm); }
+  .tk-compose textarea { min-height: 4.75rem; height: 4.75rem; }
+  .tk-compose textarea:focus, .tk-compose textarea:not(:placeholder-shown) { height: 7rem; }
+  .tk-compose .g-btn { min-height: 2.75rem; }
+  .tk-empty { padding-top: 0; }
+
+  /* ---- Timeline: the years first, all of them in view --------------------------- */
+  .tq-tl2__track { order: -1; margin-inline: -.5rem; }
+  .tq-tl2__marks { grid-template-columns: repeat(var(--tl-n), minmax(2.5rem, 1fr)); min-width: calc(var(--tl-n) * 2.5rem); }
+  .tq-tl2__marks button { min-height: 3.5rem; align-content: start; padding-inline: 0; }
+  .tq-tl2__name { display: none; }
+  .tq-tl2__yr { font-size: var(--g-fs-caption); }
+  .tq-tl2__side { padding: var(--g-space-sm) var(--g-space-md); }
+  .tq-tl2__ctl .tq-icon-btn { width: 2.75rem; height: 2.75rem; }
+  .tq-tl2__ctl .tq-tl2__play { order: -1; min-height: 2.75rem; margin-right: var(--g-space-2xs); }
+  .tq-tl2__card { justify-content: flex-start; padding: var(--g-space-md); }
+  .tq-tl2__talk { min-height: 2.75rem; }
+
+  /* ---- Viewpoints ---------------------------------------------------------------- */
+  .tq-views { margin-bottom: var(--g-space-lg); }
+  .tq-view cite { font-family: var(--g-font); }
+
+  /* ---- Sources: the tools take two lines, not nine -------------------------------- */
+  .tq-src__tools { flex-wrap: nowrap; gap: var(--g-space-2xs); margin-bottom: var(--g-space-sm); }
+  .tq-src__search { flex: 1 1 0; height: 2.75rem; }
+  .tq-src__tools > .g-btn--ghost { border-color: var(--g-border); }
+  .tq-src__chips {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; gap: var(--g-space-2xs);
+    margin-inline: calc(var(--g-gutter) * -1); padding: 2px var(--g-gutter);
+  }
+  .tq-src__chips::-webkit-scrollbar { display: none; }
+  .tq-src__chips .chip { flex: none; min-height: 2.5rem; }
+  .tq-src__filters label { flex: 1 1 8rem; }
+  .tq-src__filters select { min-width: 0; width: 100%; height: 2.75rem; }
+  .tq-src__list { margin-inline: calc(var(--g-gutter) * -1); border-inline: 0; border-radius: 0; }
+  .tq-src__lvl { padding-inline: var(--g-gutter); }
+  .tq-src__row { grid-template-columns: auto minmax(0, 1fr) 2.75rem; gap: var(--g-space-xs); padding: var(--g-space-xs) var(--g-space-2xs) var(--g-space-xs) var(--g-gutter); }
+  .tq-src__act { grid-column: 3; margin: 0; }
+  .tq-src__act .tq-icon-btn { width: 2.75rem; height: 2.75rem; }
+  .tq-src__panel { padding-inline: var(--g-gutter); }
+
+  /* ---- Pulsar: its own round button, out of the way while reading ----------------------- */
+  body:has([data-topic-01-shell]) .gchat { --gchat-edge: var(--g-gutter); --gchat-bottom: calc(var(--g-space-sm) + var(--tqm-safe)); }
+  body:has([data-topic-01-shell]) .gchat__panel { right: calc(1rem - var(--g-gutter)); }
+  html:not(.tqm-reading) .gchat:not(.is-open) .gchat__btn {
+    opacity: 1; transform: none; visibility: visible;
+  }
+  .tqm-reading .gchat:not(.is-open) .gchat__btn:not(:focus-visible) {
+    opacity: 0; transform: translateY(1rem) scale(.9); visibility: hidden;
+    transition: transform 200ms var(--g-ease-orbit), opacity 160ms var(--g-ease-orbit), visibility 0s linear 200ms;
+  }
+
+  /* ---- The contents, as a sheet -------------------------------------------------------- */
+  .tqm-scrim {
+    display: block; position: fixed; inset: 0; z-index: var(--g-z-modal); background: rgb(3 3 3 / .6);
+    opacity: 0; visibility: hidden; transition: opacity 200ms ease-out, visibility 0s linear 200ms;
+  }
+  .tqm-scrim.is-open { opacity: 1; visibility: visible; transition: opacity 200ms ease-out; }
+  .tq-toc {
+    position: fixed; inset: auto 0 0; top: auto; z-index: calc(var(--g-z-modal) + 1);
+    margin: 0; padding: 0 var(--g-gutter) calc(var(--g-space-sm) + var(--tqm-safe));
+    max-height: 86vh; max-height: 86dvh; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: auto;
+    background: var(--g-surface-raised); border: 0; border-top: 1px solid var(--g-border); border-radius: var(--g-radius-lg) var(--g-radius-lg) 0 0;
+    transform: translateY(100%); visibility: hidden;
+    transition: transform 240ms cubic-bezier(.32, .72, 0, 1), visibility 0s linear 240ms;
+  }
+  .tq-toc.is-open { transform: none; visibility: visible; transition: transform 320ms cubic-bezier(.32, .72, 0, 1); }
+  .tqm-sheet__head {
+    position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between;
+    margin-inline: calc(var(--g-gutter) * -1); padding: var(--g-space-2xs) var(--g-space-2xs) var(--g-space-3xs) var(--g-gutter); background: var(--g-surface-raised);
+  }
+  .tqm-sheet__head b { font-size: var(--g-fs-h4); font-weight: var(--g-w-semibold); }
+  .tqm-sheet__x { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border: 0; border-radius: 50%; background: none; color: var(--g-text-muted); cursor: pointer; }
+  .tqm-sheet__x svg { width: 1.25rem; height: 1.25rem; }
+  .tq-toc > ol { display: grid; gap: 0; padding: 0; overflow: visible; }
+  .tq-toc .tq-toc__link { --orbit-r: 15.5px; display: grid; gap: 1px 12px; min-height: 3.35rem; padding: .35rem 0; white-space: normal; font-size: var(--g-fs-body); }
+  .tq-toc .tq-toc__icon { width: 32px; height: 32px; }
+  .tq-toc .tq-toc__svg { width: 17px; height: 17px; }
+  .tq-toc .tq-toc__hint { display: block !important; }
+  .tq-toc li.is-open > .tq-toc__sub { display: block !important; }
+  .tq-toc .tq-toc__sub li > a { padding-block: .55rem; font-size: var(--g-fs-small); }
+  .tq-toc .tq-toc__sub .tq-toc__kids li > a { padding-block: .5rem; }
+  /* The sheet lists the essay's sections itself, so the menu repeats them. */
+  .tq-toc .tq-toc__essay-sections:not([hidden]) { display: none; }
+  html.tqm-locked { overflow: hidden; }
+
+  /* ---- Footer: its two short lists side by side ------------------------------------------ */
+  body:has([data-topic-01-shell]) .g-footer__grid { grid-template-columns: 1fr 1fr; gap: var(--g-space-lg) var(--g-space-md); }
+  body:has([data-topic-01-shell]) .g-footer__grid > :first-child,
+  body:has([data-topic-01-shell]) .g-footer__grid > :last-child { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .tq-toc, .tq-toc.is-open, .tqm-scrim, .tqm-scrim.is-open, .tqm-inside .tqm-bar, .tq-modes,
+  .tqm-reading .gchat:not(.is-open) .gchat__btn:not(:focus-visible) { transition: none; }
+}

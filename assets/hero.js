@@ -1,3 +1,6 @@
+(globalThis.GQPages?.define || ((name, mount) => mount()))('hero', function (pageLife) {
+  const { requestAnimationFrame, setTimeout, clearTimeout, IntersectionObserver, ResizeObserver } = pageLife || globalThis;
+  const listen = pageLife?.listen || ((target, ...args) => target.addEventListener(...args));
 // Reveal on scroll, no-op under reduced motion (system CSS zeroes transitions)
 (function () {
   var els = document.querySelectorAll('.reveal');
@@ -33,7 +36,7 @@
     INK.body = [ch('body-a', '241,239,236'), ch('body-b', '212,201,190'), ch('body-c', '111,169,206')];
   }
   readInk();
-  window.addEventListener('gravitas:theme', function () {
+  listen(window, 'gravitas:theme', function () {
     readInk();
     themeHooks.forEach(function (fn) { try { fn(); } catch (e) {} });
   });
@@ -122,6 +125,35 @@
     });
   }
 
+  // ---- Touch: a swipe scrolls, a hold plays --------------------------------
+  // Every hero figure has a play area (.lp-orbit__hit) and hero.js is on every
+  // page that has one, so the rule lives here once. CSS leaves vertical swipes
+  // to the browser. A finger that rests for HOLD_MS claims the gesture instead:
+  // from then until it lifts, touchmove is cancelled, so the page stays put and
+  // the figure can be dragged any way. touch-action cannot do this, because the
+  // browser reads it once, at touchstart. The listener has to be non-passive,
+  // and is bound to the play area only so the rest of the page scrolls freely.
+  var HOLD_MS = 200, HOLD_SLOP = 10;
+  if (!reduce) {
+    Array.prototype.forEach.call(document.querySelectorAll('.lp-orbit__hit'), function (area) {
+      var timer = 0, held = false, sx = 0, sy = 0;
+      function release() { clearTimeout(timer); held = false; }
+      area.addEventListener('touchstart', function (e) {
+        release();
+        if (e.touches.length !== 1) return;       // two fingers are a pinch
+        sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+        timer = setTimeout(function () { held = true; }, HOLD_MS);
+      }, { passive: true });
+      area.addEventListener('touchmove', function (e) {
+        if (held) { if (e.cancelable) e.preventDefault(); return; }
+        var t = e.touches[0];
+        if (Math.abs(t.clientX - sx) > HOLD_SLOP || Math.abs(t.clientY - sy) > HOLD_SLOP) clearTimeout(timer);
+      }, { passive: false });
+      area.addEventListener('touchend', release, { passive: true });
+      area.addEventListener('touchcancel', release, { passive: true });
+    });
+  }
+
   // ---- Interactive "pucker" grid: the spacetime well bends toward the cursor ----
   var heroEl = document.getElementById('top');
   var gridCanvas = document.getElementById('lp-grid');
@@ -144,7 +176,7 @@
       SPACING = GW < 640 ? 40 : 52;
     }
     sizeGrid();
-    window.addEventListener('resize', function () { sizeGrid(); gridDirty = true; });
+    listen(window, 'resize', function () { sizeGrid(); gridDirty = true; });
 
     // displacement: pull a point toward a well centre, strongest near it,
     // falling off smoothly with distance (an inverse-square-ish curve).
@@ -282,7 +314,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     sizeCanvas();
-    window.addEventListener('resize', sizeCanvas);
+    listen(window, 'resize', sizeCanvas);
 
     var head = { x: -100, y: -100 };   // where the comet is drawn (eased)
     var target = { x: -100, y: -100 }; // actual pointer position
@@ -414,7 +446,7 @@
       mctx.setTransform(mdpr, 0, 0, mdpr, 0, 0);
     };
     sizeMeteors();
-    window.addEventListener('resize', sizeMeteors);
+    listen(window, 'resize', sizeMeteors);
 
     var meteors = [];
     var nextMeteorAt = performance.now() + 2500 + Math.random() * 4000;
@@ -723,6 +755,14 @@
         }
       }
 
+      // For home-fields.js, whose bodies form this orbit and lift off it: a point
+      // on one body's trail, 0 the tail and 1 the body, as a share of the canvas.
+      orbitCanvas.trailPoint = function (bi, f, out) {
+        var n = tcount[bi], r = (thead[bi] - n + Math.round(f * (n - 1)) + TRAILCAP * 2) % TRAILCAP;
+        out[0] = (n ? TX[bi][r] : X[bi]) / SPAN;
+        out[1] = (n ? TY[bi][r] : Y[bi]) / SPAN;
+      };
+
       function drawBody(bi, x, y, sc) {
         var px = cw + x * scale, py = ch + y * scale;
         var r = SPRITE_R[bi] * sc;
@@ -802,6 +842,8 @@
 
       function frame(now) {
         if (!W) { sizeOrbit(); requestAnimationFrame(frame); return; }
+        // home-fields.js has another field up over this one.
+        if (orbitCanvas.hasAttribute('data-resting')) { lastT = 0; requestAnimationFrame(frame); return; }
 
         var dtReal = lastT ? Math.min((now - lastT) / 1000, 0.05) : 1 / 60;
         lastT = now;
@@ -839,7 +881,7 @@
       sizeOrbit();
       seed();
       sizeOrbit();
-      window.addEventListener('resize', sizeOrbit);
+      listen(window, 'resize', sizeOrbit);
     // The canvas can change size without the window doing so, fonts arriving,
     // the grid reflowing. Watch the element itself rather than guessing.
     if (window.ResizeObserver) {
@@ -861,3 +903,4 @@
   })();
 
 })();
+});

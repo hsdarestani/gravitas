@@ -45,13 +45,15 @@ jobs:
           ruby -c ops/discourse/verify_native.rb
           python -m unittest discover -s ops/discourse -p 'test_*.py'
   internal-staging:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[stage-discourse]')
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'push' && contains(github.event.head_commit.message, '[stage-discourse]'))
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 50
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     steps:
       - uses: actions/checkout@v4
       - name: Install isolated loopback-only Discourse after capacity checks

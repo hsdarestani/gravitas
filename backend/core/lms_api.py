@@ -3,7 +3,7 @@ import binascii
 import json
 import re
 from decimal import Decimal, InvalidOperation
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_http_methods
 
-from . import openedx_import_jobs, openedx_bridge
+from . import openedx_bridge, openedx_sso
 from .layer_access import module_access, record_activity, set_module_grant
 from .layer_models import ActivityEvent, ModuleGrant
 from .lms_models import (
@@ -244,21 +244,6 @@ def _course_json(course, user=None, *, include_structure=False):
         except CourseRegistrationProfile.DoesNotExist:
             registration_complete = False
 
-    settings = openedx_bridge.settings
-    is_openedx = course.provider == Course.Provider.OPENEDX and bool(course.openedx_course_key)
-    course_key = course.openedx_course_key
-    staging = getattr(settings, 'GRAVIQUEST_STAGING', False)
-    if staging:
-        is_openedx = is_openedx and openedx_bridge.staging_course_allowed(course_key)
-        course_key = quote(course_key, safe=':+')
-    private_published = openedx_import_jobs.private_published(course) if staging else False
-    learner_url = f'{settings.OPENEDX_LMS_URL}/courses/{course_key}/course/' if is_openedx else ''
-    studio_url = course.openedx_studio_url
-    if staging:
-        studio_url = f'{settings.OPENEDX_CMS_URL}/course/{course_key}' if is_openedx else ''
-    else:
-        learner_url = course.openedx_course_url or learner_url
-
     data = {
         'id': course.pk,
         'slug': course.slug,
@@ -273,9 +258,8 @@ def _course_json(course, user=None, *, include_structure=False):
         'certificate_enabled': course.certificate_enabled,
         'provider': course.provider,
         'openedx_course_key': course.openedx_course_key if author else '',
-        'openedx_launch_url': learner_url if (author or admin or (entitled and (not staging or private_published))) else '',
-        'private_published': private_published,
-        'openedx_studio_url': studio_url if author else '',
+        'openedx_launch_url': openedx_sso.launch_url(course) if entitled or admin else '',
+        'openedx_studio_url': course.openedx_studio_url if author else '',
         'category': (
             {'id': course.category_id, 'slug': course.category.slug, 'name': course.category.name}
             if course.category_id else None
@@ -556,17 +540,6 @@ def _replace_structure(course, modules_payload, assessments_payload=None):
 
 
 def _course_relation_fields(course, data):
-    if getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
-        # A provisioned run belongs to its import journal, not to an arbitrary
-        # hand-entered mapping. Keep both identity and course ownership stable.
-        from .openedx_staging_provision import approved
-        old_key = course.openedx_course_key
-        new_key = str(data.get('openedx_course_key', old_key) or '').strip()
-        new_provider = str(data.get('provider', course.provider) or Course.Provider.NATIVE)
-        if approved(old_key) and (new_key != old_key or new_provider != Course.Provider.OPENEDX):
-            raise ValueError('openedx_import_mapping_immutable')
-        if approved(new_key) and (not course.pk or new_key != old_key):
-            raise ValueError('openedx_import_mapping_immutable')
     if 'category_id' in data:
         category_id = data.get('category_id')
         if category_id in (None, ''):
@@ -589,14 +562,6 @@ def _course_relation_fields(course, data):
         course.openedx_course_url = _safe_http_url(data.get('openedx_course_url'))
     if 'openedx_studio_url' in data:
         course.openedx_studio_url = _safe_http_url(data.get('openedx_studio_url'))
-
-    if course.provider == Course.Provider.OPENEDX and getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
-        if not openedx_bridge.staging_course_allowed(course.openedx_course_key):
-            raise ValueError('openedx_staging_course_required')
-        if course.status == Course.Status.PUBLISHED or course.access_type != Course.AccessType.LOCKED:
-            raise ValueError('openedx_staging_course_private')
-        course.openedx_course_url = ''
-        course.openedx_studio_url = ''
 
     for field, expected in (
         ('registration_schema', list),
@@ -776,17 +741,14 @@ def _active_course_revision(course):
     )
 
 
-@transaction.atomic
 def _stage_course_revision(course, author, patch):
     if not isinstance(patch, dict):
         raise ValueError('invalid_revision_payload')
-    course = Course.objects.select_for_update().get(pk=course.pk)
     revision = _active_course_revision(course)
     payload = dict(revision.payload or {}) if revision else _course_revision_payload(course)
     patch = dict(patch)
     if not _is_core_admin(author):
         patch.pop('instructors', None)
-        patch.pop('status', None)
         if 'payment_config' in patch and isinstance(patch.get('payment_config'), dict):
             payment = dict(patch['payment_config'])
             existing_payment = dict(payload.get('payment_config') or {})
@@ -856,30 +818,20 @@ def _apply_course_payload(course, data):
     return course
 
 
-def _publish_course_revision(revision, actor=None, *, scheduled_by=None):
+def _publish_course_revision(revision, actor=None):
     with transaction.atomic():
-        course = Course.objects.select_for_update().get(pk=revision.course_id)
         revision = CourseRevision.objects.select_for_update().select_related('course', 'author').get(pk=revision.pk)
         if revision.status not in {CourseRevision.Status.DRAFT, CourseRevision.Status.SCHEDULED}:
-            return None
-        if scheduled_by is not None and (
-            revision.status != CourseRevision.Status.SCHEDULED
-            or not revision.scheduled_for
-            or revision.scheduled_for > scheduled_by
-        ):
-            return None
+            return revision
+        course = Course.objects.select_for_update().get(pk=revision.course_id)
         payload = dict(revision.payload or {})
-        publisher = actor if actor and getattr(actor, 'is_authenticated', False) else revision.author
-        archives_course = payload.get('status') == Course.Status.ARCHIVED
-        if (archives_course or course.status == Course.Status.ARCHIVED) and not _is_core_admin(publisher):
-            raise ValueError('core_admin_required_for_course_archive')
-        payload['status'] = Course.Status.ARCHIVED if archives_course else Course.Status.PUBLISHED
+        payload['status'] = Course.Status.PUBLISHED
         _apply_course_payload(course, payload)
         now = timezone.now()
         revision.status = CourseRevision.Status.PUBLISHED
         revision.published_at = now
         revision.scheduled_for = None
-        revision.published_by = publisher
+        revision.published_by = actor if actor and getattr(actor, 'is_authenticated', False) else revision.author
         revision.save(update_fields=['status', 'published_at', 'scheduled_for', 'published_by', 'updated_at'])
         CourseRevision.objects.filter(
             course=course,
@@ -887,7 +839,7 @@ def _publish_course_revision(revision, actor=None, *, scheduled_by=None):
         ).exclude(pk=revision.pk).update(status=CourseRevision.Status.CANCELLED, scheduled_for=None)
     record_activity(
         layer=ActivityEvent.Layer.LMS,
-        action='course.archived' if archives_course else 'course.revision_published',
+        action='course.revision_published',
         actor=revision.published_by,
         object_type='course',
         object_id=revision.course_id,
@@ -908,8 +860,8 @@ def publish_scheduled_course_revisions(now=None):
     published = 0
     for revision in rows:
         try:
-            if _publish_course_revision(revision, scheduled_by=now):
-                published += 1
+            _publish_course_revision(revision, revision.author)
+            published += 1
         except (ValueError, IntegrityError):
             continue
     return published
@@ -918,8 +870,7 @@ def publish_scheduled_course_revisions(now=None):
 def _openedx_sync_enrollment(enrollment):
     course = enrollment.course
     if (
-        getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False)
-        or course.provider != Course.Provider.OPENEDX
+        course.provider != Course.Provider.OPENEDX
         or not course.openedx_course_key
         or not openedx_bridge.configured()
     ):
@@ -964,14 +915,7 @@ def _openedx_sync_enrollment(enrollment):
 def lms_courses(request):
     if request.method == 'GET':
         admin = _is_core_admin(request.user)
-        courses = Course.objects.filter(status=Course.Status.PUBLISHED).exclude(
-            openedx_course_key__istartswith=openedx_bridge.STAGING_COURSE_PREFIX,
-        )
-        if admin and request.GET.get('all') == '1':
-            courses = Course.objects.all()
-        elif getattr(openedx_bridge.settings, 'GRAVIQUEST_STAGING', False):
-            courses = courses.exclude(provider=Course.Provider.OPENEDX)
-        qs = _catalog(courses)
+        qs = _catalog(Course.objects.all() if admin and request.GET.get('all') == '1' else Course.objects.filter(status=Course.Status.PUBLISHED))
         return JsonResponse({
             'ok': True,
             'courses': [_course_json(course, request.user) for course in qs],
@@ -1049,10 +993,7 @@ def lms_course_detail(request, course_id):
     author = _can_author_course(request.user, course)
     if request.method == 'GET':
         if course.status != Course.Status.PUBLISHED and not author:
-            enrollment = _enrollment_for(request.user, course)
-            if not (openedx_import_jobs.private_published(course) and enrollment and
-                    enrollment.status in {CourseEnrollment.Status.ACTIVE, CourseEnrollment.Status.COMPLETED}):
-                return JsonResponse({'ok': False, 'error': 'course_not_found'}, status=404)
+            return JsonResponse({'ok': False, 'error': 'course_not_found'}, status=404)
         return JsonResponse({'ok': True, 'course': _course_json(course, request.user, include_structure=True)})
 
     denied = _auth_required(request)
@@ -1144,13 +1085,12 @@ def lms_course_revision(request, course_id):
 
 
 @require_http_methods(['POST'])
-@transaction.atomic
 def lms_course_revision_publish(request, course_id):
     denied = _auth_required(request)
     if denied:
         return denied
     try:
-        course = Course.objects.select_for_update().get(pk=course_id)
+        course = Course.objects.get(pk=course_id)
     except Course.DoesNotExist:
         return JsonResponse({'ok': False, 'error': 'course_not_found'}, status=404)
     if not _can_author_course(request.user, course):
@@ -1167,12 +1107,6 @@ def lms_course_revision_publish(request, course_id):
         revision.scheduled_for = None
         revision.save(update_fields=['status', 'scheduled_for', 'updated_at'])
         return JsonResponse({'ok': True, 'revision': _revision_json(revision, request.user)})
-
-    changes_archive_state = (
-        revision.payload.get('status') == Course.Status.ARCHIVED or course.status == Course.Status.ARCHIVED
-    )
-    if changes_archive_state and not _is_core_admin(request.user):
-        return JsonResponse({'ok': False, 'error': 'core_admin_required_for_course_archive'}, status=403)
 
     if action == 'schedule':
         raw = str(data.get('scheduled_for') or '').strip()
@@ -1206,8 +1140,6 @@ def lms_course_revision_publish(request, course_id):
         return JsonResponse({'ok': False, 'error': str(exc)}, status=400)
     except IntegrityError:
         return JsonResponse({'ok': False, 'error': 'course_slug_exists'}, status=409)
-    if revision is None:
-        return JsonResponse({'ok': False, 'error': 'course_revision_changed'}, status=409)
     course.refresh_from_db()
     return JsonResponse({
         'ok': True,

@@ -107,6 +107,13 @@ def _request(method, path, *, identity, expected=(200,), body=None, headers=None
     return response.status_code, payload, response.headers
 
 
+def native_file_id(value):
+    raw = str(value)
+    if not re.fullmatch('[1-9][0-9]{0,18}', raw) or int(raw) > 2**63 - 1:
+        raise ValueError('invalid_file_id')
+    return int(raw)
+
+
 def _list_remote(identity):
     status, payload, _headers_out = _request('GET', '/notes', identity=identity, expected=(200,))
     if status != 200 or not isinstance(payload, list):
@@ -592,8 +599,17 @@ def reconcile_notes(user, *, adopt=True):
     """Bidirectionally reconcile all entitled native Notes for one account."""
     identity = ensure_user(user)
     tombstones = process_note_delete_tombstones(user, identity=identity)
-    remote_notes = _list_remote(identity)
-    remote_by_id = {int(item['id']): item for item in remote_notes}
+    observed_at = timezone.now()
+    remote_notes, remote_by_id = [], {}
+    invalid_ids = 0
+    for item in _list_remote(identity):
+        try:
+            file_id = native_file_id(item['id'])
+        except ValueError:
+            invalid_ids += 1
+            continue
+        remote_notes.append(item)
+        remote_by_id[file_id] = item
     all_local_items = list(
         KnowledgeResource.objects.filter(owner=user, kind=KnowledgeResource.Kind.NOTE)
         .select_related('project').order_by('pk')
@@ -620,7 +636,7 @@ def reconcile_notes(user, *, adopt=True):
         'adopted': 0,
         'deleted': tombstones['deleted'],
         'conflicts': 0,
-        'errors': 0,
+        'errors': invalid_ids,
     }
 
     for resource in local_items:
@@ -651,6 +667,17 @@ def reconcile_notes(user, *, adopt=True):
         except (NotesError, cloud.CloudError, ImproperlyConfigured) as exc:
             _mark(resource, 'error', str(exc))
             counts['errors'] += 1
+
+    from .studio_note_sync import sync_ideas
+    try:
+        ideas = sync_ideas(user, identity, remote_notes, observed_at=observed_at,
+                           reserved_ids=mapped_ids, get_note=_get_remote)
+    except Exception:
+        logger.warning('Studio idea reconciliation unavailable. Existing notes are preserved.')
+        ideas = {'errors': 1}
+    for action, count in ideas.items():
+        counts['ideas_' + action] = count
+    counts['errors'] += ideas.get('errors', 0)
 
     if adopt:
         for remote in remote_notes:

@@ -27,12 +27,6 @@ def render(current, previous, release, *, keep_workspace_routes=False):
         '    location ^~ /lab-run/ { proxy_pass http://127.0.0.1:18000; proxy_read_timeout 30s; }',
         '    location ^~ /content/ { proxy_pass http://127.0.0.1:18000; }',
         '    location ^~ /admin/ { proxy_pass http://127.0.0.1:18000; }',
-        '    location = /api/platform/admin/lms/openedx/import/ {',
-        '        client_max_body_size 21m;',
-        '        proxy_set_header Host $host;',
-        '        proxy_set_header X-Forwarded-Proto https;',
-        '        proxy_pass http://127.0.0.1:18000;',
-        '    }',
         '    location ^~ /assets/fonts/ {',
         '        add_header Access-Control-Allow-Origin "*" always;',
         '        add_header X-Content-Type-Options nosniff always;',
@@ -43,15 +37,6 @@ def render(current, previous, release, *, keep_workspace_routes=False):
     ]
     if not keep_workspace_routes:
         routes.append('    location = /workspace.html { return 302 /workspace; }')
-    if (Path(release) / 'support.html').is_file():
-        routes.extend([
-            '    location = /support {',
-            '        proxy_set_header Host $host;',
-            '        proxy_set_header X-Forwarded-Proto https;',
-            '        proxy_pass http://127.0.0.1:18000;',
-            '    }',
-            '    location = /support/ { return 308 /support; }',
-        ])
     for name in PAGES:
         if name in ('account', 'workspace'):
             continue

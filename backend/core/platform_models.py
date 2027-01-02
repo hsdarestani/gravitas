@@ -19,6 +19,7 @@ class WorkspaceProfile(models.Model):
     is_default = models.BooleanField(default=False)
     nextcloud_root = models.CharField(max_length=500, default='Gravitas')
     studio_review_days = models.PositiveSmallIntegerField(default=14)
+    studio_calendars = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

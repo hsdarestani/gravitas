@@ -14,8 +14,11 @@ from core.layer_guards import require_core, require_lms, require_research_or_cor
 from core.legacy_folder_cleanup import project_legacy_folders
 from core.nextcloud_notes_fast_api import native_notes_fast
 from core.nextcloud_public_api import nextcloud_client_credentials_canonical, nextcloud_status_canonical
+from core.readly_access import readly_scope
+from core.openedx_sso import session_status as openedx_session_status
+from core.nextcloud_oidc_logout import end_session as nextcloud_end_session
 from core.oidc_provider import (
-    nextcloud_sso,
+    nextcloud_sso, workspace_signin,
     oidc_authorize,
     oidc_discovery,
     oidc_jwks,
@@ -32,9 +35,6 @@ from core import pulsar_control_api
 from core.pulsar_memory_api import pulsar_memories, pulsar_memory_disable, pulsar_thread_state
 from core.pulsar_agent_api import pulsar_agent_run
 from core.pulsar_schedule_api import pulsar_reminders, pulsar_reminder_detail
-from core.brain_map_install import publish_staging_brain_map
-from core.pulsar_lab_api import lab_controller
-from core.pulsar_lab import demonstration
 from core.lab_api import public_lab_detail, public_labs, run_lab_file, public_lab_coach
 from core.lab_knowledge import public_knowledge, public_scenarios, lab_snapshots
 from core.project_space_api import platform_projects_with_space
@@ -86,11 +86,11 @@ from core.shared_service_access import (
     shared_task_detail_layer_safe,
     shared_with_me_layer_safe,
 )
-from core.support_page import support_page
 from core.sharing_consistency_api import sharing_v5
 from core.workspace_studio_calendar_watch import WEBHOOK_PATH, google_calendar_notification
+from core.workspace_studio_selection import studio_selection
 from core.workspace_studio_api import (
-    studio_google_calendar,
+    studio_google_calendar, canonical_studio_redirect,
     studio_task_schedule,
     studio_csrf, studio_dependency, studio_meeting, studio_project_canvas, studio_shell, studio_state, studio_task, studio_task_content, studio_task_details,
 )
@@ -108,16 +108,21 @@ from core.workspace_studio_data_management import studio_data_management
 from core.workspace_meeting_import import studio_meeting_import
 from core.workspace_studio_report_data import studio_project_report_data
 from core.workspace_studio_okrs import studio_okrs
-from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval
+from core.workspace_studio_settings import studio_add_member, studio_area, studio_okr_owner, studio_review_interval, studio_shared_calendar
 from core.workspace_studio_my_work import studio_my_work, peer_board
 from core.studio_bank import content_bank, bank_image
+from core.studio_idea_api import (idea_conflict, idea_diff, idea_history, idea_restore, idea_sync_control, idea_sync_status)
 from core.studio_reminders import reminders, remind_task
 from core.workspace_studio_workflow_review import studio_workflow_review, studio_workflow_review_queue
 from core.workspace_studio_activity import studio_admin_activity
+from core.workspace_studio_talk import studio_talk
 
 urlpatterns = [
-    path('support', support_page),
-    path('support/', support_page),
+    path('api/workspace-v2/studio/', studio_shell),
+    path('workspace/core', canonical_studio_redirect),
+    path('workspace/core/', canonical_studio_redirect),
+    path('workspace/core/studio', studio_shell),
+    path('workspace/core/studio/', studio_shell),
     path('workspace-v2', studio_shell),
     path('workspace-v2/', studio_shell),
     path('api/workspace-v2/state/', studio_state),
@@ -128,8 +133,15 @@ urlpatterns = [
     path('api/workspace-v2/data-management/', studio_data_management),
     path('api/workspace-v2/my-work/<int:member_id>/', peer_board),
     path('api/workspace-v2/content-bank/', content_bank),
+    path('api/workspace-v2/content-bank/sync/', idea_sync_control),
+    path('api/workspace-v2/content-bank/sync-status/', idea_sync_status),
+    path('api/workspace-v2/content-bank/<int:card_id>/history/', idea_history),
+    path('api/workspace-v2/content-bank/<int:card_id>/diff/', idea_diff),
+    path('api/workspace-v2/content-bank/<int:card_id>/restore/', idea_restore),
+    path('api/workspace-v2/content-bank/conflicts/<uuid:conflict_id>/', idea_conflict),
     path('api/workspace-v2/content-bank/images/<int:pk>/', bank_image),
     path('api/workspace-v2/reminders/', reminders),
+    path('api/workspace-v2/talk/', studio_talk),
     path('api/workspace-v2/tasks/<int:task_id>/reminder/', remind_task),
     path('api/workspace-v2/my-work/', studio_my_work),
     path('api/workspace-v2/pulsar/overview/', pulsar_control_api.overview),
@@ -168,6 +180,7 @@ urlpatterns = [
     path('api/workspace-v2/results/<int:result_id>/', studio_result),
     path('api/workspace-v2/preferences/', studio_preferences),
     path('api/workspace-v2/review-interval/', studio_review_interval),
+    path("api/workspace-v2/calendar/shared/", studio_shared_calendar),
     path('api/workspace-v2/profile/', studio_profile),
     path('api/workspace-v2/areas/', studio_area),
     path('api/workspace-v2/areas/<int:process_id>/', studio_area),
@@ -178,6 +191,7 @@ urlpatterns = [
     path('api/workspace-v2/templates/', studio_template),
     path('api/workspace-v2/templates/<int:template_id>/revisions/<int:number>/', studio_template_version),
     path('api/workspace-v2/csrf/', studio_csrf),
+    path('api/workspace-v2/transfer/', studio_selection),
     path('api/workspace-v2/tasks/', studio_task),
     path('api/workspace-v2/schedule/', studio_task_schedule),
     path('api/workspace-v2/tasks/<int:task_id>/', studio_task),
@@ -205,22 +219,23 @@ urlpatterns = [
     path('api/forum/signed-out/', forum.forum_logout_landing),
     path('admin/', admin.site.urls),
     path('api/oidc/.well-known/openid-configuration', oidc_discovery),
+    path('api/auth/workspace/start/', workspace_signin),
     path('api/oidc/authorize/', oidc_authorize),
     path('api/oidc/token/', oidc_token),
     path('api/oidc/jwks/', oidc_jwks),
+    path('api/oidc/readly/', readly_scope),
+    path('api/oidc/openedx/', openedx_session_status),
     path('api/oidc/userinfo/', oidc_userinfo),
+    path('api/oidc/end-session/', nextcloud_end_session),
     path('api/operating/roadmap-sync/', roadmap_okr_sync),
     path('api/platform/mindmaps/<int:map_id>/ai/', require_research_or_core(generate_mindmap_ai)),
     path('api/labs/', public_labs),
-    path('api/labs/<slug:slug>/demonstration/', demonstration),
     path('api/labs/<slug:slug>/knowledge/', public_knowledge),
     path('api/labs/<slug:slug>/knowledge/<slug:document>/', public_knowledge),
     path('api/labs/<slug:slug>/scenarios/', public_scenarios),
     path('api/labs/<slug:slug>/snapshots/', lab_snapshots),
     path('api/labs/<slug:slug>/', public_lab_detail),
     path('api/labs/<slug:slug>/coach/', public_lab_coach),
-    path('api/labs/<slug:slug>/controller/', lab_controller),
-    path('api/platform/admin/labs/brain-map/install/', publish_staging_brain_map),
     path('lab-run/<slug:slug>/', run_lab_file),
     path('lab-run/<slug:slug>/<path:file_path>', run_lab_file),
     path('api/platform/ai/providers/', ai_providers),
@@ -303,7 +318,7 @@ urlpatterns = [
     # routes with the same URLs.
     path('api/platform/nextcloud/', require_research_or_core(nextcloud_status_canonical)),
     path('api/platform/nextcloud/client-credentials/', require_research_or_core(nextcloud_client_credentials_canonical)),
-    path('api/platform/nextcloud/sso/', require_research_or_core(nextcloud_sso)),
+    path('api/platform/nextcloud/sso/', nextcloud_sso),
     # Notes first paint is local-only. The existing sync endpoint still performs
     # the full conflict-safe reconciliation after the page has rendered.
     path('api/platform/nextcloud/notes/', require_research_or_core(native_notes_fast)),
@@ -350,9 +365,3 @@ urlpatterns = [
     path('api/', include('core.urls')),
     path('content/<slug:slug>/', content_page),
 ]
-
-# The private one-bundle intake is never registered in production.
-from django.conf import settings as _route_settings
-if _route_settings.SETTINGS_MODULE == 'gravitas_backend.workspace_staging_settings':
-    from core.topic_essay_stage_upload import topic_essay_stage_upload
-    urlpatterns.insert(0, path('api/staging/topic01-private-intake/', topic_essay_stage_upload))

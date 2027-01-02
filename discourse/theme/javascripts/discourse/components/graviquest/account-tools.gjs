@@ -256,13 +256,13 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-export class SavedDrawer extends Component {
+// The drawer's contents: the notices, the filter strip and the groups of
+// rows. Drawn by the drawer and, unchanged, by the profile's Bookmarks tab
+// (SavedPage below), so the two can never list different things. @onNavigate
+// runs when a row is followed (the drawer closes itself then).
+class SavedList extends Component {
   get store() {
     return savedStore;
-  }
-
-  get portal() {
-    return document.body;
   }
 
   get loading() {
@@ -359,8 +359,8 @@ export class SavedDrawer extends Component {
   }
 
   @action
-  close() {
-    this.store.hide();
+  followed() {
+    this.args.onNavigate?.();
   }
 
   @action
@@ -382,16 +382,6 @@ export class SavedDrawer extends Component {
   }
 
   <template>
-    {{#if this.store.open}}
-      {{#in-element this.portal insertBefore=null}}
-        <div class="rl-drawer">
-          <div class="rl-drawer__veil" {{on "click" this.close}}></div>
-          <aside class="rl-drawer__panel" role="dialog" aria-modal="true" aria-label="Saved items">
-            <header class="rl-drawer__head">
-              <h2>Saved</h2>
-              <button class="rl-drawer__close" type="button" aria-label="Close" {{on "click" this.close}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
-            </header>
-            <div class="rl-drawer__body">
               {{#if this.store.siteFailed}}
                 <p class="rl-group__hint">Videos, essays and Topics you saved on GraviQuest could not be loaded here.</p>
               {{/if}}
@@ -427,7 +417,7 @@ export class SavedDrawer extends Component {
                     <div class="rl-group__list">
                       {{#each g.rows as |r|}}
                         <div class="rl-row rl-row--{{r.id}}">
-                          <a class="rl-row__link" href={{r.url}} {{on "click" this.close}}>
+                          <a class="rl-row__link" href={{r.url}} {{on "click" this.followed}}>
                             {{#if r.still}}
                               <span class="rl-row__art has-still"><img src={{r.still}} alt="" loading="lazy" />{{#if r.stillDetail}}<small class="g-nums">{{r.stillDetail}}</small>{{/if}}</span>
                             {{else}}
@@ -448,11 +438,84 @@ export class SavedDrawer extends Component {
                   </section>
                 {{/each}}
               {{/if}}
+  </template>
+}
+
+export class SavedDrawer extends Component {
+  get store() {
+    return savedStore;
+  }
+
+  get portal() {
+    return document.body;
+  }
+
+  @action
+  close() {
+    this.store.hide();
+  }
+
+  <template>
+    {{#if this.store.open}}
+      {{#in-element this.portal insertBefore=null}}
+        <div class="rl-drawer">
+          <div class="rl-drawer__veil" {{on "click" this.close}}></div>
+          <aside class="rl-drawer__panel" role="dialog" aria-modal="true" aria-label="Saved items">
+            <header class="rl-drawer__head">
+              <h2>Saved</h2>
+              <button class="rl-drawer__close" type="button" aria-label="Close" {{on "click" this.close}}><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
+            </header>
+            <div class="rl-drawer__body">
+              <SavedList @onNavigate={{this.close}} />
             </div>
             <footer class="rl-drawer__foot"><p class="rl-foot__note">Saved to your account. It follows you to any device you sign in on.</p></footer>
           </aside>
         </div>
       {{/in-element}}
+    {{/if}}
+  </template>
+}
+
+// The profile's Activity > Bookmarks tab (2026-12-15). A member reported that
+// what they saved did not show there: the tab was Discourse's own list, which
+// holds Forum bookmarks only, while a video, an essay or a followed Topic is
+// saved on graviquest.com and was listed only in the drawer. The owner asked
+// for the tab to list everything saved, so it draws the drawer's list, read
+// from the same store (a row removed here is gone from the drawer and its
+// count too). Forum bookmarks are part of that list as Saved Threads, so
+// common.scss hides Discourse's own list beside it. Only on the member's own
+// profile: Discourse lets nobody else open the tab, and its own refusal stays.
+// Rendered into the page's above-user-bookmarks outlet (graviquest.js).
+export class SavedPage extends Component {
+  @service currentUser;
+  @service router;
+
+  constructor() {
+    super(...arguments);
+    if (this.own) {
+      savedStore.username = this.currentUser.username;
+      savedStore.preloaded = true;
+      savedStore.load();
+    }
+  }
+
+  // The profile's username is a param of the user route, above this one.
+  get own() {
+    let route = this.router.currentRoute;
+    while (route && !route.params?.username) {
+      route = route.parent;
+    }
+    const name = route?.params?.username;
+    const me = this.currentUser?.username;
+    return !!(name && me && name.toLowerCase() === me.toLowerCase());
+  }
+
+  <template>
+    {{#if this.own}}
+      <div class="gq-saved-page">
+        <SavedList />
+        <p class="rl-foot__note">Saved to your account. It follows you to any device you sign in on.</p>
+      </div>
     {{/if}}
   </template>
 }

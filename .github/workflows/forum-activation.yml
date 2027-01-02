@@ -26,13 +26,15 @@ jobs:
           bash -n scripts/discourse/restore-backup.sh
           bash -n ops/discourse/launch.sh
   activate:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[activate-discourse]')
+    environment: workspace-production
+    if: >-
+      github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (github.event_name != 'workflow_run' || (github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'hsdarestani/gravitas')) && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[credential-scope-maintenance]')) && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[activate-discourse]'))
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
       group: gravitas-production
-      cancel-in-progress: false
+      queue: max
     env:
       SSH_HOST: ${{ secrets.DEPLOY_HOST }}
       SSH_USER: ${{ secrets.DEPLOY_USER }}
