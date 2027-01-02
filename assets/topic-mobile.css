@@ -254,6 +254,9 @@
   /* ---- Pulsar: its own round button, out of the way while reading ----------------------- */
   body:has([data-topic-01-shell]) .gchat { --gchat-edge: var(--g-gutter); --gchat-bottom: calc(var(--g-space-sm) + var(--tqm-safe)); }
   body:has([data-topic-01-shell]) .gchat__panel { right: calc(1rem - var(--g-gutter)); }
+  html:not(.tqm-reading) .gchat:not(.is-open) .gchat__btn {
+    opacity: 1; transform: none; visibility: visible;
+  }
   .tqm-reading .gchat:not(.is-open) .gchat__btn:not(:focus-visible) {
     opacity: 0; transform: translateY(1rem) scale(.9); visibility: hidden;
     transition: transform 200ms var(--g-ease-orbit), opacity 160ms var(--g-ease-orbit), visibility 0s linear 200ms;
