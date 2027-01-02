@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo="repos/hsdarestani/gravitas"
-candidate=2ead50d656c1de07f38f5dba4ef30909f6f657aa
+# Keep the separate read-only inspection bound to its original receipt.
+case "$GITHUB_WORKFLOW_REF" in
+  hsdarestani/gravitas/.github/workflows/staging-talk-enable.yml@refs/heads/main)
+    candidate=a806203698d43b800951fdfb4a1bee651b147b30
+    deployment=53319628084 ;;
+  hsdarestani/gravitas/.github/workflows/staging-talk-inspection.yml@refs/heads/main)
+    candidate=2ead50d656c1de07f38f5dba4ef30909f6f657aa
+    deployment=53267152700 ;;
+  *) exit 1 ;;
+esac
 [[ "$GITHUB_REPOSITORY" = hsdarestani/gravitas && "$GITHUB_REF" = refs/heads/main && "$GITHUB_ACTOR" = hsdarestani && "$GITHUB_TRIGGERING_ACTOR" = hsdarestani ]]
 gh api "$repo/git/ref/heads/main" | jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' >/dev/null
 for name in workspace-staging workspace-staging-bootstrap; do
@@ -18,6 +27,6 @@ check_run() {
     .repository.full_name == "hsdarestani/gravitas" and .head_repository.full_name == .repository.full_name and
     .status == "completed" and .conclusion == $result' >/dev/null
 }
-check_run 53267152700 "$candidate" success
-gh api "$repo/actions/runs/53267152700/jobs?per_page=100" | jq -e --arg sha "$candidate" '
+check_run "$deployment" "$candidate" success
+gh api "$repo/actions/runs/$deployment/jobs?per_page=100" | jq -e --arg sha "$candidate" '
   any(.jobs[]; .name == "deploy" and .head_sha == $sha and .conclusion == "success")' >/dev/null

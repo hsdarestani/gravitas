@@ -42,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           bash ops/staging/orchestration/verify-talk.sh >/dev/null
-          echo 'Approve official Talk 24 for isolated Staging 2ead50d, verified backups, two temporary Core QA members and two private test messages. No core upgrade.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Approve re-enabling installed Talk 24.0.11 on isolated Staging a8062036 (deployment 53319628084), reusing the backup from 53317671372. Two temporary Core QA members and two private test messages. No reinstall or core upgrade.' >> "$GITHUB_STEP_SUMMARY"
   qa:
     needs: verify
     runs-on: ubuntu-latest
@@ -70,7 +70,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/talk-browser"
           "$RUNNER_TEMP/talk-browser/bin/pip" install --only-binary=:all: playwright==1.55.0
           "$RUNNER_TEMP/talk-browser/bin/python" -m playwright install --with-deps chromium
-      - name: Verify isolation and capacity, back up, enable Talk and exercise both Studio sessions
+      - name: Verify isolation, capacity and existing backup, re-enable Talk and exercise both Studio sessions
         env:
           GH_TOKEN: ${{ github.token }}
           HOST: ${{ secrets.DEPLOY_HOST }}
