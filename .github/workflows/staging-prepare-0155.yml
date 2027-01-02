@@ -1,0 +1,81 @@
+name: Prepare Staging calendar migration 0155 for PR 960
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/staging-prepare-0155.yml'
+      - 'ops/staging/orchestration/verify-0155.sh'
+      - 'ops/staging/orchestration/prepare-0155.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'gravitas-workspace-staging' || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  syntax:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n ops/staging/orchestration/verify-0155.sh
+          bash -n ops/staging/orchestration/prepare-0155.sh
+          sed -n "/^import sys$/,/^PYTHON$/p" ops/staging/orchestration/prepare-0155.sh | sed '$d' | python3 -c 'import sys; compile(sys.stdin.read(), "prepare_calendar.py", "exec")'
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm reviewed candidate, CI and owner protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/verify-0155.sh >/dev/null
+          echo 'Owner approval required for Staging backup and core.0155 only. No application switch.' >> "$GITHUB_STEP_SUMMARY"
+  prepare:
+    needs: verify
+    if: needs.verify.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    environment: workspace-staging-bootstrap
+    concurrency:
+      group: gravitas-production
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify again and prepare the pinned Staging schema
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          LOGIN: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/verify-0155.sh
+          port=${PORT:-22}
+          login=${LOGIN:-deploy}
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$KEY" ]]
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$KEY" > "$ssh_dir/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$ssh_dir/known_hosts"
+          test "$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='sudo -n /bin/bash -s'
+          if [[ "$login" == root ]]; then remote='/bin/bash -s'; fi
+          ssh -F /dev/null -T -p "$port" -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$ssh_dir/known_hosts" "$login@$HOST" "$remote" < ops/staging/orchestration/prepare-0155.sh | tee prepare.log
+          grep -Fxq 'staging_schema_prepared=265601981dafa568fd3057599d55a2af1bc7a442' prepare.log
