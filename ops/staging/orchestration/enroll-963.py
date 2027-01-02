@@ -101,14 +101,20 @@ def main():
         originals = {helper: (read_root(helper, 0o644), 0o644), manifest: (read_root(manifest, 0o600), 0o600)}
         require(originals[manifest][0] == (json.dumps(d["old"], sort_keys=True)+"\n").encode(), "unexpected prior manifest")
         before = originals[helper][0]
-        require(digest(before) == "60a7eb850b4fc79ce86ce797f634ddb7147e0906145e7bd520355f5d253bee6b", "unexpected installed helper")
+        # Protected run 51969328501 (#812) installed the isolated Forum renderer
+        # from fcb2c3af9c4d88d29077c0d8ad7a54c34235ffcb, not the application copy.
+        installed = digest(before)
+        print(f"staging_public_pages_before_sha256={installed} bytes={len(before)}", flush=True)
+        require(installed == "c5f46fb4b57d5cc49ee2d2d928d9538f104604dc747aef1e780504f5ad7d33ac", "unexpected installed helper")
+        require(before.count(b'<aside aria-label="Environment"') == 1, "unexpected banner count")
         after = before.replace(b'<aside aria-label="Environment"', b'<aside class="gq-environment-banner" aria-label="Environment"', 1)
-        require(digest(after) == "0ca707e66f0e81f63d9d584a9b25ba4bc53dcd7bb77e5792a75c0338a99f06a0", "unexpected helper result")
+        require(digest(after) == "6398f81a9a7ecbbb7e5821a240e4e9536fe168879ccf36458a532dcfbd3515f9", "unexpected helper result")
         compile(after, str(helper), "exec")
         new = {helper: after, manifest: (json.dumps(d["new"], sort_keys=True)+"\n").encode()}
         backup = Path(tempfile.mkdtemp(prefix="integration-enrollment-963-"+run+"-", dir=CONFIG))
         for p,(b,mode) in originals.items():
             atomic(backup/p.name,b,0o600)
+            require(read_root(backup/p.name, 0o600) == b, "backup verification failed")
         try:
             for p,b in new.items():
                 require(read_root(p, originals[p][1]) == originals[p][0], "concurrent change")
@@ -121,6 +127,7 @@ def main():
             for p,(b,mode) in originals.items():
                 atomic(p,b,mode)
             raise
+        print("staging_public_pages_after_sha256="+digest(after))
         print("staging_enrolled_revision="+CANDIDATE)
         print("staging_live_revision="+LIVE)
         print("root_only_backup="+str(backup))
