@@ -1,0 +1,108 @@
+name: Inspect installed Talk on Staging (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/staging-talk-inspection.yml'
+      - 'ops/staging/orchestration/verify-talk.sh'
+      - 'ops/staging/orchestration/inspect-talk.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'gravitas-workspace-staging' || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  syntax:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n ops/staging/orchestration/verify-talk.sh
+          bash -n ops/staging/orchestration/inspect-talk.sh
+          sed -n "/^import sys$/,/^PYTHON$/p" ops/staging/orchestration/inspect-talk.sh | sed '$d' | python3 -c 'import sys; compile(sys.stdin.read(), "inspect_talk.py", "exec")'
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm reviewed candidate, CI and owner protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/verify-talk.sh >/dev/null
+          echo 'Read-only Staging Talk inspection at 2ead50d. Only the two designated QA accounts are eligible. No message or read-marker writes.' >> "$GITHUB_STEP_SUMMARY"
+  qa:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    environment: workspace-staging
+    outputs:
+      selectors: ${{ steps.select.outputs.selectors }}
+    steps:
+      - name: Select only designated QA identities without forwarding emails or passwords
+        id: select
+        env:
+          OWNER: ${{ secrets.WORKSPACE_STAGING_QA_OWNER_EMAIL }}
+          MEMBER: ${{ secrets.WORKSPACE_STAGING_QA_CONTRIBUTOR_EMAIL }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, os, re
+          def selector(key, pattern):
+              email = os.environ[key].strip().lower()
+              if not re.fullmatch('workspace-staging-qa-' + pattern + '@example[.]test', email):
+                  return 'missing'
+              return hashlib.sha256((os.environ['GITHUB_RUN_ID'] + ':' + email).encode()).hexdigest()
+          pair = [selector('OWNER', '[a-z0-9._-]+'), selector('MEMBER', '(?:member|contributor-[a-z0-9._-]+)')]
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('selectors=' + ','.join(pair), file=output)
+          PY
+  inspect:
+    needs: [verify, qa]
+    if: needs.verify.result == 'success' && needs.qa.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    environment: workspace-staging-bootstrap
+    concurrency:
+      group: gravitas-production
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Recheck deployment evidence and inspect Staging Talk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTORS: ${{ needs.qa.outputs.selectors }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          LOGIN: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/verify-talk.sh
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ && "$SELECTORS" =~ ^(missing|[0-9a-f]{64}),(missing|[0-9a-f]{64})$ ]]
+          port=${PORT:-22}
+          login=${LOGIN:-deploy}
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$KEY" ]]
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$KEY" > "$ssh_dir/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$ssh_dir/known_hosts"
+          test "$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='sudo -n /bin/bash -s'
+          if [[ "$login" == root ]]; then remote='/bin/bash -s'; fi
+          ssh -F /dev/null -T -p "$port" -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$ssh_dir/known_hosts" "$login@$HOST" "$remote -- $GITHUB_RUN_ID $SELECTORS" < ops/staging/orchestration/inspect-talk.sh | tee inspection.log
+          grep -Fxq 'staging_talk_inspected=2ead50d656c1de07f38f5dba4ef30909f6f657aa' inspection.log
