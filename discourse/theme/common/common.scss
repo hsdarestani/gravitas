@@ -2270,6 +2270,36 @@ html body .gq-sort__option{display:inline-flex;align-items:center;min-height:32p
 html body .gq-sort__option:hover{color:var(--g-text)}
 html body .gq-sort__option.is-active{background:var(--g-surface-raised);color:var(--g-text);box-shadow:0 1px 2px var(--gq-shadow-soft)}
 html body .gq-sort__option:focus-visible{outline:2px solid var(--g-accent);outline-offset:1px}
+
+/* ---- Forum Explorer V2 -----------------------------------------------------
+   This is the live-data translation of the Explorer surface in the supplied
+   handoff. The cards are rendered from Discourse's visible categories and the
+   controls link to native list, search and bookmark routes. No prototype
+   records are embedded in the theme. */
+html body .gq-explorer{margin:0 0 2.5rem;padding:1.75rem;border:1px solid var(--g-hairline);border-radius:var(--g-radius,12px);background:var(--g-surface)}
+html body .gq-explorer__heading{display:flex;align-items:flex-end;justify-content:space-between;gap:1.5rem;margin-bottom:1.25rem}
+html body .gq-explorer__heading .gq-eyebrow{margin-bottom:.55rem}
+html body #main-outlet .gq-explorer__heading h2{margin:0;font-size:clamp(1.35rem,1.1rem + .55vw,1.75rem);letter-spacing:-.02em;color:var(--g-text)}
+html body .gq-explorer__heading p{margin:.45rem 0 0;color:var(--g-text-muted);font-size:.9375rem}
+html body .gq-explorer__directory{flex:none;color:var(--g-text);font-size:.875rem;font-weight:600;text-decoration:underline;text-decoration-color:var(--g-accent);text-underline-offset:.3em}
+html body .gq-explorer__directory:hover{color:var(--g-accent)}
+html body .gq-explorer__directory span{display:inline-block;margin-left:.25rem;transition:transform .2s ease}
+html body .gq-explorer__directory:hover span{transform:translateX(3px)}
+html body .gq-explorer__tabs{display:flex;align-items:center;gap:.25rem;margin-bottom:1.25rem;padding:.25rem;border:1px solid var(--g-hairline);border-radius:8px;background:var(--g-surface-sunken);width:max-content;max-width:100%}
+html body .gq-explorer__tab{display:inline-flex;align-items:center;min-height:34px;padding:0 .9rem;border-radius:5px;color:var(--g-text-subtle);font-size:.8125rem;font-weight:600;text-decoration:none;white-space:nowrap}
+html body .gq-explorer__tab:hover{color:var(--g-text)}
+html body .gq-explorer__tab.is-active{background:var(--g-surface-raised);color:var(--g-text);box-shadow:0 1px 2px var(--gq-shadow-soft)}
+html body .gq-room-directory{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+html body .gq-room-card{display:flex;flex-direction:column;min-width:0;min-height:8.25rem;padding:1rem 1.05rem;border:1px solid var(--g-hairline);border-radius:10px;background:var(--g-bg);color:var(--g-text);text-decoration:none;transition:background-color .2s ease,border-color .2s ease,transform .2s ease}
+html body .gq-room-card:hover{background:var(--g-surface-raised);border-color:var(--g-border);color:var(--g-text);transform:translateY(-1px)}
+html body .gq-room-card__name{font-size:1rem;font-weight:650;line-height:1.35;overflow-wrap:anywhere}
+html body .gq-room-card:hover .gq-room-card__name{color:var(--g-accent)}
+html body .gq-room-card__description{display:-webkit-box;overflow:hidden;margin-top:.4rem;color:var(--g-text-muted);font-size:.8125rem;line-height:1.45;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+html body .gq-room-card__meta{display:flex;align-items:center;gap:.25rem;margin-top:auto;padding-top:.8rem;color:var(--g-text-subtle);font:400 .6875rem/1.3 "DM Mono",monospace;letter-spacing:.01em}
+html body .gq-room-card__meta span{margin-left:auto;font-family:inherit;font-size:.95rem;color:var(--g-accent);transition:transform .2s ease}
+html body .gq-room-card:hover .gq-room-card__meta span{transform:translateX(3px)}
+@media (max-width:860px){html body .gq-room-directory{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:640px){html body .gq-explorer{padding:1.25rem;margin-bottom:2rem}html body .gq-explorer__heading{align-items:flex-start;flex-direction:column;gap:.75rem}html body .gq-explorer__directory{font-size:.8125rem}html body .gq-explorer__tabs{width:100%;overflow-x:auto;scrollbar-width:none}html body .gq-explorer__tabs::-webkit-scrollbar{display:none}html body .gq-explorer__tab{flex:1;justify-content:center}html body .gq-room-directory{grid-template-columns:minmax(0,1fr)}}
 /* Phones: the rooms are one line that scrolls sideways (bleeding to the
    screen's edges), then sort and search share the next line. The row must
    not wrap: a wrapping column is as wide as its widest line, which made the
