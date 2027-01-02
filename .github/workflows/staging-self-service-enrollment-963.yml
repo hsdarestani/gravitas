@@ -1,0 +1,83 @@
+name: Enroll reviewed self-service Staging PR 963
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/staging-self-service-enrollment-963.yml'
+      - 'ops/staging/orchestration/verify-963.sh'
+      - 'ops/staging/orchestration/enroll-963.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'gravitas-workspace-staging' || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  syntax:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n ops/staging/orchestration/verify-963.sh
+          python3 -m py_compile ops/staging/orchestration/enroll-963.py
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm reviewed candidate, CI and owner protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash ops/staging/orchestration/verify-963.sh >/dev/null
+          echo 'Owner approval: enroll banner helper and ops pin for 2ead50d only; retain live Staging 703959e. No application deployment or Production change.' >> "$GITHUB_STEP_SUMMARY"
+  enroll:
+    needs: verify
+    if: needs.verify.result == 'success' && github.event_name == 'workflow_dispatch' && github.repository == 'hsdarestani/gravitas' && github.ref == 'refs/heads/main' && github.actor == 'hsdarestani' && github.triggering_actor == 'hsdarestani' && github.run_attempt == 1
+    environment: workspace-staging-bootstrap
+    concurrency:
+      group: gravitas-production
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Repeat evidence checks after owner approval and enroll only Staging banner and ops pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          LOGIN: ${{ secrets.DEPLOY_USER }}
+          PORT: ${{ secrets.DEPLOY_PORT }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          payload=$(bash ops/staging/orchestration/verify-963.sh)
+          [[ "$payload" =~ ^[A-Za-z0-9+/=]+$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          port=${PORT:-22}
+          login=${LOGIN:-deploy}
+          [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && "$login" =~ ^[a-z_][a-z0-9_-]*$ && "$port" == 22 && -n "$KEY" ]]
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$KEY" > "$ssh_dir/key"
+          unset KEY
+          printf '%s ssh-ed25519 %s\n' "$HOST" 'AAAAC3NzaC1lZDI1NTE5AAAAIKgaTvt1v6gcdOnT06+zsSBX/O9FQPG6uYGD6A9B2LKv' > "$ssh_dir/known_hosts"
+          test "$(ssh-keygen -lf "$ssh_dir/known_hosts" | awk '{print $2}')" = SHA256:nMIMs71U9EyJylPdawERsaIKMlihd14LzsSKSXC2wms
+          remote='sudo -n python3 -I -'
+          if [[ "$login" == root ]]; then remote='python3 -I -'; fi
+          ssh -F /dev/null -T -p "$port" -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$ssh_dir/known_hosts" "$login@$HOST" "$remote $GITHUB_RUN_ID $payload" < ops/staging/orchestration/enroll-963.py | tee enrollment.log
+          grep -Fxq 'staging_enrolled_revision=2ead50d656c1de07f38f5dba4ef30909f6f657aa' enrollment.log
+          grep -Fxq 'staging_live_revision=703959e55d4acd730d83a96215ea09a41ca12832' enrollment.log
+          echo 'Staging banner and manifest enrolled. Retry only the failed deploy job of run 53267152700.' >> "$GITHUB_STEP_SUMMARY"
