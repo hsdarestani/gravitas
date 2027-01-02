@@ -18,7 +18,7 @@ def require(ok):
         raise RuntimeError('acceptance failed')
 
 
-def call(page, click, action=None):
+def call(page, click, action=None, *, expected_peer=None):
     global phase
     phase = action or 'mailbox'
     def matches(response):
@@ -33,6 +33,8 @@ def call(page, click, action=None):
     print(f'studio_{phase}_http={res.status}', flush=True)
     data = res.json()
     require(res.ok and data['ok'])
+    if action == 'start':
+        require(expected_peer is not None and res.request.post_data_json['peer'] == expected_peer)
     if not action:
         require(data['backend'] == 'nextcloud-talk')
     return data
@@ -60,8 +62,31 @@ def login(browser, run, index, uid, password):
     return page
 
 
+def start_token(room, run, ids):
+    global phase
+    phase = 'start_shape'
+    token = room['id']
+    members = [p['id'] for p in room['participants']]
+    peer = room['peer_id']
+    # Print only structure, never room tokens, identities or message content.
+    print(f"studio_start_members={len(members)} peer_present={peer is not None} "
+          f"direct={room['group'] is False}", flush=True)
+    require(room['group'] is False and re.fullmatch('[a-zA-Z0-9_-]+', token))
+    phase = 'start_peer'
+    # Talk 24 adds the invitee on first send. Until then, only the creator
+    # is listed, and the direct room is named for the selected QA recipient.
+    if members == [ids[0]]:
+        require(peer is None and room['name'] in (f'Talk QA {run} 1', f'gravitas-u-{ids[1]}'))
+    else:
+        require(peer == ids[1] and len(members) == 2 and set(members) == set(ids))
+    return token
+
+
 def send(page, token, sender, text):
+    global phase
+    phase = 'composer'
     form = page.locator('#direct-message-form')
+    require(form.locator('input[name="room"]').input_value() == token)
     form.locator('textarea[name="body"]').fill(text)
     result = call(page, form.locator('button[type="submit"]').click, 'send')['message']
     require(result['body'] == text and result['sender']['id'] == sender
@@ -70,11 +95,13 @@ def send(page, token, sender, text):
     return int(result['id'])
 
 
-def receive(page, token, sender, text, mid):
+def receive(page, token, sender, recipient, text, mid):
     global phase
     data = call(page, page.locator(NAV).click)
     phase = 'delivery'
     room, = [r for r in data['conversations'] if r['id'] == token]
+    require(room['group'] is False and room['peer_id'] == sender)
+    require(len(room['participants']) == 2 and {p['id'] for p in room['participants']} == {sender, recipient})
     require(room['unread'] > 0 and room['last_read'] < mid)
     msg, = [m for m in data['messages'] if int(m['id']) == mid and m['conversation_id'] == token]
     require(msg['sender']['id'] == sender and msg['body'] == text)
@@ -97,18 +124,15 @@ def exercise(browser, run, ids, passwords):
     a.locator('[data-action="new-direct-message"]').click()
     start = a.locator('#start-talk-form')
     start.locator('select[name="peer"]').select_option(value=str(ids[1]))
-    room = call(a, start.locator('[type="submit"]').click, 'start')['conversation']
-    require(room['peer_id'] == ids[1] and not room['group'])
-    require({p['id'] for p in room['participants']} == set(ids))
-    token = room['id']
-    require(re.fullmatch('[a-zA-Z0-9_-]+', token))
+    room = call(a, start.locator('[type="submit"]').click, 'start', expected_peer=ids[1])['conversation']
+    token = start_token(room, run, ids)
     for i, (src, dst) in enumerate(((a, b), (b, a))):
         text = 'Staging Talk QA ' + secrets.token_hex(10)
         if i:
             dst_row = src.locator('button[data-action="message-peer"][data-value="' + token + '"]')
             dst_row.click()
         mid = send(src, token, ids[i], text)
-        receive(dst, token, ids[i], text, mid)
+        receive(dst, token, ids[i], ids[1 - i], text, mid)
 
 
 if __name__ == '__main__':
