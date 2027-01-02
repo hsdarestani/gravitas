@@ -75,8 +75,22 @@
   /* ---- Reading: down hides the line and Pulsar, up brings them back ----
      A few pixels of travel either way are ignored, or a resting thumb would
      flicker them. The ends of the page always show them. */
-  var root = document.documentElement, mark = window.scrollY;
-  function reading(on) { root.classList.toggle('tqm-reading', on); }
+  var root = document.documentElement, mark = window.scrollY, revealTimer;
+  var later = pageLife?.setTimeout || window.setTimeout;
+  var cancelLater = pageLife?.clearTimeout || window.clearTimeout;
+  function reading(on) {
+    root.classList.toggle('tqm-reading', on);
+    if (revealTimer) { cancelLater(revealTimer); revealTimer = undefined; }
+    if (on) {
+      /* WebKit can coalesce a short down/up pair into one scroll event. Keep
+         the launcher out of the reading flow, then restore it after the
+         browser has settled so it cannot remain inaccessible at rest. */
+      revealTimer = later(function () {
+        revealTimer = undefined;
+        if (!root.classList.contains('tqm-locked') && phone.matches) reading(false);
+      }, 700);
+    }
+  }
   listen(window, 'scroll', function () {
     if (root.classList.contains('tqm-locked')) return;
     var y = window.scrollY, end = root.scrollHeight - window.innerHeight;
@@ -111,6 +125,7 @@
   }
 
   pageLife?.cleanup(function () {
+    if (revealTimer) cancelLater(revealTimer);
     root.classList.remove('tqm-reading', 'tqm-locked');
     document.body.classList.remove('tqm-inside');
   });
