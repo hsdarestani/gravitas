@@ -12,7 +12,7 @@ PAGES = (
     'topic-answer-that-looked-right', 'topics', 'workspace',
 )
 BANNER = (
-    '<aside aria-label="Environment" style="position:relative;z-index:1;padding:.35rem 1rem;'
+    '<aside class="gq-environment-banner" aria-label="Environment" style="position:relative;z-index:1;padding:.35rem 1rem;'
     'text-align:center;background:var(--g-bg,#003049);color:var(--g-text,#f1efec);'
     'border-bottom:1px solid currentColor;font:inherit">Staging</aside>'
 )
